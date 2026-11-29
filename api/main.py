@@ -12,7 +12,7 @@
         GET  /api/domains/current/ontology/graph-groups 领域声明的图谱分组（前端上色 / 图例）
         POST /api/domains/current/capabilities/query 领域能力查询（纯读，不改图、不落盘，可安全重试）
         POST /api/domains/current/capabilities/apply 领域能力变更（改图，persist=true 落盘，不保证幂等）
-        GET  /api/domains/current/entities/schema 当前领域的实体 schema（字段 / 类型 / 必填）
+        GET  /api/domains/current/entities/schema 实体 schema（字段 / 类型 / 必填 + creatable）
         POST /api/domains/current/entities     按领域 schema 新建实体（校验 → 写图 → 推理）
         POST /api/domains/current/explain      最近一次推理的推导链
         POST /api/domains/current/consistency  一致性 / 合规冲突检查
@@ -535,8 +535,11 @@ def _require_default_ontology():
         )
 
 
-def _require_capability(capability: str):
+def _require_capability(capability: str, hint: str | None = None):
     """领域端点门禁（P0-0）：适配器契约缺失返 501，能力未声明返 400。
+
+    `hint` 只用于 400（能力未声明）：告诉调用方下一步能做什么，而不是让
+    「未声明能力」成为死胡同（#403 的 create 端点即需要它）。
 
     契约见 reasoner/protocol.py。此前的行为是直接调用方法——
     领域漏实现时抛 AttributeError → 500，错误信息对集成方毫无指引。
@@ -546,18 +549,20 @@ def _require_capability(capability: str):
     capability_match 时拿到 501（契约破损）——但它明明在 CAPABILITIES 里
     说过不提供，该给的是 400（未声明）。501 只在"声明了却没实现"时给。
     """
+    # 错误文案用对外展示名（导入的本体），不把内部标识 imported 抛给调用方
+    display = getattr(DOMAINS.current(), "display_name", None) or getattr(ADAPTER, "NAME", "?")
     missing = undeclared_missing(ADAPTER)
     if capability in missing:
         raise HTTPException(
             status_code=501,
-            detail=f"当前领域「{getattr(ADAPTER, 'NAME', '?')}」未实现契约方法 "
+            detail=f"当前领域「{display}」未实现契约方法 "
                    f"{capability}；缺失清单：{', '.join(missing)}",
         )
     if not supports(ADAPTER, capability):
-        raise HTTPException(
-            status_code=400,
-            detail=f"当前领域「{getattr(ADAPTER, 'NAME', '?')}」未声明能力 {capability}",
-        )
+        detail = f"当前领域「{display}」未声明能力 {capability}"
+        if hint:
+            detail = f"{detail}；{hint}"
+        raise HTTPException(status_code=400, detail=detail)
 
 
 def _require_method(method: str):
@@ -1592,6 +1597,65 @@ def capabilities_apply(req: ApplyRequest):
     )
 
 
+_ENTITY_CREATE_ENDPOINT = "POST /api/domains/current/entities"
+
+
+def _entity_example_payload(schema: dict) -> dict:
+    """从规范化 schema 生成最小示例 payload（只含必填字段）。
+
+    集成方可照抄后替换示例值；可选字段不塞进来，避免把「示例」误读成
+    「必填」。node 字段写的是短名占位，指向哪个个体由调用方决定。
+    """
+    samples = {"str": "示例值", "int": 1, "float": 1.0, "bool": True}
+    example: dict = {}
+    for field in schema["fields"]:
+        if not field["required"]:
+            continue
+        name = field["name"]
+        if field["kind"] == "node":
+            value: object = "示例个体短名"
+        else:
+            value = samples.get(field["type"], "示例值")
+        if name == schema["id_field"] and isinstance(value, str):
+            value = "示例名称"
+        example[name] = [value] if field["many"] else value
+    return example
+
+
+def _entity_schema_unavailable(code: str, message: str, why: str) -> dict:
+    """没有 create 时的结构化回答：能不能建、为什么不能、还能干什么（#403）。
+
+    只列**真实可用**的写入口：导入态一条都没有就是空数组，不粉饰；hints 也
+    只指向任何本体都成立的通用端点，不写「另存后可写」这类假话。
+    """
+    # 优先如实转述领域声明的能力清单（导入的本体即 7 个通用只读能力）；
+    # 领域没声明 CAPABILITIES 时才回落到框架只读表。
+    declared = getattr(ADAPTER, "CAPABILITIES", None)
+    capabilities = (
+        list(declared)
+        if declared
+        else sorted(kind for kind in _query_kinds(ADAPTER) if supports(ADAPTER, kind))
+    )
+    apply_kinds = sorted(
+        kind for kind in _apply_kinds(ADAPTER) if supports(ADAPTER, kind)
+    )
+    return {
+        "creatable": False,
+        "reason": {"code": code, "message": message, "why": why},
+        "available": {
+            "capabilities": capabilities,
+            "write_paths": (
+                ["POST /api/domains/current/capabilities/apply"] if apply_kinds else []
+            ),
+            "hints": [
+                "查个体：POST /api/individuals；查类型：POST /api/types",
+                "SPARQL 查询：POST /api/query",
+                "本体导出：GET /api/ontology/export",
+            ],
+        },
+    }
+
+
 @app.get(
     "/api/domains/current/entities/schema",
     tags=["领域推理"],
@@ -1600,26 +1664,53 @@ def capabilities_apply(req: ApplyRequest):
         200: {
             "model": OpenEnvelope,
             "description": (
-                "当前领域的实体 schema：class 与 fields（字段名 / 类型 / 必填）；"
-                "形状由领域的 ENTITY_SCHEMA 决定。"
+                "`creatable` 在第一问位置；可写领域返回 class / id_field / fields"
+                "（形状由 ENTITY_SCHEMA 决定）与 example_payload / create_endpoint；"
+                "只读或未声明 schema 的领域返回 creatable:false + reason + available。"
             ),
         },
         **ERROR_400,
-        **ERROR_501,
     },
 )
 def entity_schema_endpoint():
-    """当前领域的实体 schema（字段名 / 类型 / 是否必填）。
+    """当前领域的实体 schema（字段名 / 类型 / 是否必填）+ 能不能建。
 
-    集成方据此构造 payload，不必读源码或猜字段——`/api/domains/current/entities`
-    的校验规则就是这里返回的东西。
+    schema 回答「实体长什么样」，create 回答「能不能写」——两者解耦（#403）：
+    只读领域（如导入的本体）不再因为没声明 create 就被拒绝查询，而是拿到
+    `creatable: false` + 原因 + 可用只读能力。集成方据此构造 payload，
+    `POST /api/domains/current/entities` 的校验规则就是这里返回的 fields。
+
+    400 只留给「声明了 schema 但声明不合法」的真异常。
     """
     _require_default_ontology()
-    _require_capability("create")
+    # 用领域句柄的展示名（导入的本体 / 包声明的 DISPLAY_NAME），
+    # 不要把内部标识 imported 抛给调用方。
+    display = getattr(DOMAINS.current(), "display_name", None) or getattr(ADAPTER, "NAME", "当前领域")
+    schema = entity_schema(ADAPTER)
+    if schema is None:
+        return _entity_schema_unavailable(
+            "no_entity_schema",
+            f"当前领域「{display}」未声明实体创建形状（ENTITY_SCHEMA），不提供通用创建",
+            "通用创建要求领域适配器声明 ENTITY_SCHEMA 并实现 create；"
+            "当前领域没有声明这份形状，因此无法给出可校验的字段。",
+        )
     try:
-        return validate_entity_schema(entity_schema(ADAPTER))
+        normalized = validate_entity_schema(schema)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not supports(ADAPTER, "create"):
+        return _entity_schema_unavailable(
+            "create_not_declared",
+            f"当前领域「{display}」声明了实体形状，但未提供 create 能力",
+            "ENTITY_SCHEMA 只描述字段形状；写入还需要领域声明 create 能力，"
+            "当前领域没有声明，因此这份形状暂时没有写入口。",
+        )
+    return {
+        "creatable": True,
+        **normalized,
+        "example_payload": _entity_example_payload(normalized),
+        "create_endpoint": _ENTITY_CREATE_ENDPOINT,
+    }
 
 
 @app.post(
@@ -1645,7 +1736,12 @@ def create_entity_endpoint(req: EntityRequest):
     一律转 400：payload 不合领域声明的形状属于客户端错误。
     """
     _require_default_ontology()
-    _require_capability("create")
+    _require_capability(
+        "create",
+        hint="该领域没有写入口；可改用只读端点查询"
+             "（POST /api/individuals、POST /api/query），"
+             "或查看 GET /api/domains/current/entities/schema 的 available 段。",
+    )
     try:
         return ADAPTER.create(req.payload, persist=req.persist)
     except ValueError as exc:

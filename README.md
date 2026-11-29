@@ -198,7 +198,7 @@ npm run build               # 产物 frontend/app/dist
 | GET  | `/api/domains/current/guide` | 使用视角说明（`guide.json` 声明 + 运行态实测 + 对账）；当前领域页唯一数据源，含 `display_name` / `imported`、`examples[].safe` 与 `runtime.mcp` |
 | POST | `/api/domains/current/capabilities/query` | `{type, task, agent, params}`；纯读，不改图、不落盘、可安全重试。内置 `capability_match` / `orchestrate`，领域可通过 `QUERY_HANDLERS` 追加只读能力（参数放 `params`） |
 | POST | `/api/domains/current/capabilities/apply` | `{type, task, agent, persist, params}`；会改图，`persist=true` 落 `extensions/`，不保证幂等。内置 `assign`，领域可通过 `APPLY_HANDLERS` 追加变更能力 |
-| GET  | `/api/domains/current/entities/schema` | 领域自声明的实体字段形状（`ENTITY_SCHEMA`），先看它再 POST `/api/domains/current/entities` |
+| GET  | `/api/domains/current/entities/schema` | 实体字段形状 + `creatable`：可写领域返回 `class` / `fields` / `example_payload` / `create_endpoint`；只读领域（导入的本体）返回 `creatable:false` + 原因与可用只读能力，不再 400 |
 | POST | `/api/domains/current/entities`    | `{payload, persist?}`；字段形状由领域的 `ENTITY_SCHEMA` 声明 |
 | POST | `/api/domains/current/explain`     | 最近一次查询的推导链（模板填槽，非公理反查；查询响应本身已带 `derivation`） |
 | POST | `/api/domains/current/consistency` | 一致性 / 合规冲突检查                                                 |

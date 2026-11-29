@@ -299,8 +299,30 @@ def test_domain_specific_capabilities_are_really_unavailable(restore_engine):
 
     # 图谱导出 / 实体创建 / 一致性检查同属领域专属能力
     assert client.get("/api/domains/current/ontology").status_code == 400
-    assert client.get("/api/domains/current/entities/schema").status_code == 400
     assert client.post("/api/domains/current/consistency").status_code == 400
+
+    # #403：schema 是只读元数据，不再被 create 门禁拒绝——200 + 如实说「不能建」
+    schema = client.get("/api/domains/current/entities/schema")
+    assert schema.status_code == 200
+    body = schema.json()
+    assert body["creatable"] is False
+    assert body["reason"]["code"] == "no_entity_schema"
+    assert "导入的本体" in body["reason"]["message"]
+    assert body["available"]["write_paths"] == []
+    assert {"classes", "individuals", "query_sparql", "infer", "proof"} <= set(
+        body["available"]["capabilities"]
+    )
+    assert body["available"]["hints"]
+
+    # 写入仍拒绝（#122 只读承诺不变），但错误文案给出下一步
+    denied = client.post(
+        "/api/domains/current/entities", json={"payload": {"name": "x"}},
+    )
+    assert denied.status_code == 400
+    assert "未声明能力" in denied.json()["detail"]
+    assert "只读端点" in denied.json()["detail"]
+    # 文案用对外展示名，不把内部标识 imported 抛给调用方
+    assert "导入的本体" in denied.json()["detail"]
 
 
 # ---------------------------------------------------------------- 呈现口径（#121）

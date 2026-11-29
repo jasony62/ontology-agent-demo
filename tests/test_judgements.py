@@ -1,11 +1,10 @@
-"""#407：判定结论落成资源——逐条裁决 + 明细 + 内容哈希 + actor。
+"""判定资源（#407）与后续修正（#411 / #413）。
 
-验收对应 issue §四：
-  1. 返回逐条裁决、命中行数、明细、内容哈希、actor；
-  2. 回查仍在，actor 是调用方显式传的值；
-  3. 同一批数据重判生成两条可对照的 run，可按批次哈希回查；
-  4. 判定 fail（发现违规）与 CQ fail（答案不符）不混，run 分目录存放；
-  5. 不改 CQ 回归的 expect 方向与现有 run 形状。
+验收对应 issue：
+  - #407：逐条裁决、命中行数、明细、内容哈希、actor；run 与 CQ 回归分目录；
+  - #411 P1：summary 按 mode 分桶，violations 只数 violation 桶；
+  - #411 P2：run 的 batch_hash 覆盖判定范围（整图），last_batch_hash 记录最后一批；
+  - #413 P7：severity 自由字符串 + 可选 severity_rank 排序。
 """
 
 import os
@@ -16,8 +15,10 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from api.main import app  # noqa: E402
+import api.main as M  # noqa: E402
+from api import session_graph as SG  # noqa: E402
 from api import workspaces  # noqa: E402
+from api.main import app  # noqa: E402
 
 client = TestClient(app)
 
@@ -75,6 +76,32 @@ CHECKS = [
     },
 ]
 
+MIXED_CHECKS = [
+    {
+        "id": "V1",
+        "mode": "violation",
+        "title": "合同必须有甲方",
+        "query": CHECKS[0]["query"],
+    },
+    {
+        "id": "O1",
+        "mode": "ok",
+        "title": "至少有一份合同",
+        "query": "SELECT ?record WHERE { ?record a <http://example.org/jd#Contract> }",
+    },
+    {
+        "id": "O2",
+        "mode": "ok",
+        "title": "合同带甲方",
+        "query": """
+            SELECT ?record WHERE {
+              ?record a <http://example.org/jd#Contract> ;
+                      <http://example.org/jd#party> ?party .
+            }
+        """,
+    },
+]
+
 
 def _upload(text: str = ONTOLOGY, name: str = "contracts.ttl"):
     return client.post(
@@ -98,16 +125,28 @@ def test_judgement_finds_violations_with_details(restore_engine):
 
     assert run["kind"] == "judgement"
     assert run["verdict"] == "fail"
-    assert run["summary"] == {"checks": 2, "pass": 1, "fail": 1, "error": 0, "violations": 1}
+    # #411 P1：summary 按 mode 分桶；缺省即 violation
+    assert run["summary"]["checks"] == 2
+    assert run["summary"]["errors"] == 0
+    assert run["summary"]["modes"] == {
+        "violation": {
+            "checks": 2, "pass": 1, "fail": 1, "error": 0,
+            "hits": 1, "violations": 1, "verdict": "fail",
+        },
+    }
     assert run["actor"] == "review-bot"
     assert run["actor_type"] == "agent"
     assert run["batch_hash"].startswith("sha256:")
+    assert run["last_batch_hash"].startswith("sha256:")
+    assert run["batch_hash"] != run["last_batch_hash"]
     assert run["hash_scope"] == "batch"
     assert run["record_count"] == 1
 
     c1 = next(item for item in run["checks"] if item["id"] == "C1")
+    assert c1["mode"] == "violation"
     assert c1["verdict"] == "fail"
     assert c1["hit_count"] == 1
+    assert c1["violations"] == 1
     assert c1["details"] == [{"record": "contract_2", "slot": "party"}]
     assert c1["truncated"] is False
     assert c1["error"] is None
@@ -115,14 +154,47 @@ def test_judgement_finds_violations_with_details(restore_engine):
     c2 = next(item for item in run["checks"] if item["id"] == "C2")
     assert c2["verdict"] == "pass"
     assert c2["hit_count"] == 0
+    assert c2["violations"] == 0
 
 
 def test_judgement_pass_when_no_violation(restore_engine):
     assert _upload().status_code == 200
     r = _judge(records=GOOD_BATCH["records"])
     assert r.status_code == 200, r.text
-    assert r.json()["verdict"] == "pass"
-    assert r.json()["summary"]["violations"] == 0
+    body = r.json()
+    assert body["verdict"] == "pass"
+    assert body["summary"]["modes"]["violation"]["violations"] == 0
+
+
+def test_judgement_mixed_modes_bucket_violations_only(restore_engine):
+    """#411 P1：mode=ok 的命中行不算违规；违规只数 violation 桶。"""
+    assert _upload().status_code == 200
+    r = _judge(records=BAD_BATCH["records"], checks=MIXED_CHECKS)
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    violation = body["summary"]["modes"]["violation"]
+    ok = body["summary"]["modes"]["ok"]
+    assert violation == {
+        "checks": 1, "pass": 0, "fail": 1, "error": 0,
+        "hits": 1, "violations": 1, "verdict": "fail",
+    }
+    assert ok == {
+        "checks": 2, "pass": 1, "fail": 1, "error": 0,
+        "hits": 1, "violations": 0, "verdict": "fail",
+    }
+    # 总违规 = 1，而不是 1（violation）+ 1（ok 命中）
+    assert sum(bucket["violations"] for bucket in body["summary"]["modes"].values()) == 1
+    assert body["verdict"] == "fail"
+
+    by_id = {item["id"]: item for item in body["checks"]}
+    assert by_id["V1"]["verdict"] == "fail"
+    assert by_id["V1"]["violations"] == 1
+    assert by_id["O1"]["verdict"] == "pass"
+    assert by_id["O1"]["violations"] == 0
+    # ok 模式：没有命中 = 缺证据 → fail，但不计违规
+    assert by_id["O2"]["verdict"] == "fail"
+    assert by_id["O2"]["violations"] == 0
 
 
 def test_judgement_is_queryable_by_batch_hash(restore_engine):
@@ -155,12 +227,42 @@ def test_judgement_writes_separate_runs_dir(restore_engine):
     assert cq_runs == []
 
 
+def test_judgement_hash_covers_whole_graph(restore_engine):
+    """#411 P2：run 的 batch_hash = 判定范围整图；last_batch_hash 另行记录。"""
+    assert _upload().status_code == 200
+    session = client.post("/api/ontology/session-graph", json=BAD_BATCH)
+    assert session.status_code == 200
+    batch_hash = session.json()["batch_hash"]
+
+    first = _judge().json()
+    assert first["hash_scope"] == "session"
+    assert first["batch_hash"] == SG.canonical_hash(M.ENGINE.g)
+    assert first["last_batch_hash"] == batch_hash
+
+    # 中间无写入：两次判定整图哈希相同
+    second = _judge().json()
+    assert second["batch_hash"] == first["batch_hash"]
+
+    # 提交第二批后：整图哈希变化，last_batch_hash 跟着最后一批走
+    second_batch = {"records": [{
+        "id": "contract_3", "types": ["Contract"], "literals": {"amount": 9},
+    }]}
+    applied = client.post("/api/ontology/session-graph", json=second_batch)
+    assert applied.status_code == 200
+    third = _judge().json()
+    assert third["batch_hash"] != first["batch_hash"]
+    assert third["batch_hash"] == SG.canonical_hash(M.ENGINE.g)
+    assert third["last_batch_hash"] == applied.json()["batch_hash"]
+
+
 def test_judgement_batch_hash_matches_session_graph(restore_engine):
     assert _upload().status_code == 200
     session = client.post("/api/ontology/session-graph", json=BAD_BATCH)
     assert session.status_code == 200
     run = _judge(records=BAD_BATCH["records"]).json()
-    assert run["batch_hash"] == session.json()["batch_hash"]
+    # 随带 records 时：整图哈希覆盖判定范围，last_batch_hash 才是这一批
+    assert run["last_batch_hash"] == session.json()["batch_hash"]
+    assert run["batch_hash"] != run["last_batch_hash"]
 
 
 def test_judgement_graph_scope_without_records():
@@ -172,7 +274,42 @@ def test_judgement_graph_scope_without_records():
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["hash_scope"] == "graph"
+    assert body["last_batch_hash"] is None
     assert body["verdict"] == "pass"
+
+
+def test_judgement_severity_is_free_string_with_optional_rank(restore_engine):
+    """#413 P7：领域自有分级可用；severity_rank 只影响排序。"""
+    assert _upload().status_code == 200
+    r = _judge(checks=[
+        {"id": "S1", "severity": "一般", "severity_rank": 1,
+         "query": "SELECT ?s WHERE { ?s a <http://example.org/jd#Contract> }"},
+        {"id": "S2", "severity": "致命", "severity_rank": 9,
+         "query": "SELECT ?s WHERE { ?s a <http://example.org/jd#Contract> }"},
+    ])
+    assert r.status_code == 200, r.text
+    checks = r.json()["checks"]
+    assert [item["id"] for item in checks] == ["S2", "S1"]
+    assert checks[0]["severity"] == "致命"
+    assert checks[0]["severity_rank"] == 9.0
+
+
+def test_judgement_severity_and_rank_validation(restore_engine):
+    assert _upload().status_code == 200
+    too_long = "x" * 33
+    bad_severity = _judge(checks=[{
+        "id": "S", "severity": too_long,
+        "query": "SELECT ?s WHERE { ?s a <http://example.org/jd#Contract> }",
+    }])
+    assert bad_severity.status_code == 400
+    assert "severity" in bad_severity.json()["detail"]
+
+    bad_rank = _judge(checks=[{
+        "id": "S", "severity_rank": "high",
+        "query": "SELECT ?s WHERE { ?s a <http://example.org/jd#Contract> }",
+    }])
+    assert bad_rank.status_code == 400
+    assert "severity_rank" in bad_rank.json()["detail"]
 
 
 def test_judgement_rejects_non_select_and_duplicate_ids():
@@ -198,5 +335,6 @@ def test_judgement_check_error_does_not_count_as_pass(restore_engine):
     body = bad.json()
     # 跑挂不能读成「通过」：整体 error，明细里带错误原因
     assert body["verdict"] == "error"
-    assert body["summary"]["error"] == 1
+    assert body["summary"]["errors"] == 1
+    assert body["summary"]["modes"]["violation"]["error"] == 1
     assert body["checks"][0]["error"]

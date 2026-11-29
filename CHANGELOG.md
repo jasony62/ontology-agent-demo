@@ -10,9 +10,15 @@
 - **本体导入接受 Turtle / N-Triples / JSON-LD，源码视图与备份跟随实际格式（#405）**：`POST /api/ontology/load` 不再只认 `.owl/.rdf/.xml`——扩展名只作提示，核心文件按**内容嗅探**（`reasoner/rdf_format.py`），`.ttl` / `.nt` / `.n3` / `.jsonld` 与 RDF/XML 同等对待；落盘统一叫 `source.owl`，里面装 Turtle 也能加载，`reload` 与重启后的新引擎走同一条格式判定，不会「传得进去、加载 500」。`GET /api/ontology/source` 新增 `format` / `media_type` / `extension`，`content` 仍是逐字原样回读；前端源码弹窗按格式选高亮器（Turtle 专用词法高亮，JSON-LD 明确降级为纯文本，不再整段错位），「原样备份」的 MIME 与扩展名反映真实格式。同一本体以 Turtle 与 RDF/XML 上传，查询结果逐条相同。
 - **会话级临时图：一份本体 + 多批记录可分别判定、互不覆盖（#406）**：新增 `POST /api/ontology/session-graph`（结构化记录或短名三元组）与 `DELETE`（清空 = 从源文件重载基线），把「先装本体、再逐条提记录」接进只读态：只在「导入的本体」可用，只写个体（类型 / 对象属性 / 字面量，不写 TBox），只在进程内，不落 `extensions/`、不覆盖源文件、重启即失；写入后立即重推理，临时个体参与推理链。`GET /api/ontology/session-graph/audit` 回查写入 / 清空审计（actor 不落空）。对外措辞是「输入缓冲」，不是「导入本体可写了」。
 - **判定结论落成资源：逐条裁决 + 明细 + 内容哈希 + actor（#407）**：新增 `POST /api/ontology/judgements` / `GET`，一条检查 = 一条 SPARQL SELECT，返回的每一行就是一条违规（0 行 pass、>0 行 fail、跑挂 error 不读成 pass）；返回逐条 `hit_count` / `details`（`record` / `slot` / `source` 变量名直接对应记录 id / 槽位 / 原文出处）与 `batch_hash`（RDFC-1.0 规范化图哈希）、actor。复用 `cq_store` 的 `runs/` 存储与 `list_runs`，但判定 run 放 `runs/judgement/` 子目录：CQ 的 `expect` 是「答案不符」、判定 fail 是「发现违规」，方向相反，不混语义、不污染 CQ 回归 / JUnit / 议程。
+- **会话图断言清单 + 全量重建，支持按记录替换（#412）**：会话断言按主体保存，每次重建都是 `raw + 全部会话断言 + expand`，同一批断言连提 N 次 `triples_total` 恒定，派生边不再跨批累积；`replace: true` 只替换本批涉及的记录名，其他记录与派生不受影响；审计新增每批 `assertions` 条数与 `replace` 标记。清空语义不变（仍是从源文件重载基线）。
+- **字面量按 `rdfs:range` 定型，标注属性可写（#413 P4）**：声明 `xsd:decimal` / `xsd:integer` / `xsd:date` 等的属性按声明类型写图（`xsd:decimal` 用 Decimal，SPARQL `SUM` 精确、阈值比较可用）；`rdfs:label` / `rdfs:comment` / skos 标注短名可写，只进展示标注层、不算 TBox；TBox 谓词继续拒绝；类型不合法返回 400 并定位到 `records[i].literals.<字段>`。
+- **判定 severity 放开自由字符串，可选 `severity_rank`（#413 P7）**：领域自有分级（如「致命 / 重大 / 一般」）不再被 400 拒绝，内置 `info / low / medium / high` 只作缺省建议；`severity_rank` 数字用于排序（越大越靠前，未给则不改变原顺序）；超长 severity / 非法 rank 返回 400 并定位到 `checks[i]`。
 
 ### Fixed
 
+- **判定 summary 按 mode 分桶，违规计数不再混入 ok 命中（#411 P1）**：`mode=violation`（缺省）的行是违规，`mode=ok` 的行是应有证据；`summary` 改为 `{checks, errors, modes}`，每个 mode 给 `checks / pass / fail / error / hits / violations / verdict`，`violations` 只数 violation 桶。顶层 `verdict` 语义不变（有桶不通过即 fail，跑挂为 error）。
+- **判定 run 的哈希覆盖判定范围（#411 P2）**：`batch_hash` 改为整图（基线 + 全部会话断言）的 RDFC-1.0 哈希，`last_batch_hash` 另行记录最后一批；同一会话两次判定（中间无写入）哈希相同，提交第二批后变化且可用 `canonical_hash(ENGINE.g)` 复算。
+- **actor 取值统一，DELETE 冲突不再静默落缺省（#414）**：两处 POST（session-graph / judgements）只从 body 取 actor，显式空值报 400；DELETE 保持 query 为主、也接受 body，query 与 body 不一致时返回 400 `detail.error = actor_conflict`，不再静默落 `human/web`。
 - **编辑模型与计数 / 图谱统一个体口径，`rdf:Description` 形态个体不再漏掉（#409）**：`GET /api/ontology/edit-model` 此前只遍历显式 `owl:NamedIndividual`，导入常见 RDF/XML（个体只写 `<rdf:Description>` + 业务类 `rdf:type`）时会出现「领域页 2 个、图谱 2 个、编辑器 0 个」。现在个体循环复用 `_business_individuals()` 宽口径（显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语），并仍读**物化前的断言图**，不把 OWL RL 推理新增的具名个体当成用户实体。自带本体（29 个个体）行为不变；导入 → 另存新本体的无损往返有回归用例。
 
 ## [0.10.3] - 2026-11-24

@@ -20,11 +20,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 from rdflib.compare import to_canonical_graph
+from rdflib.namespace import XSD
 
 from api import workspaces
 from reasoner.engine import NameNotFound, NameResolutionError
@@ -35,6 +37,34 @@ _ALLOWED_RECORD_KEYS = {"id", "types", "literals", "links"}
 _ALLOWED_TRIPLE_KEYS = {"subject", "predicate", "kind", "object", "value"}
 _SHORT_NAME = re.compile(r"^[^\s:/#<>]+$")
 _META_PREFIXES = (str(RDF), str(RDFS), str(OWL))
+
+# #413 P4：标注属性放开（只进展示标注层，不算 TBox 断言）。短名优先匹配
+# 本体里已有的同名业务属性；解析不到时才回落到这些标准标注谓词。
+_SKOS = "http://www.w3.org/2004/02/skos/core#"
+_ANNOTATION_BY_NAME: dict[str, URIRef] = {
+    "label": RDFS.label,
+    "comment": RDFS.comment,
+    "prefLabel": URIRef(_SKOS + "prefLabel"),
+    "altLabel": URIRef(_SKOS + "altLabel"),
+    "definition": URIRef(_SKOS + "definition"),
+    "note": URIRef(_SKOS + "note"),
+}
+_ANNOTATION_IRIS = {str(iri) for iri in _ANNOTATION_BY_NAME.values()}
+
+# #413 P4：按 rdfs:range 定型；只处理常用 XSD 数值 / 日期类型。
+_INTEGER_TYPES = {
+    XSD.integer, XSD.int, XSD.long, XSD.short, XSD.byte,
+    XSD.nonNegativeInteger, XSD.positiveInteger,
+    XSD.nonPositiveInteger, XSD.negativeInteger,
+    XSD.unsignedInt, XSD.unsignedLong, XSD.unsignedShort, XSD.unsignedByte,
+}
+_DECIMAL_TYPES = {XSD.decimal}
+_FLOAT_TYPES = {XSD.double, XSD.float}
+_STRING_TYPES = {XSD.string, RDFS.Literal}
+_DATE_TYPES = {XSD.date}
+_DATETIME_TYPES = {XSD.dateTime}
+_TIME_TYPES = {XSD.time}
+_BOOL_TYPES = {XSD.boolean}
 
 
 class SessionGraphError(ValueError):
@@ -77,7 +107,16 @@ def _class_iri(engine, name: str):
 
 
 def _property_iri(engine, name: str):
-    iri = _resolve(engine, name, "属性")
+    try:
+        iri = engine.resolve(name)
+    except NameResolutionError as exc:
+        # #413 P4：标准标注谓词可能不在图里，短名（label / prefLabel…）直接放行；
+        # 业务属性优先，不被这里抢走。
+        if name in _ANNOTATION_BY_NAME:
+            return _ANNOTATION_BY_NAME[name]
+        raise SessionGraphError(f"属性「{name}」不在本体里：{exc}") from exc
+    if str(iri) in _ANNOTATION_IRIS:
+        return iri
     if str(iri).startswith(_META_PREFIXES):
         raise SessionGraphError(
             f"属性「{name}」属于 RDF / RDFS / OWL 元层：会话级临时图只写个体，不改 TBox"
@@ -95,10 +134,89 @@ def _property_iri(engine, name: str):
     return iri
 
 
-def _literal_value(value, field: str):
+def _primitive(value, field: str):
     if isinstance(value, bool) or isinstance(value, (int, float, str)):
         return value
     raise SessionGraphError(f"{field} 的值必须是字符串 / 数字 / 布尔，实际 {type(value).__name__}")
+
+
+def _parse_number(value, field: str, *, integer: bool):
+    raw = _primitive(value, field)
+    if isinstance(raw, bool):
+        raise SessionGraphError(f"{field} 的值「{value}」不符合声明的数值类型")
+    try:
+        if integer:
+            if isinstance(raw, float) and not raw.is_integer():
+                raise ValueError
+            return int(raw)
+        if isinstance(raw, float):
+            return Decimal(str(raw))
+        if isinstance(raw, int):
+            return Decimal(raw)
+        return Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise SessionGraphError(
+            f"{field} 的值「{value}」不符合声明的 {'整数' if integer else '小数'}类型"
+        ) from exc
+
+
+def _typed_literal(engine, predicate_iri: str, value, field: str):
+    """按 rdfs:range 定型字面量（#413 P4）；返回 (value, datatype)。
+
+    标注谓词强制字符串；声明了 xsd:decimal 的金额 / 比例用 Decimal，
+    SPARQL SUM 才精确。没有声明或未知类型保持原来的原生类型。
+    """
+    if predicate_iri in _ANNOTATION_IRIS:
+        return str(_primitive(value, field)), None
+
+    ranges = sorted(
+        {o for o in engine.g.objects(URIRef(predicate_iri), RDFS.range) if isinstance(o, URIRef)},
+        key=str,
+    )
+    if not ranges:
+        return _primitive(value, field), None
+    rng = ranges[0]
+
+    if rng in _INTEGER_TYPES:
+        return _parse_number(value, field, integer=True), str(rng)
+    if rng in _DECIMAL_TYPES:
+        return _parse_number(value, field, integer=False), str(rng)
+    if rng in _FLOAT_TYPES:
+        raw = _primitive(value, field)
+        try:
+            return float(raw), str(rng)
+        except (TypeError, ValueError) as exc:
+            raise SessionGraphError(f"{field} 的值「{value}」不符合声明的浮点类型") from exc
+    if rng in _BOOL_TYPES:
+        raw = _primitive(value, field)
+        if isinstance(raw, bool):
+            return raw, str(rng)
+        if isinstance(raw, str) and raw.strip().lower() in {"true", "false"}:
+            return raw.strip().lower() == "true", str(rng)
+        raise SessionGraphError(f"{field} 的值「{value}」不符合声明的布尔类型")
+    if rng in _STRING_TYPES:
+        # RDF 1.1 的字符串不需要显式 datatype；rdfs:Literal 是类，不能当 datatype
+        return str(_primitive(value, field)), None
+    if rng in _DATE_TYPES:
+        raw = str(_primitive(value, field)).strip()
+        try:
+            return date.fromisoformat(raw), str(rng)
+        except ValueError as exc:
+            raise SessionGraphError(f"{field} 的值「{value}」不是 ISO 日期（YYYY-MM-DD）") from exc
+    if rng in _DATETIME_TYPES:
+        raw = str(_primitive(value, field)).strip()
+        try:
+            # Python 3.10 的 fromisoformat 不吃尾缀 Z
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")), str(rng)
+        except ValueError as exc:
+            raise SessionGraphError(f"{field} 的值「{value}」不是 ISO 日期时间") from exc
+    if rng in _TIME_TYPES:
+        raw = str(_primitive(value, field)).strip()
+        try:
+            return time.fromisoformat(raw), str(rng)
+        except ValueError as exc:
+            raise SessionGraphError(f"{field} 的值「{value}」不是 ISO 时间") from exc
+    return _primitive(value, field), None
 
 
 def _individual_iri(engine, name: str):
@@ -109,8 +227,13 @@ def _individual_iri(engine, name: str):
         return engine.NS[name]
 
 
-def normalize(engine, payload) -> list[dict]:
-    """把请求体规范成一组写图操作；所有校验都在这里，写图前完成。"""
+def normalize(engine, payload) -> tuple[list[dict], bool, set[str]]:
+    """把请求体规范成一组写图操作；所有校验都在这里，写图前完成。
+
+    返回 `(ops, replace, subjects)`：`subjects` 是本批出现的记录名（含只给
+    `id`、没有断言的空记录）——`replace` 据此清旧断言，空记录也能用来清空
+    一条旧记录（#412）。
+    """
     if not isinstance(payload, dict):
         raise SessionGraphError("请求体应为对象：{records: [...]} 或 {triples: [...]}")
     records = payload.get("records") or []
@@ -119,8 +242,12 @@ def normalize(engine, payload) -> list[dict]:
         raise SessionGraphError("records / triples 必须是数组")
     if not records and not triples:
         raise SessionGraphError("records / triples 至少给一个，空批次不写图")
+    replace = payload.get("replace", False)
+    if not isinstance(replace, bool):
+        raise SessionGraphError("replace 只能是布尔值")
 
     ops: list[dict] = []
+    subjects: set[str] = set()
     for index, record in enumerate(records):
         if not isinstance(record, dict):
             raise SessionGraphError(f"records[{index}] 应为对象")
@@ -131,6 +258,7 @@ def normalize(engine, payload) -> list[dict]:
                 "只认 id / types / literals / links"
             )
         subject = _short_name(record.get("id"), f"records[{index}].id")
+        subjects.add(subject)
 
         types = record.get("types") or []
         if not isinstance(types, list):
@@ -148,11 +276,15 @@ def normalize(engine, payload) -> list[dict]:
             raise SessionGraphError(f"records[{index}].literals 应为对象")
         for raw_predicate, value in literals.items():
             predicate = _short_name(raw_predicate, f"records[{index}].literals 的属性名")
+            predicate_iri = str(_property_iri(engine, predicate))
+            field = f"records[{index}].literals.{raw_predicate}"
+            typed_value, datatype = _typed_literal(engine, predicate_iri, value, field)
             ops.append({
                 "kind": "literal",
                 "subject": subject,
-                "predicate_iri": str(_property_iri(engine, predicate)),
-                "value": _literal_value(value, f"records[{index}].literals.{raw_predicate}"),
+                "predicate_iri": predicate_iri,
+                "value": typed_value,
+                "datatype": datatype,
             })
 
         links = record.get("links") or {}
@@ -178,6 +310,7 @@ def normalize(engine, payload) -> list[dict]:
                 "只认 subject / predicate / kind / object / value"
             )
         subject = _short_name(triple.get("subject"), f"triples[{index}].subject")
+        subjects.add(subject)
         predicate = _short_name(triple.get("predicate"), f"triples[{index}].predicate")
         predicate_iri = str(_property_iri(engine, predicate))
         kind = triple.get("kind") or "node"
@@ -186,11 +319,16 @@ def normalize(engine, payload) -> list[dict]:
                 f"triples[{index}].kind 只能是 node / literal，实际「{kind}」"
             )
         if kind == "literal":
+            field = f"triples[{index}].value"
+            typed_value, datatype = _typed_literal(
+                engine, predicate_iri, triple.get("value"), field,
+            )
             ops.append({
                 "kind": "literal",
                 "subject": subject,
                 "predicate_iri": predicate_iri,
-                "value": _literal_value(triple.get("value"), f"triples[{index}].value"),
+                "value": typed_value,
+                "datatype": datatype,
             })
         else:
             object_name = _short_name(triple.get("object"), f"triples[{index}].object")
@@ -200,35 +338,66 @@ def normalize(engine, payload) -> list[dict]:
                 "predicate_iri": predicate_iri,
                 "object_iri": str(_individual_iri(engine, object_name)),
             })
-    return ops
+    return ops, replace, subjects
 
 
-def apply(engine, ops: list[dict]) -> dict:
-    """写入内存图并重推理；返回本次实际新增的三元组数。"""
-    before = len(engine.g)
-    for op in ops:
-        if op["kind"] == "type":
-            engine.add_individual_type(op["subject"], op["class_iri"])
-        elif op["kind"] == "link":
-            engine.add_individual_link(op["subject"], op["predicate_iri"], op["object_iri"])
-        else:
-            engine.add_individual_literal(op["subject"], op["predicate_iri"], op["value"])
-    added = len(engine.g) - before
-    engine.reparse()
-    return {"triples_added": added, "triples_total": len(engine.g)}
+def op_triple(engine, op: dict) -> tuple:
+    """把一条规范化操作还原成 rdflib 三元组（写图与哈希共用，避免两套拼法）。"""
+    subject = engine.NS[op["subject"]]
+    if op["kind"] == "type":
+        return (subject, RDF.type, URIRef(op["class_iri"]))
+    if op["kind"] == "link":
+        return (subject, URIRef(op["predicate_iri"]), URIRef(op["object_iri"]))
+    datatype = op.get("datatype")
+    return (
+        subject,
+        URIRef(op["predicate_iri"]),
+        Literal(op["value"], datatype=URIRef(datatype) if datatype else None),
+    )
+
+
+def apply(engine, ops: list[dict], *, replace: bool = False,
+          replace_subjects=None) -> dict:
+    """保存本批断言并全量重建图（#412）。
+
+    `replace=True` 只清掉本批涉及的记录名下的旧会话断言（`replace_subjects`
+    含只给 id 的空记录），其他记录不受影响；重建始终是
+    `raw + 全部会话断言 + expand`，派生边不会跨批累积。
+    """
+    triples = [op_triple(engine, op) for op in ops]
+    store = getattr(engine, "session_assertions", None)
+    if not isinstance(store, dict):
+        store = {}
+    subject_keys = {str(triple[0]) for triple in triples}
+    subject_keys |= {
+        str(engine.NS[str(name)]) for name in (replace_subjects or ())
+    }
+    if replace:
+        for subject in subject_keys:
+            store.pop(subject, None)
+
+    added = 0
+    for triple in triples:
+        bucket = store.setdefault(str(triple[0]), set())
+        if triple not in bucket:
+            bucket.add(triple)
+            added += 1
+    engine.session_assertions = store
+    engine.rebuild_graph(
+        triple for bucket in store.values() for triple in bucket
+    )
+    return {
+        "triples_added": added,
+        "assertions": len(triples),
+        "triples_total": len(engine.g),
+    }
 
 
 def batch_graph(engine, ops: list[dict]) -> Graph:
     """把一批操作还原成独立图，用于规范化哈希（不受当前图状态影响）。"""
     graph = Graph()
     for op in ops:
-        subject = engine.NS[op["subject"]]
-        if op["kind"] == "type":
-            graph.add((subject, RDF.type, URIRef(op["class_iri"])))
-        elif op["kind"] == "link":
-            graph.add((subject, URIRef(op["predicate_iri"]), URIRef(op["object_iri"])))
-        else:
-            graph.add((subject, URIRef(op["predicate_iri"]), Literal(op["value"])))
+        graph.add(op_triple(engine, op))
     return graph
 
 

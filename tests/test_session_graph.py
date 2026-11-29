@@ -233,3 +233,228 @@ def test_session_graph_matches_whole_graph_upload(restore_engine):
 
     assert _upload(WHOLE_TTL, "contracts-full.ttl").status_code == 200
     assert _rows() == session_rows
+
+
+# ---------------------------------------------------------------- #412 重建 / 替换
+
+TYPED_TTL = """@prefix ex: <http://example.org/typed#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/typed#> a owl:Ontology .
+ex:Invoice a owl:Class .
+ex:amount a owl:DatatypeProperty ; rdfs:range xsd:decimal .
+ex:count a owl:DatatypeProperty ; rdfs:range xsd:integer .
+ex:signed a owl:DatatypeProperty ; rdfs:range xsd:date .
+"""
+
+
+def test_session_graph_repeat_does_not_grow_derived_edges(restore_engine):
+    """#412 P5：同一批断言连提四次，图规模恒定（派生不跨批累积）。"""
+    assert _upload(BASE_TTL).status_code == 200
+    totals = []
+    added = []
+    for _ in range(4):
+        r = client.post("/api/ontology/session-graph", json=BATCH)
+        assert r.status_code == 200, r.text
+        totals.append(r.json()["triples_total"])
+        added.append(r.json()["triples_added"])
+    assert len(set(totals)) == 1
+    assert added[0] > 0
+    assert added[1:] == [0, 0, 0]
+
+
+def test_session_graph_replace_only_affected_records(restore_engine):
+    """#412 P3：replace 只替换本批记录名，其他记录保留。"""
+    assert _upload(BASE_TTL).status_code == 200
+    first = {"records": [
+        {"id": "c1", "types": ["Contract"], "literals": {"amount": 100}},
+        {"id": "c2", "types": ["Contract"], "literals": {"amount": 200}},
+    ]}
+    assert client.post("/api/ontology/session-graph", json=first).status_code == 200
+
+    replaced = {"records": [
+        {"id": "c1", "types": ["Contract"], "literals": {"amount": 300}},
+    ], "replace": True}
+    r = client.post("/api/ontology/session-graph", json=replaced)
+    assert r.status_code == 200, r.text
+    assert r.json()["replace"] is True
+
+    rows = client.post("/api/query", json={"sparql": """
+        SELECT ?c ?amount WHERE {
+          ?c a <http://example.org/sg#Contract> ;
+             <http://example.org/sg#amount> ?amount .
+        } ORDER BY ?c
+    """}).json()["results"]
+    assert rows == [
+        {"c": "c1", "amount": "300"},
+        {"c": "c2", "amount": "200"},
+    ]
+
+
+def test_session_graph_replace_removes_stale_derived_types(restore_engine):
+    """#412：替换断言后，上一批派生类型不再残留。"""
+    assert _upload(BASE_TTL).status_code == 200
+    assert client.post("/api/ontology/session-graph", json={
+        "records": [{"id": "c1", "types": ["Contract"]}],
+    }).status_code == 200
+    types = client.post("/api/types", json={"individual": "c1"}).json()["types"]
+    assert {"Contract", "Party"} <= set(types)
+
+    replaced = {"records": [{"id": "c1", "types": ["Party"]}], "replace": True}
+    assert client.post("/api/ontology/session-graph", json=replaced).status_code == 200
+    types = client.post("/api/types", json={"individual": "c1"}).json()["types"]
+    assert "Party" in types
+    assert "Contract" not in types
+
+
+def test_session_graph_audit_records_batch_shape(restore_engine):
+    """#412 验收 5：审计能看到每批断言条数与 replace 标记。"""
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.post("/api/ontology/session-graph", json={
+        **BATCH, "replace": True, "actor_type": "agent", "actor": "review-bot",
+    })
+    assert r.status_code == 200
+    entry = next(
+        item for item in client.get("/api/ontology/session-graph/audit").json()["entries"]
+        if item["action"] == "session_graph_write"
+    )
+    assert entry["replace"] is True
+    assert entry["assertions"] == 3
+    assert entry["record_count"] == 1
+    assert entry["actor"] == "review-bot"
+
+
+# ---------------------------------------------------------------- #413 P4 字面量类型 / 标注
+
+def test_session_graph_typed_literals_by_range(restore_engine):
+    """#413 P4：按 rdfs:range 定型；decimal 的 SUM 精确、数值比较可用。"""
+    assert _upload(TYPED_TTL, "typed.ttl").status_code == 200
+    r = client.post("/api/ontology/session-graph", json={"records": [
+        {"id": "i1", "types": ["Invoice"],
+         "literals": {"amount": "0.1", "count": 1, "signed": "2024-01-05"}},
+        {"id": "i2", "types": ["Invoice"],
+         "literals": {"amount": "0.2", "count": 2, "signed": "2024-01-06"}},
+    ]})
+    assert r.status_code == 200, r.text
+
+    total = client.post("/api/query", json={"sparql": """
+        SELECT (SUM(?amount) AS ?sum) WHERE {
+          ?i <http://example.org/typed#amount> ?amount .
+        }
+    """}).json()["results"]
+    assert total == [{"sum": "0.3"}]
+
+    filtered = client.post("/api/query", json={"sparql": """
+        SELECT ?i ?amount WHERE {
+          ?i <http://example.org/typed#amount> ?amount .
+          FILTER(?amount > 0.15)
+        }
+    """}).json()["results"]
+    assert filtered == [{"i": "i2", "amount": "0.2"}]
+
+    datatypes = client.post("/api/query", json={"sparql": """
+        SELECT (DATATYPE(?amount) AS ?dt) WHERE {
+          ?i <http://example.org/typed#amount> ?amount .
+        } LIMIT 1
+    """}).json()["results"]
+    assert datatypes[0]["dt"] == "decimal"
+
+    bad = client.post("/api/ontology/session-graph", json={
+        "records": [{"id": "i3", "types": ["Invoice"], "literals": {"count": 1.5}}],
+    })
+    assert bad.status_code == 400
+    assert "count" in bad.json()["detail"] and "整数" in bad.json()["detail"]
+
+
+def test_session_graph_annotation_predicates_allowed(restore_engine):
+    """#413 P4：label / skos 标注可写，只进标注层，不写 TBox、不产生类型。"""
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.post("/api/ontology/session-graph", json={
+        "records": [{
+            "id": "c_label",
+            "literals": {"label": "合同一", "prefLabel": "C-1"},
+        }],
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["triples_added"] == 2
+
+    labels = client.post("/api/query", json={"sparql": """
+        SELECT ?label ?pref WHERE {
+          <http://example.org/sg#c_label> <http://www.w3.org/2000/01/rdf-schema#label> ?label ;
+              <http://www.w3.org/2004/02/skos/core#prefLabel> ?pref .
+        }
+    """}).json()["results"]
+    assert labels == [{"label": "合同一", "pref": "C-1"}]
+    assert client.post("/api/types", json={"individual": "c_label"}).json()["types"] == []
+
+
+# ---------------------------------------------------------------- #414 actor 取值统一
+
+def test_session_graph_delete_actor_from_query(restore_engine):
+    assert _upload(BASE_TTL).status_code == 200
+    assert client.post("/api/ontology/session-graph", json=BATCH).status_code == 200
+    r = client.request(
+        "DELETE", "/api/ontology/session-graph",
+        params={"actor_type": "agent", "actor": "query-bot"},
+    )
+    assert r.status_code == 200, r.text
+    entry = next(
+        item for item in client.get("/api/ontology/session-graph/audit").json()["entries"]
+        if item["action"] == "session_graph_clear"
+    )
+    assert entry["actor"] == "query-bot"
+    assert entry["actor_type"] == "agent"
+
+
+def test_session_graph_delete_actor_conflict_is_400(restore_engine):
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.request(
+        "DELETE", "/api/ontology/session-graph",
+        params={"actor": "query-bot"}, json={"actor": "body-bot"},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "actor_conflict"
+
+    # 一致时不算冲突
+    ok = client.request(
+        "DELETE", "/api/ontology/session-graph",
+        params={"actor": "same-bot"}, json={"actor": "same-bot"},
+    )
+    assert ok.status_code == 200, ok.text
+
+
+def test_session_graph_delete_accepts_body_actor(restore_engine):
+    assert _upload(BASE_TTL).status_code == 200
+    assert client.post("/api/ontology/session-graph", json=BATCH).status_code == 200
+    r = client.request(
+        "DELETE", "/api/ontology/session-graph", json={"actor": "body-bot"},
+    )
+    assert r.status_code == 200, r.text
+    entry = next(
+        item for item in client.get("/api/ontology/session-graph/audit").json()["entries"]
+        if item["action"] == "session_graph_clear"
+    )
+    assert entry["actor"] == "body-bot"
+
+
+def test_session_graph_post_rejects_explicit_empty_actor(restore_engine):
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.post("/api/ontology/session-graph", json={**BATCH, "actor": "  "})
+    assert r.status_code == 400
+    assert "actor" in r.json()["detail"]
+
+
+def test_session_graph_replace_empty_record_clears_old_assertions(restore_engine):
+    """#412：只给 id 的空记录 + replace 用来清空一条旧记录。"""
+    assert _upload(BASE_TTL).status_code == 200
+    assert client.post("/api/ontology/session-graph", json=BATCH).status_code == 200
+    assert _rows()
+
+    r = client.post("/api/ontology/session-graph", json={
+        "records": [{"id": "contract_1"}], "replace": True,
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["assertions"] == 0
+    assert _rows() == []

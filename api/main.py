@@ -2526,7 +2526,36 @@ def _cq_http_error(exc: Exception) -> HTTPException:
 def _cq_actor(actor_type: str, actor: str) -> tuple[str, str]:
     if actor_type not in {"human", "agent"}:
         raise HTTPException(status_code=400, detail="actor_type 只能是 human / agent")
+    actor = str(actor or "").strip()
+    if not actor:
+        raise HTTPException(status_code=400, detail="actor 不能为空")
     return actor_type, actor
+
+
+def _actor_from_body(body: dict) -> tuple[str, str]:
+    """POST body 的 actor 取值（#414）：显式空值报 400，不静默落 web。
+
+    与 DELETE 的 query 口径不同，两处 POST（session-graph / judgements）只从
+    body 取；未传才落缺省 human/web。
+    """
+    raw_type = body.get("actor_type", "human")
+    raw_actor = body.get("actor", "web")
+    actor_type = str(raw_type).strip() if raw_type is not None else "human"
+    actor = str(raw_actor).strip() if raw_actor is not None else "web"
+    return _cq_actor(actor_type or "human", actor)
+
+
+def _actor_conflict(query_value: str, body_value: str, field: str) -> None:
+    """DELETE 的 query / body actor 冲突检测（#414）：不一致就报 400。"""
+    if query_value and body_value and query_value != body_value:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "actor_conflict",
+                "field": field,
+                "message": f"query 的 {field}「{query_value}」与 body 的「{body_value}」不一致",
+            },
+        )
 
 
 @app.post(
@@ -3143,8 +3172,9 @@ def _require_imported_session() -> None:
         200: {
             "model": OpenEnvelope,
             "description": (
-                "写入内存图并重推理的统计：records / triples_added / triples_total "
-                "/ batch_hash / applied_at；不落 extensions/、不改源文件。"
+                "写入内存图并重推理的统计：records / assertions / triples_added / "
+                "triples_total / replace / batch_hash / applied_at；"
+                "不落 extensions/、不改源文件。"
             ),
         },
         **ERROR_400,
@@ -3156,34 +3186,38 @@ def session_graph_apply(payload: dict | None = Body(None)):
     这是「先装本体、再逐条提记录」的输入缓冲：导入的本体文件不变，重启即失。
     只写 ABox（类型 / 对象属性 / 字面量），不改 TBox；清空用 DELETE，等价于
     从源文件重载基线，而不是逐条删三元组。
+
+    `replace: true` 只替换本批涉及的记录名（#412）；其余记录与派生不受影响。
     """
     _require_imported_session()
     body = payload or {}
-    actor_type, actor = _cq_actor(
-        str(body.get("actor_type") or "human"), str(body.get("actor") or "web"),
-    )
+    actor_type, actor = _actor_from_body(body)
     ontology_id, _ = _cq_identity()
     try:
-        ops = session_graph.normalize(ENGINE, body)
-        stats = session_graph.apply(ENGINE, ops)
+        ops, replace, subjects = session_graph.normalize(ENGINE, body)
+        stats = session_graph.apply(
+            ENGINE, ops, replace=replace, replace_subjects=subjects,
+        )
     except session_graph.SessionGraphError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
-    record_count = len({op["subject"] for op in ops})
+    record_count = len(subjects)
     applied_at = session_graph.now()
     ENGINE.session_batch = {
         "batch_hash": batch_hash,
         "record_count": record_count,
+        "replace": replace,
         "applied_at": applied_at,
     }
     session_graph.record_audit(
         ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
-        batch_hash=batch_hash, record_count=record_count, **stats,
+        batch_hash=batch_hash, record_count=record_count, replace=replace, **stats,
     )
     return {
         "status": "ok",
         "mode": "imported",
+        "replace": replace,
         "batch_hash": batch_hash,
         "records": record_count,
         "applied_at": applied_at,
@@ -3204,12 +3238,29 @@ def session_graph_apply(payload: dict | None = Body(None)):
     },
 )
 def session_graph_clear(
-    actor_type: str = Query("human", description="human / agent（审计用）"),
-    actor: str = Query("web", description="操作者标识（审计用）"),
+    payload: dict | None = Body(None),
+    actor_type: str = Query("", description="human / agent（审计用；未传按 human）"),
+    actor: str = Query("", description="操作者标识（审计用；未传按 web）"),
 ):
-    """清空会话级临时图 = 重载基线（不逐条删三元组，避免孤儿派生边）。"""
+    """清空会话级临时图 = 重载基线（不逐条删三元组，避免孤儿派生边）。
+
+    #414：DELETE 的 actor 以 query 为准，也接受 body；两处同时给且不一致时
+    返回 400（`detail.error = actor_conflict`），不再静默落缺省 human/web。
+    """
     _require_imported_session()
-    actor_type, actor = _cq_actor(actor_type, actor)
+    if payload is not None and not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="DELETE 请求体应为对象")
+    body = payload or {}
+    query_type = str(actor_type or "").strip()
+    query_actor = str(actor or "").strip()
+    body_type = str(body.get("actor_type") or "").strip()
+    body_actor = str(body.get("actor") or "").strip()
+    _actor_conflict(query_actor, body_actor, "actor")
+    _actor_conflict(query_type, body_type, "actor_type")
+    actor_type, actor = _cq_actor(
+        query_type or body_type or "human",
+        query_actor or body_actor or "web",
+    )
     ontology_id, _ = _cq_identity()
     previous = getattr(ENGINE, "session_batch", None) or {}
     stats = session_graph.clear(ENGINE)
@@ -3260,14 +3311,15 @@ def session_graph_audit(
 def judgement_run(payload: dict | None = Body(None)):
     """跑一组判定检查，落一条最小 run（复用 `runs/judgement/`）。
 
-    一条检查 = 一条 SPARQL SELECT，**返回的每一行就是一条违规**。可以随带
-    `records`（先写入会话级临时图并哈希，仅导入态）或引用最近的会话批次；
-    不带时对当前整图判定（`hash_scope: "graph"`）。
+    一条检查 = 一条 SPARQL SELECT。`mode=violation`（缺省）的每一行是违规；
+    `mode=ok` 的每一行是「应有证据」，0 行才算不通过（#411 P1）。可以随带
+    `records`（先写入会话级临时图，仅导入态）或引用最近的会话批次。
+
+    `batch_hash` 始终是**判定范围所在整图**的规范化哈希（#411 P2）；
+    `last_batch_hash` 另行记录最后一批，两个口径并存、各有所指。
     """
     body = payload or {}
-    actor_type, actor = _cq_actor(
-        str(body.get("actor_type") or "human"), str(body.get("actor") or "web"),
-    )
+    actor_type, actor = _actor_from_body(body)
     ontology_id, _ = _cq_identity()
     try:
         checks = judgement.normalize_checks(body)
@@ -3275,37 +3327,40 @@ def judgement_run(payload: dict | None = Body(None)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     records = body.get("records")
+    last_batch_hash: str | None = None
     if records:
         _require_imported_session()
         try:
-            ops = session_graph.normalize(ENGINE, {"records": records})
+            ops, _, subjects = session_graph.normalize(ENGINE, {"records": records})
             stats = session_graph.apply(ENGINE, ops)
         except session_graph.SessionGraphError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
-        record_count = len({op["subject"] for op in ops})
+        last_batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
+        record_count = len(subjects)
         applied_at = session_graph.now()
         ENGINE.session_batch = {
-            "batch_hash": batch_hash,
+            "batch_hash": last_batch_hash,
             "record_count": record_count,
             "applied_at": applied_at,
         }
         session_graph.record_audit(
             ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
-            via="judgement", batch_hash=batch_hash, record_count=record_count, **stats,
+            via="judgement", batch_hash=last_batch_hash,
+            record_count=record_count, **stats,
         )
         hash_scope = "batch"
     else:
         session = getattr(ENGINE, "session_batch", None)
         if session:
-            batch_hash = str(session.get("batch_hash") or "")
+            last_batch_hash = str(session.get("batch_hash") or "") or None
             record_count = int(session.get("record_count") or 0)
             hash_scope = "session"
         else:
-            # 没有批次可引用时对当前整图判定；哈希口径在 run 里如实标 graph
-            batch_hash = session_graph.canonical_hash(ENGINE.g)
             record_count = 0
             hash_scope = "graph"
+    # #411 P2：判定跑的是整图（基线 + 全部会话断言），哈希必须覆盖同一范围；
+    # 最后一批另存 last_batch_hash，不能用它冒充整图哈希。
+    batch_hash = session_graph.canonical_hash(ENGINE.g)
 
     results, outcome = judgement.run_checks(ENGINE, checks)
     ran_at = session_graph.now()
@@ -3315,6 +3370,7 @@ def judgement_run(payload: dict | None = Body(None)):
         actor_type=actor_type,
         actor=actor,
         batch_hash=batch_hash,
+        last_batch_hash=last_batch_hash,
         hash_scope=hash_scope,
         record_count=record_count,
         checks=results,

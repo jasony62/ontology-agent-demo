@@ -27,7 +27,7 @@
 | ---- | ---- | ---- |
 | **OWL 2 RL 推理引擎** | 加载 OWL 本体并物化推理；SPARQL / 类层次 / 个体 / 属性查询 | `scripts/query.py classes --local` |
 | **业务规则 R1 / R2 / R2a / R2b / R5 / R6** | 能力匹配、任务委派、认证有效期、担责判定、人工介入、双人复核与复核候选；R4 合规冲突由适配器在分配时校验。规则层可审查、可改口径，输出可解释推导链 | `make demo` |
-| **REST API** | 85 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
+| **REST API** | 90 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
 | **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 6）与 `/mcp/cq`（CQ 18），合计 50，智能体（豆包等）一行配置接入 | `make mcp` |
 | **当前领域单页** | 六问导航：定位 / 能问什么 / 能做什么 / 凭什么可信 / 怎么接入 / 现在跑的是哪一份；示例题按「看一次编排 / 预测一次变化 / 其余示例」分组 | 页头「当前领域」 |
 | **CQ 集页** | 题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit） | 页头「CQ 集」 |
@@ -244,6 +244,11 @@ npm run build               # 产物 frontend/app/dist
 | GET  | `/api/ontology/materialized` | 物化后的本体（raw ∪ 推理新增）                                  |
 | GET  | `/api/ontology/source` | 当前本体源码原样回读：`content` + `format` / `media_type` / `extension`（RDF/XML / Turtle / JSON-LD 等，#405） |
 | GET  | `/api/ontology/export` | 导出当前模型或物化后本体（Turtle / RDF/XML）                           |
+| POST | `/api/ontology/session-graph` | 会话级临时图：提交一批记录个体（仅导入的本体、仅进程内、不写 TBox、不改源文件；#406） |
+| DELETE | `/api/ontology/session-graph` | 清空会话图 = 从源文件重载基线（派生边一并归零；#406） |
+| GET | `/api/ontology/session-graph/audit` | 会话图写入 / 清空审计（actor 不落空） |
+| POST | `/api/ontology/judgements` | 跑判定检查并落 run：一条检查 = 一条 SPARQL SELECT，返回行 = 违规；含逐条明细 / `batch_hash` / actor（#407） |
+| GET | `/api/ontology/judgements` | 判定历史（新到旧，可按 `batch_hash` 回查；与 CQ 回归分目录） |
 
 > **短名解析与个体口径**（#120 / #121）：`/api/types`、`/api/property`、`/api/individuals` 的短名按「完整 IRI → 主命名空间 → 全图唯一后缀」三级解析，IRI 带语义子目录（`/dept/x`、`/capability/x`）也能查对；三级都不中或短名有歧义时返回 **400** 并给出候选完整 IRI，不再把「名称拼错」伪装成空集。个体口径只有一份：显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语，`/api/infer`、加载/重载回执与说明页报同一个数；`/api/infer` 的 `breakdown` 把推理新增拆成自反 / 元层 / 业务，业务为 0 时会明确说明推不出新结论。
 

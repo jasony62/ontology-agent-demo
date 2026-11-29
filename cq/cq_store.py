@@ -157,8 +157,15 @@ def audit_path(ontology_id: str) -> Path:
     return workspaces.workspace_dir(ontology_id) / AUDIT_FILE
 
 
-def runs_dir(ontology_id: str) -> Path:
-    return workspaces.workspace_dir(ontology_id) / RUNS_DIR
+def runs_dir(ontology_id: str, kind: str = "cq") -> Path:
+    """回归历史目录；`kind` 区分 CQ 回归与判定结论（#407）。
+
+    默认 `cq` 仍读 `runs/*.json`，不迁移旧数据；其它 kind 放
+    `runs/<kind>/`。判定 run 与 CQ run 形状不同（逐条违规 vs 答案不符），
+    混在同一层会让 `list_runs(limit=1)`、JUnit 导出、议程都读错。
+    """
+    base = workspaces.workspace_dir(ontology_id) / RUNS_DIR
+    return base if kind == "cq" else base / kind
 
 
 def metrics_path(ontology_id: str) -> Path:
@@ -967,18 +974,21 @@ def delete_case(
 # ---------------- 回归历史 / 指标（#156） ----------------
 
 
-def save_run(ontology_id: str, run: dict) -> Path:
-    directory = runs_dir(ontology_id)
+def save_run(ontology_id: str, run: dict, kind: str = "cq") -> Path:
+    directory = runs_dir(ontology_id, kind)
     directory.mkdir(parents=True, exist_ok=True)
     stamp = run.get("ran_at") or _now()
-    name = stamp.replace(":", "").replace("+", "_").replace(".", "-")
+    name = str(run.get("run_id") or stamp.replace(":", "").replace("+", "_").replace(".", "-"))
     path = directory / f"{name}.json"
+    if path.exists():
+        # 同一秒重跑不覆盖：追加短后缀，保证「同一批数据重判生成两条可对照的 run」
+        path = directory / f"{name}-{uuid.uuid4().hex[:6]}.json"
     path.write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
-def list_runs(ontology_id: str, limit: int = 20) -> list[dict]:
-    directory = runs_dir(ontology_id)
+def list_runs(ontology_id: str, limit: int = 20, kind: str = "cq") -> list[dict]:
+    directory = runs_dir(ontology_id, kind)
     if not directory.is_dir():
         return []
     runs = []

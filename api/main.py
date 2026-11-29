@@ -32,9 +32,12 @@
         POST           /api/domains/current/cq/prompts/preview 出题指令预览（只读）
         GET/PUT        /api/domains/current/cq/requirements 人沉淀的出题要求
     本体管理（通用层扩展）：
-        POST /api/ontology/load         上传 .owl/.rdf 并切换为「导入的本体」只读领域
+        POST /api/ontology/load         上传本体并切换为「导入的本体」只读领域（格式按内容嗅探）
+        POST/DELETE /api/ontology/session-graph 会话级临时图：提交记录 / 清空（重载基线）
+        GET  /api/ontology/session-graph/audit  会话图写入 / 清空审计
+        POST/GET /api/ontology/judgements       判定检查落 run / 历史回查（与 CQ 回归分目录）
         GET  /api/ontology/materialized 物化 diff：原始断言 / 推理新增 / 统计
-        GET  /api/ontology/source       当前本体原始 RDF/XML 文本
+        GET  /api/ontology/source       当前本体原始文本（format / media_type / extension）
         GET  /api/ontology/export       导出物化后完整本体（turtle / rdfxml / n3）
     在线编辑（编辑模型 / 保存写回 / 下载）：
         GET  /api/ontology/edit-model   当前本体 → 结构化编辑模型 JSON（rdflib 全量提取）
@@ -98,6 +101,8 @@ from config.version import project_version
 from domains import DomainManager, DomainContractError, DomainNotFoundError
 from domains.imported import display_filename
 from . import workspaces
+from . import session_graph
+from . import judgement
 from cq import cq_runner, cq_store, prompts_store, requirements as requirements_store, training_service
 from cq import disposition
 from cq import agenda as cq_agenda
@@ -3111,6 +3116,243 @@ async def load_ontology(file: UploadFile = File(..., description="要加载的�
         "classes": len(engine.classes()),
         "individuals": engine.individual_count(),
         **_mcp_follow("imported"),
+    }
+
+
+def _require_imported_session() -> None:
+    """会话级临时图只在「导入的本体」只读态可用（#406 的边界）。"""
+    handle = DOMAINS.current()
+    current = workspaces.get_current()
+    if handle.name == "imported" and current and current.get("mode") == "imported":
+        return
+    display = getattr(handle, "display_name", None) or handle.name
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"会话级临时图只在「导入的本体」只读态可用；当前领域「{display}」"
+            "有自己的写入口（POST /api/domains/current/entities）。"
+        ),
+    )
+
+
+@app.post(
+    "/api/ontology/session-graph",
+    tags=["本体管理"],
+    summary="提交会话级临时图记录",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "写入内存图并重推理的统计：records / triples_added / triples_total "
+                "/ batch_hash / applied_at；不落 extensions/、不改源文件。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def session_graph_apply(payload: dict | None = Body(None)):
+    """把一批记录个体写入会话级临时图（仅导入的本体、仅进程内）。
+
+    这是「先装本体、再逐条提记录」的输入缓冲：导入的本体文件不变，重启即失。
+    只写 ABox（类型 / 对象属性 / 字面量），不改 TBox；清空用 DELETE，等价于
+    从源文件重载基线，而不是逐条删三元组。
+    """
+    _require_imported_session()
+    body = payload or {}
+    actor_type, actor = _cq_actor(
+        str(body.get("actor_type") or "human"), str(body.get("actor") or "web"),
+    )
+    ontology_id, _ = _cq_identity()
+    try:
+        ops = session_graph.normalize(ENGINE, body)
+        stats = session_graph.apply(ENGINE, ops)
+    except session_graph.SessionGraphError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
+    record_count = len({op["subject"] for op in ops})
+    applied_at = session_graph.now()
+    ENGINE.session_batch = {
+        "batch_hash": batch_hash,
+        "record_count": record_count,
+        "applied_at": applied_at,
+    }
+    session_graph.record_audit(
+        ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
+        batch_hash=batch_hash, record_count=record_count, **stats,
+    )
+    return {
+        "status": "ok",
+        "mode": "imported",
+        "batch_hash": batch_hash,
+        "records": record_count,
+        "applied_at": applied_at,
+        **stats,
+    }
+
+
+@app.delete(
+    "/api/ontology/session-graph",
+    tags=["本体管理"],
+    summary="清空会话级临时图",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "从源文件重载基线后的三元组 / 个体数；临时个体与派生边一并归零。",
+        },
+        **ERROR_400,
+    },
+)
+def session_graph_clear(
+    actor_type: str = Query("human", description="human / agent（审计用）"),
+    actor: str = Query("web", description="操作者标识（审计用）"),
+):
+    """清空会话级临时图 = 重载基线（不逐条删三元组，避免孤儿派生边）。"""
+    _require_imported_session()
+    actor_type, actor = _cq_actor(actor_type, actor)
+    ontology_id, _ = _cq_identity()
+    previous = getattr(ENGINE, "session_batch", None) or {}
+    stats = session_graph.clear(ENGINE)
+    ENGINE.session_batch = None
+    session_graph.record_audit(
+        ontology_id, "session_graph_clear", actor_type=actor_type, actor=actor,
+        cleared_batch_hash=previous.get("batch_hash"),
+        **stats,
+    )
+    return {"status": "ok", "cleared": True, **stats}
+
+
+@app.get(
+    "/api/ontology/session-graph/audit",
+    tags=["本体管理"],
+    summary="会话级临时图审计",
+    responses={
+        200: {"model": OpenEnvelope, "description": "会话图写入 / 清空审计（新到旧）。"},
+    },
+)
+def session_graph_audit(
+    limit: int = Query(50, ge=1, le=200, description="最多返回多少条"),
+):
+    """会话级临时图的写入审计（actor 不落空），只读。"""
+    ontology_id, _ = _cq_identity()
+    return {
+        "ontology_id": ontology_id,
+        "entries": session_graph.read_audit(ontology_id, limit=limit),
+    }
+
+
+@app.post(
+    "/api/ontology/judgements",
+    tags=["本体管理"],
+    summary="提交判定并落成 run",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "判定 run：逐条检查的 verdict / hit_count / details，附 "
+                "batch_hash（规范化图哈希）、hash_scope、actor 与 summary；"
+                "fail = 发现违规（检查 SELECT 返回了行），与 CQ 的「答案不符」方向相反。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def judgement_run(payload: dict | None = Body(None)):
+    """跑一组判定检查，落一条最小 run（复用 `runs/judgement/`）。
+
+    一条检查 = 一条 SPARQL SELECT，**返回的每一行就是一条违规**。可以随带
+    `records`（先写入会话级临时图并哈希，仅导入态）或引用最近的会话批次；
+    不带时对当前整图判定（`hash_scope: "graph"`）。
+    """
+    body = payload or {}
+    actor_type, actor = _cq_actor(
+        str(body.get("actor_type") or "human"), str(body.get("actor") or "web"),
+    )
+    ontology_id, _ = _cq_identity()
+    try:
+        checks = judgement.normalize_checks(body)
+    except judgement.JudgementError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    records = body.get("records")
+    if records:
+        _require_imported_session()
+        try:
+            ops = session_graph.normalize(ENGINE, {"records": records})
+            stats = session_graph.apply(ENGINE, ops)
+        except session_graph.SessionGraphError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
+        record_count = len({op["subject"] for op in ops})
+        applied_at = session_graph.now()
+        ENGINE.session_batch = {
+            "batch_hash": batch_hash,
+            "record_count": record_count,
+            "applied_at": applied_at,
+        }
+        session_graph.record_audit(
+            ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
+            via="judgement", batch_hash=batch_hash, record_count=record_count, **stats,
+        )
+        hash_scope = "batch"
+    else:
+        session = getattr(ENGINE, "session_batch", None)
+        if session:
+            batch_hash = str(session.get("batch_hash") or "")
+            record_count = int(session.get("record_count") or 0)
+            hash_scope = "session"
+        else:
+            # 没有批次可引用时对当前整图判定；哈希口径在 run 里如实标 graph
+            batch_hash = session_graph.canonical_hash(ENGINE.g)
+            record_count = 0
+            hash_scope = "graph"
+
+    results, outcome = judgement.run_checks(ENGINE, checks)
+    ran_at = session_graph.now()
+    run = judgement.build_run(
+        run_id=judgement.run_id(ran_at),
+        ran_at=ran_at,
+        actor_type=actor_type,
+        actor=actor,
+        batch_hash=batch_hash,
+        hash_scope=hash_scope,
+        record_count=record_count,
+        checks=results,
+        verdict=outcome["verdict"],
+        summary=outcome["summary"],
+    )
+    path = cq_store.save_run(ontology_id, run, kind="judgement")
+    return {
+        "ontology_id": ontology_id,
+        **run,
+        "path": f"runs/judgement/{path.name}",
+    }
+
+
+@app.get(
+    "/api/ontology/judgements",
+    tags=["本体管理"],
+    summary="判定历史",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "判定 run 历史（新到旧）；可按 batch_hash 过滤，同批重判可对照。",
+        },
+    },
+)
+def judgement_runs(
+    batch_hash: str = Query("", description="只返回该批次内容哈希的 run；空 = 全部"),
+    limit: int = Query(20, ge=1, le=100, description="最多返回多少条（新到旧）"),
+):
+    """回查判定历史；`batch_hash` 来自判定 / 会话图响应的规范化图哈希。"""
+    ontology_id, _ = _cq_identity()
+    runs = cq_store.list_runs(ontology_id, limit=1000, kind="judgement")
+    if batch_hash:
+        runs = [run for run in runs if run.get("batch_hash") == batch_hash]
+    return {
+        "ontology_id": ontology_id,
+        "batch_hash": batch_hash or None,
+        "runs": runs[:limit],
     }
 
 

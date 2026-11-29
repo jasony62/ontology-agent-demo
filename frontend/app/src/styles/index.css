@@ -2864,3 +2864,18 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-mcp-config[open] > summary { margin-bottom: 8px; }
 .cq-mcp-hint { color: var(--muted); font-size: var(--fs-sm); line-height: 1.65; margin-bottom: 8px; }
 .cq-mcp-hint code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
+
+/* ============================================================
+   #401 版本信息：页头短版本（随 .health 一起在窄屏隐藏）+ 关于弹层
+   ============================================================ */
+.app-version { font-variant-numeric: tabular-nums; opacity: .9; }
+.about-dialog { width: min(520px, 94vw); }
+.about-lead { font-size: var(--fs-sm); color: var(--muted); line-height: 1.7; margin: 0; }
+.about-lead code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
+.about-warn { color: var(--danger, #b42318); }
+.about-list { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; margin: 0; }
+.about-list dt { color: var(--muted); font-size: var(--fs-sm); }
+.about-list dd { margin: 0; color: var(--heading); font-size: var(--fs-sm); word-break: break-all; }
+.about-list dd code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
+.about-note { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
+.about-unknown { color: var(--muted); }

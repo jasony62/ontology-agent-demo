@@ -233,10 +233,18 @@ def batch_graph(engine, ops: list[dict]) -> Graph:
 
 
 def canonical_hash(graph: Graph) -> str:
-    """规范化图哈希（RDFC-1.0 口径，rdflib `to_canonical_graph` + sha256）。"""
+    """规范化图哈希（RDFC-1.0 口径，rdflib `to_canonical_graph` + sha256）。
+
+    只做规范化还不够：`serialize(format="nt")` 的遍历顺序不保证稳定，
+    同一批记录换个提交顺序会得到不同字节。这里按行排序后再哈希，确保
+    「同一批数据 = 同一个 batch_hash」，回查与重判对照才成立。
+    """
     canonical = to_canonical_graph(graph)
-    data = canonical.serialize(format="nt")
-    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+    lines = sorted(
+        line for line in canonical.serialize(format="nt").splitlines() if line.strip()
+    )
+    data = "\n".join(lines).encode("utf-8")
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def clear(engine) -> dict:

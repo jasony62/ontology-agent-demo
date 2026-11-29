@@ -154,6 +154,24 @@ def test_session_graph_restart_loses_records(restore_engine):
     )
 
 
+def test_canonical_hash_is_serialization_order_independent():
+    """哈希不能依赖三元组的插入 / 序列化顺序（CI 3.10/3.12 暴露过）。"""
+    from rdflib import Graph, Literal, URIRef
+    from api import session_graph
+
+    triples = [
+        (URIRef("http://example.org/sg#c1"), URIRef("http://example.org/sg#amount"), Literal(1)),
+        (URIRef("http://example.org/sg#c2"), URIRef("http://example.org/sg#amount"), Literal(2)),
+        (URIRef("http://example.org/sg#c1"), URIRef("http://example.org/sg#party"), URIRef("http://example.org/sg#p1")),
+    ]
+    forward, reverse = Graph(), Graph()
+    for triple in triples:
+        forward.add(triple)
+    for triple in reversed(triples):
+        reverse.add(triple)
+    assert session_graph.canonical_hash(forward) == session_graph.canonical_hash(reverse)
+
+
 def test_session_graph_batch_hash_is_order_independent(restore_engine):
     """同一批记录换顺序，规范化图哈希不变（按批次回查的前提）。"""
     assert _upload(BASE_TTL).status_code == 200

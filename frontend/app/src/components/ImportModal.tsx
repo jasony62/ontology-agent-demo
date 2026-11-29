@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { parseRDF, RDFParseError } from '../lib/rdf/parser';
+import { formatFromName, SOURCE_ACCEPT, sourceMeta } from '../lib/rdf/formats';
 import { useAppStore } from '../store/appStore';
 import { ontologyToGraphData } from '../data/toGraphData';
 import { api } from '../api/client';
@@ -24,27 +25,42 @@ export default function ImportModal({ onClose, onSynced }: Props) {
   const [parsing, setParsing] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'failed'>('idle');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [fileInfo, setFileInfo] = useState<{ name: string; size: number } | null>(null);
   const fileRef = useRef<File | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const handleFile = async (file: File) => {
-    if (!/\.(owl|rdf|xml)$/i.test(file.name)) {
-      setLocalError('仅支持 .owl / .rdf / .xml 文件');
+    const format = formatFromName(file.name);
+    if (!format) {
+      setLocalError(`仅支持 ${SOURCE_ACCEPT.split(',').join(' / ')} 文件`);
       return;
     }
     setParsing(true);
     setLocalError(null);
+    setLocalNotice(null);
     fileRef.current = file;
     setFileInfo({ name: file.name, size: file.size });
     try {
       const text = await file.text();
-      const { ontology } = parseRDF(text);
-      setOntology(ontology);
-      setSource(text, file.name);
-      setGraphData(ontologyToGraphData(ontology));
-      setViewMode('asserted');
-      setError(null);
+      if (format === 'xml') {
+        const { ontology } = parseRDF(text);
+        setOntology(ontology);
+        setSource(text, file.name, format);
+        setGraphData(ontologyToGraphData(ontology));
+        setViewMode('asserted');
+        setError(null);
+      } else {
+        // #405：Turtle / N-Triples / JSON-LD 由后端 rdflib 解析；前端没有
+        // 对应的模型解析器，明确说明「先导入、再从后端加载图谱」，不假装能画。
+        setSource(text, file.name, format);
+        setOntology(null);
+        setError(null);
+        setLocalNotice(
+          `${sourceMeta(format).label} 本体由后端解析；点击「导入并开始推理」后，`
+          + '图谱与源码从后端加载。',
+        );
+      }
     } catch (e) {
       setLocalError(e instanceof RDFParseError ? e.message : String(e));
     } finally {
@@ -62,7 +78,7 @@ export default function ImportModal({ onClose, onSynced }: Props) {
       const mat = await api.materialized();
       setMaterialized(mat);
       const src = await api.source();
-      setSource(src.content, src.display_name ?? src.filename);
+      setSource(src.content, src.display_name ?? src.filename, src.format);
       // #119：导入即激活「导入的本体」领域，说明页 / 页头 / 能力清单整体重拉；
       // 不在这里手写 mode，避免前端猜的状态与后端运行态各说各话。
       await onSynced?.();
@@ -126,11 +142,11 @@ export default function ImportModal({ onClose, onSynced }: Props) {
             if (f) void handleFile(f);
           }}
         >
-          {parsing ? '解析中…' : '拖拽 .owl / .rdf 文件到此处，或点击选择'}
+          {parsing ? '解析中…' : '拖拽 .owl / .rdf / .ttl / .nt / .jsonld 文件到此处，或点击选择'}
           <input
             ref={inputRef}
             type="file"
-            accept=".owl,.rdf,.xml"
+            accept={SOURCE_ACCEPT}
             style={{ display: 'none' }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -145,6 +161,9 @@ export default function ImportModal({ onClose, onSynced }: Props) {
           </div>
         )}
         {localError && <div className="error-banner">{localError}</div>}
+        {localNotice && (
+          <div className="notice-banner" style={{ fontSize: 13, color: '#445' }}>{localNotice}</div>
+        )}
 
         <div className="actions">
           <button className="btn" onClick={handleSync} disabled={!fileRef.current || syncState === 'syncing'}>

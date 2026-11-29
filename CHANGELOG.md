@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- **本体导入接受 Turtle / N-Triples / JSON-LD，源码视图与备份跟随实际格式（#405）**：`POST /api/ontology/load` 不再只认 `.owl/.rdf/.xml`——扩展名只作提示，核心文件按**内容嗅探**（`reasoner/rdf_format.py`），`.ttl` / `.nt` / `.n3` / `.jsonld` 与 RDF/XML 同等对待；落盘统一叫 `source.owl`，里面装 Turtle 也能加载，`reload` 与重启后的新引擎走同一条格式判定，不会「传得进去、加载 500」。`GET /api/ontology/source` 新增 `format` / `media_type` / `extension`，`content` 仍是逐字原样回读；前端源码弹窗按格式选高亮器（Turtle 专用词法高亮，JSON-LD 明确降级为纯文本，不再整段错位），「原样备份」的 MIME 与扩展名反映真实格式。同一本体以 Turtle 与 RDF/XML 上传，查询结果逐条相同。
+- **会话级临时图：一份本体 + 多批记录可分别判定、互不覆盖（#406）**：新增 `POST /api/ontology/session-graph`（结构化记录或短名三元组）与 `DELETE`（清空 = 从源文件重载基线），把「先装本体、再逐条提记录」接进只读态：只在「导入的本体」可用，只写个体（类型 / 对象属性 / 字面量，不写 TBox），只在进程内，不落 `extensions/`、不覆盖源文件、重启即失；写入后立即重推理，临时个体参与推理链。`GET /api/ontology/session-graph/audit` 回查写入 / 清空审计（actor 不落空）。对外措辞是「输入缓冲」，不是「导入本体可写了」。
+- **判定结论落成资源：逐条裁决 + 明细 + 内容哈希 + actor（#407）**：新增 `POST /api/ontology/judgements` / `GET`，一条检查 = 一条 SPARQL SELECT，返回的每一行就是一条违规（0 行 pass、>0 行 fail、跑挂 error 不读成 pass）；返回逐条 `hit_count` / `details`（`record` / `slot` / `source` 变量名直接对应记录 id / 槽位 / 原文出处）与 `batch_hash`（RDFC-1.0 规范化图哈希）、actor。复用 `cq_store` 的 `runs/` 存储与 `list_runs`，但判定 run 放 `runs/judgement/` 子目录：CQ 的 `expect` 是「答案不符」、判定 fail 是「发现违规」，方向相反，不混语义、不污染 CQ 回归 / JUnit / 议程。
+
 ## [0.10.3] - 2026-11-24
 
 ### Added

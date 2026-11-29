@@ -26,6 +26,8 @@ from rdflib import Graph, Namespace, URIRef, Literal, BNode, RDF, RDFS, OWL
 from rdflib.collection import Collection
 import owlrl
 
+from . import rdf_format
+
 # 两个纯函数来自领域插件 SDK：领域包的 AboxStore 也要用它们，而 SDK 不能
 # 反向依赖宿主模块（那会让"领域可脱离主仓库"这件事立刻不成立）。
 try:
@@ -289,6 +291,9 @@ class OntologyEngine:
         # 运行期切换领域（或测试里重定向运行态 root）才能生效
         onto_path = onto_path or ONTO_PATH
         self.onto_path = onto_path
+        # #405：导入副本统一叫 source.owl，扩展名不再代表内容；核心文件的
+        # 实际格式按内容嗅探，`/api/ontology/source` 据此回传 MIME / 扩展名。
+        self.source_format = rdf_format.detect_file_format(onto_path)
         # 扩展增量目录：默认取核心文件同目录的 extensions/（存在才启用）
         if extensions_dir is None:
             default_ext = os.path.join(os.path.dirname(onto_path), "extensions")
@@ -315,27 +320,31 @@ class OntologyEngine:
         # L1：OWL 2 RL 推理（属性链、传递闭包、子类/等价类分类）
         owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(self.g)
 
-    def _parse_sources(self, g: Graph) -> None:
+    def _parse_sources(self, g: Graph, *, core_text: str | None = None,
+                       core_format: str | None = None) -> None:
         """加载核心定义 + extensions/ 增量块（按文件名排序）到指定图。
 
-        扩展文件格式：*.ttl 按 turtle 解析，*.owl/*.rdf/*.xml 按 rdf/xml 解析；
+        核心文件按内容嗅探格式（#405）：`source.owl` 里可能是 Turtle / JSON-LD，
+        不能继续硬编码 RDF/XML。扩展文件同样按内容判断，扩展名只作提示。
         文件名排序即加载顺序（时间戳命名天然有序）。
         文件名含 `-del-` 的为**删除增量**（003 批次 REQ-09）：先解析到临时图，
         再从结果图移除其中三元组——实现"删除可持久化、reload 可恢复"。
         """
-        g.parse(self.onto_path, format="xml")
+        rdf_format.parse_graph(
+            g, self.onto_path, text=core_text, fmt=core_format,
+        )
         if self.extensions_dir:
             del_blocks = []
             for f in sorted(os.listdir(self.extensions_dir)):
-                if f.endswith((".ttl", ".owl", ".rdf", ".xml")):
-                    fmt = "ttl" if f.endswith(".ttl") else "xml"
+                if f.endswith((".ttl", ".nt", ".n3", ".jsonld",
+                               ".owl", ".rdf", ".xml")):
                     path = os.path.join(self.extensions_dir, f)
                     if "-del-" in f:
                         block = Graph()
-                        block.parse(path, format=fmt)
+                        rdf_format.parse_graph(block, path, f)
                         del_blocks.append(block)
                     else:
-                        g.parse(path, format=fmt)
+                        rdf_format.parse_graph(g, path, f)
             for block in del_blocks:          # 删除增量：最后统一移除（不依赖文件顺序）
                 for s, p, o in block:
                     g.remove((s, p, o))
@@ -348,12 +357,17 @@ class OntologyEngine:
         """
         new_raw = Graph()
         new_g = Graph()
-        self._parse_sources(new_raw)
-        self._parse_sources(new_g)
+        # #405：核心文件可能是 Turtle / JSON-LD，重载路径同样走格式嗅探；
+        # 重载后同步 source_format，`/api/ontology/source` 的 MIME 才不会漂。
+        core_text = rdf_format.read_text(self.onto_path)
+        new_format = rdf_format.detect_format(core_text, os.path.basename(self.onto_path))
+        self._parse_sources(new_raw, core_text=core_text, core_format=new_format)
+        self._parse_sources(new_g, core_text=core_text, core_format=new_format)
         owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(new_g)
         new_ns = Namespace(resolve_ns(self.onto_path, new_raw, use_xml_base=self.extensions_dir is None))
         # 全部成功 → 原子切换
         self.raw, self.g, self.NS = new_raw, new_g, new_ns
+        self.source_format = new_format
         return {
             "status": "ok",
             "triples": len(self.g),
@@ -648,6 +662,30 @@ class OntologyEngine:
     def add_literal(self, subject: str, property_name: str, value) -> None:
         """断言数据属性三元组（value 为字面量，如数字/字符串）。"""
         self.g.add((self.NS[subject], self.NS[property_name], Literal(value)))
+
+    # ---- 会话级临时图（#406）用的 IRI 版原语：类 / 谓词可能不在默认命名空间 ----
+
+    def add_individual_type(self, individual: str, class_iri) -> None:
+        """断言个体类型（IRI 版）。
+
+        个体按默认命名空间新建（短名边界），类用调用方已解析的 IRI——
+        `add_type` 只认短名并回拼主命名空间，遇到 `vocab:Contract` 这类
+        非默认命名空间的类会写错位。
+        """
+        self.g.add((self.NS[individual], RDF.type, URIRef(str(class_iri))))
+
+    def add_individual_link(self, subject: str, predicate_iri, object_iri) -> None:
+        """断言个体间对象属性（IRI 版谓词与宾语；subject 为短名）。"""
+        self.g.add((
+            self.NS[subject], URIRef(str(predicate_iri)), URIRef(str(object_iri)),
+        ))
+
+    def add_individual_literal(self, subject: str, predicate_iri, value) -> None:
+        """断言个体字面量属性（IRI 版谓词；subject 为短名）。"""
+        self.g.add((
+            self.NS[subject], URIRef(str(predicate_iri)), Literal(value),
+        ))
+
 
     def set_rule_paths(self, paths) -> None:
         """登记领域规则文件清单（宿主在加载流水线时调用；空/None = 清除）。
@@ -1017,7 +1055,11 @@ class OntologyEngine:
         }
 
     def source_xml(self) -> str:
-        """返回当前本体的原始 RDF/XML 文本。"""
+        """返回当前本体文件的原始文本（格式见 `source_format`，不重新序列化）。
+
+        方法名是历史遗留：导入的 Turtle / JSON-LD 也走这里原样回读，
+        `/api/ontology/source` 据 `source_format` 给出 MIME 与扩展名。
+        """
         with open(self.onto_path, encoding="utf-8") as f:
             return f.read()
 

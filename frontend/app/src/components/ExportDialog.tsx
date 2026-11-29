@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { serializeToRDF } from '../lib/rdf/serializer';
+import { sourceMeta } from '../lib/rdf/formats';
 import { useAppStore } from '../store/appStore';
 import { api } from '../api/client';
 import { flattenValidationIssues, validateOntology } from '../data/validate';
@@ -23,16 +24,21 @@ export default function ExportDialog({ onClose }: Props) {
   const backendOk = useAppStore((s) => s.backendOk);
   const sourceXml = useAppStore((s) => s.sourceXml);
   const sourceName = useAppStore((s) => s.sourceName);
+  const sourceFormat = useAppStore((s) => s.sourceFormat);
+  const sourceInfo = sourceMeta(sourceFormat);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const issues = ontology ? validateOntology(ontology) : [];
   const blocked = issues.length > 0;
 
-  /** 原样备份：字节级下载当前系统文件，不经过序列化（#91 S10） */
+  /** 原样备份：字节级下载当前系统文件，不经过序列化（#91 S10；#405 跟随实际格式） */
   const backupOriginal = () => {
     if (!sourceXml) return;
-    download(new Blob([sourceXml], { type: 'application/rdf+xml' }), sourceName || 'ontology.owl');
+    download(
+      new Blob([sourceXml], { type: sourceInfo.mediaType }),
+      sourceName || `ontology${sourceInfo.extension}`,
+    );
   };
 
   const exportModel = () => {

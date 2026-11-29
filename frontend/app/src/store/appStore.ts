@@ -23,6 +23,8 @@ interface AppState {
   // 原始 OWL 文本
   sourceXml: string;
   sourceName: string;
+  /** 实际格式（#405）：xml / turtle / nt / n3 / json-ld；源码高亮与下载 MIME 据此选择。 */
+  sourceFormat: string;
   // 视图模式
   viewMode: ViewMode;
   // 是否已同步到后端推理引擎（通用模式）
@@ -56,7 +58,7 @@ interface AppState {
   setGraphData: (g: GraphData | null) => void;
   setGraphGroups: (g: GraphGroup[]) => void;
   setMaterialized: (m: AppState['materialized']) => void;
-  setSource: (xml: string, name: string) => void;
+  setSource: (xml: string, name: string, format?: string) => void;
   setViewMode: (m: ViewMode) => void;
   setSynced: (v: boolean) => void;
   setError: (e: string | null) => void;
@@ -79,6 +81,7 @@ export const useAppStore = create<AppState>((set) => ({
   materialized: { asserted: null, inferred: null, stats: null },
   sourceXml: '',
   sourceName: '',
+  sourceFormat: 'xml',
   // 默认视图为推理全貌（#54）：本项目不可替代的能力是推理，首屏即应看到结论；
   // 两个视图同源于一次 materialized 请求，切换无加载时序差异。
   viewMode: 'materialized',
@@ -98,7 +101,11 @@ export const useAppStore = create<AppState>((set) => ({
   setGraphData: (g) => set({ graphData: g }),
   setGraphGroups: (g) => set({ graphGroups: g }),
   setMaterialized: (m) => set({ materialized: m }),
-  setSource: (xml, name) => set({ sourceXml: xml, sourceName: name }),
+  setSource: (xml, name, format) => set({
+    sourceXml: xml,
+    sourceName: name,
+    sourceFormat: format || 'xml',
+  }),
   setViewMode: (m) => set({ viewMode: m }),
   setSynced: (v) => set({ syncedToBackend: v }),
   setError: (e) => set({ error: e }),

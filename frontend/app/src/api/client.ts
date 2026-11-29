@@ -1443,12 +1443,16 @@ export const api = {
     ),
 
   /**
-   * 当前本体原始 RDF/XML 文本。
+   * 当前本体原始文本（格式可能是 RDF/XML / Turtle / JSON-LD 等，#405）。
    * `filename` 是完整落盘名（导入态含 uuid 前缀，供排查对账）；
-   * `display_name` 去掉了 uuid 前缀，标题与下载名用它（#132）。
+   * `display_name` 去掉了 uuid 前缀，标题与下载名用它（#132）；
+   * `format` / `media_type` / `extension` 反映实际格式，源码高亮与下载据此选择。
    */
   source: () =>
-    request<{ filename: string; display_name?: string; content: string }>('/api/ontology/source'),
+    request<{
+      filename: string; display_name?: string; content: string;
+      format?: string; media_type?: string; extension?: string;
+    }>('/api/ontology/source'),
 
   /** 上传并加载本体到推理引擎（进入通用模式） */
   loadOntology: (file: File) => {
@@ -1456,6 +1460,7 @@ export const api = {
     form.append('file', file);
     return request<{
       status: string; path: string; domain?: string; display_name?: string;
+      format?: string;
       triples_before: number; classes: number; individuals: number;
     }>(
       '/api/ontology/load',

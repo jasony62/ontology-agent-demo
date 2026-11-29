@@ -455,6 +455,23 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
   -d '{"class_name":"Task"}'
 ```
 
+### 8.2.1 演示判定入口：会话图与判定结论（#406 / #407）
+
+两类资源都服务「先装本体、再逐批提交记录、分别判定」的演示流程，**不是**通用图编辑能力：
+
+| 方法 | 路径 | 请求 | 说明 |
+|---|---|---|---|
+| POST | `/api/ontology/session-graph` | `{records?, triples?, actor_type?, actor?}` | 把一批记录个体写进**内存图**并重推理：`records` 是结构化记录（`id` / `types` / `literals` / `links`），`triples` 是短名三元组。仅「导入的本体」只读态可用；只写 ABox、不写 TBox；不落 `extensions/`、不改源文件；返回 `batch_hash` / `triples_added` / `triples_total`（#406） |
+| DELETE | `/api/ontology/session-graph` | `?actor_type=&actor=` | 清空 = 从源文件 **重载基线**，不是逐条删三元组（rdflib 无增量推理回滚，逐条删会留孤儿派生边） |
+| GET | `/api/ontology/session-graph/audit` | `?limit=` | 会话图写入 / 清空审计（actor 不落空） |
+| POST | `/api/ontology/judgements` | `{checks, records?, actor_type?, actor?}` | 一条检查 = 一条 SPARQL SELECT，**返回的每一行 = 一条违规**：0 行 pass、>0 行 fail、跑挂 error（不把 error 读成 pass）。落 `runs/judgement/`，含逐条 `hit_count` / `details` / `batch_hash`（RDFC-1.0 规范化图哈希）/ actor（#407） |
+| GET | `/api/ontology/judgements` | `?batch_hash=&limit=` | 判定历史（新到旧）；同批重判可按 `batch_hash` 对照 |
+
+边界与口径：
+- 会话图是**输入缓冲**：导入的本体文件不变，会话内可提交待判定数据，重启即失；对外不可说「导入本体可写了」。
+- 判定 fail = **发现违规**，CQ fail = **答案不符**，方向相反；判定 run 单独放 `runs/judgement/`，`cq_store.list_runs()` 默认仍只读 CQ 的 `runs/*.json`，JUnit 导出 / 议程 / 趋势不受影响。
+- 明细变量名建议用 `record` / `slot` / `source`，正好对应「记录 id / 槽位 / 原文出处」；其它变量名原样保留。
+
 ### 8.3 CQ 端点（框架级，任意本体可用）
 
 CQ 相关 REST 共 24 个路径 / 29 个方法，全部挂在 `/api/domains/current/cq/` 下，按功能五组：

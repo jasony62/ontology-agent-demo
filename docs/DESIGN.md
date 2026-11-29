@@ -455,21 +455,23 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
   -d '{"class_name":"Task"}'
 ```
 
-### 8.2.1 演示判定入口：会话图与判定结论（#406 / #407）
+### 8.2.1 演示判定入口：会话图与判定结论（#406 / #407 / #411–#414）
 
 两类资源都服务「先装本体、再逐批提交记录、分别判定」的演示流程，**不是**通用图编辑能力：
 
 | 方法 | 路径 | 请求 | 说明 |
 |---|---|---|---|
-| POST | `/api/ontology/session-graph` | `{records?, triples?, actor_type?, actor?}` | 把一批记录个体写进**内存图**并重推理：`records` 是结构化记录（`id` / `types` / `literals` / `links`），`triples` 是短名三元组。仅「导入的本体」只读态可用；只写 ABox、不写 TBox；不落 `extensions/`、不改源文件；返回 `batch_hash` / `triples_added` / `triples_total`（#406） |
-| DELETE | `/api/ontology/session-graph` | `?actor_type=&actor=` | 清空 = 从源文件 **重载基线**，不是逐条删三元组（rdflib 无增量推理回滚，逐条删会留孤儿派生边） |
-| GET | `/api/ontology/session-graph/audit` | `?limit=` | 会话图写入 / 清空审计（actor 不落空） |
-| POST | `/api/ontology/judgements` | `{checks, records?, actor_type?, actor?}` | 一条检查 = 一条 SPARQL SELECT，**返回的每一行 = 一条违规**：0 行 pass、>0 行 fail、跑挂 error（不把 error 读成 pass）。落 `runs/judgement/`，含逐条 `hit_count` / `details` / `batch_hash`（RDFC-1.0 规范化图哈希）/ actor（#407） |
+| POST | `/api/ontology/session-graph` | `{records?, triples?, replace?, actor_type?, actor?}` | 把一批记录个体写进**内存图**并重推理：`records` 是结构化记录（`id` / `types` / `literals` / `links`），`triples` 是短名三元组。断言按主体保存，重建 = `raw + 全部会话断言 + expand`（连提 N 次图规模恒定）；`replace: true` 只替换本批记录名（只给 `id` 的空记录可用来清空旧记录）。仅「导入的本体」只读态可用；只写 ABox、不写 TBox；不落 `extensions/`、不改源文件。返回 `batch_hash`（本批）/ `assertions` / `triples_added` / `triples_total`（#406 / #412） |
+| DELETE | `/api/ontology/session-graph` | `?actor_type=&actor=`，可选 body | 清空 = 从源文件 **重载基线**，不是逐条删三元组（rdflib 无增量推理回滚，逐条删会留孤儿派生边）。query 与 body 同时给 actor 且不一致 → 400 `actor_conflict`（#414） |
+| GET | `/api/ontology/session-graph/audit` | `?limit=` | 会话图写入 / 清空审计（actor 不落空；每批带 `assertions` / `replace`） |
+| POST | `/api/ontology/judgements` | `{checks, records?, actor_type?, actor?}` | 一条检查 = 一条 SPARQL SELECT，`mode` 决定行怎么读：`violation`（缺省）每行 = 违规，0 行 pass、>0 行 fail；`ok` 每行 = 应有证据，>0 行 pass、0 行 fail；跑挂 error（不读成 pass）。`summary` 按 mode 分桶，`violations` 只数 violation 桶；`batch_hash` 是**判定范围整图**的 RDFC-1.0 哈希，`last_batch_hash` 另记最后一批（#407 / #411） |
 | GET | `/api/ontology/judgements` | `?batch_hash=&limit=` | 判定历史（新到旧）；同批重判可按 `batch_hash` 对照 |
 
 边界与口径：
 - 会话图是**输入缓冲**：导入的本体文件不变，会话内可提交待判定数据，重启即失；对外不可说「导入本体可写了」。
-- 判定 fail = **发现违规**，CQ fail = **答案不符**，方向相反；判定 run 单独放 `runs/judgement/`，`cq_store.list_runs()` 默认仍只读 CQ 的 `runs/*.json`，JUnit 导出 / 议程 / 趋势不受影响。
+- 判定 fail = **检查没通过**（violation 命中 / ok 缺证据），CQ fail = **答案不符**，方向相反；判定 run 单独放 `runs/judgement/`，`cq_store.list_runs()` 默认仍只读 CQ 的 `runs/*.json`，JUnit 导出 / 议程 / 趋势不受影响。
+- 字面量按 `rdfs:range` 定型（#413）：`xsd:decimal` 用 Decimal（`SUM` 精确、阈值比较可用），`xsd:integer` / `xsd:date` 等同样校验；`rdfs:label` / skos 标注可写，只进展示标注层，不算 TBox。
+- `severity` 是自由字符串（最长 32 字符），内置 `info / low / medium / high` 只是缺省建议；可选 `severity_rank` 数字，高 rank 排前，未给则不改变原顺序。
 - 明细变量名建议用 `record` / `slot` / `source`，正好对应「记录 id / 槽位 / 原文出处」；其它变量名原样保留。
 
 ### 8.3 CQ 端点（框架级，任意本体可用）

@@ -311,6 +311,11 @@ class OntologyEngine:
         # 本领域包目录显式登记；reparse() 会按它重放（见 set_rule_paths）
         self._rule_paths: list[str] = []
 
+        # 会话级临时图（#406 / #412）：额外断言按主体分桶保存，重建时
+        # `raw + 全部断言 + expand`。只在进程内，reload 即清。
+        self.session_assertions: dict[str, set[tuple]] = {}
+        self.session_batch: dict | None = None
+
         # 默认命名空间：显式 ns > 从本体自动推导（xml:base / IRI 频率） > DEFAULT_NS
         # 多文件（启用 extensions）时跳过 xml:base 文件头依赖，用 IRI 频率推导
         self.NS = Namespace(ns) if ns else Namespace(
@@ -368,6 +373,10 @@ class OntologyEngine:
         # 全部成功 → 原子切换
         self.raw, self.g, self.NS = new_raw, new_g, new_ns
         self.source_format = new_format
+        # 重载是从源文件回到基线：会话断言 / 最后一批元数据一并失效，
+        # 否则「清空 = 重载基线」之后还会残留旧批次哈希。
+        self.session_assertions = {}
+        self.session_batch = None
         return {
             "status": "ok",
             "triples": len(self.g),
@@ -722,6 +731,22 @@ class OntologyEngine:
             from reasoner.rules import apply_rules   # 延迟导入：避免模块加载环
 
             apply_rules(self, self._rule_paths)
+
+    def rebuild_graph(self, extra_triples=()) -> None:
+        """从断言图重建物化图 + 追加额外断言 + 重推理（#412）。
+
+        会话级临时图必须用「全量重建」而不是在脏图上增量打补丁：OWL RL
+        没有增量回滚，逐条删三元组会把上一批的派生边留在图里。重建后
+        `g = raw + extra_triples + expand`，派生边恰好是当前断言集的结论，
+        同一批断言连提 N 次图规模也恒定。
+        """
+        graph = Graph()
+        for triple in self.raw:
+            graph.add(triple)
+        for triple in extra_triples:
+            graph.add(triple)
+        self.g = graph
+        self.reparse()
 
     def triples_count(self) -> int:
         return len(self.g)

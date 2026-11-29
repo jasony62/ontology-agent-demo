@@ -423,7 +423,7 @@ agent_task 自己的方法（MCP 工具仍叫这个名字）。
 | POST | `/api/domains/current/simulate` | `{capability, params, edits: [{op, subject, predicate, value, kind?}]}` | 只读推演：断言图副本上改一处 → 重推理 → 返回 `baseline` / `simulated`；不改活图、不落盘、不接受变更能力（#115） |
 | POST | `/api/domains/current/capabilities/apply` | `{kind: assign, params: {task, agent}, persist?}` | 领域变更（改图，`persist` 落盘） |
 | POST | `/api/domains/current/entities` | `{payload, persist?}` | 按领域 `ENTITY_SCHEMA` 新建实体 |
-| GET | `/api/domains/current/entities/schema` | — | 当前领域的实体字段声明 |
+| GET | `/api/domains/current/entities/schema` | — | 实体字段声明 + `creatable`：可写领域附 `example_payload` / `create_endpoint`；只读领域返回 `creatable:false` + `reason` / `available`（200 恒可回答，400 只留给 schema 声明不合法，#403） |
 | POST | `/api/domains/current/explain` | — | 最近一次推导链 |
 | POST | `/api/domains/current/consistency` | — | 一致性 / 合规冲突 |
 

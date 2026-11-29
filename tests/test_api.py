@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from api.main import app  # noqa: E402
+import api.main as M  # noqa: E402
 
 client = TestClient(app)
 
@@ -200,12 +201,36 @@ def test_create_entity_rejects_unknown_field():
 
 
 def test_entity_schema_endpoint():
-    """schema 端点给出可用字段——集成方不必读源码。"""
+    """schema 端点给出可用字段，并明确回答「能不能建」（#403）。"""
     r = client.get("/api/domains/current/entities/schema")
     assert r.status_code == 200
     body = r.json()
+    # 第一问放在第一位：调用方不用靠错误码推断能不能写
+    assert body["creatable"] is True
     assert body["class"]
     assert {f["name"] for f in body["fields"]} >= {"name", "risk_level"}
+    assert body["create_endpoint"] == "POST /api/domains/current/entities"
+    # 最小示例只含必填字段：id_field 由校验强制必填，其余 agent_task 字段可选
+    assert body["example_payload"] == {"name": "示例名称"}
+
+
+def test_entity_schema_without_create_capability(monkeypatch):
+    """有 schema 但未声明 create：仍 200，creatable:false + 对应 code。"""
+    monkeypatch.setattr(M.ADAPTER, "CAPABILITIES", ("graph_export",), raising=False)
+    r = client.get("/api/domains/current/entities/schema")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["creatable"] is False
+    assert body["reason"]["code"] == "create_not_declared"
+    assert "class" not in body
+
+
+def test_entity_schema_invalid_declaration_is_400(monkeypatch):
+    """声明了 schema 但不合法仍是 400（真异常），文案带字段定位。"""
+    monkeypatch.setattr(M.ADAPTER, "ENTITY_SCHEMA", {"class": "X", "fields": []}, raising=False)
+    r = client.get("/api/domains/current/entities/schema")
+    assert r.status_code == 400
+    assert "fields" in r.json()["detail"]
 
 
 def test_explain():

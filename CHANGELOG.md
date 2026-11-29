@@ -17,6 +17,7 @@
 
 ### Fixed
 
+- **`GET /entities/schema` 门禁解耦：只读元数据不再被 create 拦截（#403）**：schema 回答「实体长什么样」，create 回答「能不能写」，两者不再绑在一起。可写领域返回 `creatable:true` + 原有 `class` / `id_field` / `fields`（向后兼容），并新增 `example_payload`（只含必填字段的最小示例）与 `create_endpoint`；导入的本体或未声明 `ENTITY_SCHEMA` 的领域返回 `200 + creatable:false`，附 `reason.code`（`no_entity_schema` / `create_not_declared`）、人话说明与 `available`（声明的只读能力、真实存在的写入口——导入态为空数组、可用端点提示）。`POST /entities` 的只读承诺不变，拒绝文案补上「可改用哪些只读端点」的出路。400 只留给「声明了 schema 但声明不合法」。
 - **SPARQL 查询粘贴转义文本时给出可操作提示（#382）**：从 JSON / 代码字符串复制的查询常把换行与引号写成字面的 `\n` / `\"`，rdflib 会在 `{` 后报 `Expected SelectQuery, found '\'`，位置看着像是系统不支持 FILTER。现在执行失败后会检测「字符串字面量之外的字面转义」，在原始错误后明确说明这是复制来的转义文本、需还原成真实换行和引号，并提供「还原转义后重试」（回填输入框后重新执行）。不拦截、不自动改写；字符串字面量内合法的 `\n` / `\"`（如 `FILTER(CONTAINS(?x, "\n"))`）不会触发提示，正常报错与成功提示不变。
 
 ### Changed

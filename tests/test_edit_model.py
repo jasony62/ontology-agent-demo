@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from rdflib import Graph, Literal, RDF, RDFS, URIRef
 from rdflib.compare import isomorphic
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -42,6 +43,26 @@ EDIT_MODEL_SAMPLE = {
 
 
 # ---------- 编辑模型提取 ----------
+
+# #409：RDF/XML 常见写法——个体用 rdf:Description + 业务类 rdf:type，
+# 不显式写 owl:NamedIndividual。编辑器必须与计数 / 图谱同一宽口径。
+RDF_DESCRIPTION_OWL = """<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Ontology rdf:about="http://example.org/repro#"/>
+  <owl:Class rdf:about="http://example.org/repro#Person"/>
+  <rdf:Description rdf:about="http://example.org/repro#alice">
+    <rdf:type rdf:resource="http://example.org/repro#Person"/>
+    <rdfs:label>Alice</rdfs:label>
+  </rdf:Description>
+  <rdf:Description rdf:about="http://example.org/repro#bob">
+    <rdf:type rdf:resource="http://example.org/repro#Person"/>
+    <rdfs:label>Bob</rdfs:label>
+  </rdf:Description>
+</rdf:RDF>
+"""
+
 
 def test_edit_model_default_structure():
     """默认本体可提取完整编辑模型（类/对象属性/数据属性/个体均非空）。"""
@@ -77,6 +98,62 @@ def test_edit_model_individual_assertions():
     assert ind["types"], "个体应有类型断言"
     props = {a["prop"] for a in ind["assertions"]}
     assert "has_capability" in props
+
+
+def test_edit_model_covers_default_business_individuals():
+    """默认本体的编辑器个体集合 = 计数 / 图谱同一宽口径（#409 回归护栏）。"""
+    d = client.get("/api/ontology/edit-model").json()
+    editor_ids = {i["id"] for i in d["individuals"]}
+    assert editor_ids == set(M.ENGINE.individual_names())
+    assert "dev_agent" in editor_ids
+
+
+def test_edit_model_includes_rdf_description_individuals(restore_engine):
+    """#409：rdf:Description + 业务类 rdf:type 的个体也进编辑器。"""
+    r = client.post(
+        "/api/ontology/load",
+        files={"file": ("repro.owl", RDF_DESCRIPTION_OWL.encode("utf-8"), "application/rdf+xml")},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["individuals"] == 2
+
+    d = client.get("/api/ontology/edit-model").json()
+    by_id = {i["id"]: i for i in d["individuals"]}
+    assert set(by_id) == {"alice", "bob"}
+    assert by_id["alice"]["types"] == ["Person"]
+    assert by_id["alice"]["label"] == "Alice"
+    assert by_id["bob"]["types"] == ["Person"]
+    assert by_id["bob"]["label"] == "Bob"
+    # 与计数 / 图谱同一口径：不会出现「领域页 2 个、编辑器 0 个」
+    assert len(d["individuals"]) == M.ENGINE.individual_count()
+
+
+def test_edit_model_rdf_description_roundtrip_is_lossless(restore_engine):
+    """#409 验收 3：导入 → 另存新本体后，原个体三元组仍在。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("repro.owl", RDF_DESCRIPTION_OWL.encode("utf-8"), "application/rdf+xml")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    saved = client.post("/api/ontology/save", json={
+        "model": model, "filename": "repro-edited.owl", "mode": "new",
+    })
+    assert saved.status_code == 200, saved.text
+
+    content = client.get("/api/ontology/source").json()["content"]
+    graph = Graph().parse(data=content, format="xml")
+    alice = URIRef("http://example.org/repro#alice")
+    bob = URIRef("http://example.org/repro#bob")
+    person = URIRef("http://example.org/repro#Person")
+    assert (alice, RDF.type, person) in graph
+    assert (alice, RDFS.label, Literal("Alice")) in graph
+    assert (bob, RDF.type, person) in graph
+    assert (bob, RDFS.label, Literal("Bob")) in graph
+
+    # 保存后编辑器仍能看到这两个个体
+    again = client.get("/api/ontology/edit-model").json()
+    assert {"alice", "bob"} <= {i["id"] for i in again["individuals"]}
 
 
 def test_edit_model_props_domain_range():

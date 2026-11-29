@@ -65,11 +65,11 @@ afterEach(() => {
 });
 
 /** 拖入一个文件：jsdom 没有 DataTransfer，直接给 drop 事件挂最小 dataTransfer */
-async function dropFile(name = 'policy.owl') {
+async function dropFile(name = 'policy.owl', content = OWL) {
   const dropZone = container!.querySelector('.drop-zone')!;
   const event = new Event('drop', { bubbles: true }) as Event & { dataTransfer: unknown };
   event.dataTransfer = {
-    files: [{ name, size: 2048, text: async () => OWL }],
+    files: [{ name, size: 2048, text: async () => content }],
   };
   await act(async () => {
     dropZone.dispatchEvent(event);
@@ -133,5 +133,20 @@ describe('ImportModal（#126 成功提示 / #131 按钮文案）', () => {
     const state = useAppStore.getState();
     expect(state.notice).toBeNull();
     expect(container!.querySelector('.error-banner')?.textContent).toContain('同步失败：文件损坏');
+  });
+
+  it('接受 .ttl：前端不强行解析，明确说明由后端解析（#405）', async () => {
+    act(() => root!.render(<ImportModal onClose={() => {}} />));
+    await dropFile('people.ttl', '@prefix ex: <http://example.org/a#> .\nex:a ex:p ex:b .\n');
+
+    expect(container!.querySelector('.error-banner')).toBeNull();
+    expect(container!.textContent).toContain('Turtle 本体由后端解析');
+    expect(useAppStore.getState().sourceFormat).toBe('turtle');
+    expect(primaryButton().disabled).toBe(false);
+
+    await act(async () => {
+      primaryButton().click();
+    });
+    expect(api.loadOntology).toHaveBeenCalled();
   });
 });

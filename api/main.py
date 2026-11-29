@@ -79,6 +79,7 @@ from reasoner.engine import (
     get_engine,
     local,
 )
+from reasoner import rdf_format
 from reasoner.cq_axioms import ItemInvalid, ItemNotFound, item_axioms
 from reasoner.cq_locate import locate_cq
 from reasoner.proof import build_proof
@@ -3060,13 +3061,25 @@ def cq_decision(req: CqDecisionRequest):
         **ERROR_400,
     },
 )
-async def load_ontology(file: UploadFile = File(..., description="要加载的本体文件，仅支持 .owl / .rdf / .xml；加载后切换为「导入的本体」只读领域。")):
-    """上传 .owl/.rdf 并加载到推理引擎（切换为「导入的本体」只读领域）。"""
-    filename = (file.filename or "").lower()
-    if not filename.endswith((".owl", ".rdf", ".xml")):
-        raise HTTPException(status_code=400, detail="仅支持 .owl / .rdf / .xml 文件")
+async def load_ontology(file: UploadFile = File(..., description="要加载的本体文件：.owl / .rdf / .xml / .ttl / .nt / .n3 / .jsonld（内容可嗅探）；加载后切换为「导入的本体」只读领域。")):
+    """上传本体并加载到推理引擎（切换为「导入的本体」只读领域）。
+
+    格式按内容嗅探（#405）：扩展名只作提示，`.ttl` / `.nt` / `.jsonld`
+    与 RDF/XML 同等对待；落盘仍统一叫 `source.owl`，原文件字节不改。
+    """
     original = os.path.basename(file.filename or "") or "ontology.owl"
     data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    suffix_ok = Path(original).suffix.lower() in rdf_format.SUFFIX_FORMATS
+    if not suffix_ok and not rdf_format.looks_like_rdf(data):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"仅支持 {rdf_format.supported_label()} 文件，"
+                "或可识别为本体的 RDF 内容"
+            ),
+        )
     meta: dict | None = None
     created = False
     try:
@@ -3093,6 +3106,7 @@ async def load_ontology(file: UploadFile = File(..., description="要加载的�
         "workspace_id": meta["id"],
         "domain": handle.name,
         "display_name": handle.display_name,
+        "format": engine.source_format,
         "triples_before": len(engine.raw),
         "classes": len(engine.classes()),
         "individuals": engine.individual_count(),
@@ -3157,19 +3171,27 @@ def ontology_proof(
     responses={
         200: {
             "model": OntologySourceResponse,
-            "description": "当前本体原始 RDF/XML 文本与文件名。",
+            "description": (
+                "当前本体原始文本与文件名；`format` / `media_type` / `extension` "
+                "反映实际格式（RDF/XML / Turtle / JSON-LD 等，#405）。"
+            ),
         },
         **ERROR_404,
     },
 )
 def ontology_source():
-    """当前本体原始 RDF/XML 文本。
+    """当前本体原始文本（格式见 `format`，不重新序列化）。
 
     本体文件缺失（如导入的本体文件被清理）时返回 404 + 结构化中文提示，
-    避免前端误判"后端未启动"。
+    避免前端误判"后端未启动"。#405：导入的 Turtle / JSON-LD 也原样回读，
+    `format` / `media_type` / `extension` 让「原样备份」下载对得上实际格式。
     """
     try:
         filename = Path(ENGINE.onto_path).name
+        fmt = getattr(ENGINE, "source_format", None) or rdf_format.detect_file_format(
+            ENGINE.onto_path
+        )
+        meta = rdf_format.format_meta(fmt)
         # #132：filename 保留完整落盘名（排查对账）；display_name 去掉上传副本的
         # uuid 前缀，给 OWL 源码标题 / 原样备份下载名用。
         return {
@@ -3178,6 +3200,9 @@ def ontology_source():
                 workspaces.display_name_for_path(str(ENGINE.onto_path))
                 or display_filename(filename)
             ),
+            "format": fmt,
+            "media_type": meta["media_type"],
+            "extension": meta["extension"],
             "content": ENGINE.source_xml(),
         }
     except FileNotFoundError:

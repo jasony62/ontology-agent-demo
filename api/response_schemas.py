@@ -423,6 +423,13 @@ class OntologyLoadResponse(BaseModel):
     path: str = Field(..., description="上传文件在 data/uploads/ 下的保存路径。")
     domain: str | None = Field(None, description="导入后激活的领域标识；当前固定为 imported。")
     display_name: str | None = Field(None, description="导入后激活领域的展示名；当前为「导入的本体」。")
+    format: str | None = Field(
+        None,
+        description=(
+            "实际解析用的 RDF 格式（rdflib 口径）：xml / turtle / nt / n3 / json-ld。"
+            "上传副本统一存成 source.owl，扩展名不代表内容（#405）。"
+        ),
+    )
     triples_before: int = Field(..., description="加载后原始断言图的三元组数（物化前）。")
     classes: int = Field(..., description="加载后识别到的类数量。")
     individuals: int = Field(
@@ -435,14 +442,20 @@ class OntologyLoadResponse(BaseModel):
 
 
 class OntologySourceResponse(BaseModel):
-    """当前本体原始 RDF/XML。"""
+    """当前本体原始文本（格式可能是 RDF/XML / Turtle / JSON-LD 等）。"""
 
     filename: str = Field(..., description="当前本体文件名（导入态含上传副本的 uuid 前缀，用于排查对账）。")
     display_name: str = Field(
         ...,
         description="给用户看的文件名：去掉上传副本的 uuid 前缀（#132）；标题与下载名用它。",
     )
-    content: str = Field(..., description="原始 RDF/XML 文本（未物化）。")
+    format: str = Field(
+        ...,
+        description="实际格式（rdflib 口径）：xml / turtle / nt / n3 / json-ld；原样备份据此选 MIME。",
+    )
+    media_type: str = Field(..., description="该格式的 MIME，原样备份下载用。")
+    extension: str = Field(..., description="该格式的默认扩展名（如 .ttl），文件名缺扩展名时兜底。")
+    content: str = Field(..., description="原始文本（未物化，逐字回读，不重新序列化）。")
 
 
 class GraphNode(BaseModel):

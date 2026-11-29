@@ -12,12 +12,18 @@ import { useAppStore } from '../store/appStore';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SOURCE_XML = '<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>';
+const SOURCE_TTL = `@prefix ex: <http://example.org/a#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+ex:Person a owl:Class .
+ex:alice a ex:Person ; ex:name "Alice" .
+`;
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
-  useAppStore.setState({ sourceXml: SOURCE_XML, sourceName: 'agent_task.owl' });
+  useAppStore.setState({ sourceXml: SOURCE_XML, sourceName: 'agent_task.owl', sourceFormat: 'xml' });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -81,6 +87,39 @@ describe('SourceView（#87 只读弹窗）', () => {
 
       expect(captured).not.toBeNull();
       expect(await captured!.text()).toBe(SOURCE_XML);
+    } finally {
+      click.mockRestore();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('Turtle 源码高亮后文本不变，原样备份用 text/turtle 与 .ttl 名（#405）', async () => {
+    useAppStore.setState({ sourceXml: SOURCE_TTL, sourceName: 'people.ttl', sourceFormat: 'turtle' });
+
+    let captured: Blob | null = null;
+    let downloadName = '';
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      captured = blob;
+      return 'blob:mock';
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn() as typeof URL.revokeObjectURL;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download;
+    });
+
+    try {
+      render(<SourceView onClose={() => {}} />);
+      // 高亮只加 <span>，不吞字、不换序：整段文本必须逐字保留
+      expect(container!.querySelector('.source-view')!.textContent).toBe(SOURCE_TTL);
+
+      buttons()[1].click();
+      expect(captured).not.toBeNull();
+      expect(captured!.type).toBe('text/turtle');
+      expect(downloadName).toBe('people.ttl');
+      expect(await captured!.text()).toBe(SOURCE_TTL);
     } finally {
       click.mockRestore();
       URL.createObjectURL = originalCreate;

@@ -240,9 +240,9 @@ npm run build               # 产物 frontend/app/dist
 | POST | `/api/property`    | 主体-属性取值列表 `{subject, property}`                              |
 | POST | `/api/infer`       | 重新执行推理，返回三元组/个体统计与 `breakdown`（自反 / 元层 / 业务）       |
 | POST | `/api/domains/current/cq/locate` | CQ 题干 → 本体里承载它的条目（锚点 / 覆盖形态 / 证据 / 计数；只读，不调模型） |
-| POST | `/api/ontology/load` | 加载指定 OWL 到当前引擎（自定义本体 → 「导入的本体」只读领域）                 |
+| POST | `/api/ontology/load` | 加载本体到当前引擎（`.owl` / `.rdf` / `.xml` / `.ttl` / `.nt` / `.n3` / `.jsonld`，按内容嗅探；自定义本体 → 「导入的本体」只读领域） |
 | GET  | `/api/ontology/materialized` | 物化后的本体（raw ∪ 推理新增）                                  |
-| GET  | `/api/ontology/source` | 当前本体的 OWL/RDF 源码                                              |
+| GET  | `/api/ontology/source` | 当前本体源码原样回读：`content` + `format` / `media_type` / `extension`（RDF/XML / Turtle / JSON-LD 等，#405） |
 | GET  | `/api/ontology/export` | 导出当前模型或物化后本体（Turtle / RDF/XML）                           |
 
 > **短名解析与个体口径**（#120 / #121）：`/api/types`、`/api/property`、`/api/individuals` 的短名按「完整 IRI → 主命名空间 → 全图唯一后缀」三级解析，IRI 带语义子目录（`/dept/x`、`/capability/x`）也能查对；三级都不中或短名有歧义时返回 **400** 并给出候选完整 IRI，不再把「名称拼错」伪装成空集。个体口径只有一份：显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语，`/api/infer`、加载/重载回执与说明页报同一个数；`/api/infer` 的 `breakdown` 把推理新增拆成自反 / 元层 / 业务，业务为 0 时会明确说明推不出新结论。

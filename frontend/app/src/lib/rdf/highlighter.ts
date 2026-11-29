@@ -6,6 +6,7 @@
  */
 import { createElement, Fragment } from 'react';
 import type { ReactNode } from 'react';
+import { sourceMeta } from './formats';
 
 interface HighlightTheme {
   tag: string;       // XML tag names (<owl:Class>)
@@ -122,4 +123,64 @@ function highlightTag(tag: string, theme: HighlightTheme, baseKey: number): Reac
 
 function span(key: number, color: string, text: string): ReactNode {
   return createElement('span', { key, style: { color } }, text);
+}
+
+/**
+ * Turtle / N-Triples 的词法高亮（#405）。
+ *
+ * 与 RDF/XML 高亮分开：拿 XML 的「标签 / 属性」规则去套 Turtle 会整段
+ * 不上色或错位。这里只做词法着色，不校验语法——显示用，不承担解析职责。
+ * 顺序很重要：注释 → 字符串 → IRI → 前缀名 → 关键字 → 数字 → 标点。
+ */
+const TURTLE_MASTER =
+  /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(<[^>]*>)|(@?[A-Za-z][\w.-]*:[A-Za-z_][\w.-]*|:[A-Za-z_][\w.-]*)|(@prefix\b|@base\b|\bPREFIX\b|\bBASE\b)|(\ba\b)|([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([.;,\[\]()])|(\s+)|([^\s]+)/g;
+
+export function highlightTurtle(turtle: string, theme: HighlightTheme): ReactNode {
+  const tokens: ReactNode[] = [];
+  let key = 0;
+  let match: RegExpExecArray | null;
+  TURTLE_MASTER.lastIndex = 0;
+
+  while ((match = TURTLE_MASTER.exec(turtle)) !== null) {
+    const [, comment, str, iri, prefixed, keyword, keywordA, number, punct, space, rest] = match;
+    if (comment) {
+      tokens.push(span(key++, theme.comment, comment));
+    } else if (str) {
+      tokens.push(span(key++, theme.string, str));
+    } else if (iri) {
+      tokens.push(span(key++, theme.tag, iri));
+    } else if (prefixed) {
+      const colon = prefixed.indexOf(':');
+      const prefix = prefixed.slice(0, colon);
+      const local = prefixed.slice(colon + 1);
+      if (prefix) tokens.push(span(key++, theme.namespace, prefix));
+      tokens.push(span(key++, theme.tag, ':'));
+      if (local) tokens.push(span(key++, theme.tag, local));
+    } else if (keyword || keywordA) {
+      tokens.push(span(key++, theme.attr, keyword || keywordA));
+    } else if (number) {
+      tokens.push(span(key++, theme.string, number));
+    } else if (punct || space || rest) {
+      tokens.push(span(key++, theme.text, punct || space || rest));
+    } else {
+      tokens.push(span(key++, theme.text, match[0]));
+    }
+  }
+
+  return createElement(Fragment, null, ...tokens);
+}
+
+/**
+ * 按实际格式选择高亮器；JSON-LD 等没有专用词法器的格式明确降级为纯文本，
+ * 保证「整段错位」不会发生（issue §四.2 允许降级，不允许错位）。
+ */
+export function highlightSource(
+  text: string,
+  format: string | null | undefined,
+  theme: HighlightTheme,
+): ReactNode {
+  const meta = sourceMeta(format);
+  if (meta.highlight === 'xml') return highlightRdf(text, theme);
+  if (meta.highlight === 'turtle') return highlightTurtle(text, theme);
+  return createElement(Fragment, null, span(0, theme.text, text));
 }

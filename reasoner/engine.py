@@ -451,23 +451,34 @@ class OntologyEngine:
 
     # ---------------- 个体口径（#121） ----------------
 
-    def individual_iris(self) -> set[URIRef]:
+    def _business_individuals(self, graph: Graph) -> set[URIRef]:
         """业务个体 IRI：显式 NamedIndividual ∪ 以业务类为 rdf:type 的具名主语。
 
         只认 `owl:NamedIndividual` 会漏掉大量 RDF/XML 本体（个体只写
         `rdf:type domain:Agent`）；把所有 rdf:type 主语都算进来又会把类 /
         属性 / 本体自身混进候选值。这里按「类型不在 RDF / RDFS / OWL 元命名
-        空间」判定。`infer()`、说明页计数与示例题共用这一份口径——同一张图
-        不能同时报出两个个体数（#121）。
+        空间」判定。
+
+        取哪张图由调用方决定：计数 / 图谱用物化图（`self.g`），编辑模型用
+        断言图（`self.raw`）——编辑模型不能把 OWL RL 推理新增的具名个体
+        当成用户写的实体（#409）。
         """
         meta = self._meta_namespaces()
         found: set[URIRef] = set()
-        for subject, cls in self.g.subject_objects(RDF.type):
+        for subject, cls in graph.subject_objects(RDF.type):
             if not isinstance(subject, URIRef) or not isinstance(cls, URIRef):
                 continue
             if cls == OWL.NamedIndividual or not str(cls).startswith(meta):
                 found.add(subject)
         return found
+
+    def individual_iris(self) -> set[URIRef]:
+        """业务个体 IRI（物化图口径）：`infer()` / 说明页 / 示例题共用。
+
+        同一张图不能同时报出两个个体数（#121）；编辑模型是同一口径的
+        另一个出口，但它读物化前的断言图（见 `_business_individuals`）。
+        """
+        return self._business_individuals(self.g)
 
     def individual_names(self) -> list[str]:
         """业务个体短名（排序；示例题参数下拉与说明页共用）。"""
@@ -1220,7 +1231,9 @@ class OntologyEngine:
             })
 
         individuals: list[dict] = []
-        for ind in sorted(g.subjects(RDF.type, OWL.NamedIndividual), key=str):
+        # #409：与计数 / 图谱同一宽口径（显式 NamedIndividual ∪ 业务类主语），
+        # 但读物化前的断言图——编辑模型不该把推理新增的个体当成用户写的实体。
+        for ind in sorted(self._business_individuals(g), key=str):
             if isinstance(ind, BNode):
                 continue
             types = sorted({

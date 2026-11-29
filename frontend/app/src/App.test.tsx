@@ -95,3 +95,65 @@ describe('首屏深链路由（#344）', () => {
   });
 });
 
+
+describe('版本信息（#401）', () => {
+  const HEALTH = {
+    status: 'ok',
+    system_version: '0.10.3',
+    ontology_version: '1.4',
+    domain: 'agent_task',
+    reasoner: 'OWL 2 RL (owlrl)',
+  };
+
+  /** 只让 health 成功，其余接口离线：版本渲染不依赖其它数据。 */
+  function stubHealthOnly() {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => HEALTH } as unknown as Response;
+      }
+      throw new Error('offline');
+    }));
+  }
+
+  it('页头显示后端下发的系统版本', async () => {
+    stubHealthOnly();
+    await renderAt('/');
+
+    const health = container!.querySelector('.health');
+    expect(health?.textContent).toContain('后端已连接');
+    expect(health?.querySelector('.app-version')?.textContent).toContain('v0.10.3');
+  });
+
+  it('后端未连接时不显示版本号', async () => {
+    await renderAt('/');
+
+    const health = container!.querySelector('.health');
+    expect(health?.textContent).toContain('后端未连接');
+    expect(container!.querySelector('.app-version')).toBeNull();
+  });
+
+  it('「更多 → 关于本系统」打开详情，窄屏也能查到版本', async () => {
+    stubHealthOnly();
+    await renderAt('/');
+
+    const toggle = container!.querySelector('.overflow-toggle') as HTMLButtonElement;
+    act(() => toggle.click());
+    const about = [...container!.querySelectorAll('.overflow-panel button')]
+      .find((item) => item.textContent === '关于本系统') as HTMLButtonElement;
+    expect(about).toBeTruthy();
+    act(() => about.click());
+    await flush();
+
+    const dialog = container!.querySelector('.about-dialog');
+    expect(dialog).toBeTruthy();
+    const text = dialog!.textContent ?? '';
+    expect(text).toContain('v0.10.3');
+    expect(text).toContain('本体版本');
+    expect(text).toContain('与上面的发版号不是同一个概念');
+
+    const close = dialog!.querySelector('.modal-close') as HTMLButtonElement;
+    act(() => close.click());
+    await flush();
+    expect(container!.querySelector('.about-dialog')).toBeNull();
+  });
+});

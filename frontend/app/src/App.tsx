@@ -18,6 +18,7 @@ import SourceView from './components/SourceView';
 import ImportModal from './components/ImportModal';
 import ClearImportedModal from './components/ClearImportedModal';
 import ExportDialog from './components/ExportDialog';
+import AboutDialog from './components/AboutDialog';
 import OntologyEditor from './components/OntologyEditor';
 import DomainGuidePage from './components/DomainGuidePage';
 import CqPage from './components/CqPage';
@@ -31,6 +32,7 @@ import { useEditorStore } from './store/editorStore';
 
 export default function App() {
   const backendOk = useAppStore((s) => s.backendOk);
+  const backendInfo = useAppStore((s) => s.backendInfo);
   const setBackendOk = useAppStore((s) => s.setBackendOk);
   const setMaterialized = useAppStore((s) => s.setMaterialized);
   const setSource = useAppStore((s) => s.setSource);
@@ -56,6 +58,11 @@ export default function App() {
   const [clearImportedOpen, setClearImportedOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
+  // #401：关于 / 版本信息弹层（数据来自 store 里的 health，不额外请求）
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const sysVersion = backendOk
+    ? String(backendInfo?.system_version ?? '').trim()
+    : '';
   // 三个平级页面：图谱工作台 / 当前领域（正式单页，不用弹框）/ CQ 集。
   // #203：训练现场与时间线收进 CQ 集页内的「训练」标签，页头导航由 5 项收敛为 3 项；
   // 旧的 #cq-timeline / #cq-iterations 深链不做兼容跳转，一律落到默认页。
@@ -680,7 +687,16 @@ export default function App() {
           {domainNote && <span className="domain-note">{domainNote}</span>}
         </div>
         <div className="app-header-right">
-          <span className={`health ${backendOk ? 'ok' : ''}`}>{backendOk ? '后端已连接' : '后端未连接'}</span>
+          {/* #401：页头常驻短版本；取自后端 system_version，取不到就不渲染（不编 v0.0.0）。
+              窄屏 .health 整体隐藏，版本仍可从「更多 → 关于本系统」查到。 */}
+          <span className={`health ${backendOk ? 'ok' : ''}`}>
+            {backendOk ? '后端已连接' : '后端未连接'}
+            {backendOk && sysVersion && (
+              <span className="app-version" title={`系统版本 v${sysVersion}（发版号，与 git tag 一致）`}>
+                {' · '}v{sysVersion}
+              </span>
+            )}
+          </span>
           <div className="toolbar header-actions">
             <button onClick={() => setImportOpen(true)}>导入</button>
             {ontologyMode === 'imported' && (
@@ -712,6 +728,8 @@ export default function App() {
             </button>
             <button type="button" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
             <a href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
+            {/* #401：窄屏也能查到版本——「关于」不受 .health 隐藏规则影响 */}
+            <button type="button" onClick={() => setAboutOpen(true)}>关于本系统</button>
           </OverflowMenu>
         </div>
       </header>
@@ -893,6 +911,7 @@ export default function App() {
       )}
       {exportOpen && <ExportDialog onClose={() => setExportOpen(false)} />}
       {sourceOpen && <SourceView onClose={() => setSourceOpen(false)} />}
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
     </div>
   );
 }

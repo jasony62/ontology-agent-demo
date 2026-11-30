@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **编辑模型补三项声明：SHACL `shapes` / SKOS `altLabels` / 继承 range 回填（#420）**：`GET /api/ontology/edit-model` 新增 `shapes` 段（具名 `sh:NodeShape` → `shape` / `targetClass` / `properties`，含 `sh:minCount` / `sh:maxCount`；`sh:property` 的 BNode 在只读提取路径放开，`sh:path` 仅处理简单 IRI，inverse / sequence 路径跳过）；classes / objectProps / dataProps / individuals 每条目新增 `altLabels`（`skos:altLabel` 去重、不回落短名）；objectProps / dataProps 的 `range` 沿 `rdfs:subPropertyOf` BFS 回填最近声明，新增 `parent` 给出 range 来源（环终止、同层多父取排序第一个），domain 不扩。`edit_model()` 局部跳过 `rdf:type sh:NodeShape` 的主语，SHACL 形状不再混进编辑器个体；`_meta_namespaces()` 的全局个体口径不动。三项字段恒在（`shapes: []` / `altLabels: []` / `parent: null`）；保存写回不把继承来的 range 物化到子属性，显式改成不同值时才写回，SHACL / SKOS 声明原样保留。
+
 ## [0.11.0] - 2026-11-30
 
 ### Added

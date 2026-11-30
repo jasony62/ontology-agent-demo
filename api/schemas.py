@@ -380,10 +380,14 @@ class CqDecisionRequest(BaseModel):
 # ---------------- 在线编辑（v1.4.0：编辑模型 / 保存写回） ----------------
 
 class EditModelClass(BaseModel):
-    """类：id / label / parent（直接父类短名）/ description。"""
+    """类：id / label / altLabels / parent（直接父类短名）/ description。"""
 
     id: str = Field(..., description="类短名（IRI 的 local name），在当前本体中唯一。")
     label: str = Field("", description="rdfs:label；留空时界面回落到显示 id。")
+    altLabels: list[str] = Field(
+        default_factory=list,
+        description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
+    )
     parent: str | None = Field(
         None,
         description="直接父类短名；null / 省略表示顶层类。",
@@ -392,12 +396,26 @@ class EditModelClass(BaseModel):
 
 
 class EditModelObjectProp(BaseModel):
-    """对象属性：id / label / domain / range / characteristics / inverseOf。"""
+    """对象属性：id / label / altLabels / domain / range / parent / characteristics / inverseOf。"""
 
     id: str = Field(..., description="对象属性短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    altLabels: list[str] = Field(
+        default_factory=list,
+        description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
+    )
     domain: str | None = Field(None, description="定义域类短名；null 表示不限制。")
-    range: str | None = Field(None, description="值域类短名；null 表示不限制。")
+    range: str | None = Field(
+        None,
+        description="值域类短名；null 表示不限制。沿 rdfs:subPropertyOf 回填最近声明（#420 R3）。",
+    )
+    parent: str | None = Field(
+        None,
+        description=(
+            "range 的来源属性短名（#420 R3）。直接声明 range 时为 null；"
+            "range 继承自父属性时给出父属性，便于核对回填依据。"
+        ),
+    )
     characteristics: list[str] = Field(
         default_factory=list,
         description=(
@@ -424,14 +442,28 @@ class EditModelDefinedClass(BaseModel):
 
 
 class EditModelDataProp(BaseModel):
-    """数据属性：id / label / domain / range（标量类型短名）。"""
+    """数据属性：id / label / altLabels / domain / range / parent。"""
 
     id: str = Field(..., description="数据属性短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    altLabels: list[str] = Field(
+        default_factory=list,
+        description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
+    )
     domain: str | None = Field(None, description="定义域类短名；null 表示不限制。")
     range: str | None = Field(
         None,
-        description="字面量类型短名，如 string / integer / decimal / boolean / dateTime。",
+        description=(
+            "字面量类型短名，如 string / integer / decimal / boolean / dateTime。"
+            "沿 rdfs:subPropertyOf 回填最近声明（#420 R3）。"
+        ),
+    )
+    parent: str | None = Field(
+        None,
+        description=(
+            "range 的来源属性短名（#420 R3）。直接声明 range 时为 null；"
+            "range 继承自父属性时给出父属性，便于核对回填依据。"
+        ),
     )
 
 
@@ -450,10 +482,14 @@ class EditModelAssertion(BaseModel):
 
 
 class EditModelIndividual(BaseModel):
-    """个体：id / label / types（类型断言）/ assertions（属性断言）。"""
+    """个体：id / label / altLabels / types（类型断言）/ assertions（属性断言）。"""
 
     id: str = Field(..., description="个体短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    altLabels: list[str] = Field(
+        default_factory=list,
+        description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
+    )
     types: list[str] = Field(
         default_factory=list,
         description="rdf:type 的类短名列表；至少应包含一个类。",
@@ -461,6 +497,31 @@ class EditModelIndividual(BaseModel):
     assertions: list[EditModelAssertion] = Field(
         default_factory=list,
         description="属性断言列表；保存时逐条写入 A-box。",
+    )
+
+
+class EditModelShapeProperty(BaseModel):
+    """SHACL 形状的一条属性约束（#420 R1）。"""
+
+    path: str = Field(..., description="sh:path 的简单 IRI 短名；路径表达式跳过。")
+    minCount: int = Field(0, description="sh:minCount；缺省按 SHACL 语义为 0。")
+    maxCount: int | None = Field(
+        None,
+        description="sh:maxCount；null 表示不限制。",
+    )
+
+
+class EditModelShape(BaseModel):
+    """SHACL 具名 NodeShape（#420 R1，只读）。"""
+
+    shape: str = Field(..., description="形状短名（sh:NodeShape 的主语）。")
+    targetClass: str | None = Field(
+        None,
+        description="sh:targetClass 短名；多个时取排序后的第一个，未声明为 null。",
+    )
+    properties: list[EditModelShapeProperty] = Field(
+        default_factory=list,
+        description="sh:property 列表；简单 IRI 路径，按 path 排序。",
     )
 
 
@@ -533,6 +594,13 @@ class EditModel(BaseModel):
     individuals: list[EditModelIndividual] = Field(
         default_factory=list,
         description="个体列表（ABox）；包含类型断言与属性断言。",
+    )
+    shapes: list[EditModelShape] = Field(
+        default_factory=list,
+        description=(
+            "SHACL 具名 NodeShape（只读，#420）。无 SHACL 时为空数组；"
+            "形状不参与保存写回，底图里的匿名公理原样保留。"
+        ),
     )
     disjoints: list[EditModelDisjoint] | None = Field(
         default=None,

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from rdflib import Graph, Literal, RDF, RDFS, URIRef
+from rdflib import Graph, Literal, Namespace, RDF, RDFS, URIRef
 from rdflib.compare import isomorphic
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -43,6 +43,29 @@ EDIT_MODEL_SAMPLE = {
 
 
 # ---------- 编辑模型提取 ----------
+
+# #420：SHACL 形状 / SKOS 别名 / subPropertyOf 继承 range 的声明样本
+DECLARATIONS_TTL = """@prefix ex: <http://example.org/decl#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/decl#> a owl:Ontology .
+ex:Contract a owl:Class ; skos:altLabel "合同"@zh .
+ex:Party a owl:Class .
+ex:hasParty a owl:ObjectProperty ; rdfs:range ex:Party .
+ex:hasBuyer a owl:ObjectProperty ; rdfs:subPropertyOf ex:hasParty ;
+    skos:altLabel "甲方"@zh, "甲方"@en, "采购方"@zh, "需方"@zh .
+ex:hasSigningDate a owl:DatatypeProperty ; rdfs:range xsd:date ; skos:altLabel "签署日"@zh .
+ex:PurchaseContractShape a sh:NodeShape ; sh:targetClass ex:Contract ;
+    sh:property [ sh:path ex:hasBuyer ; sh:minCount 1 ] ;
+    sh:property [ sh:path ex:hasSigningDate ; sh:minCount 0 ] .
+ex:InverseShape a sh:NodeShape ; sh:targetClass ex:Contract ;
+    sh:property [ sh:path [ sh:inversePath ex:hasParty ] ; sh:minCount 1 ] .
+ex:contract1 a ex:Contract ; skos:altLabel "合同一"@zh .
+"""
 
 # #409：RDF/XML 常见写法——个体用 rdf:Description + 业务类 rdf:type，
 # 不显式写 owl:NamedIndividual。编辑器必须与计数 / 图谱同一宽口径。
@@ -154,6 +177,116 @@ def test_edit_model_rdf_description_roundtrip_is_lossless(restore_engine):
     # 保存后编辑器仍能看到这两个个体
     again = client.get("/api/ontology/edit-model").json()
     assert {"alice", "bob"} <= {i["id"] for i in again["individuals"]}
+
+
+def test_edit_model_declares_shapes_alt_labels_and_inherited_range(restore_engine):
+    """#420 R1/R2/R3：shapes / altLabels / subPropertyOf 回填 range + parent。"""
+    r = client.post(
+        "/api/ontology/load",
+        files={"file": ("decl.ttl", DECLARATIONS_TTL.encode("utf-8"), "text/turtle")},
+    )
+    assert r.status_code == 200, r.text
+    d = client.get("/api/ontology/edit-model").json()
+
+    classes = {c["id"]: c for c in d["classes"]}
+    assert classes["Contract"]["altLabels"] == ["合同"]
+    assert classes["Party"]["altLabels"] == []
+
+    obj = {p["id"]: p for p in d["objectProps"]}
+    assert obj["hasBuyer"]["range"] == "Party"
+    assert obj["hasBuyer"]["parent"] == "hasParty"
+    assert set(obj["hasBuyer"]["altLabels"]) == {"甲方", "采购方", "需方"}
+    assert obj["hasParty"]["range"] == "Party"
+    assert obj["hasParty"]["parent"] is None
+
+    data = {p["id"]: p for p in d["dataProps"]}
+    assert data["hasSigningDate"]["range"] == "date"
+    assert data["hasSigningDate"]["parent"] is None
+    assert data["hasSigningDate"]["altLabels"] == ["签署日"]
+
+    individuals = {i["id"]: i for i in d["individuals"]}
+    assert individuals["contract1"]["altLabels"] == ["合同一"]
+    # 形状不是业务个体（局部过滤，不动全局个体口径）
+    assert "PurchaseContractShape" not in individuals
+    assert "InverseShape" not in individuals
+
+    shapes = {s["shape"]: s for s in d["shapes"]}
+    purchase = shapes["PurchaseContractShape"]
+    assert purchase["targetClass"] == "Contract"
+    props = {p["path"]: p for p in purchase["properties"]}
+    assert props["hasBuyer"]["minCount"] == 1
+    assert props["hasBuyer"]["maxCount"] is None
+    assert props["hasSigningDate"]["minCount"] == 0
+    # sh:path 是 inversePath 表达式 → 跳过，不猜路径
+    assert shapes["InverseShape"]["properties"] == []
+
+
+def test_edit_model_declaration_fields_are_always_present():
+    """#420 验收 4：无 SHACL / 别名 / 父属性时，字段仍然恒在。"""
+    d = client.get("/api/ontology/edit-model").json()
+    assert d["shapes"] == []
+    for item in d["classes"] + d["objectProps"] + d["dataProps"] + d["individuals"]:
+        assert isinstance(item["altLabels"], list)
+    for item in d["objectProps"] + d["dataProps"]:
+        assert "parent" in item
+    by_id = {p["id"]: p for p in d["objectProps"]}
+    assert by_id["has_capability"]["parent"] is None
+
+
+def test_edit_model_declaration_roundtrip_preserves_shacl_and_skos(restore_engine):
+    """#420 验收 6：保存写回不动底图里的 SHACL / SKOS 声明。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("decl.ttl", DECLARATIONS_TTL.encode("utf-8"), "text/turtle")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    saved = client.post("/api/ontology/save", json={
+        "model": model, "filename": "decl-edited.owl", "mode": "new",
+    })
+    assert saved.status_code == 200, saved.text
+
+    content = client.get("/api/ontology/source").json()["content"]
+    g = Graph().parse(data=content, format="xml")
+    sh = Namespace("http://www.w3.org/ns/shacl#")
+    skos = Namespace("http://www.w3.org/2004/02/skos/core#")
+    ex = Namespace("http://example.org/decl#")
+
+    assert (ex.PurchaseContractShape, RDF.type, sh.NodeShape) in g
+    assert (ex.hasBuyer, RDFS.subPropertyOf, ex.hasParty) in g
+    assert (ex.hasBuyer, skos.altLabel, Literal("甲方", lang="zh")) in g
+    assert any(
+        g.value(prop, sh.path) == ex.hasBuyer
+        for prop in g.objects(ex.PurchaseContractShape, sh.property)
+    )
+
+    again = client.get("/api/ontology/edit-model").json()
+    assert {s["shape"] for s in again["shapes"]} >= {"PurchaseContractShape", "InverseShape"}
+    buyer = {p["id"]: p for p in again["objectProps"]}["hasBuyer"]
+    assert buyer["range"] == "Party" and buyer["parent"] == "hasParty"
+
+
+def test_edit_model_can_override_inherited_range(restore_engine):
+    """继承来的 range 是只读视图；用户显式改成不同值时要写回。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("decl.ttl", DECLARATIONS_TTL.encode("utf-8"), "text/turtle")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    buyer = next(p for p in model["objectProps"] if p["id"] == "hasBuyer")
+    assert buyer["range"] == "Party" and buyer["parent"] == "hasParty"
+    buyer["range"] = "Contract"
+
+    saved = client.post("/api/ontology/save", json={
+        "model": model, "filename": "decl-override.owl", "mode": "new",
+    })
+    assert saved.status_code == 200, saved.text
+
+    again = client.get("/api/ontology/edit-model").json()
+    buyer = next(p for p in again["objectProps"] if p["id"] == "hasBuyer")
+    assert buyer["range"] == "Contract"
+    assert buyer["parent"] is None
 
 
 def test_edit_model_props_domain_range():

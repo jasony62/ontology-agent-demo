@@ -4097,7 +4097,13 @@ def advice_dispose(
     responses={
         200: {
             "model": EditModel,
-            "description": "当前本体的结构化编辑模型（类 / 对象属性 / 数据属性 / 个体）。",
+            "description": (
+                "当前本体的结构化编辑模型（类 / 对象属性 / 数据属性 / 个体）。"
+                "只读补充（#420）：`shapes`（SHACL 具名 NodeShape；`sh:path` 只"
+                "处理简单 IRI，inverse / sequence 路径表达式跳过）、`altLabels`"
+                "（skos:altLabel）、对象/数据属性的 `parent`（range 沿 "
+                "rdfs:subPropertyOf 回填时的来源属性）。"
+            ),
         },
     },
 )

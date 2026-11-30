@@ -140,7 +140,7 @@
 | `abox.py` | ABox 事务仓库（实现已迁 `ontology_plugin_sdk.abox`，此处兼容导出）：删除 / 撤回 / 批量导入 / 增量落盘，变更计数交给适配器 |
 | `proof.py` | 结构化证明导出：asserted / derived / unproven，供 `/api/ontology/proof` 与 `explain_proof` |
 | `rules.py` | SHACL 业务规则层：执行 `rules/*.ttl`（pyshacl CONSTRUCT），激活时按序产出派生三元组 |
-| `merge_check.py` | 合并冲突预检：同义异定义 / 名称冲突 / 公理矛盾三类扫描 |
+| `merge_check.py` | 合并冲突预检：同义异定义 / 名称冲突 / 公理矛盾三类扫描；签名基准是原始声明图（raw），不用推理物化图（#400） |
 | `protocol.py` / `plugin.py` | 领域插件契约与门面的兼容导出（实现已在 SDK） |
 | `cq_axioms.py` / `cq_locate.py` | CQ 依据定位：题干 → 命中条目 → 图内公理 / Turtle 原文 |
 

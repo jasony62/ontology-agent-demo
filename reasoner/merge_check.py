@@ -18,10 +18,14 @@ OWL 等价/传递链深扫、自动消歧列未来工作。
 暴露不了「同名不同义」（语义错位非逻辑矛盾）——三类扫描是物化覆盖不了的
 合并方向检查。
 
+签名基准必须是**原始声明图**（`engine.raw`），不能是推理物化图（`engine.g`）：
+owlrl 会给每个类补自反 / 传递 `subClassOf`，逐字一致的入侧也会被误报成
+「同 URI 异定义」（#400；`advice/preflight.py` 同样用 raw）。
+
 用法：
     from reasoner.merge_check import compare, run_merge_check
     report = compare(current_graph, incoming_graph)      # 纯函数（两侧已解析）
-    report = run_merge_check(engine.g, ttl_text)         # 解析 + 纯函数
+    report = run_merge_check(engine.raw, ttl_text)       # 解析 + 纯函数
 """
 
 from __future__ import annotations

@@ -20,6 +20,7 @@
 - **判定 run 的哈希覆盖判定范围（#411 P2）**：`batch_hash` 改为整图（基线 + 全部会话断言）的 RDFC-1.0 哈希，`last_batch_hash` 另行记录最后一批；同一会话两次判定（中间无写入）哈希相同，提交第二批后变化且可用 `canonical_hash(ENGINE.g)` 复算。
 - **actor 取值统一，DELETE 冲突不再静默落缺省（#414）**：两处 POST（session-graph / judgements）只从 body 取 actor，显式空值报 400；DELETE 保持 query 为主、也接受 body，query 与 body 不一致时返回 400 `detail.error = actor_conflict`，不再静默落 `human/web`。
 - **编辑模型与计数 / 图谱统一个体口径，`rdf:Description` 形态个体不再漏掉（#409）**：`GET /api/ontology/edit-model` 此前只遍历显式 `owl:NamedIndividual`，导入常见 RDF/XML（个体只写 `<rdf:Description>` + 业务类 `rdf:type`）时会出现「领域页 2 个、图谱 2 个、编辑器 0 个」。现在个体循环复用 `_business_individuals()` 宽口径（显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语），并仍读**物化前的断言图**，不把 OWL RL 推理新增的具名个体当成用户实体。自带本体（29 个个体）行为不变；导入 → 另存新本体的无损往返有回归用例。
+- **`merge_check` 改用原始声明图作签名基准，逐字一致不再误报 45 条冲突（#400）**：MCP 工具 `merge_check` 此前拿推理物化图（`engine.g`）做 current 侧签名，owlrl 给每个类补的自反 / 传递 `subClassOf` 会把逐字一致的入侧整批误报成 `same_uri_diff_definition`（agent_task 本体实测 45 条）。现改用 `engine.raw`（与 `advice/preflight.py` 同口径），同内容 0 冲突；手工注入一处 `rdfs:subClassOf` 差异仍正常检出。推理视角不是这个工具的职责——它只体检声明层的合并冲突。
 
 ## [0.10.3] - 2026-11-24
 

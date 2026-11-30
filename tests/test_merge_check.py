@@ -10,7 +10,7 @@
 
 import os
 
-from rdflib import Graph
+from rdflib import Graph, RDFS, URIRef
 
 from reasoner.merge_check import compare, parse_rdf, run_merge_check
 from reasoner.engine import ONTO_PATH, OntologyEngine
@@ -172,3 +172,57 @@ def test_registered_tool_end_to_end():
     # 语法错走 error 通道
     r2 = server.tools["merge_check"]("broken @@@")
     assert "error" in r2 and "解析失败" in r2["error"]
+
+
+MINI_TTL = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <http://example.org/mini#> .
+
+ex:Child a owl:Class ; rdfs:subClassOf ex:Parent .
+ex:Parent a owl:Class .
+"""
+
+
+def _tool_with_engine(engine):
+    class FakeServer:
+        def __init__(self):
+            self.tools = {}
+
+        def tool(self, description=None):
+            def deco(fn):
+                self.tools[fn.__name__] = fn
+                return fn
+            return deco
+
+    server = FakeServer()
+    mcp_server._register_generic_tools(server, lambda: engine, None, None)
+    return server.tools["merge_check"]
+
+
+def test_merge_check_uses_raw_declaration_graph(tmp_path):
+    """#400：逐字一致的入侧不得因物化自反/传递 subClassOf 误报冲突。"""
+    onto = tmp_path / "mini.owl"
+    onto.write_text(MINI_TTL, encoding="utf-8")
+    engine = OntologyEngine(str(onto))
+    tool = _tool_with_engine(engine)
+
+    raw_ttl = engine.raw.serialize(format="turtle")
+    report = tool(raw_ttl)
+    assert report["summary"]["conflicts"] == 0
+    assert report["summary"]["warnings"] == 0
+
+    # 真差异仍要检出：Child 的父类从 Parent 换成 InjectedParent
+    incoming = Graph()
+    for triple in engine.raw:
+        incoming.add(triple)
+    child = URIRef("http://example.org/mini#Child")
+    parent = URIRef("http://example.org/mini#Parent")
+    injected = URIRef("http://example.org/mini#InjectedParent")
+    incoming.remove((child, RDFS.subClassOf, parent))
+    incoming.add((child, RDFS.subClassOf, injected))
+    conflict = tool(incoming.serialize(format="turtle"))
+    assert any(
+        item["type"] == "same_uri_diff_definition" and item["entity"] == "Child"
+        for item in conflict["conflicts"]
+    )
+

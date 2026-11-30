@@ -306,6 +306,10 @@ class OntologyEngine:
         self.g = Graph()
         self._parse_sources(self.raw)
         self._parse_sources(self.g)
+        # #416：断言图 = 源文件 + 全部会话断言（expand 前的中间态）。
+        # 没有会话断言时直接复用 raw，避免每次启动多建一张图；
+        # rebuild_graph 会换成真正的「raw + 会话断言」新图。
+        self.asserted = self.raw
 
         # 领域规则清单：默认空，由宿主（domains/manager / mcp 启动流程）按
         # 本领域包目录显式登记；reparse() 会按它重放（见 set_rule_paths）
@@ -372,6 +376,7 @@ class OntologyEngine:
         new_ns = Namespace(resolve_ns(self.onto_path, new_raw, use_xml_base=self.extensions_dir is None))
         # 全部成功 → 原子切换
         self.raw, self.g, self.NS = new_raw, new_g, new_ns
+        self.asserted = new_raw
         self.source_format = new_format
         # 重载是从源文件回到基线：会话断言 / 最后一批元数据一并失效，
         # 否则「清空 = 重载基线」之后还会残留旧批次哈希。
@@ -535,7 +540,7 @@ class OntologyEngine:
 
         三层互斥且相加等于推理新增总数。
         """
-        added = set(self.g) - set(self.raw)
+        added = set(self.g) - set(self.asserted)
         meta = self._meta_namespaces()
         reflexive = meta_layer = business = 0
         for subject, predicate, obj in added:
@@ -733,17 +738,22 @@ class OntologyEngine:
             apply_rules(self, self._rule_paths)
 
     def rebuild_graph(self, extra_triples=()) -> None:
-        """从断言图重建物化图 + 追加额外断言 + 重推理（#412）。
+        """从断言图重建物化图 + 追加额外断言 + 重推理（#412 / #416）。
 
         会话级临时图必须用「全量重建」而不是在脏图上增量打补丁：OWL RL
         没有增量回滚，逐条删三元组会把上一批的派生边留在图里。重建后
-        `g = raw + extra_triples + expand`，派生边恰好是当前断言集的结论，
-        同一批断言连提 N 次图规模也恒定。
+        `g = asserted + expand`，其中 `asserted = raw + extra_triples`；
+        `self.asserted` 就是 expand 前的中间态，`reasoning=none` 的查询
+        直接读它，不用每次临时拼图。
         """
-        graph = Graph()
+        asserted = Graph()
         for triple in self.raw:
-            graph.add(triple)
+            asserted.add(triple)
         for triple in extra_triples:
+            asserted.add(triple)
+        self.asserted = asserted
+        graph = Graph()
+        for triple in asserted:
             graph.add(triple)
         self.g = graph
         self.reparse()
@@ -776,9 +786,16 @@ class OntologyEngine:
     # ---------------- 通用查询接口（对外，与本体定义无关） ----------------
 
     def query_sparql(self, sparql: str, first_ms: int | None = None,
-                      total_ms: int | None = None) -> list[dict] | dict:
+                      total_ms: int | None = None,
+                      reasoning: str = "owlrl") -> list[dict] | dict:
         """执行 SPARQL 查询：SELECT 返回 [{变量: 值}, ...]（IRI 值转短名），
         ASK 返回 {"askAnswer": true|false}（#177，与 cq_runner 的 ASK 分支对齐）。
+
+        `reasoning` 选图（#416）：
+          - `owlrl`（缺省）：推理闭包（`self.g`），既有调用方行为不变；
+          - `none`：断言图（`self.asserted` = 源文件 + 全部会话断言），
+            用于「数据里缺什么」类检查——闭包会补 range / owl:Thing 类型，
+            在闭包上查「缺类型」永远假阴性。
 
         两段式超时（可选）：first_ms（首批结果就绪时限，非流式近似）/ total_ms
         （整体完成时限，硬上限），未传时读环境变量
@@ -787,10 +804,16 @@ class OntologyEngine:
         两段均未启用时直通原执行路径（零线程开销、逐字节兼容）。
         超时抛 SparqlTimeoutError（kind/limit_ms），单次超时仅放弃该查询。
         """
+        if reasoning not in {"none", "owlrl"}:
+            raise ValueError(
+                "reasoning 只能是 none / owlrl：none=断言图（源文件+会话断言），"
+                "owlrl=推理闭包"
+            )
+        graph = self.g if reasoning == "owlrl" else self.asserted
         first, total = _resolve_timeouts(first_ms, total_ms)
         if first is None and total is None:
-            return _consume_query(self.g, sparql)
-        return _run_query_timed(self.g, sparql, first, total)
+            return _consume_query(graph, sparql)
+        return _run_query_timed(graph, sparql, first, total)
 
     @staticmethod
     def _graph_edge_label(predicate) -> str:
@@ -968,7 +991,8 @@ class OntologyEngine:
         nodes: dict[str, dict] = {}
         edges: list[dict] = []
         full = self.g                 # 完整图：类身份判定与结构边来源
-        is_asserted = graph is self.raw
+        # #416：asserted 可能是「raw + 会话断言」的新图，不能只认 raw
+        is_asserted = graph is self.raw or graph is self.asserted
 
         def ensure_node(iri: URIRef) -> str:
             key = local(iri)
@@ -1076,17 +1100,24 @@ class OntologyEngine:
         return {"nodes": list(nodes.values()), "edges": edges}
 
     def materialized(self) -> dict:
-        """物化 diff：原始断言图 + 推理新增图 + 统计。"""
+        """物化 diff：断言图（源文件 + 会话断言）+ 推理新增图 + 统计。
+
+        #416 R6：`triples_asserted` / `asserted` / `inferred_added` 统一用
+        「raw + 会话断言」口径；源文件-only 的数量另给 `triples_source`，
+        不让一个字段顶两种含义。
+        """
+        asserted = self.asserted
         inferred_graph = Graph()
-        for triple in set(self.g) - set(self.raw):
+        for triple in set(self.g) - set(asserted):
             inferred_graph.add(triple)
         return {
             "stats": {
-                "triples_asserted": len(self.raw),
+                "triples_source": len(self.raw),
+                "triples_asserted": len(asserted),
                 "triples_materialized": len(self.g),
-                "inferred_added": len(self.g) - len(self.raw),
+                "inferred_added": len(self.g) - len(asserted),
             },
-            "asserted": self._graph_data(self.raw),
+            "asserted": self._graph_data(asserted),
             "inferred": self._graph_data(inferred_graph),
         }
 

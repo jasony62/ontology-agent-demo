@@ -1903,7 +1903,8 @@ def import_individuals(req: ImportRequest):
             "model": SparqlResultsResponse,
             "description": (
                 "SPARQL 结果：SELECT 返回结果行（键为变量名，IRI 值已转成短名）；"
-                "ASK 返回 {askAnswer: true|false}。"
+                "ASK 返回 {askAnswer: true|false}。`reasoning` 选图：owlrl（缺省）"
+                "查推理闭包，none 查断言图（源文件 + 会话断言）。"
             ),
         },
         **ERROR_400,
@@ -1914,11 +1915,14 @@ def sparql_query(req: SparqlRequest):
     """SPARQL 查询入口（支持面见 README「SPARQL 支持边界」）。
 
     SELECT 返回 {results: [...]}；ASK 返回 {askAnswer: true|false}（#177）。
+    `reasoning=none` 查断言图（源文件 + 会话断言），`owlrl`（缺省）查推理闭包
+    （#416）——「数据里缺什么类型」类检查必须用 none。
     给调用方：两段式超时（可选，环境变量 ONTOLOGY_SPARQL_FIRST_RESULT_TIMEOUT_MS /
     ONTOLOGY_SPARQL_TOTAL_TIMEOUT_MS）：超时返回 408 与结构化详情，而非挂住。
     """
+    reasoning = _reasoning_param(str(req.reasoning))
     try:
-        result = ENGINE.query_sparql(req.sparql)
+        result = ENGINE.query_sparql(req.sparql, reasoning=reasoning)
         return result if isinstance(result, dict) else {"results": result}
     except SparqlTimeoutError as exc:
         raise HTTPException(
@@ -2532,17 +2536,45 @@ def _cq_actor(actor_type: str, actor: str) -> tuple[str, str]:
     return actor_type, actor
 
 
-def _actor_from_body(body: dict) -> tuple[str, str]:
-    """POST body 的 actor 取值（#414）：显式空值报 400，不静默落 web。
+def _actor_from_body(body: dict, request: Request | None = None) -> tuple[str, str, str]:
+    """POST body 的 actor 取值（#414 / #417）：返回 (actor_type, actor, source)。
 
-    与 DELETE 的 query 口径不同，两处 POST（session-graph / judgements）只从
-    body 取；未传才落缺省 human/web。
+    - query 出现 actor / actor_type → 400 `actor_in_query`：actor 只从 body 取，
+      传错位置不能静默落到缺省；
+    - body 显式空值 → 400；未传才落缺省 human/web；
+    - source 记 body / default，供审计排障。
     """
+    if request is not None:
+        for key in ("actor_type", "actor"):
+            if key in request.query_params:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "actor_in_query",
+                        "message": f"actor 只从 body 取；请把 {key} 放进请求体",
+                    },
+                )
+    provided = "actor_type" in body or "actor" in body
     raw_type = body.get("actor_type", "human")
     raw_actor = body.get("actor", "web")
     actor_type = str(raw_type).strip() if raw_type is not None else "human"
     actor = str(raw_actor).strip() if raw_actor is not None else "web"
-    return _cq_actor(actor_type or "human", actor)
+    actor_type, actor = _cq_actor(actor_type or "human", actor)
+    return actor_type, actor, ("body" if provided else "default")
+
+
+def _reasoning_param(value: str) -> str:
+    """reasoning 只接受 none / owlrl（#416）；布尔或其他值给可操作 400。"""
+    value = str(value).strip()
+    if value not in {"none", "owlrl"}:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "reasoning 只能是 none / owlrl：none=断言图（源文件 + 会话断言），"
+                "owlrl=推理闭包；不接受 true / false 或其他值"
+            ),
+        )
+    return value
 
 
 def _actor_conflict(query_value: str, body_value: str, field: str) -> None:
@@ -3180,7 +3212,7 @@ def _require_imported_session() -> None:
         **ERROR_400,
     },
 )
-def session_graph_apply(payload: dict | None = Body(None)):
+def session_graph_apply(request: Request, payload: dict | None = Body(None)):
     """把一批记录个体写入会话级临时图（仅导入的本体、仅进程内）。
 
     这是「先装本体、再逐条提记录」的输入缓冲：导入的本体文件不变，重启即失。
@@ -3188,10 +3220,11 @@ def session_graph_apply(payload: dict | None = Body(None)):
     从源文件重载基线，而不是逐条删三元组。
 
     `replace: true` 只替换本批涉及的记录名（#412）；其余记录与派生不受影响。
+    actor 只从 body 取；query 出现 actor 报 400 `actor_in_query`（#417）。
     """
     _require_imported_session()
     body = payload or {}
-    actor_type, actor = _actor_from_body(body)
+    actor_type, actor, actor_source = _actor_from_body(body, request)
     ontology_id, _ = _cq_identity()
     try:
         ops, replace, subjects = session_graph.normalize(ENGINE, body)
@@ -3212,12 +3245,15 @@ def session_graph_apply(payload: dict | None = Body(None)):
     }
     session_graph.record_audit(
         ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
+        actor_source=actor_source,
         batch_hash=batch_hash, record_count=record_count, replace=replace, **stats,
     )
     return {
         "status": "ok",
         "mode": "imported",
         "replace": replace,
+        "actor_type": actor_type,
+        "actor": actor,
         "batch_hash": batch_hash,
         "records": record_count,
         "applied_at": applied_at,
@@ -3257,6 +3293,12 @@ def session_graph_clear(
     body_actor = str(body.get("actor") or "").strip()
     _actor_conflict(query_actor, body_actor, "actor")
     _actor_conflict(query_type, body_type, "actor_type")
+    if query_actor or query_type:
+        actor_source = "query"
+    elif body_actor or body_type:
+        actor_source = "body"
+    else:
+        actor_source = "default"
     actor_type, actor = _cq_actor(
         query_type or body_type or "human",
         query_actor or body_actor or "web",
@@ -3267,6 +3309,7 @@ def session_graph_clear(
     ENGINE.session_batch = None
     session_graph.record_audit(
         ontology_id, "session_graph_clear", actor_type=actor_type, actor=actor,
+        actor_source=actor_source,
         cleared_batch_hash=previous.get("batch_hash"),
         **stats,
     )
@@ -3301,25 +3344,32 @@ def session_graph_audit(
             "model": OpenEnvelope,
             "description": (
                 "判定 run：逐条检查的 verdict / hit_count / details，附 "
-                "batch_hash（规范化图哈希）、hash_scope、actor 与 summary；"
-                "fail = 发现违规（检查 SELECT 返回了行），与 CQ 的「答案不符」方向相反。"
+                "batch_hash（按 reasoning 选图后的规范化哈希）、reasoning、"
+                "hash_scope、actor 与 summary；reasoning 缺省 none（断言图），"
+                "可选 owlrl（推理闭包）。fail = 检查 SELECT 走 fail 分支，"
+                "与 CQ 的「答案不符」方向相反。"
             ),
         },
         **ERROR_400,
     },
 )
-def judgement_run(payload: dict | None = Body(None)):
+def judgement_run(request: Request, payload: dict | None = Body(None)):
     """跑一组判定检查，落一条最小 run（复用 `runs/judgement/`）。
 
     一条检查 = 一条 SPARQL SELECT。`mode=violation`（缺省）的每一行是违规；
     `mode=ok` 的每一行是「应有证据」，0 行才算不通过（#411 P1）。可以随带
     `records`（先写入会话级临时图，仅导入态）或引用最近的会话批次。
 
-    `batch_hash` 始终是**判定范围所在整图**的规范化哈希（#411 P2）；
+    `reasoning` 缺省 `none`（断言图）：判定问的是「数据里有什么、缺什么」，
+    闭包会补 range / owl:Thing 类型，让「缺类型」类检查假阴性（#416 R7）。
+    `batch_hash` 按实际查询的图算（none → 断言图，owlrl → 闭包）；
     `last_batch_hash` 另行记录最后一批，两个口径并存、各有所指。
     """
     body = payload or {}
-    actor_type, actor = _actor_from_body(body)
+    actor_type, actor, actor_source = _actor_from_body(body, request)
+    # 缺省 none（判定问的是「数据里有什么、缺什么」）；显式 null / 布尔 / 其他
+    # 值都算非法，给可操作 400（#416 R7 / 验收 6）。
+    reasoning = _reasoning_param(str(body.get("reasoning", "none")))
     ontology_id, _ = _cq_identity()
     try:
         checks = judgement.normalize_checks(body)
@@ -3345,7 +3395,7 @@ def judgement_run(payload: dict | None = Body(None)):
         }
         session_graph.record_audit(
             ontology_id, "session_graph_write", actor_type=actor_type, actor=actor,
-            via="judgement", batch_hash=last_batch_hash,
+            actor_source=actor_source, via="judgement", batch_hash=last_batch_hash,
             record_count=record_count, **stats,
         )
         hash_scope = "batch"
@@ -3358,11 +3408,12 @@ def judgement_run(payload: dict | None = Body(None)):
         else:
             record_count = 0
             hash_scope = "graph"
-    # #411 P2：判定跑的是整图（基线 + 全部会话断言），哈希必须覆盖同一范围；
-    # 最后一批另存 last_batch_hash，不能用它冒充整图哈希。
-    batch_hash = session_graph.canonical_hash(ENGINE.g)
+    # #411 P2 / #416 R5：哈希覆盖实际查询的那张图——none=断言图，owlrl=闭包；
+    # 最后一批另存 last_batch_hash，不能用它冒充判定范围的哈希。
+    judged_graph = ENGINE.g if reasoning == "owlrl" else ENGINE.asserted
+    batch_hash = session_graph.canonical_hash(judged_graph)
 
-    results, outcome = judgement.run_checks(ENGINE, checks)
+    results, outcome = judgement.run_checks(ENGINE, checks, reasoning=reasoning)
     ran_at = session_graph.now()
     run = judgement.build_run(
         run_id=judgement.run_id(ran_at),
@@ -3372,6 +3423,7 @@ def judgement_run(payload: dict | None = Body(None)):
         batch_hash=batch_hash,
         last_batch_hash=last_batch_hash,
         hash_scope=hash_scope,
+        reasoning=reasoning,
         record_count=record_count,
         checks=results,
         verdict=outcome["verdict"],
@@ -3420,14 +3472,16 @@ def judgement_runs(
         200: {
             "model": OpenEnvelope,
             "description": (
-                "物化 diff：原始断言图、推理新增图与统计"
-                "（stats / asserted / inferred）；形状由引擎决定。"
+                "物化 diff：断言图（源文件 + 会话断言）、推理新增图与统计"
+                "（stats / asserted / inferred）。`triples_asserted` 是断言口径，"
+                "`triples_source` 是源文件-only，`inferred_added` 与 `asserted` "
+                "同属断言口径（#416 R6）。"
             ),
         },
     },
 )
 def materialized():
-    """物化 diff：原始断言图 + 推理新增图 + 统计（通用，与领域无关）。"""
+    """物化 diff：断言图（源文件 + 会话断言）+ 推理新增图 + 统计。"""
     return ENGINE.materialized()
 
 

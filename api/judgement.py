@@ -126,12 +126,17 @@ def _result(check: dict, *, verdict: str, hit_count: int, violations: int,
     }
 
 
-def run_checks(engine, checks: list[dict]) -> tuple[list[dict], dict]:
-    """逐条执行检查，返回 (结果, 汇总)。行按 mode 解释，汇总按 mode 分桶。"""
+def run_checks(engine, checks: list[dict], *,
+               reasoning: str = "none") -> tuple[list[dict], dict]:
+    """逐条执行检查，返回 (结果, 汇总)。行按 mode 解释，汇总按 mode 分桶。
+
+    `reasoning` 透传给 `query_sparql`（#416）：判定默认查断言图（none），
+    「缺类型」类检查才不会在闭包上假阴性。
+    """
     results: list[dict] = []
     for check in checks:
         try:
-            rows = engine.query_sparql(check["query"])
+            rows = engine.query_sparql(check["query"], reasoning=reasoning)
         except Exception as exc:  # noqa: BLE001 - 单条检查失败不拖垮整批
             results.append(_result(
                 check, verdict="error", hit_count=0, violations=0, rows=[],
@@ -202,8 +207,8 @@ def run_id(ran_at: str) -> str:
 
 def build_run(*, run_id: str, ran_at: str, actor_type: str, actor: str,
               batch_hash: str, last_batch_hash: str | None, hash_scope: str,
-              record_count: int, checks: list[dict], verdict: str,
-              summary: dict) -> dict:
+              reasoning: str, record_count: int, checks: list[dict],
+              verdict: str, summary: dict) -> dict:
     return {
         "run_id": run_id,
         "kind": "judgement",
@@ -211,6 +216,7 @@ def build_run(*, run_id: str, ran_at: str, actor_type: str, actor: str,
         "actor_type": actor_type,
         "actor": actor,
         "batch_hash": batch_hash,
+        "reasoning": reasoning,
         "last_batch_hash": last_batch_hash,
         "hash_scope": hash_scope,
         "record_count": record_count,

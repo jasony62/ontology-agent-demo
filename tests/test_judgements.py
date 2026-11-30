@@ -136,6 +136,7 @@ def test_judgement_finds_violations_with_details(restore_engine):
     }
     assert run["actor"] == "review-bot"
     assert run["actor_type"] == "agent"
+    assert run["reasoning"] == "none"
     assert run["batch_hash"].startswith("sha256:")
     assert run["last_batch_hash"].startswith("sha256:")
     assert run["batch_hash"] != run["last_batch_hash"]
@@ -227,23 +228,30 @@ def test_judgement_writes_separate_runs_dir(restore_engine):
     assert cq_runs == []
 
 
-def test_judgement_hash_covers_whole_graph(restore_engine):
-    """#411 P2：run 的 batch_hash = 判定范围整图；last_batch_hash 另行记录。"""
+def test_judgement_hash_covers_judged_graph(restore_engine):
+    """#411 P2 / #416 R5：batch_hash 覆盖实际判定的图，last_batch_hash 另记。"""
     assert _upload().status_code == 200
     session = client.post("/api/ontology/session-graph", json=BAD_BATCH)
     assert session.status_code == 200
     batch_hash = session.json()["batch_hash"]
 
     first = _judge().json()
+    assert first["reasoning"] == "none"
     assert first["hash_scope"] == "session"
-    assert first["batch_hash"] == SG.canonical_hash(M.ENGINE.g)
+    assert first["batch_hash"] == SG.canonical_hash(M.ENGINE.asserted)
     assert first["last_batch_hash"] == batch_hash
 
-    # 中间无写入：两次判定整图哈希相同
+    # 切换判定的图：owlrl → 闭包哈希，和 none 不同
+    owl = _judge(reasoning="owlrl").json()
+    assert owl["reasoning"] == "owlrl"
+    assert owl["batch_hash"] == SG.canonical_hash(M.ENGINE.g)
+    assert owl["batch_hash"] != first["batch_hash"]
+
+    # 中间无写入：同一 reasoning 两次判定哈希相同
     second = _judge().json()
     assert second["batch_hash"] == first["batch_hash"]
 
-    # 提交第二批后：整图哈希变化，last_batch_hash 跟着最后一批走
+    # 提交第二批后：断言图哈希变化，last_batch_hash 跟着最后一批走
     second_batch = {"records": [{
         "id": "contract_3", "types": ["Contract"], "literals": {"amount": 9},
     }]}
@@ -251,7 +259,7 @@ def test_judgement_hash_covers_whole_graph(restore_engine):
     assert applied.status_code == 200
     third = _judge().json()
     assert third["batch_hash"] != first["batch_hash"]
-    assert third["batch_hash"] == SG.canonical_hash(M.ENGINE.g)
+    assert third["batch_hash"] == SG.canonical_hash(M.ENGINE.asserted)
     assert third["last_batch_hash"] == applied.json()["batch_hash"]
 
 
@@ -338,3 +346,13 @@ def test_judgement_check_error_does_not_count_as_pass(restore_engine):
     assert body["summary"]["errors"] == 1
     assert body["summary"]["modes"]["violation"]["error"] == 1
     assert body["checks"][0]["error"]
+
+
+def test_judgement_rejects_actor_in_query():
+    """#417 R1：judgements 的 actor 也只从 body 取。"""
+    r = client.post(
+        "/api/ontology/judgements?actor=probe",
+        json={"checks": [{"id": "X", "query": "SELECT ?s WHERE { ?s ?p ?o }"}]},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "actor_in_query"

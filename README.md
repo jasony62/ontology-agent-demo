@@ -225,7 +225,7 @@ npm run build               # 产物 frontend/app/dist
 
 | 方法   | 路径                 | 功能                                                           |
 | ---- | ------------------ | ------------------------------------------------------------ |
-| GET  | `/api/ontology/edit-model` | 当前本体 → 结构化编辑模型 JSON（classes/objectProps/dataProps/individuals） |
+| GET  | `/api/ontology/edit-model` | 当前本体 → 结构化编辑模型 JSON（classes/objectProps/dataProps/individuals）；只读补充 `shapes`（SHACL 具名 NodeShape）、`altLabels`（SKOS）、对象/数据属性 `parent`（range 沿 subPropertyOf 的回填来源，#420） |
 | POST | `/api/ontology/save` | 保存编辑模型 `{model, filename, mode: "new"\|"overwrite"}`；`new` 写入 `data/uploads/` 并切换为「导入的本体」只读领域，`overwrite` 覆盖当前本体（默认本体重建领域推理）；返回 `{status, path, filename, mode, stats, materialized}` |
 | GET  | `/api/ontology/download?name=` | 下载已保存的 OWL 文件（basename 白名单 + `data/uploads/` 限定，防路径穿越） |
 

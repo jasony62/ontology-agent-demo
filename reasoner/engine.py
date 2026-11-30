@@ -93,6 +93,10 @@ ONTO_PATH = _resolve_onto_path()
 DEFAULT_NS = "http://ontology.localhost/agent-task#"
 NS = Namespace(DEFAULT_NS)  # 默认本体命名空间（兼容旧引用；实例请用 self.NS）
 
+# 编辑模型只读扩展用：SHACL 形状 / SKOS 别名（#420）。不参与推理，也不写回。
+SHACL = Namespace("http://www.w3.org/ns/shacl#")
+SKOS = Namespace("http://www.w3.org/2004/02/skos/core#")
+
 
 # IRI 短名：实现已迁至 ontology_plugin_sdk.engine（领域包的 AboxStore 也要用，
 # 而 SDK 不能反向依赖宿主）。这里保留同名符号，历史调用点无需改动。
@@ -1199,14 +1203,112 @@ class OntologyEngine:
             out.append({"name": name, **template})
         return out
 
+    @staticmethod
+    def _first_range(g: Graph, node) -> URIRef | None:
+        """节点直接声明的 range（多个时取排序后的第一个）。"""
+        ranges = sorted(
+            {o for o in g.objects(node, RDFS.range) if isinstance(o, URIRef)},
+            key=str,
+        )
+        return ranges[0] if ranges else None
+
+    def _range_with_parent(self, g: Graph, prop) -> tuple[URIRef | None, URIRef | None]:
+        """沿 rdfs:subPropertyOf 上溯，找最近声明的 range（#420 R3）。
+
+        返回 `(range, parent)`：`parent` 是 range 的来源属性（直接声明时为
+        None），供调用方核对回填依据。BFS 按层推进；同一层多个父属性都有
+        range 时取排序后的第一个；visited 保证环终止。只回填 range，
+        domain 不扩（issue 明确边界）。
+        """
+        direct = self._first_range(g, prop)
+        if direct is not None:
+            return direct, None
+
+        visited = {prop}
+        level = [prop]
+        while level:
+            candidates: list[tuple[URIRef, URIRef]] = []
+            next_level: list[URIRef] = []
+            for node in level:
+                parents = sorted(
+                    {o for o in g.objects(node, RDFS.subPropertyOf) if isinstance(o, URIRef)},
+                    key=str,
+                )
+                for parent in parents:
+                    if parent in visited:
+                        continue
+                    visited.add(parent)
+                    rng = self._first_range(g, parent)
+                    if rng is not None:
+                        candidates.append((parent, rng))
+                    else:
+                        next_level.append(parent)
+            if candidates:
+                parent, rng = min(candidates, key=lambda item: str(item[0]))
+                return rng, parent
+            level = next_level
+        return None, None
+
+    @staticmethod
+    def _alt_labels_of(g: Graph, node) -> list[str]:
+        """skos:altLabel 文本（去重、不回落短名；#420 R2）。"""
+        return sorted({
+            str(o) for o in g.objects(node, SKOS.altLabel)
+            if isinstance(o, Literal)
+        })
+
+    @staticmethod
+    def _sh_count(value, default):
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    def _extract_shapes(self, g: Graph) -> list[dict]:
+        """具名 sh:NodeShape → {shape, targetClass, properties}（#420 R1）。
+
+        只读：`sh:property` 通常是 BNode，这里放开 BNode 遍历；写回路径仍然
+        不建模匿名公理。`sh:path` 只处理简单 IRI，inverse / sequence 等路径
+        表达式跳过（端点描述里注明）。无 targetClass 的形状保留，字段为 null。
+        """
+        shapes: list[dict] = []
+        for shape in sorted(g.subjects(RDF.type, SHACL.NodeShape), key=str):
+            if not isinstance(shape, URIRef):
+                continue
+            targets = sorted(
+                {o for o in g.objects(shape, SHACL.targetClass) if isinstance(o, URIRef)},
+                key=str,
+            )
+            properties: list[dict] = []
+            for prop_node in g.objects(shape, SHACL.property):
+                path = g.value(prop_node, SHACL.path)
+                if not isinstance(path, URIRef):
+                    continue
+                properties.append({
+                    "path": local(path),
+                    "minCount": self._sh_count(g.value(prop_node, SHACL.minCount), 0),
+                    "maxCount": self._sh_count(g.value(prop_node, SHACL.maxCount), None),
+                })
+            properties.sort(key=lambda item: item["path"])
+            shapes.append({
+                "shape": local(shape),
+                "targetClass": local(targets[0]) if targets else None,
+                "properties": properties,
+            })
+        shapes.sort(key=lambda item: item["shape"])
+        return shapes
+
     def edit_model(self) -> dict:
         """从当前本体（原始断言图）提取结构化编辑模型 JSON。
 
         任意 OWL 可提取（rdflib 全量解析，不受前端 parser 子集限制）：
-          classes      id / label / parent（直接父类短名）/ description
-          objectProps  id / label / domain / range / characteristics（功能性/传递性等）
-          dataProps    id / label / domain / range（标量类型短名）
-          individuals  id / label / types（类型断言）/ assertions（对象/数据属性取值）
+          classes      id / label / altLabels / parent（直接父类短名）/ description
+          objectProps  id / label / altLabels / domain / range / parent / characteristics
+          dataProps    id / label / altLabels / domain / range / parent
+          individuals  id / label / altLabels / types（类型断言）/ assertions
+          shapes       SHACL 具名 NodeShape [{shape, targetClass, properties}]
           disjoints    owl:disjointWith 的具名对 [{a, b}]（#112）
           definedClasses  模板定义类 [{name, baseClass, property, valueClass}]（#117）
 
@@ -1215,6 +1317,15 @@ class OntologyEngine:
         不建模，写回时原样保留。`definedClasses` 只提取
         `X ≡ A ⊓ ∃p.C` 这一种模板，且从断言图（self.raw）读——物化图里
         owlrl 会把每个类展开成自反等价，从那里读会看到 32 条假公理。
+
+        #420 只读补充（不改变写回协议）：
+          - `shapes` 放开 BNode 遍历提取 `sh:property`，但 `sh:path` 只处理
+            简单 IRI，inverse / sequence 路径表达式跳过；只导出具名 NodeShape。
+          - `altLabels` 取 `skos:altLabel` 文本（去重、不回落短名）。
+          - objectProps / dataProps 的 `range` 沿 `rdfs:subPropertyOf` BFS
+            回填最近声明，`parent` 给出 range 来源属性；domain 不扩。
+          - individuals 局部跳过 `rdf:type sh:NodeShape` 的主语（#420 随修）；
+            不改 `_meta_namespaces()` 的全局个体口径。
         """
         ns = str(self.NS)
         g = self.raw
@@ -1242,6 +1353,7 @@ class OntologyEngine:
             classes.append({
                 "id": local(cls),
                 "label": label_of(cls),
+                "altLabels": self._alt_labels_of(g, cls),
                 "parent": local(parent) if parent is not None else None,
                 "description": str(comment) if comment is not None else "",
             })
@@ -1251,7 +1363,9 @@ class OntologyEngine:
             if isinstance(p, BNode):
                 continue
             domain = next((o for o in g.objects(p, RDFS.domain) if isinstance(o, URIRef)), None)
-            rng = next((o for o in g.objects(p, RDFS.range) if isinstance(o, URIRef)), None)
+            rng, range_parent = self._range_with_parent(g, p)
+            if rng == OWL.Thing:
+                rng, range_parent = None, None
             chars = [c for c in self.PROPERTY_CHARACTERISTICS if (p, RDF.type, OWL[c]) in g]
             # #117：逆属性按「一条逻辑公理」提取——两向声明的同一对只出现一次；
             # 多逆属性时取排序后的第一个（现有数据至多一条）。
@@ -1266,9 +1380,12 @@ class OntologyEngine:
             object_props.append({
                 "id": local(p),
                 "label": label_of(p),
+                "altLabels": self._alt_labels_of(g, p),
                 # owl:Thing 无约束意义，归一为 None
                 "domain": local(domain) if domain is not None and domain != OWL.Thing else None,
-                "range": local(rng) if rng is not None and rng != OWL.Thing else None,
+                "range": local(rng) if rng is not None else None,
+                # range 沿 subPropertyOf 回填时的来源属性；直接声明为 None
+                "parent": local(range_parent) if range_parent is not None else None,
                 "characteristics": chars,
                 "inverseOf": local(inverse) if inverse is not None else None,
             })
@@ -1278,12 +1395,16 @@ class OntologyEngine:
             if isinstance(p, BNode):
                 continue
             domain = next((o for o in g.objects(p, RDFS.domain) if isinstance(o, URIRef)), None)
-            rng = next(iter(g.objects(p, RDFS.range)), None)
+            rng, range_parent = self._range_with_parent(g, p)
+            if rng == OWL.Thing:
+                rng, range_parent = None, None
             data_props.append({
                 "id": local(p),
                 "label": label_of(p),
+                "altLabels": self._alt_labels_of(g, p),
                 "domain": local(domain) if domain is not None and domain != OWL.Thing else None,
-                "range": local(rng) if isinstance(rng, URIRef) else (str(rng) if rng is not None else None),
+                "range": local(rng) if rng is not None else None,
+                "parent": local(range_parent) if range_parent is not None else None,
             })
 
         individuals: list[dict] = []
@@ -1291,6 +1412,10 @@ class OntologyEngine:
         # 但读物化前的断言图——编辑模型不该把推理新增的个体当成用户写的实体。
         for ind in sorted(self._business_individuals(g), key=str):
             if isinstance(ind, BNode):
+                continue
+            # #420 随修：SHACL 形状不是业务个体；只在编辑模型局部过滤，
+            # 不动 _meta_namespaces() 的全局计数 / 图谱口径。
+            if any(t == SHACL.NodeShape for t in g.objects(ind, RDF.type)):
                 continue
             types = sorted({
                 local(t) for t in g.objects(ind, RDF.type)
@@ -1308,6 +1433,7 @@ class OntologyEngine:
             individuals.append({
                 "id": local(ind),
                 "label": label_of(ind),
+                "altLabels": self._alt_labels_of(g, ind),
                 "types": types,
                 "assertions": assertions,
             })
@@ -1328,6 +1454,7 @@ class OntologyEngine:
             "objectProps": object_props,
             "dataProps": data_props,
             "individuals": individuals,
+            "shapes": self._extract_shapes(g),
             "disjoints": disjoints,
             "definedClasses": self._extract_defined_classes(g),
         }
@@ -1616,7 +1743,17 @@ class OntologyEngine:
             self._set_literal(g, node, RDFS.label, p.get("label"))
             # rdfs:comment 不在编辑模型里 → 不动底图（#108：属性注释必须保留）
             self._set_iri_object(g, node, RDFS.domain, p.get("domain"), iri)
-            self._set_iri_object(g, node, RDFS.range, p.get("range"), iri)
+            # #420 R3：range 可能是从 rdfs:subPropertyOf 父属性回填的只读视图。
+            # 值没变就不把继承来的 range 物化到子属性（#108 无损往返）；
+            # 用户显式改成不同值时才写回。
+            range_value = p.get("range")
+            inherited = p.get("parent")
+            if inherited and range_value:
+                parent_range = self._first_range(g, iri(inherited))
+                if parent_range != iri(range_value):
+                    self._set_iri_object(g, node, RDFS.range, range_value, iri)
+            else:
+                self._set_iri_object(g, node, RDFS.range, range_value, iri)
             for c in self.PROPERTY_CHARACTERISTICS:
                 g.remove((node, RDF.type, OWL[c]))
             for c in p.get("characteristics", []):
@@ -1628,7 +1765,14 @@ class OntologyEngine:
             g.add((node, RDF.type, OWL.DatatypeProperty))
             self._set_literal(g, node, RDFS.label, p.get("label"))
             self._set_iri_object(g, node, RDFS.domain, p.get("domain"), iri)
-            self._set_iri_object(g, node, RDFS.range, p.get("range"), datatype_iri)
+            range_value = p.get("range")
+            inherited = p.get("parent")
+            if inherited and range_value:
+                parent_range = self._first_range(g, iri(inherited))
+                if parent_range != datatype_iri(range_value):
+                    self._set_iri_object(g, node, RDFS.range, range_value, datatype_iri)
+            else:
+                self._set_iri_object(g, node, RDFS.range, range_value, datatype_iri)
 
         for ind in model.get("individuals", []):
             node = iri(ind["id"])

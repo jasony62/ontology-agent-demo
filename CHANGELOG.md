@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
 ### Added
 
 - **本体导入接受 Turtle / N-Triples / JSON-LD，源码视图与备份跟随实际格式（#405）**：`POST /api/ontology/load` 不再只认 `.owl/.rdf/.xml`——扩展名只作提示，核心文件按**内容嗅探**（`reasoner/rdf_format.py`），`.ttl` / `.nt` / `.n3` / `.jsonld` 与 RDF/XML 同等对待；落盘统一叫 `source.owl`，里面装 Turtle 也能加载，`reload` 与重启后的新引擎走同一条格式判定，不会「传得进去、加载 500」。`GET /api/ontology/source` 新增 `format` / `media_type` / `extension`，`content` 仍是逐字原样回读；前端源码弹窗按格式选高亮器（Turtle 专用词法高亮，JSON-LD 明确降级为纯文本，不再整段错位），「原样备份」的 MIME 与扩展名反映真实格式。同一本体以 Turtle 与 RDF/XML 上传，查询结果逐条相同。

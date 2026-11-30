@@ -13,12 +13,14 @@
 - **会话图断言清单 + 全量重建，支持按记录替换（#412）**：会话断言按主体保存，每次重建都是 `raw + 全部会话断言 + expand`，同一批断言连提 N 次 `triples_total` 恒定，派生边不再跨批累积；`replace: true` 只替换本批涉及的记录名，其他记录与派生不受影响；审计新增每批 `assertions` 条数与 `replace` 标记。清空语义不变（仍是从源文件重载基线）。
 - **字面量按 `rdfs:range` 定型，标注属性可写（#413 P4）**：声明 `xsd:decimal` / `xsd:integer` / `xsd:date` 等的属性按声明类型写图（`xsd:decimal` 用 Decimal，SPARQL `SUM` 精确、阈值比较可用）；`rdfs:label` / `rdfs:comment` / skos 标注短名可写，只进展示标注层、不算 TBox；TBox 谓词继续拒绝；类型不合法返回 400 并定位到 `records[i].literals.<字段>`。
 - **判定 severity 放开自由字符串，可选 `severity_rank`（#413 P7）**：领域自有分级（如「致命 / 重大 / 一般」）不再被 400 拒绝，内置 `info / low / medium / high` 只作缺省建议；`severity_rank` 数字用于排序（越大越靠前，未给则不改变原顺序）；超长 severity / 非法 rank 返回 400 并定位到 `checks[i]`。
+- **查询与判定支持 `reasoning` 选图（#416）**：`POST /api/query` 新增 `reasoning=owlrl`（缺省，推理闭包）/ `none`（断言图 = 源文件 + 全部会话断言），`POST /api/ontology/judgements` 新增 `reasoning`（缺省 **none**，判定问「数据里有什么、缺什么」）；闭包会给缺类型节点补 `rdfs:range` / `owl:Thing` 类型，在闭包上查「缺类型」永远假阴性。引擎新增 `self.asserted`（expand 前中间态），`batch_hash` 按实际查询的图算、run 回显 `reasoning`；`materialized` 的 `triples_asserted` / `asserted` / `inferred_added` 统一含会话断言，源文件-only 另给 `triples_source`。`reasoning` 传 true / false / 其他值返回 400。
 
 ### Fixed
 
 - **判定 summary 按 mode 分桶，违规计数不再混入 ok 命中（#411 P1）**：`mode=violation`（缺省）的行是违规，`mode=ok` 的行是应有证据；`summary` 改为 `{checks, errors, modes}`，每个 mode 给 `checks / pass / fail / error / hits / violations / verdict`，`violations` 只数 violation 桶。顶层 `verdict` 语义不变（有桶不通过即 fail，跑挂为 error）。
 - **判定 run 的哈希覆盖判定范围（#411 P2）**：`batch_hash` 改为整图（基线 + 全部会话断言）的 RDFC-1.0 哈希，`last_batch_hash` 另行记录最后一批；同一会话两次判定（中间无写入）哈希相同，提交第二批后变化且可用 `canonical_hash(ENGINE.g)` 复算。
 - **actor 取值统一，DELETE 冲突不再静默落缺省（#414）**：两处 POST（session-graph / judgements）只从 body 取 actor，显式空值报 400；DELETE 保持 query 为主、也接受 body，query 与 body 不一致时返回 400 `detail.error = actor_conflict`，不再静默落 `human/web`。
+- **actor 传错位置不再静默：POST 的 query 出现 actor 即 400（#417）**：`POST /api/ontology/session-graph` 与 `POST /api/ontology/judgements` 检查 `query_params`，含 `actor` / `actor_type` 时返回 400 `detail.error = actor_in_query`（不再静默落 `human/web`，也不搞 query / body 优先级）；session-graph 响应回显实际采用的 `actor_type` / `actor`；三处入口的审计新增 `actor_source`（`body` / `default`，DELETE 为 `query`）。
 - **编辑模型与计数 / 图谱统一个体口径，`rdf:Description` 形态个体不再漏掉（#409）**：`GET /api/ontology/edit-model` 此前只遍历显式 `owl:NamedIndividual`，导入常见 RDF/XML（个体只写 `<rdf:Description>` + 业务类 `rdf:type`）时会出现「领域页 2 个、图谱 2 个、编辑器 0 个」。现在个体循环复用 `_business_individuals()` 宽口径（显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语），并仍读**物化前的断言图**，不把 OWL RL 推理新增的具名个体当成用户实体。自带本体（29 个个体）行为不变；导入 → 另存新本体的无损往返有回归用例。
 - **`merge_check` 改用原始声明图作签名基准，逐字一致不再误报 45 条冲突（#400）**：MCP 工具 `merge_check` 此前拿推理物化图（`engine.g`）做 current 侧签名，owlrl 给每个类补的自反 / 传递 `subClassOf` 会把逐字一致的入侧整批误报成 `same_uri_diff_definition`（agent_task 本体实测 45 条）。现改用 `engine.raw`（与 `advice/preflight.py` 同口径），同内容 0 冲突；手工注入一处 `rdfs:subClassOf` 差异仍正常检出。推理视角不是这个工具的职责——它只体检声明层的合并冲突。
 

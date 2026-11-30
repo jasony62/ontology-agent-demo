@@ -158,6 +158,15 @@ class SparqlRequest(BaseModel):
             "支持面见 README「SPARQL 支持边界」，建议带 LIMIT，超时返回 408。"
         ),
     )
+    reasoning: Any = Field(
+        "owlrl",
+        description=(
+            "选哪张图：owlrl（缺省）= 推理闭包；none = 断言图（源文件 + 会话断言）。"
+            "「数据里缺什么类型」类检查用 none——闭包会补 range / owl:Thing 类型，"
+            "在闭包上查缺类型永远假阴性。只接受 none / owlrl；传 true / false "
+            "或其他值返回 400（#416）。"
+        ),
+    )
 
 
 class QueryVisualRequest(SparqlRequest):

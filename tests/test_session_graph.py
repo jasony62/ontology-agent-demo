@@ -109,6 +109,9 @@ def test_session_graph_writes_and_audits(restore_engine):
     assert body["triples_added"] > 0
     assert body["batch_hash"].startswith("sha256:")
     assert body["applied_at"]
+    # #417：响应回显实际采用的 actor
+    assert body["actor_type"] == "agent"
+    assert body["actor"] == "review-bot"
 
     assert _rows() == [{"contract": "contract_1", "amount": "100"}]
 
@@ -121,6 +124,7 @@ def test_session_graph_writes_and_audits(restore_engine):
     write_entry = next(item for item in audit if item["action"] == "session_graph_write")
     assert write_entry["actor"] == "review-bot"
     assert write_entry["actor_type"] == "agent"
+    assert write_entry["actor_source"] == "body"
     assert write_entry["batch_hash"] == body["batch_hash"]
 
 
@@ -406,6 +410,7 @@ def test_session_graph_delete_actor_from_query(restore_engine):
     )
     assert entry["actor"] == "query-bot"
     assert entry["actor_type"] == "agent"
+    assert entry["actor_source"] == "query"
 
 
 def test_session_graph_delete_actor_conflict_is_400(restore_engine):
@@ -437,6 +442,7 @@ def test_session_graph_delete_accepts_body_actor(restore_engine):
         if item["action"] == "session_graph_clear"
     )
     assert entry["actor"] == "body-bot"
+    assert entry["actor_source"] == "body"
 
 
 def test_session_graph_post_rejects_explicit_empty_actor(restore_engine):
@@ -458,3 +464,59 @@ def test_session_graph_replace_empty_record_clears_old_assertions(restore_engine
     assert r.status_code == 200, r.text
     assert r.json()["assertions"] == 0
     assert _rows() == []
+
+
+# ---------------------------------------------------------------- #417 actor 传错位置
+
+def test_session_graph_post_rejects_actor_in_query(restore_engine):
+    """#417 R1：两处 POST 的 actor 只从 body 取；query 出现即 400。"""
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.post(
+        "/api/ontology/session-graph?actor=probe",
+        json={"records": [{"id": "c1", "types": ["Contract"]}]},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "actor_in_query"
+
+    # query 与 body 同时给也 400（不搞静默优先）
+    r = client.post(
+        "/api/ontology/session-graph?actor=aaa",
+        json={"records": [{"id": "c1", "types": ["Contract"]}], "actor": "bbb"},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "actor_in_query"
+
+    r = client.post(
+        "/api/ontology/session-graph?actor_type=agent",
+        json={"records": [{"id": "c1", "types": ["Contract"]}]},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"] == "actor_in_query"
+
+
+def test_session_graph_default_actor_source(restore_engine):
+    """#417 R2/R3：未传 actor 时回显缺省值，审计记 default。"""
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.post("/api/ontology/session-graph", json={
+        "records": [{"id": "c1", "types": ["Contract"]}],
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["actor_type"] == "human"
+    assert body["actor"] == "web"
+    entry = next(
+        item for item in client.get("/api/ontology/session-graph/audit").json()["entries"]
+        if item["action"] == "session_graph_write"
+    )
+    assert entry["actor_source"] == "default"
+
+
+def test_session_graph_delete_default_actor_source(restore_engine):
+    assert _upload(BASE_TTL).status_code == 200
+    r = client.request("DELETE", "/api/ontology/session-graph")
+    assert r.status_code == 200
+    entry = next(
+        item for item in client.get("/api/ontology/session-graph/audit").json()["entries"]
+        if item["action"] == "session_graph_clear"
+    )
+    assert entry["actor_source"] == "default"

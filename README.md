@@ -233,7 +233,7 @@ npm run build               # 产物 frontend/app/dist
 
 | 方法   | 路径                 | 功能                                                           |
 | ---- | ------------------ | ------------------------------------------------------------ |
-| POST | `/api/query`       | 执行 SPARQL `{sparql}`：SELECT 返回结果行，ASK 返回 `askAnswer`；IRI 自动转短名 |
+| POST | `/api/query`       | 执行 SPARQL `{sparql, reasoning?}`：SELECT 返回结果行，ASK 返回 `askAnswer`；IRI 自动转短名。`reasoning=owlrl`（缺省）查推理闭包，`none` 查断言图（源文件 + 会话断言，#416） |
 | POST | `/api/individuals` | 指定类（含子类）的个体列表 `{class_name}`                                |
 | POST | `/api/classes`     | 全部类层次（name/label/parent）                                    |
 | POST | `/api/types`       | 个体推理后的全部类型 `{individual}`                                   |
@@ -241,13 +241,13 @@ npm run build               # 产物 frontend/app/dist
 | POST | `/api/infer`       | 重新执行推理，返回三元组/个体统计与 `breakdown`（自反 / 元层 / 业务）       |
 | POST | `/api/domains/current/cq/locate` | CQ 题干 → 本体里承载它的条目（锚点 / 覆盖形态 / 证据 / 计数；只读，不调模型） |
 | POST | `/api/ontology/load` | 加载本体到当前引擎（`.owl` / `.rdf` / `.xml` / `.ttl` / `.nt` / `.n3` / `.jsonld`，按内容嗅探；自定义本体 → 「导入的本体」只读领域） |
-| GET  | `/api/ontology/materialized` | 物化后的本体（raw ∪ 推理新增）                                  |
+| GET  | `/api/ontology/materialized` | 物化 diff：`triples_asserted` / `asserted` / `inferred_added` 用「源文件 + 会话断言」口径，`triples_source` 是源文件-only（#416 R6） |
 | GET  | `/api/ontology/source` | 当前本体源码原样回读：`content` + `format` / `media_type` / `extension`（RDF/XML / Turtle / JSON-LD 等，#405） |
 | GET  | `/api/ontology/export` | 导出当前模型或物化后本体（Turtle / RDF/XML）                           |
-| POST | `/api/ontology/session-graph` | 会话级临时图：提交一批记录个体（`replace` 只替换本批记录名；重建 = 基线 + 全部会话断言 + 推理；按 `rdfs:range` 定型；仅导入的本体、仅进程内、不写 TBox、不改源文件；#406 / #412 / #413） |
+| POST | `/api/ontology/session-graph` | 会话级临时图：提交一批记录个体（`replace` 只替换本批记录名；重建 = 基线 + 全部会话断言 + 推理；按 `rdfs:range` 定型；actor 只从 body 取，响应回显 actor；仅导入的本体、仅进程内、不写 TBox、不改源文件；#406 / #412 / #413 / #417） |
 | DELETE | `/api/ontology/session-graph` | 清空会话图 = 从源文件重载基线（派生边一并归零；query / body actor 冲突报 400 `actor_conflict`；#406 / #414） |
-| GET | `/api/ontology/session-graph/audit` | 会话图写入 / 清空审计（actor 不落空；每批带 `assertions` / `replace`） |
-| POST | `/api/ontology/judgements` | 跑判定检查并落 run：一条检查 = 一条 SPARQL SELECT，`mode=violation`（缺省）返回行 = 违规、`mode=ok` 返回行 = 应有证据；`summary` 按 mode 分桶；`batch_hash` 覆盖判定整图，`last_batch_hash` 另记最后一批（#407 / #411 / #413） |
+| GET | `/api/ontology/session-graph/audit` | 会话图写入 / 清空审计（actor 不落空；每批带 `assertions` / `replace` / `actor_source`） |
+| POST | `/api/ontology/judgements` | 跑判定检查并落 run：一条检查 = 一条 SPARQL SELECT，`mode=violation`（缺省）返回行 = 违规、`mode=ok` 返回行 = 应有证据；`summary` 按 mode 分桶；`reasoning` 缺省 none（断言图）、可选 owlrl；`batch_hash` 覆盖实际判定的图，`last_batch_hash` 另记最后一批（#407 / #411 / #413 / #416） |
 | GET | `/api/ontology/judgements` | 判定历史（新到旧，可按 `batch_hash` 回查；与 CQ 回归分目录） |
 
 > **短名解析与个体口径**（#120 / #121）：`/api/types`、`/api/property`、`/api/individuals` 的短名按「完整 IRI → 主命名空间 → 全图唯一后缀」三级解析，IRI 带语义子目录（`/dept/x`、`/capability/x`）也能查对；三级都不中或短名有歧义时返回 **400** 并给出候选完整 IRI，不再把「名称拼错」伪装成空集。个体口径只有一份：显式 `owl:NamedIndividual` ∪ 以业务类为 `rdf:type` 的具名主语，`/api/infer`、加载/重载回执与说明页报同一个数；`/api/infer` 的 `breakdown` 把推理新增拆成自反 / 元层 / 业务，业务为 0 时会明确说明推不出新结论。

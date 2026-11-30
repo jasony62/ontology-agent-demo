@@ -435,7 +435,7 @@ agent_task 自己的方法（MCP 工具仍叫这个名字）。
 
 | 方法 | 路径 | 请求 | 说明 |
 |---|---|---|---|
-| POST | `/api/query` | `{sparql}` | SPARQL SELECT / ASK（SELECT 转短名，ASK 返回 askAnswer） |
+| POST | `/api/query` | `{sparql, reasoning?}` | SPARQL SELECT / ASK（SELECT 转短名，ASK 返回 askAnswer）。`reasoning=owlrl`（缺省）查推理闭包，`none` 查断言图（源文件 + 会话断言）；「数据里缺什么类型」类检查必须用 none（#416） |
 | POST | `/api/individuals` | `{class_name}` | 类下个体列表 |
 | POST | `/api/classes` | — | 类层次 |
 | POST | `/api/types` | `{individual}` | 个体推理后类型 |
@@ -455,16 +455,16 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
   -d '{"class_name":"Task"}'
 ```
 
-### 8.2.1 演示判定入口：会话图与判定结论（#406 / #407 / #411–#414）
+### 8.2.1 演示判定入口：会话图与判定结论（#406 / #407 / #411–#417）
 
 两类资源都服务「先装本体、再逐批提交记录、分别判定」的演示流程，**不是**通用图编辑能力：
 
 | 方法 | 路径 | 请求 | 说明 |
 |---|---|---|---|
-| POST | `/api/ontology/session-graph` | `{records?, triples?, replace?, actor_type?, actor?}` | 把一批记录个体写进**内存图**并重推理：`records` 是结构化记录（`id` / `types` / `literals` / `links`），`triples` 是短名三元组。断言按主体保存，重建 = `raw + 全部会话断言 + expand`（连提 N 次图规模恒定）；`replace: true` 只替换本批记录名（只给 `id` 的空记录可用来清空旧记录）。仅「导入的本体」只读态可用；只写 ABox、不写 TBox；不落 `extensions/`、不改源文件。返回 `batch_hash`（本批）/ `assertions` / `triples_added` / `triples_total`（#406 / #412） |
-| DELETE | `/api/ontology/session-graph` | `?actor_type=&actor=`，可选 body | 清空 = 从源文件 **重载基线**，不是逐条删三元组（rdflib 无增量推理回滚，逐条删会留孤儿派生边）。query 与 body 同时给 actor 且不一致 → 400 `actor_conflict`（#414） |
-| GET | `/api/ontology/session-graph/audit` | `?limit=` | 会话图写入 / 清空审计（actor 不落空；每批带 `assertions` / `replace`） |
-| POST | `/api/ontology/judgements` | `{checks, records?, actor_type?, actor?}` | 一条检查 = 一条 SPARQL SELECT，`mode` 决定行怎么读：`violation`（缺省）每行 = 违规，0 行 pass、>0 行 fail；`ok` 每行 = 应有证据，>0 行 pass、0 行 fail；跑挂 error（不读成 pass）。`summary` 按 mode 分桶，`violations` 只数 violation 桶；`batch_hash` 是**判定范围整图**的 RDFC-1.0 哈希，`last_batch_hash` 另记最后一批（#407 / #411） |
+| POST | `/api/ontology/session-graph` | `{records?, triples?, replace?, actor_type?, actor?}` | 把一批记录个体写进**内存图**并重推理：`records` 是结构化记录（`id` / `types` / `literals` / `links`），`triples` 是短名三元组。断言按主体保存，重建 = `raw + 全部会话断言 + expand`（连提 N 次图规模恒定）；`replace: true` 只替换本批记录名（只给 `id` 的空记录可用来清空旧记录）。仅「导入的本体」只读态可用；只写 ABox、不写 TBox；不落 `extensions/`、不改源文件。actor 只从 body 取（query 出现即 400 `actor_in_query`），响应回显实际采用的 `actor_type` / `actor`。返回 `batch_hash`（本批）/ `assertions` / `triples_added` / `triples_total`（#406 / #412 / #417） |
+| DELETE | `/api/ontology/session-graph` | `?actor_type=&actor=`，可选 body | 清空 = 从源文件 **重载基线**，不是逐条删三元组（rdflib 无增量推理回滚，逐条删会留孤儿派生边）。query 与 body 同时给 actor 且不一致 → 400 `actor_conflict`（#414）；审计带 `actor_source`（query / body / default，#417） |
+| GET | `/api/ontology/session-graph/audit` | `?limit=` | 会话图写入 / 清空审计（actor 不落空；每批带 `assertions` / `replace` / `actor_source`） |
+| POST | `/api/ontology/judgements` | `{checks, records?, reasoning?, actor_type?, actor?}` | 一条检查 = 一条 SPARQL SELECT，`mode` 决定行怎么读：`violation`（缺省）每行 = 违规，0 行 pass、>0 行 fail；`ok` 每行 = 应有证据，>0 行 pass、0 行 fail；跑挂 error（不读成 pass）。`summary` 按 mode 分桶，`violations` 只数 violation 桶。`reasoning` 缺省 **none**（断言图；判定问「数据里有什么、缺什么」），可选 owlrl；`batch_hash` 按实际查询的图算，`last_batch_hash` 另记最后一批（#407 / #411 / #416）。actor 只从 body 取（#417） |
 | GET | `/api/ontology/judgements` | `?batch_hash=&limit=` | 判定历史（新到旧）；同批重判可按 `batch_hash` 对照 |
 
 边界与口径：
@@ -473,6 +473,8 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
 - 字面量按 `rdfs:range` 定型（#413）：`xsd:decimal` 用 Decimal（`SUM` 精确、阈值比较可用），`xsd:integer` / `xsd:date` 等同样校验；`rdfs:label` / skos 标注可写，只进展示标注层，不算 TBox。
 - `severity` 是自由字符串（最长 32 字符），内置 `info / low / medium / high` 只是缺省建议；可选 `severity_rank` 数字，高 rank 排前，未给则不改变原顺序。
 - 明细变量名建议用 `record` / `slot` / `source`，正好对应「记录 id / 槽位 / 原文出处」；其它变量名原样保留。
+- **两张图**（#416）：`reasoning=owlrl` 查推理闭包（`/api/query` 缺省，既有调用方不变），`reasoning=none` 查断言图（`self.asserted` = 源文件 + 全部会话断言）；判定缺省 none。闭包会给缺类型的节点补 range / `owl:Thing` 类型，在闭包上查「缺类型」永远假阴性。`batch_hash` 永远对应实际查询的那张图，run 回显 `reasoning`。
+- `materialized` 的 `triples_asserted` / `asserted` / `inferred_added` 统一用「源文件 + 会话断言」口径；源文件-only 的数量另给 `triples_source`（#416 R6）。
 
 ### 8.3 CQ 端点（框架级，任意本体可用）
 

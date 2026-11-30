@@ -28,8 +28,14 @@ def ws(monkeypatch, tmp_path):
             {
                 "id": "Q3", "cq": "列出三条三元组。",
                 "expected_type": "retrieval", "status": "draft",
+                # 证明只对 IRI 三元组生成；BNode 行会被跳过，故查询显式限定
+                # s/p/o 均为 IRI，并 ORDER BY 消除 LIMIT 的版本差异（3.10 抖动）。
                 "regression": {
-                    "query": "SELECT ?s ?p ?o WHERE { ?s ?p ?o . FILTER(isIRI(?o)) } LIMIT 3",
+                    "query": (
+                        "SELECT ?s ?p ?o WHERE { ?s ?p ?o . "
+                        "FILTER(isIRI(?s) && isIRI(?p) && isIRI(?o)) } "
+                        "ORDER BY ?s ?p ?o LIMIT 3"
+                    ),
                     "expect": {"type": "count", "value": 3},
                 },
             },
@@ -90,6 +96,12 @@ def test_mismatched_shape_is_cannot_tell_not_silent_fail(ws, client):
 
 
 def test_triple_shaped_result_carries_proofs(ws, client):
+    """三元组形态结果带结构化证明。
+
+    查询显式限定 s/p/o 都是 IRI：证明逻辑只对 URIRef 生成证明，BNode 行会
+    被跳过；而 `LIMIT` 不带 `ORDER BY` 时各版本取到的前 3 行可能不同（3.10
+    曾先取到 BNode 主语行，导致断言抖动）。
+    """
     response = client.post(_url("Q3"), json={})
     body = response.json()
     assert response.status_code == 200, response.text

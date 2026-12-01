@@ -14,7 +14,7 @@
 
 | 闸门 | 检查什么 | 工具 | 失败处置 |
 |---|---|---|---|
-| **G1 DL 格式** | 本体是否仍在 OWL 2 DL 内（防 OWL-Full） | owlready2 `is_owl_full()` + 结构断言 | 拦下，移除违规公理 |
+| **G1 DL 格式** | 本体是否仍在 OWL 2 DL 内（防 OWL-Full） | 结构断言（Python 生态无完整 OWL-Full 判定） | 拦下，移除违规公理 |
 | **G2 一致性** | TBox/ABox 是否有逻辑矛盾 | owlrl 物化 + 结构矛盾检查（HermiT 可选增强） | 拦下，修矛盾公理 |
 | **G3 物化冒烟** | 关键推理是否如期触发 | owlrl + 领域 `gates_smoke.json` 断言集 | 拦下，检查骨架/公理 |
 | **G4 SHACL + 测试** | 数据形状约束（+ 行为基线挂钩位） | pyshacl + 包内 `shapes/<domain>.ttl` | 拦下，修数据或 SHACL |
@@ -29,8 +29,8 @@
 
 OWL 2 DL 之外的本体（OWL-Full）会被 DL 推理机拒收，最常见的陷阱是「主键陷阱」：把数据库主键唯一性表达成数据属性上的 `owl:InverseFunctionalProperty`——OWL 2 DL 不允许对数据属性做该声明，本体即落入 OWL-Full。
 
-- **结构断言（零依赖基线）**：扫描全部 `owl:DatatypeProperty`，凡同时被声明为 `owl:InverseFunctionalProperty` 即记违规，并提示改用 SHACL 唯一性形状表达；
-- **owlready2 增强路径**：装有 owlready2 时调 `is_owl_full()` 做完整 DL 合规判定（`owl_full_check: "owlready2+structural"`）；依赖缺失或判定失败时**诚实降级**为纯结构断言版（`degraded` 里注明原因），绝不静默假通过。
+- **只有结构断言版**：扫描全部 `owl:DatatypeProperty`，凡同时被声明为 `owl:InverseFunctionalProperty` 即记违规，并提示改用 SHACL 唯一性形状表达；
+- **不保留「装了就增强」的假声明**：Python 生态没有可用的完整 OWL-Full 判定（OWL API 是 JVM 链路）。早先的 owlready2 `is_owl_full()` 增强路径在 0.51 上是死码（属性存在但为 `None`，调用必抛 `TypeError`），已于 #423 删除；`evidence.owl_full_check` 恒为 `"structural"`，G1 不再出现在 `degraded` 里。
 
 > 主键唯一性应改放 SHACL（`sh:minCount` / 唯一性形状），交给数据层而不是公理层。
 

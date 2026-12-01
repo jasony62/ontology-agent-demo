@@ -284,6 +284,10 @@ def _register_generic_tools(server: MCPServer, get_engine, policy=None, guard=No
             return result if isinstance(result, dict) else {"results": result}
         except SparqlTimeoutError as exc:
             return _timeout_error(exc)
+        except ValueError as exc:
+            # #422：SERVICE 联邦查询在解析树层被拒；MCP 用具名 error 字段回传，
+            # 不把下游异常原样抛给客户端。
+            return {"error": str(exc)}
 
     @tool(description="个体查询（通用）：返回指定类（短名，含其子类）的全部个体短名。如 individuals('Agent')。")
     def individuals(class_name: str) -> dict:

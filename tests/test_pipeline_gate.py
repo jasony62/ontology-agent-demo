@@ -82,6 +82,15 @@ def test_g1_accepts_owl_has_key():
     assert g1["status"] == "pass", g1
 
 
+def test_g1_is_structural_only_and_never_degrades_to_owlready2():
+    """#423：G1 只有结构断言版；不再出现「owlready2 判定失败」的永久降级行。"""
+    r = pipeline_gate.run_gates(_current_ttl(), gates=["G1"], domain="agent_task")
+    g1 = _gate_trace(r, "G1_dl_format")
+    assert g1["status"] == "pass", g1
+    assert g1["evidence"]["owl_full_check"] == "structural"
+    assert not any(str(item).startswith("G1") for item in r["degraded"])
+
+
 def test_g2_conflict_fails_and_later_gates_not_run():
     """正例②：矛盾公理草稿（⊑ ∧ disjointWith）→ G2 fail、evidence 含矛盾类对、
     G3/G4 标 not_run（fail-fast）、next=回 S2 修公理。"""

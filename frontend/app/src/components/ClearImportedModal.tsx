@@ -64,6 +64,15 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
     onClose();
   };
 
+  /** #424：删除 / 退出导入后 MCP 未跟随，成功提示里补一行告警（删除本身已成功）。 */
+  const mcpWarning = (result: {
+    exited: boolean; mcp_synced?: boolean; mcp_error?: string; domain?: string;
+  }) => {
+    if (!result.exited || result.mcp_synced !== false) return '';
+    return `\nMCP 未同步到「${result.domain ?? '默认领域'}」：`
+      + `${result.mcp_error ?? '请手动同步或重启 MCP'}`;
+  };
+
   const exitOnly = async () => {
     setBusy('exit');
     setLocalError(null);
@@ -72,7 +81,8 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
       await finish(
         `已切回默认领域「${result.domain}」；磁盘上的导入数据仍保留`
         + (workspace ? `（CQ 题集 ${workspace.cq_cases} 道、跑分记录 ${workspace.runs} 次）` : '')
-        + '，重新导入同一份本体会再次看到它们。',
+        + '，重新导入同一份本体会再次看到它们。'
+        + mcpWarning(result),
       );
     } catch (e) {
       setLocalError(`退出导入失败：${e instanceof Error ? e.message : String(e)}`);
@@ -87,16 +97,18 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
     setLocalError(null);
     try {
       if (scope === 'source') {
-        await api.deleteWorkspaceSource(workspace.id);
+        const result = await api.deleteWorkspaceSource(workspace.id);
         await finish(
           `已删除「${workspace.display_name}」的本体源文件；CQ 题集 ${workspace.cq_cases} 道、`
-          + `跑分记录 ${workspace.runs} 次仍保留，重新导入同一份本体会再次看到它们。`,
+          + `跑分记录 ${workspace.runs} 次仍保留，重新导入同一份本体会再次看到它们。`
+          + mcpWarning(result),
         );
       } else {
-        await api.deleteWorkspace(workspace.id, true);
+        const result = await api.deleteWorkspace(workspace.id, true);
         await finish(
           `已删除「${workspace.display_name}」的整个工作区（含 CQ 题集 ${workspace.cq_cases} 道、`
-          + `跑分记录 ${workspace.runs} 次）；重新导入不会恢复，此操作不可撤销。`,
+          + `跑分记录 ${workspace.runs} 次）；重新导入不会恢复，此操作不可撤销。`
+          + mcpWarning(result),
         );
       }
     } catch (e) {

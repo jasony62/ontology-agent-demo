@@ -4559,21 +4559,35 @@ def _mcp_follow(domain: str) -> dict:
         return {"mcp_synced": False, "mcp_error": f"MCP 未同步：{exc}"}
 
 
-def _exit_imported_if_current(workspace_id: str) -> bool:
-    """若该工作区正是当前导入态，先切回默认领域并清指针；返回是否切换过。"""
+def _exit_imported_if_current(workspace_id: str) -> dict:
+    """若该工作区正是当前导入态，先切回默认领域并清指针（#276 / #424）。
+
+    返回 `{exited: False}` 或 `{exited: True, domain, mcp_synced, mcp_error?,
+    mcp_sync?}`，删除端点把这些字段并入响应。MCP 是下游：不可达不影响删除，
+    但响应必须带未同步告警——否则 API 已切回默认、MCP 还停在已删除的导入
+    领域，集成方继续调用会命中墓碑（#424）。
+    """
     current = (workspaces.get_current() or {}).get("current_id")
     if current != workspace_id:
-        return False
+        return {"exited": False}
     default = _default_domain_name()
     try:
-        DOMAINS.activate(default)
+        switched = DOMAINS.activate(default)
     except (DomainContractError, DomainNotFoundError, ValueError, OSError) as exc:
         raise HTTPException(
             status_code=400,
             detail=f"切回默认领域失败（当前状态未改变）：{exc}",
         )
     workspaces.clear_current()
-    return True
+    result: dict = {"exited": True, "domain": switched.name, **_mcp_follow(switched.name)}
+    # MCP 可达时再用只读 status 复核一次：通知成功 ≠ 实际领域已对齐。
+    if result.get("mcp_synced"):
+        view = _mcp_sync_view()
+        result["mcp_sync"] = view
+        if not view.get("synced"):
+            result["mcp_synced"] = False
+            result["mcp_error"] = view.get("reason") or "MCP 领域未对齐"
+    return result
 
 
 @app.get(
@@ -4674,7 +4688,16 @@ def switch_to_default_domain_endpoint():
     "/api/ontology/workspaces/{workspace_id}/source",
     tags=["本体管理"],
     summary="只删导入的本体源文件（保留 CQ 题库）",
-    responses={200: {"model": OpenEnvelope, "description": "删除范围与保留范围。"}, **ERROR_400},
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "删除范围与保留范围；若删的是当前导入态，先切回默认领域并同步 MCP，"
+                "响应带 `domain` / `mcp_synced` / `mcp_error`（不可达时删除仍成功）。"
+            ),
+        },
+        **ERROR_400,
+    },
 )
 def delete_workspace_source_endpoint(
     workspace_id: str = ApiPath(..., description="工作区 id；当前导入态会先自动退出导入"),
@@ -4685,7 +4708,7 @@ def delete_workspace_source_endpoint(
     if meta is None:
         raise HTTPException(status_code=404, detail="工作区不存在")
     summary = _workspace_summary(meta, (workspaces.get_current() or {}).get("current_id"))
-    exited = _exit_imported_if_current(workspace_id)
+    exit_result = _exit_imported_if_current(workspace_id)
     cq_store.record_audit(
         workspace_id, "workspace_source_delete",
         after={
@@ -4696,7 +4719,7 @@ def delete_workspace_source_endpoint(
     )
     workspaces.remove_source(workspace_id)
     return {
-        "status": "ok", "exited": exited, "workspace": workspace_id,
+        "status": "ok", **exit_result, "workspace": workspace_id,
         "deleted": ["source.owl", "meta.json"],
         "kept": ["cq_set.json", "runs/", "cq_set.audit.jsonl", "metrics.jsonl", "training_log.jsonl"],
     }
@@ -4706,7 +4729,16 @@ def delete_workspace_source_endpoint(
     "/api/ontology/workspaces/{workspace_id}",
     tags=["本体管理"],
     summary="删除整个导入工作区（须显式 cascade_cq）",
-    responses={200: {"model": OpenEnvelope, "description": "删除范围与审计落点。"}, **ERROR_400},
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "删除范围与审计落点；若删的是当前导入态，先切回默认领域并同步 MCP，"
+                "响应带 `domain` / `mcp_synced` / `mcp_error`（不可达时删除仍成功）。"
+            ),
+        },
+        **ERROR_400,
+    },
 )
 def delete_workspace_endpoint(
     workspace_id: str = ApiPath(..., description="工作区 id；当前导入态会先自动退出导入"),
@@ -4729,14 +4761,16 @@ def delete_workspace_endpoint(
                 "要连同这些一起删除请显式传 cascade_cq=true，否则请用「仅删本体源文件」。"
             ),
         )
-    exited = _exit_imported_if_current(workspace_id)
+    exit_result = _exit_imported_if_current(workspace_id)
     audit_target = _default_domain_name()
     cq_store.record_audit(
         audit_target, "workspace_delete",
         after={"scope": "all", "workspace": workspace_id, **summary},
     )
     workspaces.remove(workspace_id)
-    return {"status": "ok", "exited": exited, "workspace": workspace_id, "audit": audit_target}
+    return {
+        "status": "ok", **exit_result, "workspace": workspace_id, "audit": audit_target,
+    }
 
 
 @app.get(

@@ -182,4 +182,36 @@ describe('管理导入数据（#276 / #354）', () => {
     const notice = useAppStore.getState().notice ?? '';
     expect(notice).toContain('重新导入不会恢复');
   });
+
+  it('删除成功但 MCP 未跟随同步时，成功提示里补告警（#424）', async () => {
+    vi.mocked(api.deleteWorkspaceSource).mockResolvedValue({
+      status: 'ok', exited: true, workspace: 'ws-1', domain: 'agent_task',
+      mcp_synced: false, mcp_error: 'MCP 未同步：连接拒绝',
+    } as never);
+
+    act(() => root!.render(<ClearImportedModal onClose={() => undefined} />));
+    await flush();
+
+    const expand = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent === '一并删除磁盘数据')!;
+    await act(async () => { expand.click(); });
+    await flush();
+
+    const remove = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent === '删除磁盘数据')!;
+    await act(async () => { remove.click(); });
+    await flush();
+
+    const ack = container!.querySelector<HTMLInputElement>('.clear-import-ack input')!;
+    await act(async () => { ack.click(); });
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent === '确认删除')!;
+    await act(async () => { confirm.click(); });
+    await flush();
+
+    const notice = useAppStore.getState().notice ?? '';
+    expect(notice).toContain('已删除');
+    expect(notice).toContain('MCP 未同步到「agent_task」');
+    expect(notice).toContain('连接拒绝');
+  });
 });

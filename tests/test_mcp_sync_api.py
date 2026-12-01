@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import api.main as M  # noqa: E402
+from api import workspaces  # noqa: E402
 
 client = TestClient(M.app)
 
@@ -114,3 +115,63 @@ def test_manual_sync_endpoint(fake_mcp):
     assert body["mcp_synced"] is True
     assert body["synced"] is True
     assert _FakeMcp.switched[-1] == body["api_domain"]
+
+# ---------------------------------------------------------------- #424 删除工作区后 MCP 跟随
+
+WORKSPACE_OWL = """<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="http://example.org/mcp-ws#"/>
+  <owl:Class rdf:about="http://example.org/mcp-ws#Person"/>
+  <owl:NamedIndividual rdf:about="http://example.org/mcp-ws#alice">
+    <rdf:type rdf:resource="http://example.org/mcp-ws#Person"/>
+  </owl:NamedIndividual>
+</rdf:RDF>
+"""
+
+
+def _upload_workspace() -> str:
+    response = client.post(
+        "/api/ontology/load",
+        files={"file": ("mcp-ws.owl", WORKSPACE_OWL.encode("utf-8"), "application/rdf+xml")},
+    )
+    assert response.status_code == 200, response.text
+    current = workspaces.get_current()
+    assert current and current.get("current_id")
+    return str(current["current_id"])
+
+
+def test_delete_current_workspace_syncs_mcp(fake_mcp, restore_engine):
+    """#424：删除当前导入工作区后，API 与 MCP 一起切回默认领域。"""
+    workspace_id = _upload_workspace()
+    assert _FakeMcp.domain == "imported"
+
+    response = client.delete(f"/api/ontology/workspaces/{workspace_id}/source")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["exited"] is True
+    assert body["domain"] == M._default_domain_name()
+    assert body["mcp_synced"] is True
+    assert body["mcp_sync"]["synced"] is True
+    assert _FakeMcp.domain == M._default_domain_name()
+    assert _FakeMcp.switched[-1] == M._default_domain_name()
+    assert M.DOMAINS.current().name == M._default_domain_name()
+    assert not workspaces.source_path(workspace_id).exists()
+
+
+def test_delete_current_workspace_with_mcp_down_warns_but_deletes(
+    monkeypatch, restore_engine,
+):
+    """#424：MCP 不可达时删除仍成功，响应带未同步告警。"""
+    monkeypatch.setenv("ONTOLOGY_MCP_URL", "http://127.0.0.1:1")
+    workspace_id = _upload_workspace()
+
+    response = client.delete(f"/api/ontology/workspaces/{workspace_id}?cascade_cq=true")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["exited"] is True
+    assert body["mcp_synced"] is False
+    assert "MCP 未同步" in body["mcp_error"]
+    assert M.DOMAINS.current().name == M._default_domain_name()
+    assert not workspaces.workspace_dir(workspace_id).exists()
+

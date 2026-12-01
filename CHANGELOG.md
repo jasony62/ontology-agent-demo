@@ -9,6 +9,10 @@
 
 - **编辑模型补三项声明：SHACL `shapes` / SKOS `altLabels` / 继承 range 回填（#420）**：`GET /api/ontology/edit-model` 新增 `shapes` 段（具名 `sh:NodeShape` → `shape` / `targetClass` / `properties`，含 `sh:minCount` / `sh:maxCount`；`sh:property` 的 BNode 在只读提取路径放开，`sh:path` 仅处理简单 IRI，inverse / sequence 路径跳过）；classes / objectProps / dataProps / individuals 每条目新增 `altLabels`（`skos:altLabel` 去重、不回落短名）；objectProps / dataProps 的 `range` 沿 `rdfs:subPropertyOf` BFS 回填最近声明，新增 `parent` 给出 range 来源（环终止、同层多父取排序第一个），domain 不扩。`edit_model()` 局部跳过 `rdf:type sh:NodeShape` 的主语，SHACL 形状不再混进编辑器个体；`_meta_namespaces()` 的全局个体口径不动。三项字段恒在（`shapes: []` / `altLabels: []` / `parent: null`）；保存写回不把继承来的 range 物化到子属性，显式改成不同值时才写回，SHACL / SKOS 声明原样保留。
 
+### Fixed
+
+- **删除当前导入工作区后 MCP 跟随切回默认领域（#424）**：`_exit_imported_if_current()` 此前只做 `DOMAINS.activate(default)` + 清指针，未通知 MCP；删除后 API 已回默认领域、MCP 仍停在已删除的导入领域。现在切回后调用 `_mcp_follow()`，MCP 可达时再用 `_mcp_sync_view()` 复核实际领域；两个删除端点（仅删源文件 / 全删）的响应都带 `domain` / `mcp_synced` / `mcp_error` / `mcp_sync`。MCP 不可达时删除仍成功，但响应带未同步告警；前端「管理导入数据」在成功提示里补一行告警。`--domain W` 固定启动的 MCP 仍需重启或改动态加载（手册已注明）。
+
 ## [0.11.0] - 2026-11-30
 
 ### Added

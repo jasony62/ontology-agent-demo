@@ -204,6 +204,14 @@ export interface McpSyncStatus {
   mcp_error?: string | null;
 }
 
+/** #424：领域切换 / 删除工作区后 MCP 是否跟随（不可达时删除仍成功，但带告警）。 */
+export interface McpFollowResult {
+  mcp_synced?: boolean;
+  mcp_error?: string;
+  mcp_sync?: McpSyncStatus;
+  domain?: string;
+}
+
 /** #276：导入工作区摘要（附带 CQ 题集 / 跑分 / 日志计数） */
 export interface OntologyWorkspaceSummary {
   id: string;
@@ -1494,17 +1502,19 @@ export const api = {
       domain: string;
       workspace?: string;
       note?: string;
-    }>(
+    } & McpFollowResult>(
       '/api/ontology/switch-to-default-domain',
       { method: 'POST' },
     ),
   deleteWorkspaceSource: (workspaceId: string) =>
-    request<{ status: string; exited: boolean; workspace: string }>(
+    request<{ status: string; exited: boolean; workspace: string } & McpFollowResult>(
       `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/source`,
       { method: 'DELETE' },
     ),
   deleteWorkspace: (workspaceId: string, cascadeCq = true) =>
-    request<{ status: string; exited: boolean; workspace: string }>(
+    request<{
+      status: string; exited: boolean; workspace: string; audit?: string;
+    } & McpFollowResult>(
       `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}?cascade_cq=${cascadeCq}`,
       { method: 'DELETE' },
     ),

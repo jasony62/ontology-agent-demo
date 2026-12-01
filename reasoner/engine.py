@@ -24,6 +24,7 @@ from datetime import date
 
 from rdflib import Graph, Namespace, URIRef, Literal, BNode, RDF, RDFS, OWL
 from rdflib.collection import Collection
+from rdflib.plugins.sparql.parser import parseQuery
 import owlrl
 
 from . import rdf_format
@@ -194,6 +195,40 @@ def _query_payload(result) -> list[dict] | dict:
             d[var] = local(v) if isinstance(v, URIRef) else str(v)
         rows.append(d)
     return rows
+
+
+def _has_service_clause(sparql: str) -> bool:
+    """解析树层检测 SERVICE（#422）：不文本匹配，避免误伤字面量里的 "SERVICE"。
+
+    rdflib 的 SERVICE 会真实外呼远端；demo 的单机定位不允许出网。解析失败时
+    返回 False，让实际执行去报语法错——这里只负责「能解析出 SERVICE 就拒」。
+    """
+    try:
+        parsed = parseQuery(sparql)
+    except Exception:  # noqa: BLE001 —— 语法错 / UPDATE 交给执行层原样报错
+        return False
+
+    def walk(node) -> bool:
+        if getattr(node, "name", None) == "ServiceGraphPattern":
+            return True
+        if isinstance(node, dict):
+            return any(walk(value) for value in node.values())
+        if isinstance(node, (list, tuple)):
+            return any(walk(value) for value in node)
+        as_list = getattr(node, "asList", None)
+        if callable(as_list):
+            return any(walk(value) for value in as_list())
+        return False
+
+    return walk(parsed)
+
+
+def _reject_service(sparql: str) -> None:
+    if _has_service_clause(sparql):
+        raise ValueError(
+            "联邦查询不支持：SERVICE 缺隔离与超时控制，与单机定位冲突；"
+            "请先把远端数据导入本地，或拆成多次本地查询"
+        )
 
 
 def _consume_query(g, sparql: str) -> list[dict] | dict:
@@ -813,6 +848,7 @@ class OntologyEngine:
                 "reasoning 只能是 none / owlrl：none=断言图（源文件+会话断言），"
                 "owlrl=推理闭包"
             )
+        _reject_service(sparql)
         graph = self.g if reasoning == "owlrl" else self.asserted
         first, total = _resolve_timeouts(first_ms, total_ms)
         if first is None and total is None:
@@ -839,6 +875,7 @@ class OntologyEngine:
         - SPARQL 只返回投影变量：谓词写成常量、或 s/p/o 没全投影时拼不出边，
           这是查询语义决定的，不是丢结果（前端会提示）。
         """
+        _reject_service(sparql)
         first, total = _resolve_timeouts(None, None)
         if first is None and total is None:
             payload = _consume_query_visual(self.g, sparql)

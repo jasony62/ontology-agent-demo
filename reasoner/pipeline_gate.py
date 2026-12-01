@@ -12,8 +12,9 @@
   - **fail-fast 过闸**：依次执行、遇 fail 即停，未执行闸门标 not_run（快速定位卡闸）；
   - **编排不重造**：G2 复用 owlrl 物化 + 结构冲突检查（与 cq_tbox L3 同方法论）、
     G4 复用 pyshacl + 包内 shapes/<domain>.ttl，本模块只做编排与证据结构化；
-  - **诚实降级**：HermiT 未启用 → G2 显式 degraded 标注；owlready2 不可用 → G1
-    降级结构断言；冒烟集为空 / shapes 缺失 → skipped 如实声明，绝不假通过；
+  - **诚实降级**：HermiT 未启用 → G2 显式 degraded 标注；G1 只有结构断言版
+    （Python 生态没有可用的完整 OWL-Full 判定，不保留「装了就增强」的假声明）；
+    冒烟集为空 / shapes 缺失 → skipped 如实声明，绝不假通过；
   - **只读**：草稿在拷贝图上物化，不写回任何主图。
 
 闸门语义以 `docs/MODELING_GATES.md` 为权威（与调研报告简写「术语→结构→SHACL→推理」不同，
@@ -28,7 +29,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 
 import owlrl
 from rdflib import OWL, RDF, RDFS, Graph, URIRef
@@ -138,25 +138,11 @@ def _gate_g1(g: Graph, domain: str, degraded: list) -> dict:
                 f"数据属性 {_short(p)} 被声明为 owl:InverseFunctionalProperty——"
                 "OWL 2 DL 不允许（『主键陷阱』，会将本体拖入 OWL-Full，推理机将拒收）；"
                 "主键唯一性应改用 SHACL 的 sh:uniqueNodes/minCount 表达")
+    # G1 只做结构断言版（#423）：Python 生态没有可用的完整 OWL-Full 判定
+    # （OWL API 是 JVM 链路）。不要保留「装了 owlready2 就自动增强」的假声明——
+    # 0.51 的 is_owl_full 属性存在但为 None，调用必抛 TypeError，只会每轮
+    # 往 degraded 里塞一行永远降级的噪音，训练用户忽略该字段。
     mode = "structural"
-    # owlready2 增强路径：is_owl_full() 完整判定（缺依赖/失败时诚实降级为结构断言版）
-    try:
-        import owlready2
-        with tempfile.NamedTemporaryFile(suffix=".owl", delete=False) as tf:
-            g.serialize(destination=tf.name, format="xml")
-            tmp = tf.name
-        try:
-            onto = owlready2.get_ontology(tmp).load()
-            if onto.is_owl_full():
-                violations.append("owlready2 判定本体落入 OWL-Full（推理机将拒收）——请检查公理用量")
-            mode = "owlready2+structural"
-            onto.destroy()
-        finally:
-            os.unlink(tmp)
-    except ImportError:
-        degraded.append("G1 owlready2 未安装，降级为结构断言版（主键陷阱检测）")
-    except Exception as exc:
-        degraded.append(f"G1 owlready2 判定失败（{exc}），降级为结构断言版")
     return {
         "gate": "G1_dl_format",
         "status": "fail" if violations else "pass",

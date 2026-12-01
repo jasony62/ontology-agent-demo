@@ -265,7 +265,7 @@ npm run build               # 产物 frontend/app/dist
 | 聚合与表达式（COUNT / SUM / AVG / GROUP BY、BIND、VALUES、STR / CONTAINS 等内置函数） | ✅ | 实测通过 |
 | 子查询 | ✅ | 实测通过 |
 | UPDATE（INSERT / DELETE） | ❌ | 解析即拒绝。**为什么不开放裸写入**：本服务的写路径必须「先校验、后留痕」——更新请走 `/api/domains/current/entities`、`/api/domains/current/ontology/import`、MCP `assign` / `classify` 等任务接口（带事务与变更记录），而不是让数据「改完就走」 |
-| SERVICE（联邦查询） | ❌ | 不在支持面：运行时会尝试外呼远端端点（连不上报网络错误），但缺隔离与超时控制，不作为产品能力承诺 |
+| SERVICE（联邦查询） | ❌ | 解析层直接拒绝（#422）：SERVICE 缺隔离与超时控制，与单机、勿出网定位冲突；不再外呼远端端点，`FILTER(CONTAINS(?x, "SERVICE"))` 这类字面量不受影响 |
 | ASK（`ASK { ... }` 探活 / 布尔断言） | ✅ | 返回 `{askAnswer: true|false}`（#177）；与 `cq_runner` 的 ASK 分支一致 |
 | CONSTRUCT / DESCRIBE | ❌ | 未开放：这两种形态返回图而非行/布尔，当前报错拒绝（错误文案暂为底层异常信息，改进中） |
 

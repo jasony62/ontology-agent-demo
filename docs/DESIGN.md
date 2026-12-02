@@ -184,6 +184,51 @@ CQ 集（能力问题集）是「本体到底能不能回答业务问题」的�
 
 字段规格、页面用法与状态机不在这里重复，见 [09 CQ 集管理](manual/09-CQ集管理.md) 与 [10 CQ 状态与毕业](manual/10-CQ状态与毕业.md)。
 
+### 3.7 本体改进建议 `advice/`
+
+「本体改进建议」回答的是「这份本体下一步该改什么、这条改动能不能落地」：智能体读上下文后提交**一条具体 diff**，
+人审核后决定采纳并写盘 / 退回重写 / 拒绝 / 暂缓。`advice/` 与 `cq/` 同层级，是**框架级、领域无关**的实现，
+`--domain imported`（导入裸 OWL）下同样可用。
+
+| 文件 | 职责 |
+|---|---|
+| `store.py` | **建议资产的权威存储**：原子写 `ontology_proposals.json` + 事件流；按 `ontology_id` 隔离，与本体共址 |
+| `diff.py` | **补丁形状**：`SHAPE` / `_REQUIRED` 定义允许段与字段，16 个实测 / 状态键拒收，`source` 必填且 IRI 可核验，`merge()` 把 diff 合到编辑模型 |
+| `preflight.py` | 落地前预检：复用 `reasoner.pipeline_gate` 的 G1/G2、`reasoner.merge_check` 的三类扫描，并在**图副本**上预演 owlrl；G3/G4 如实标 `deferred` |
+| `disposition.py` | 四动作封闭枚举（`approve_apply` / `revise` / `reject` / `defer`）+ 六种合法迁移 + 「非 applied 必有动作」的防死锁 |
+| `requirements.py` | 改进要求：审核意见 / 处置反馈 / 手写三源沉淀，按 `(source, source_id)` 去重并支持删除抑制 |
+| `prompts_store.py` | 建议生成提示词：框架默认 → 领域包 → 工作区三层深合并；写操作只碰工作区，`reset()` 回落 |
+| `context.py` | 只读上下文（体检三数 / 要求 / 提示词 / 可引用 IRI / 待审）与 `resume()` 处置回执 |
+| `default_prompts.json` | 出厂提示词配置 |
+| `__init__.py` | 纯导出 |
+
+数据流：
+
+```text
+智能体（MCP）                                   人（页面 / REST）
+  context ─► shape ─► validate ─► submit ──► pending + draft
+                                                  │
+                                    preflight ◄───┤（G1/G2 + 冲突扫描 + 副本预演）
+                                                  │
+                              disposition ◄───────┘
+                                   │
+              ┌────────────────────┼────────────────────┬──────────┐
+              ▼                    ▼                    ▼          ▼
+        approve_apply          revise               reject      defer
+      预检 → merge → save    revision+1         rejected    只记事件
+      （备份 / 重建）         + 改进要求          + 改进要求   （状态不变）
+```
+
+五条只有架构层讲得清的边界：
+
+1. **写路径单向**：创建建议只经 MCP（`ontology_advice_submit`），REST 没有 `POST /advice`——REST 只负责读、预检、处置。人不会在面板里手写 diff；要直接改本体请用「在线编辑」。
+2. **资产按 `ontology_id` 隔离**：预置领域用领域名，导入本体用工作区 id，与 CQ 题库同根（`data/workspaces/<id>/`）；因此同样不在 `scripts/backup.sh` 的覆盖范围内。
+3. **预检复用框架机制**：G1/G2 接 `reasoner/pipeline_gate.py`，冲突扫描接 `reasoner/merge_check.py`；预演必须在新 `Graph` 副本上跑，不能像 `infer()` 那样 `expand(self.g)` 改活图。
+4. **「不冒充通过」是设计口径**：`CONNECTED_GATES = ("G1", "G2")`，G3/G4 返回「第二期接入」而不是「通过」。
+5. **补丁形状由 `advice/diff.py` 定义**：`_REQUIRED` 规定四类实体的必备字段，16 个禁用键把 `gates` / `preflight` / `business_inferred` 这类实测字段挡在提交之外——这是接口层约束，不是文档约定。
+
+页面用法、资产上限、状态机与与 CQ 审核的区别见 [11 本体改进建议](manual/11-本体改进建议.md)。
+
 ---
 
 ## 4. 为什么只有本体（.owl）不够：必须补充的业务信息
@@ -490,6 +535,18 @@ CQ 相关 REST 共 24 个路径 / 29 个方法，全部挂在 `/api/domains/curr
 
 全集索引与逐条说明见 [09 CQ 集管理](manual/09-CQ集管理.md) §9.5；状态流转与毕业口径见 [10 CQ 状态与毕业](manual/10-CQ状态与毕业.md)。
 
+### 8.4 建议端点（框架级，任意本体可用）
+
+本体改进建议的 REST 共 10 个路径 / 13 个方法，全部挂在 `/api/domains/current/advice/` 下，按功能三组：
+
+| 分组 | 覆盖操作 | 端点前缀 |
+|---|---|---|
+| 读与上下文 | 列表与计数、智能体上下文（只读）、单条详情（含事件流与可用动作） | `advice`、`advice/context`、`advice/{proposal_id}` |
+| 提示词与要求 | 建议生成配置的读 / 存 / 恢复出厂 / 预览、改进要求读写 | `advice/prompts*`、`advice/requirements` |
+| 请求与处置 | 「＋ 请求提议」登记与撤销、预检、四动作处置 | `advice/requests*`、`advice/{proposal_id}/preflight`、`advice/{proposal_id}/disposition` |
+
+**创建建议没有 REST 端点**：写路径只经 MCP（`ontology_advice_submit`），REST 只读、预检、处置。逐条说明见 [11 本体改进建议](manual/11-本体改进建议.md)。
+
 ---
 
 ## 9. MCP 接入（智能体直接调用，端口 9000）
@@ -511,6 +568,8 @@ CQ 18 个工具由框架 `mcp/cq_tools.py` 独立注册，**不依赖领域包**
 - **18 个 CQ 工具**（`/mcp/cq`）：cq_set_read / cq_set_write / cq_case_upsert / cq_case_remove /
   cq_locate / cq_validate / cq_author / cq_to_schema / cq_regression / cq_audit /
   cq_action_complete / cq_coverage / cq_decision / cq_agenda / cq_resume / cq_timeline / cq_training_write / cq_iteration_write。错误统一 `{ok: false, error: {code, message}}`。
+- **6 个建议工具**（`/mcp/ontology`，框架级）：ontology_advice_context / shape / validate / submit / resume / list。
+  这是智能体提交改进建议的唯一通道——人不用它，人只用页面与 REST 做预检和处置。字段形状、16 个禁用键与四动作状态机见 §3.7。
 
 调用护栏在同目录 `policy.py`（语义白名单门禁）与 `tool_guard.py`（预算熔断 / 循环拦截 /
 缓存复用 / 审计留痕），均随领域包配置，未启用时逐字节向后兼容。
@@ -655,6 +714,16 @@ adapter = create_adapter_ctx(ctx)   # 领域包唯一工厂：create_adapter_ctx
 │   ├── cq_axioms.py / cq_locate.py #   CQ 依据定位与公理回取
 │   └── __init__.py                 #   导出
 ├── packages/ontology-plugin-sdk/   # 领域插件 SDK（领域包唯一可依赖的宿主无关包）
+├── advice/                         # 本体改进建议（框架级、领域无关，9 个文件，见 §3.7）
+│   ├── store.py                    #   建议资产（原子写 + 两层状态 + 事件流）
+│   ├── diff.py                     #   补丁形状（SHAPE / 16 禁用键 / source 核验 / merge）
+│   ├── preflight.py                #   G1–G2 预检 + 冲突扫描 + 副本预演（G3/G4 deferred）
+│   ├── disposition.py              #   四动作封闭枚举 + 六种合法迁移
+│   ├── requirements.py             #   改进要求（审核意见沉淀 / 去重抑制）
+│   ├── prompts_store.py            #   建议提示词（框架 → 领域包 → 工作区三层合并）
+│   ├── context.py                  #   只读上下文 / 处置回执
+│   ├── default_prompts.json        #   出厂提示词
+│   └── __init__.py                 #   纯导出
 ├── cq/                             # CQ 子系统（框架级、领域无关，17 个文件，见 §3.6）
 │   ├── cq_store.py                 #   题目定义权威存储（原子写 + 审计 jsonl）
 │   ├── cq_runner.py                #   LLM-free 回归执行器

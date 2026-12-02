@@ -7,6 +7,9 @@
 
 ### Added
 
+- **本体改进建议首次有用户文档（#427）**：新增手册第 11 章《本体改进建议》——讲清「智能体读上下文 → 提交 diff → 人审核（预检 → 采纳写盘 / 退回 / 拒绝 / 暂缓）→ 被退回的重写」主路径、三份资产与枚举上限、四个处置动作与六种合法迁移、G1/G2 已接通而 G3/G4 如实标 `deferred` 的口径，以及与 CQ 审核门控的区别。附录速查表补齐 10 个路径 / 13 个方法与 6 个 `ontology_advice_*` 工具；手册功能地图与站点导航同步，不再只有「建议 6」这个数字。
+- **DESIGN 补 `advice/` 子系统（#428）**：设计文档新增 §3.7（九个模块职责 + 数据流 + 五条架构边界）、§8.4（10 路径 / 13 方法按读与上下文 / 提示词与要求 / 请求与处置三组）、§13 目录树 `advice/` 逐文件注释；§9 补一句说明这 6 个工具是智能体的唯一提交通道。
+- **手册界面速览补四处能力（#429）**：图谱内 SPARQL 查询与命中高亮、右栏「改进建议」标签（含待审角标与审核路径）、页头版本与「关于本系统」（区分 `system_version` 与 `ontology_version`）、领域页术语气泡；「工作区结构」一行同步改为「编辑区（在线编辑 / 改进建议）」。
 - **编辑模型补三项声明：SHACL `shapes` / SKOS `altLabels` / 继承 range 回填（#420）**：`GET /api/ontology/edit-model` 新增 `shapes` 段（具名 `sh:NodeShape` → `shape` / `targetClass` / `properties`，含 `sh:minCount` / `sh:maxCount`；`sh:property` 的 BNode 在只读提取路径放开，`sh:path` 仅处理简单 IRI，inverse / sequence 路径跳过）；classes / objectProps / dataProps / individuals 每条目新增 `altLabels`（`skos:altLabel` 去重、不回落短名）；objectProps / dataProps 的 `range` 沿 `rdfs:subPropertyOf` BFS 回填最近声明，新增 `parent` 给出 range 来源（环终止、同层多父取排序第一个），domain 不扩。`edit_model()` 局部跳过 `rdf:type sh:NodeShape` 的主语，SHACL 形状不再混进编辑器个体；`_meta_namespaces()` 的全局个体口径不动。三项字段恒在（`shapes: []` / `altLabels: []` / `parent: null`）；保存写回不把继承来的 range 物化到子属性，显式改成不同值时才写回，SHACL / SKOS 声明原样保留。
 
 ### Fixed

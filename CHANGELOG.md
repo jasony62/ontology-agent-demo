@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- **多语言 `rdfs:label` 按语言优先级取值，不再由文件行序决定（#431）**：`Graph.value()` 返回迭代序首个宾语，同一 IRI 先写 `@en` 就取英文、先写 `@zh` 就取中文；raw 与物化图插入序不同、`rebuild_graph()` 重建后同一调用还会翻转，导致约 40% 的类在编辑模型 / 图谱里显示英文 id。新增 `ontology_plugin_sdk.engine.pick_label()`（`reasoner.engine` 同名再导出，`FakeEngine.label()` 与真引擎共用一份实现）：zh 系（大小写不敏感，`zh-cn` / `zh-Hans-CN` 都算）> `en` > 无语言标签 > 其他语言，同档多值按字面量排序确定化；`label()`、`edit_model()` 的 `label` 与规则清单（`reasoner/rules.py`）统一走它。缺 label 时仍回落短名 / 留空，`#108` 的无损往返语义不变；`merge_check` 按 label 集合对齐，保持原样。
 - **SERVICE 联邦查询改为解析层拒绝，不再外呼（#422）**：`query_sparql` / `query_visual` 入口用 rdflib 解析树检测 `ServiceGraphPattern`（不文本匹配，`FILTER(CONTAINS(?x, "SERVICE"))` 这类字面量不误伤），命中即 400「联邦查询不支持：SERVICE 缺隔离与超时控制，与单机定位冲突」；普通 SELECT / ASK / UPDATE 拦截行为不变，MCP `query_sparql` 用具名 `error` 字段回传。响应毫秒级返回，不再等待远端网络。
 - **G1 闸门删除死码 owlready2 增强路径（#423）**：owlready2 0.51 的 `is_owl_full` 属性存在但为 `None`，调用必抛 `TypeError`，导致每轮过闸都带一行「G1 owlready2 判定失败」的永久降级噪音。G1 收敛为结构断言版（主键陷阱检测），`evidence.owl_full_check` 恒为 `structural`，G1 不再出现在 `degraded`；主键陷阱反例仍正常拦截且 remediation 不变。
 - **删除当前导入工作区后 MCP 跟随切回默认领域（#424）**：`_exit_imported_if_current()` 此前只做 `DOMAINS.activate(default)` + 清指针，未通知 MCP；删除后 API 已回默认领域、MCP 仍停在已删除的导入领域。现在切回后调用 `_mcp_follow()`，MCP 可达时再用 `_mcp_sync_view()` 复核实际领域；两个删除端点（仅删源文件 / 全删）的响应都带 `domain` / `mcp_synced` / `mcp_error` / `mcp_sync`。MCP 不可达时删除仍成功，但响应带未同步告警；前端「管理导入数据」在成功提示里补一行告警。`--domain W` 固定启动的 MCP 仍需重启或改动态加载（手册已注明）。

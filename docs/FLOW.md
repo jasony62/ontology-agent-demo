@@ -330,7 +330,7 @@ def __init__(self, onto_path, ns=None):
 | `objects_of(subject, prop)` | 属性取值 | 能力、约束、资质读取 |
 | `subject_objects(prop)` | 全部 (s,o) 对 | 依赖/组成边、`can_execute` 全表 |
 | `has_type / types_of` | 类型判定 | 复合任务判定、分类结果 |
-| `label(iri)` | rdfs:label 中文名 | 结果里全是中文标签 |
+| `label(iri)` | rdfs:label 中文名（zh 优先） | 结果里全是中文标签 |
 | `topological_sort` | 拓扑排序 | 编排执行顺序 |
 
 引擎不含任何领域词汇（没有 `Agent`/`Task`/`can_execute` 的字面知识）——

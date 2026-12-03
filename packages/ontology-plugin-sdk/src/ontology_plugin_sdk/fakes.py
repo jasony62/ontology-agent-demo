@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from rdflib import Graph, Literal, Namespace, RDF, RDFS, URIRef
 
-from .engine import local
+from .engine import local, pick_label
 
 __all__ = ["FakeEngine"]
 
@@ -66,10 +66,10 @@ class FakeEngine:
     # ---------------- 读取 ----------------
 
     def label(self, iri: Any) -> str:
-        """rdfs:label 优先，缺失回退短名（与真引擎一致）。"""
+        """rdfs:label 优先（语言优先级见 `pick_label`），缺失回退短名。"""
         if isinstance(iri, str) and not iri.startswith("http"):
             iri = self.NS[iri]
-        v = self.g.value(iri, RDFS.label)
+        v = pick_label(self.g, iri)
         return str(v) if v is not None else local(iri)
 
     def _subclass_of(self, cls: URIRef) -> set:

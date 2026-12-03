@@ -33,6 +33,7 @@ from . import rdf_format
 # 反向依赖宿主模块（那会让"领域可脱离主仓库"这件事立刻不成立）。
 try:
     from ontology_plugin_sdk.engine import local as _sdk_local
+    from ontology_plugin_sdk.engine import pick_label as _sdk_pick_label
     from ontology_plugin_sdk.engine import resolve_ns as _sdk_resolve_ns
 except ModuleNotFoundError as exc:
     # SDK 是本仓库内的 workspace 包（packages/ontology-plugin-sdk），
@@ -102,6 +103,10 @@ SKOS = Namespace("http://www.w3.org/2004/02/skos/core#")
 # IRI 短名：实现已迁至 ontology_plugin_sdk.engine（领域包的 AboxStore 也要用，
 # 而 SDK 不能反向依赖宿主）。这里保留同名符号，历史调用点无需改动。
 local = _sdk_local
+
+# 多语言 label 取值同属纯图函数：实现已迁至 SDK（`FakeEngine` 与宿主共用一份
+# 优先级），这里保留同名符号（#431）。
+pick_label = _sdk_pick_label
 
 
 def _resolve_ns(onto_path: str, g: "Graph", use_xml_base: bool = True) -> str:
@@ -599,10 +604,14 @@ class OntologyEngine:
     # ---------------- 通用原语（供领域适配器组合） ----------------
 
     def label(self, iri) -> str:
-        """取 rdfs:label 中文名；无 label 时回退短名。同时接受 URIRef 与短名。"""
+        """取 rdfs:label 中文名（zh 系 > en > 无语言，见 pick_label）；缺 label 回退短名。
+
+        同时接受 URIRef 与短名。不要改回 `g.value()`：它返回迭代序首个宾语，
+        多语言时同一 IRI 会在中英之间随文件行序 / raw-g 插入序 / 重建翻转（#431）。
+        """
         if isinstance(iri, str) and not iri.startswith(("http://", "https://", "urn:")):
             iri = self._resolve_loose(iri)
-        v = self.g.value(iri, RDFS.label)
+        v = pick_label(self.g, iri)
         return str(v) if v is not None else local(iri)
 
     def _subclass_of(self, cls: URIRef) -> set:
@@ -1374,7 +1383,7 @@ class OntologyEngine:
             没有 label 的实体凭空加一条 rdfs:label，破坏「不改就不变」的
             无损往返（#108）。留空由界面回落到显示 id（见 api/schemas.py）。
             """
-            value = g.value(node, RDFS.label)
+            value = pick_label(g, node)
             return str(value) if value is not None else ""
 
         classes: list[dict] = []

@@ -26,12 +26,13 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from rdflib import Literal, RDF, URIRef
+from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 __all__ = [
     "EngineProtocol",
     "local",
     "resolve_ns",
+    "pick_label",
     "chain_properties",
     "find_chain_path",
 ]
@@ -70,6 +71,37 @@ _RESERVED_NS = frozenset({
     "http://www.w3.org/XML/1998/namespace#",
     "http://www.w3.org/XML/1998/namespace",
 })
+
+
+def pick_label(g: Graph, node) -> Literal | None:
+    """按语言优先级选 `rdfs:label`（#431）：zh 系 > en > 无语言标签 > 其他语言。
+
+    `Graph.value()` 返回迭代序首个宾语，与语言无关：同一 IRI 上先写 `@en` 就取
+    en、先写 `@zh` 就取 zh；Turtle 行序、raw 与物化图的不同插入序、重建图都会
+    让同一调用翻转。这里按 BCP47 语义**大小写不敏感**匹配（rdflib 保留 `zh-CN`
+    的书写原样，精确比较会漏掉 `zh-cn`）；同档多个取值按字面量排序，保证
+    确定性，不再依赖插入序。完全没有 label 时返回 None，由调用方决定回落。
+
+    放在 SDK 而不是宿主：`FakeEngine.label()` 要与真引擎给同一答案，而领域包
+    不能反向 import 宿主。
+    """
+    values = [v for v in g.objects(node, RDFS.label) if isinstance(v, Literal)]
+    if not values:
+        return None
+
+    def lang(value: Literal) -> str:
+        return (value.language or "").lower()
+
+    for match in (
+        lambda value: lang(value).startswith("zh"),
+        lambda value: lang(value) == "en",
+        lambda value: not lang(value),
+    ):
+        pool = [value for value in values if match(value)]
+        if pool:
+            return min(pool, key=str)
+    # 只有其他语言：仍确定化取一个，不退回插入序。
+    return min(values, key=lambda value: (lang(value), str(value)))
 
 
 def resolve_ns(

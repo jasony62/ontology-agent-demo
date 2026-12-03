@@ -45,6 +45,8 @@ from typing import Sequence
 from rdflib import Graph, Literal, RDF, RDFS, URIRef
 from pyshacl import shacl_rules
 
+from .engine import pick_label
+
 __all__ = ["apply_rules", "list_rules", "discover_rules", "DEFAULT_MAX_ITERATIONS"]
 
 DEFAULT_MAX_ITERATIONS = 10   # 规则连锁轮数上限默认值（可按需调小调大，触顶必报告）
@@ -135,7 +137,7 @@ def _parse_rule_catalog(path: Path) -> dict:
         entry["rules"].append({
             "id": _short(node),
             "kind": _short(kind),
-            "label": str(g.value(node, RDFS.label) or ""),
+            "label": str(pick_label(g, node) or ""),
             "comment": str(g.value(node, RDFS.comment) or ""),
             "deactivated": bool(g.value(node, SH_DEACTIVATED)),
             "supported": supported,

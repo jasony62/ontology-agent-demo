@@ -169,6 +169,28 @@ def test_fake_engine_read_and_write():
     assert e.objects_of("fault_1", "remedy") == []
 
 
+def test_fake_engine_label_matches_host_language_priority():
+    """`FakeEngine.label()` 与真引擎同口径（#431）：zh > en > 无语言。
+
+    领域包在 FakeEngine 上写的断言必须能代表真引擎行为；两份 `label` 一旦
+    分叉，测试会给出错误的信心。
+    """
+    from reasoner.engine import OntologyEngine
+    from rdflib import RDFS, Literal
+
+    e = sdk.FakeEngine(ns="http://example.org/d#")
+    e.g.add((e.NS.Pump, RDFS.label, Literal("Pump", lang="en")))
+    e.g.add((e.NS.Pump, RDFS.label, Literal("泵", lang="zh")))
+    assert e.label("Pump") == "泵"
+
+    # 真引擎对同一组 label 也必须给中文（不依赖插入序）
+    from rdflib import Graph
+    g = Graph()
+    g.add((e.NS.Pump, RDFS.label, Literal("Pump", lang="en")))
+    g.add((e.NS.Pump, RDFS.label, Literal("泵", lang="zh")))
+    assert sdk.pick_label(g, e.NS.Pump) == Literal("泵", lang="zh")
+
+
 def test_fake_engine_topological_sort_matches_host_semantics():
     """两者必须是同一套语义：同层节点顺序会直接影响推导链文案。"""
     from reasoner.engine import OntologyEngine

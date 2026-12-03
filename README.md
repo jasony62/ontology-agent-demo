@@ -373,7 +373,7 @@ adapter = AgentTaskAdapter(get_engine(), DEFAULT_CONFIG.update(
 │       ├── derivation.py              # 声明式推导链解释器
 │       ├── abox.py                    # ABox 事务仓库（删除/撤回/批量导入/增量落盘）
 │       ├── context.py                 # PluginContext（引擎 + 包目录 + 配置 + 原语 + ABox 工厂）
-│       ├── engine.py                  # EngineProtocol + local / resolve_ns
+│       ├── engine.py                  # EngineProtocol + local / resolve_ns / pick_label
 │       ├── cq/                        # CQ 建模工位：出题 / 质检 / TBox 草稿（领域中立）
 │       └── fakes.py                   # FakeEngine：领域包脱离宿主做单测
 ├── reasoner/                          # 宿主：引擎与框架能力

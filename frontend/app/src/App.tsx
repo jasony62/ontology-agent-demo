@@ -664,6 +664,14 @@ export default function App() {
             重载
           </button>
           {/* #277 R11：MCP 实际领域；未运行时不渲染，避免误导 */}
+          {mcpSync?.degraded && (
+            <span
+              className="mode-badge mcp-warn"
+              title={mcpSync.degraded_reason || 'MCP 以 --domain imported 启动但没有导入态本体，已降级到默认领域'}
+            >
+              MCP 降级运行
+            </span>
+          )}
           {mcpSync?.running && (
             mcpSync.synced ? (
               <span

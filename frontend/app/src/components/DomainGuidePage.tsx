@@ -1389,6 +1389,11 @@ export default function DomainGuidePage({
                 {mcpSync.synced
                   ? ' · 与页面一致'
                   : ` · 与页面不一致（页面为 ${mcpSync.api_domain}）`}
+                {mcpSync.degraded && (
+                  <span className="mcp-warn-text">
+                    {' '}· 已降级启动（{mcpSync.degraded_reason || '当前没有导入态本体'}）
+                  </span>
+                )}
               </p>
             ) : (
               <p className="guide-muted">未检测到 MCP 服务；启动后这里会显示它实际绑定的领域与工具数。</p>

@@ -2450,6 +2450,7 @@ async def cq_import(file: UploadFile = File(..., description="cq_set.json（UTF-
         "ontology_id": ontology_id,
         "suite": data.get("suite") or "",
         "cases": len(data.get("cases") or []),
+        "sources": len(data.get("sources") or []),
     }
 
 
@@ -2762,10 +2763,21 @@ def cq_regression_run(payload: dict | None = Body(None)):
     ontology_id, seed = _cq_identity()
     data = cq_store.get_set(ontology_id, seed)
     cases = data.get("cases") or []
+    # #437：按来源筛选评估（runs/ 结果仍按 by_source 归集，可对照）。
+    source_id = str(body.get("source_id") or "").strip()
+    if source_id:
+        cases = [
+            case for case in cases
+            if isinstance(case, dict)
+            and (str(case.get("source_id") or "").strip() or "legacy") == source_id
+        ]
+        if not cases:
+            raise HTTPException(status_code=400, detail=f"来源 {source_id!r} 下没有可评估的题目")
     previous = cq_store.list_runs(ontology_id, limit=1)
     run = cq_runner.run_suite(ENGINE, cases, suite=str(data.get("suite") or ""))
     run["actor_type"] = actor_type
     run["actor"] = actor
+    run["source_id"] = source_id or None
     run_path = cq_store.save_run(ontology_id, run)
     cq_store.record_run_cache(ontology_id, run)
     training_service.auto_regression_event(
@@ -4544,7 +4556,12 @@ def _mcp_sync_view() -> dict:
         "mcp_domain": mcp_domain,
         "tools": status.get("tools"),
         "domain_tools": status.get("domain_tools"),
+        "generic_tools": status.get("generic_tools"),
+        "extra_tools": status.get("extra_tools"),
         "loaded_at": status.get("loaded_at"),
+        # #438：MCP 以 --domain imported 启动但无导入态本体时降级到默认领域。
+        "degraded": bool(status.get("degraded")),
+        "degraded_reason": status.get("degraded_reason"),
         "reason": None if synced else f"MCP 仍是 {mcp_domain or '未知'}，API 当前是 {api_domain}",
     }
 

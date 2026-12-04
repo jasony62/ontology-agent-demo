@@ -7,10 +7,13 @@
 
 ### Added
 
+- **CQ 集新增来源登记与按来源统计（#437）**：题集顶层新增 `sources[]`（`id` / `kind` / `name` / `ref` / `registered_at` / `actor` / `note`，`kind` 复用 `workspace` / `manual` / `review`），题目用 `source_id` 指向来源；缺失来源归入隐式 `legacy`，未知 `source_id` 只进 `unknown_source_ids` 软提示、不拒绝。三处消费方同时落地：CQ 页新增「来源」面板（逐来源题数 / 覆盖率 / 最近一次回归通过率，点击筛题并可「只评估该来源」）、题目详情新增来源卡片、回归 run 新增 `by_source` 归集且 `POST /api/domains/current/cq/regression/run` 支持可选 `source_id`。`sources` 缺省保持旧行为，单题增删改沿用磁盘登记，整集导入不传则重置；`cq_set_write` 支持可选 `sources`。未知字段 / 空 id / 重复 id / 非法 kind 写盘前 400。
 - **编辑模型新增 `labels` 全量语言变体，保存按语言逐条对齐（#434）**：`GET /api/ontology/edit-model` 在单值 `label`（显示用，按 zh > en > 无语言 > 其他语言选）之外，为类 / 对象属性 / 数据属性 / 个体补充只读 `labels: [{value, lang, datatype?}]`。`POST /api/ontology/save` 不再用单值覆盖 `rdfs:label`：无改动另存逐条保留双语 / 三语 / 无语言 / 显式 datatype 标签；只改显示语言那一档时，其余语言原样保留。`labels` 缺省（null / 省略）仍按旧单值语义写回，旧调用方不感知。
 
 ### Fixed
 
+- **切换领域后 MCP 不再丢失框架级建议工具（#436）**：`/control/switch-domain` 的 `_reregister_tools()` 把 6 个 `ontology_advice_*` 混进「通用工具」集合，换域时按并集删除、却只重挂引擎通用工具，导致工具数从 22 掉到 16 且无法自愈。工具改为按生命周期分三类：领域工具 / 框架通用工具 / 框架级扩展工具（建议工具等，登记为可重放的注册器），换域时各走各的注册器。`/control/status` 新增 `extra_tools` 计数，API 的 `mcp_sync` 同步透传 `generic_tools` / `extra_tools`。
+- **`--domain imported` 无导入态本体时降级启动，不再 `exit 2`（#438）**：当前导入工作区被删除后重启 MCP，`load_imported_runtime()` 抛错被 `main()` 转成 argparse 错误直接退出。现在启动期回退到配置的默认领域继续服务，stderr 打警告，`/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。成功换域后降级标记清除。没有任何可回退的默认领域时仍诚实报错，不随便猜一个领域。
 - **导入含 SHACL / SKOS 的本体不再把默认命名空间判成 `sh:#` / `skos:#`（#433）**：`resolve_ns()` 在 xml:base 之后新增「TBox 声明主语所在前缀」优先级——`owl:Class` / `owl:ObjectProperty` / `owl:DatatypeProperty` / `owl:AnnotationProperty` / `owl:NamedIndividual` 的主语命名空间优先于全图术语频率，且业务词表优先于 SHACL / SKOS / DC 等元词表；频率兜底也扩展排除了这些元词表。SHACL 形状带来 9 个 `sh:` 术语、业务只有 8 个 `ex:` 术语时，`edit-model.namespace` 仍为业务前缀，保存不再把类 / 属性写进 `sh:` 并删除原实体；原 `skos:altLabel` / SHACL 声明原样保留。默认 `agent_task` 与带 `xml:base` 的 RDF/XML 行为不变。
 
 ## [0.11.1] - 2026-12-03

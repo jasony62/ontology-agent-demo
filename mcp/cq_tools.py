@@ -129,7 +129,8 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "整集写入 CQ：传 suite+cases 直接覆盖；传 content（cq_set.json 文本）"
         "则按导入规则校验后覆盖。两种方式都原子写并记审计。"))
     def cq_set_write(suite: str = "", cases: list[dict] | None = None,
-                     content: str = "", ontology_id: str = "") -> dict:
+                     content: str = "", sources: list[dict] | None = None,
+                     ontology_id: str = "") -> dict:
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -152,8 +153,12 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     target, content.encode("utf-8"), actor_type="agent", actor="mcp",
                 )
             else:
+                payload = {"suite": suite, "cases": cases or []}
+                # #437：不传 sources 时沿用磁盘登记；显式传 [] 才清空。
+                if sources is not None:
+                    payload["sources"] = sources
                 data = cq_store.save_set(
-                    target, {"suite": suite, "cases": cases or []},
+                    target, payload,
                     actor_type="agent", actor="mcp", action="save",
                 )
         except ValueError as exc:

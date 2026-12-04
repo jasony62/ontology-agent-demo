@@ -189,6 +189,8 @@ def _summary(case: dict | None) -> dict | None:
         "cq": case.get("cq"),
         "expected_type": case.get("expected_type"),
         "status": case.get("status"),
+        # #437：审计里能还原题目来源。
+        "source_id": case.get("source_id"),
         # #245：删除时刻的毕业快照，留存率护栏只认这一份（见 graduated_snapshot）
         "graduated": graduated_snapshot(case),
     }
@@ -357,7 +359,15 @@ _CASE_FIELDS = {
     "regression", "rule", "coverage_cache",
     # #285：审核门控字段；缺省 = 免审（存量题零影响）。
     "review",
+    # #437：题目来源，指向顶层 sources[].id；缺省归入隐式 legacy。
+    "source_id",
 }
+
+# #437：CQ 集来源登记。sources[] 是顶层事实源，题目只存 source_id。
+# kind 复用 advice/requirements.py 的值域，不另造枚举。
+_SOURCE_FIELDS = {"id", "kind", "name", "ref", "registered_at", "actor", "note"}
+SOURCE_KINDS = ("workspace", "manual", "review", "legacy")
+LEGACY_SOURCE_ID = "legacy"
 # 旧格式 / 死字段的定向报错，避免用户看到泛化的 "未知字段"。
 _LEGACY_CASE_FIELDS = {
     "tool": "旧断言格式已移除：请改用 regression{query, expect}（#179）",
@@ -470,6 +480,53 @@ def _validate_review(case_ref: str, review) -> None:
         raise ValueError(f"{case_ref}.review.comment 过长（上限 2000 字）")
 
 
+def _validate_sources(data: dict) -> None:
+    """校验顶层 `sources[]`（#437）：未知字段 / 空 id / 重复 id / 非法 kind fail-fast。
+
+    `sources` 缺失 = 当前行为（存量题集零影响）；显式 `[]` = 清空登记。
+    `source_id` 指向不存在的来源不在这里拒绝——外部题集先导入、后补登记
+    更符合实际流程，由 `build_view` 给出 `unknown_source_ids` 软提示。
+    """
+    sources = data.get("sources")
+    if sources is None:
+        return
+    if not isinstance(sources, list):
+        raise ValueError("sources 必须是数组")
+    seen: set[str] = set()
+    for index, source in enumerate(sources):
+        ref = f"sources[{index}]"
+        if not isinstance(source, dict):
+            raise ValueError(f"{ref} 必须是对象")
+        extra = set(source) - _SOURCE_FIELDS
+        if extra:
+            raise ValueError(
+                f"{ref} 含未知字段：{', '.join(sorted(extra))}；"
+                f"允许：{', '.join(sorted(_SOURCE_FIELDS))}"
+            )
+        source_id = str(source.get("id") or "").strip()
+        if not source_id:
+            raise ValueError(f"{ref}.id 不能为空")
+        if source_id in seen:
+            raise ValueError(f"sources 中 id 重复：{source_id}")
+        seen.add(source_id)
+        kind = str(source.get("kind") or "").strip()
+        if kind and kind not in SOURCE_KINDS:
+            raise ValueError(
+                f"{ref}.kind 非法：{kind!r}；合法值：{' / '.join(SOURCE_KINDS)}"
+            )
+        if not str(source.get("name") or "").strip():
+            raise ValueError(f"{ref}.name 不能为空")
+
+
+def _source_view(source, source_id: str) -> dict:
+    """来源展示视图：已登记用登记信息，缺省 / 未知来源给可读的占位名。"""
+    if isinstance(source, dict):
+        return {**source, "id": source_id}
+    if source_id == LEGACY_SOURCE_ID:
+        return {"id": LEGACY_SOURCE_ID, "kind": "legacy", "name": "未登记来源"}
+    return {"id": source_id, "kind": "unknown", "name": f"未登记的来源：{source_id}"}
+
+
 def _validate_case(index: int, case: dict) -> None:
     """写入前的 CQ schema 强制校验（#179/#180/#181），非法值不再静默兜底。"""
     ref = f"cases[{index}]"
@@ -496,6 +553,15 @@ def _validate_case(index: int, case: dict) -> None:
             f"合法值：{' / '.join(STATUS_CONTRACT_VALUES)}"
         )
     case["status"] = status or STATUS_UNSET
+    if "source_id" in case:
+        source_id = case.get("source_id")
+        if source_id is not None and not isinstance(source_id, str):
+            raise ValueError(f"{ref}.source_id 必须是字符串（sources[].id）")
+        source_id = str(source_id or "").strip()
+        if source_id:
+            case["source_id"] = source_id
+        else:
+            case.pop("source_id", None)
     if "review" in case:
         _validate_review(ref, case["review"])
     _validate_regression(ref, case.get("regression"))
@@ -504,6 +570,7 @@ def _validate_case(index: int, case: dict) -> None:
 def _validate(data: dict) -> list:
     if not isinstance(data, dict):
         raise ValueError("CQ 集必须是 JSON 对象")
+    _validate_sources(data)
     cases = data.get("cases")
     if not isinstance(cases, list):
         raise ValueError("CQ 集缺少 cases 数组")
@@ -690,6 +757,16 @@ def save_set(
         seeded_from = stored.get("seeded_from")
     if isinstance(seeded_from, dict) and seeded_from:
         payload["seeded_from"] = seeded_from
+    # #437：sources 与 seeded_from 同属顶层事实源。显式传了（含 []）就以传入
+    # 为准；单题增删改未传则沿用磁盘；整集导入未传视为新集，来源重置。
+    if "sources" in data:
+        sources = data.get("sources") or []
+    elif action == "import":
+        sources = []
+    else:
+        sources = previous.get("sources") or []
+    if isinstance(sources, list) and sources:
+        payload["sources"] = sources
     _write_set(ontology_id, payload)
     audit_after = after
     if audit_after is None and case_id is None:
@@ -1071,8 +1148,13 @@ def _regression(case: dict) -> dict | None:
 def build_view(engine, data: dict) -> dict:
     """概览 + 逐题定位/可答标记；不修改持久化文件。"""
     cases = data.get("cases") if isinstance(data.get("cases"), list) else []
+    declared_sources = [
+        source for source in (data.get("sources") or []) if isinstance(source, dict)
+    ]
+    declared_by_id = {str(source.get("id")): source for source in declared_sources}
     by_type: Counter[str] = Counter()
     by_status: Counter[str] = Counter()
+    source_stats: dict[str, dict] = {}
     located = answerable = 0
     enriched: list[dict] = []
 
@@ -1122,6 +1204,16 @@ def build_view(engine, data: dict) -> dict:
             located += 1
         if is_answerable:
             answerable += 1
+        # #437：按来源归集覆盖 / 通过率；缺省或空 source_id 归入隐式 legacy。
+        source_id = str(case.get("source_id") or "").strip() or LEGACY_SOURCE_ID
+        bucket = source_stats.setdefault(
+            source_id, {"total": 0, "located": 0, "answerable": 0},
+        )
+        bucket["total"] += 1
+        if is_located:
+            bucket["located"] += 1
+        if is_answerable:
+            bucket["answerable"] += 1
         enriched.append({
             **case,
             "short_id": str(case.get("short_id") or short_id_for(len(enriched) + 1)),
@@ -1136,9 +1228,28 @@ def build_view(engine, data: dict) -> dict:
             "dispositions": disposition_actions(case),
             "location": location,
             "assertion_summary": assertion_summary(regression),
+            "source_id": source_id,
+            "source": _source_view(declared_by_id.get(source_id), source_id),
         })
 
     total = len(enriched)
+    sources_view: list[dict] = []
+    # 已登记来源即使暂无题目也列出（覆盖率为 0），否则刚登记完来源看不到反馈。
+    for source_id in sorted(set(source_stats) | set(declared_by_id)):
+        stats = source_stats.get(source_id, {"total": 0, "located": 0, "answerable": 0})
+        source_total = stats["total"]
+        sources_view.append({
+            **_source_view(declared_by_id.get(source_id), source_id),
+            "total": source_total,
+            "located": stats["located"],
+            "answerable": stats["answerable"],
+            "coverage_light": round(stats["located"] / source_total, 3) if source_total else 0.0,
+            "coverage_real": round(stats["answerable"] / source_total, 3) if source_total else 0.0,
+        })
+    unknown_source_ids = [
+        source_id for source_id in source_stats
+        if source_id != LEGACY_SOURCE_ID and source_id not in declared_by_id
+    ]
     gap = total - located
     try:
         schema = tbox.schema_map(engine)
@@ -1155,6 +1266,9 @@ def build_view(engine, data: dict) -> dict:
         "updated_at": data.get("updated_at"),
         # #245：播种来源与当前本体的对照（stale 时页面告警 + CQM 不可用）
         "provenance": provenance_view(engine, data.get("seeded_from")),
+        # #437：来源登记 + 按来源统计；未知 source_id 只提示、不拒绝。
+        "sources": sources_view,
+        "unknown_source_ids": unknown_source_ids,
         "summary": {
             "total": total,
             "by_type": dict(sorted(by_type.items())),

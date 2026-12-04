@@ -123,6 +123,8 @@ def run_case(engine, case: dict) -> dict:
         "id": case.get("id"),
         "cq": case.get("cq"),
         "rule": case.get("rule") or case.get("expected_type"),
+        # #437：回归结果携带来源，便于按来源归集通过率。
+        "source_id": case.get("source_id"),
     }
     regression = _regression(case)
     if not regression:
@@ -311,6 +313,19 @@ def run_suite(engine, cases: list[dict], suite: str = "") -> dict:
     total = len(results)
     counts = {state: sum(1 for item in results if item["state"] == state)
               for state in (PASS, FAIL, CANNOT_TELL, NOT_TESTED)}
+    # #437：按来源归集本轮结果；缺省 source_id 归入 legacy，与概览同一口径。
+    by_source: dict[str, dict] = {}
+    for item in results:
+        source_id = str(item.get("source_id") or "legacy")
+        bucket = by_source.setdefault(source_id, {
+            "total": 0, PASS: 0, FAIL: 0, CANNOT_TELL: 0, NOT_TESTED: 0,
+        })
+        bucket["total"] += 1
+        bucket[item["state"]] = bucket.get(item["state"], 0) + 1
+    for bucket in by_source.values():
+        bucket["coverage_real"] = (
+            round(bucket[PASS] / bucket["total"], 3) if bucket["total"] else 0.0
+        )
     return {
         "suite": suite,
         "ran_at": _now(),
@@ -318,5 +333,6 @@ def run_suite(engine, cases: list[dict], suite: str = "") -> dict:
         **counts,
         "coverage_real": round(counts[PASS] / total, 3) if total else 0.0,
         "excluded_review": len([case for case in cases if isinstance(case, dict)]) - total,
+        "by_source": by_source,
         "cases": results,
     }

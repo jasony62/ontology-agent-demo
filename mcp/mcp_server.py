@@ -47,7 +47,9 @@
 导入本体（#171）：
     --domain imported 不加载任何领域包，直接绑定当前导入工作区
     （`api.workspaces._current.json` + `source.owl`）；CQ 身份用工作区 uuid，
-    与 REST 的 #164 解析一致。未导入任何本体时启动即报错，不静默退回预置领域。
+    与 REST 的 #164 解析一致。
+    #438：当前导入态被删除后重启 MCP，不再 exit 2——自动降级到默认领域启动，
+    并在 /control/status 标 `degraded=true` + `degraded_reason`（与 API 回退对齐）。
 
 用法（在项目根执行）:
     .venv/bin/python mcp/mcp_server.py                                # 默认领域 agent_task，HTTP
@@ -216,6 +218,48 @@ def register_status_tool(server, status_provider) -> None:
         "通用工具数 / 载入时间 / 可切换的已安装领域。"))
     def mcp_status() -> dict:
         return status_provider()
+
+
+def reregister_tools(server, runtime: dict, *, get_engine, get_adapter,
+                     status_provider) -> None:
+    """换域后只换注册表（不重建 server / 不断会话）。
+
+    #436：工具按生命周期分三类，移除时取并集，重挂时各走各的注册器：
+      - `domain_tools`：随领域包走，换域时增删；
+      - `generic_tools`：框架通用工具（引擎直接提供）+ `mcp_status`；
+      - `extra_tools`：框架级、随本体走的工具集（建议工具等），由
+        `runtime["extra_tool_registrars"]` 重新挂载。
+    旧实现把 advice 工具混进 `generic_tools`，换域时按并集删除、却只重挂通用
+    工具，6 个 `ontology_advice_*` 静默消失且无法自愈。
+    """
+    if server is None:
+        return
+    removable = (
+        set(runtime.get("domain_tools") or ())
+        | set(runtime.get("generic_tools") or ())
+        | set(runtime.get("extra_tools") or ())
+    )
+    for name in removable:
+        server.remove_tool(name)
+    runtime["domain_tools"] = set()
+    runtime["generic_tools"] = set()
+    runtime["extra_tools"] = set()
+    if not runtime.get("imported"):
+        runtime["domain_tools"] = register_domain_tools(
+            server, runtime["domain"], get_adapter,
+        )
+    before = _tool_names(server)
+    _register_generic_tools(
+        server, get_engine,
+        policy_mod.load_policy(runtime["domain"]),
+        guard_mod.load_guard_config(runtime["domain"]),
+    )
+    register_status_tool(server, status_provider)
+    runtime["generic_tools"] = _tool_names(server) - before
+    for registrar in runtime.get("extra_tool_registrars") or ():
+        before = _tool_names(server)
+        registrar(server)
+        runtime["extra_tools"] |= _tool_names(server) - before
 
 
 def build_cq_server(get_engine, get_cq_context) -> MCPServer:
@@ -533,6 +577,31 @@ def _run_http_app(app, host: str, port: int, on_sighup):
     asyncio.run(_async_main(_serve(), on_sighup))
 
 
+def load_target(onto: str, mod, imported: bool, name: str, settings) -> tuple:
+    """按目标领域重建引擎 + 适配器（规则层与 API 激活流水线同序）。"""
+    engine = OntologyEngine(onto_path=onto, extensions_dir=None)
+    if imported:
+        # 导入的本体没有领域包 / 规则目录：只读通用适配器，不重新物化
+        return engine, mod.ImportedOntologyAdapter(engine)
+    # 规则层在加载路径上：owlrl 物化 → rules/*.ttl → 适配器构造。
+    # 显式传本领域包的规则目录（不走默认发现），避免读到别的包。
+    rules_dir = os.path.join(os.path.dirname(mod.__file__), "rules")
+    rule_paths = []
+    if os.path.isdir(rules_dir):
+        rule_paths = sorted(
+            os.path.join(rules_dir, f) for f in os.listdir(rules_dir)
+            if f.endswith(".ttl")
+        )
+    if rule_paths:
+        report = rules_mod.apply_rules(engine, rule_paths)
+        if not report.get("ok"):
+            # 带诊断地降级：坏文件不影响领域起服务，但错误必须可见
+            bad = ", ".join(f["file"] for f in report.get("files", []) if f.get("error"))
+            print(f"[mcp] 规则文件执行有错误（{bad}），详见 run_rules 报告；领域照常加载",
+                  file=sys.stderr, flush=True)
+    return engine, load_domain(name, engine, settings=settings)
+
+
 def load_imported_runtime():
     """加载当前导入的本体（#171）：返回 (domain 模块, 引擎, 适配器, source 路径, meta)。
 
@@ -561,6 +630,31 @@ def load_imported_runtime():
     return imported_mod, engine, imported_mod.ImportedOntologyAdapter(engine), str(source), meta
 
 
+def load_imported_or_fallback(settings) -> tuple:
+    """#438：`--domain imported` 启动期加载；无当前导入态时降级到默认领域。
+
+    返回 `(mod, engine, adapter, onto, imported, degraded_reason)`。能绑定导入
+    工作区就按导入态启动；绑定不了（工作区被删 / 指针为空）则回退到配置的默认
+    领域，并返回降级原因。没有任何可回退的默认领域时原样抛 RuntimeError，
+    由 main 转成 argparse 错误——「降级」不能变成「随便猜一个领域」。
+    """
+    try:
+        mod, engine, adapter, onto, _meta = load_imported_runtime()
+        return mod, engine, adapter, onto, True, None
+    except RuntimeError as exc:
+        default = settings.effective_default()
+        if default is None:
+            raise
+        mod = load_domain_module(default, settings=settings)
+        onto = package_onto_path(default, settings=settings)
+        if not onto:
+            raise RuntimeError(
+                f"导入态不可用（{exc}），且默认领域「{default}」未解析到本体文件"
+            ) from exc
+        engine, adapter = load_target(onto, mod, False, default, settings)
+        return mod, engine, adapter, onto, False, str(exc)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="本体推理 MCP Server（内嵌引擎；/mcp/ontology 领域工具，/mcp/cq CQ 工具）")
@@ -583,13 +677,25 @@ def main() -> int:
     # 领域包自声明本体文件；领域名与 root 由配置决定（CLI 可覆盖）。
     # imported 是保留名，不能走 check_domain_name，单独解析。
     imported_mode = args.domain == "imported"
+    engine0 = adapter0 = None
+    degraded_reason: str | None = None
     if imported_mode:
         settings = load_config(cli_root=args.domains_root)
         domain_name = "imported"
         try:
-            domain_mod, engine0, adapter0, onto_path, imported_meta = load_imported_runtime()
+            domain_mod, engine0, adapter0, onto_path, imported_mode, degraded_reason = (
+                load_imported_or_fallback(settings)
+            )
         except RuntimeError as exc:
             parser.error(str(exc))
+        if degraded_reason:
+            domain_name = domain_mod.NAME
+            print(
+                f"[mcp] 警告：--domain imported 无法绑定当前导入态（{degraded_reason}）；"
+                f"已降级到默认领域「{domain_name}」启动。"
+                "上传 / 激活新的导入本体后可用 /control/switch-domain 切回 imported。",
+                file=sys.stderr, flush=True,
+            )
         description = domain_mod.DESCRIPTION
     else:
         settings = load_config(cli_root=args.domains_root, cli_domain=args.domain)
@@ -629,41 +735,23 @@ def main() -> int:
         "description": description,
         "settings": settings,
         "loaded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "engine": engine0 if imported_mode else None,
-        "adapter": adapter0 if imported_mode else None,
+        "engine": engine0,
+        "adapter": adapter0,
         "server": None,
         "domain_tools": set(),
         "generic_tools": set(),
+        "extra_tools": set(),
+        # #436：框架级、随本体走的工具集（建议工具等）注册器。换域时按这份
+        # 清单重挂，而不是只重挂「引擎直接提供」的通用工具。
+        "extra_tool_registrars": [],
+        # #438：启动期降级原因；正常为 None。换域成功后清空。
+        "degraded_reason": degraded_reason,
     }
     switch_lock = threading.RLock()
 
-    def _load_target(onto: str, mod, imported: bool, name: str) -> tuple:
-        """按目标领域重建引擎 + 适配器（规则层与 API 激活流水线同序）。"""
-        engine = OntologyEngine(onto_path=onto, extensions_dir=None)
-        if imported:
-            # 导入的本体没有领域包 / 规则目录：只读通用适配器，不重新物化
-            return engine, mod.ImportedOntologyAdapter(engine)
-        # 规则层在加载路径上：owlrl 物化 → rules/*.ttl → 适配器构造。
-        # 显式传本领域包的规则目录（不走默认发现），避免读到别的包。
-        rules_dir = os.path.join(os.path.dirname(mod.__file__), "rules")
-        rule_paths = []
-        if os.path.isdir(rules_dir):
-            rule_paths = sorted(
-                os.path.join(rules_dir, f) for f in os.listdir(rules_dir)
-                if f.endswith(".ttl")
-            )
-        if rule_paths:
-            report = rules_mod.apply_rules(engine, rule_paths)
-            if not report.get("ok"):
-                # 带诊断地降级：坏文件不影响领域起服务，但错误必须可见
-                bad = ", ".join(f["file"] for f in report.get("files", []) if f.get("error"))
-                print(f"[mcp] 规则文件执行有错误（{bad}），详见 run_rules 报告；领域照常加载",
-                      file=sys.stderr, flush=True)
-        return engine, load_domain(name, engine, settings=settings)
-
-    if not imported_mode:
-        runtime["engine"], runtime["adapter"] = _load_target(
-            onto_path, domain_mod, False, domain_name,
+    if engine0 is None:
+        runtime["engine"], runtime["adapter"] = load_target(
+            onto_path, domain_mod, False, domain_name, settings,
         )
 
     def get_engine() -> OntologyEngine:
@@ -717,8 +805,9 @@ def main() -> int:
         无需重启进程（与 API 端 reload 行为一致）。
         """
         try:
-            new_engine, new_adapter = _load_target(
-                runtime["onto"], runtime["mod"], runtime["imported"], runtime["domain"],
+            new_engine, new_adapter = load_target(
+                runtime["onto"], runtime["mod"], runtime["imported"],
+                runtime["domain"], runtime["settings"],
             )
         except Exception as exc:
             print(f"[{trigger}] 重载失败（保持旧状态）: {exc}", file=sys.stderr, flush=True)
@@ -746,35 +835,23 @@ def main() -> int:
             "installed": settings.installed(),
             "domain_tools": len(runtime["domain_tools"]),
             "generic_tools": len(runtime["generic_tools"]),
+            "extra_tools": len(runtime["extra_tools"]),
             "tools": len(tools),
             "loaded_at": runtime["loaded_at"],
             "ontology": os.path.basename(runtime["onto"] or ""),
+            # #438：启动期降级（--domain imported 但无导入态本体）。
+            "degraded": bool(runtime.get("degraded_reason")),
+            "degraded_reason": runtime.get("degraded_reason"),
         }
 
     def _reregister_tools() -> None:
-        """换域后只换注册表（不重建 server / 不断会话）：领域工具增删 + 通用工具重挂。"""
-        server = runtime.get("server")
-        if server is None:
-            return
-        for name in list(runtime["domain_tools"]):
-            server.remove_tool(name)
-        for name in list(runtime["generic_tools"]):
-            server.remove_tool(name)
-        runtime["domain_tools"] = set()
-        runtime["generic_tools"] = set()
-        if not runtime["imported"]:
-            runtime["domain_tools"] = register_domain_tools(
-                server, runtime["domain"], get_adapter,
-            )
-        _register_generic_tools(
-            server, get_engine,
-            policy_mod.load_policy(runtime["domain"]),
-            guard_mod.load_guard_config(runtime["domain"]),
+        """换域后只换注册表：领域 / 通用 / 框架级扩展工具各按生命周期重挂（#436）。"""
+        reregister_tools(
+            runtime.get("server"), runtime,
+            get_engine=get_engine, get_adapter=get_adapter, status_provider=_status,
         )
-        register_status_tool(server, _status)
-        runtime["generic_tools"] = _tool_names(server) - runtime["domain_tools"]
         try:
-            server.title = f"本体推理服务（{_label()}）"
+            runtime["server"].title = f"本体推理服务（{_label()}）"
         except Exception:  # noqa: BLE001 —— 标题只是展示，不因它失败影响换域
             pass
 
@@ -801,13 +878,14 @@ def main() -> int:
                     onto = package_onto_path(target, settings=settings)
                     if not onto:
                         raise ValueError(f"领域「{target}」未解析到本体文件")
-                    engine, adapter = _load_target(onto, mod, False, target)
+                    engine, adapter = load_target(onto, mod, False, target, settings)
                     imported = False
                 runtime.update(
                     domain=target, mod=mod, onto=onto, imported=imported,
                     engine=engine, adapter=adapter,
                     description=getattr(mod, "DESCRIPTION", ""),
                     loaded_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    degraded_reason=None,
                 )
                 _reregister_tools()
                 print(f"[switch-domain] 已切到 {_label()}（{target}）："
@@ -863,12 +941,23 @@ def main() -> int:
     )
     runtime["server"] = ontology_server
     runtime["domain_tools"] = set(getattr(ontology_server, "_domain_tool_names", set()))
-    # #392：建议工具是框架级（随本体走），不依赖领域包；与 CQ 一样在
-    # 本体 server 上注册，stdio / HTTP 两种 transport 都可用。
-    advice_tools_mod.register_tools(_ToolNameGuard(ontology_server), get_engine, get_advice_context)
-    runtime["generic_tools"] = _tool_names(ontology_server) - runtime["domain_tools"]
+    # #392 / #436：建议工具是框架级（随本体走），不依赖领域包；注册器登记进
+    # runtime，换域时与通用工具分开重挂，避免被当成「只删不挂」的旧集合。
+    # 注意：build_server 已注册通用工具，所以先记下基线再注册建议工具，
+    # 否则 extra_tools 会把通用工具也算进去（#436 的计数会失真）。
+    before_extra = _tool_names(ontology_server)
+    runtime["extra_tool_registrars"] = [
+        lambda srv: advice_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_engine, get_advice_context,
+        ),
+    ]
+    for registrar in runtime["extra_tool_registrars"]:
+        registrar(ontology_server)
+    runtime["extra_tools"] = _tool_names(ontology_server) - before_extra
     register_status_tool(ontology_server, _status)
-    runtime["generic_tools"] = _tool_names(ontology_server) - runtime["domain_tools"]
+    runtime["generic_tools"] = (
+        _tool_names(ontology_server) - runtime["domain_tools"] - runtime["extra_tools"]
+    )
     cq_server = build_cq_server(get_engine, get_cq_context)
 
     label = _label()

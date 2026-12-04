@@ -67,6 +67,10 @@ docker compose up -d mcp
 ```
 
 > **删除导入工作区后的 MCP 跟随（#424）**：删除当前导入工作区时，API 会先切回默认领域并通知 MCP；响应带 `mcp_synced` / `mcp_error`，失败时删除仍成功，界面会在成功提示里补一行未同步告警。以 `--domain W` **固定启动**的 stdio / HTTP MCP 不会跟随自动切换，删除后需要重启 MCP，或改用不带 `--domain` 的动态加载方式。
+>
+> **重启时的降级（#438）**：`--domain imported` 启动时若没有可用的导入态本体（例如当前工作区已被删除），不再 `exit 2`，而是回退到配置的默认领域继续服务，并在 `/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。上传 / 激活新的导入本体后可用 `/control/switch-domain` 切回 `imported`，降级标记随成功切换清除。
+>
+> **换域不丢框架工具（#436）**：工具按「领域工具 / 框架通用工具 / 框架级扩展工具（建议工具）」三类生命周期管理。`/control/switch-domain` 只重挂对应注册器，6 个 `ontology_advice_*` 不会在换域后静默消失；`/control/status` 同时给出 `domain_tools` / `generic_tools` / `extra_tools` 计数。
 
 ### 接入豆包（连接器）
 

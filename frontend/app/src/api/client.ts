@@ -199,7 +199,12 @@ export interface McpSyncStatus {
   tools?: number | null;
   domain_tools?: number | null;
   loaded_at?: string | null;
+  generic_tools?: number | null;
+  extra_tools?: number | null;
   reason?: string | null;
+  /** #438：MCP 以 --domain imported 启动但无导入态本体，已降级到默认领域。 */
+  degraded?: boolean;
+  degraded_reason?: string | null;
   mcp_synced?: boolean;
   mcp_error?: string | null;
 }
@@ -479,6 +484,10 @@ export interface CqSetCase {
   /** #289：稳定短号（Q01…），排序变化不改；哈希只作机器字段。 */
   short_id?: string;
   cq: string;
+  /** #437：来源登记 id（顶层 sources[].id）；缺省归入 legacy。 */
+  source_id?: string | null;
+  /** #437：服务端解析后的来源卡片（未登记 / legacy 也有可读占位）。 */
+  source?: CqSourceInfo | null;
   expected_type?: string;
   requirement?: string;
   status?: string;
@@ -573,6 +582,27 @@ export interface CqProvenance {
   current_base_iri?: string | null;
 }
 
+/** #437：CQ 集来源登记（顶层 sources[] 的一条）。 */
+export interface CqSourceInfo {
+  id: string;
+  /** workspace / manual / review / legacy；未登记的 source_id 为 unknown。 */
+  kind?: string;
+  name?: string;
+  ref?: string | null;
+  registered_at?: string | null;
+  actor?: string | null;
+  note?: string | null;
+}
+
+/** #437：来源 + 按来源统计（覆盖率 / 回归通过率）。 */
+export interface CqSourceStat extends CqSourceInfo {
+  total: number;
+  located: number;
+  answerable: number;
+  coverage_light: number;
+  coverage_real: number;
+}
+
 export interface CqSetResponse {
   ontology_id: string;
   suite: string;
@@ -580,6 +610,10 @@ export interface CqSetResponse {
   updated_at?: string | null;
   /** #245：播种来源与当前本体的对照；stale 时页面告警且 CQM 不可用。 */
   provenance?: CqProvenance;
+  /** #437：来源登记 + 按来源统计；缺失 = 旧题集（全部归 legacy）。 */
+  sources?: CqSourceStat[];
+  /** #437：题目引用了未登记的 source_id（只提示，不拒绝）。 */
+  unknown_source_ids?: string[];
   summary: CqSetSummary;
   cases: CqSetCase[];
 }
@@ -915,6 +949,8 @@ export interface CqRunCase {
   id?: string;
   cq?: string;
   rule?: string;
+  /** #437：回归结果携带来源，便于按来源归集。 */
+  source_id?: string | null;
   state: 'pass' | 'fail' | 'cannot_tell' | 'not_tested';
   detail?: Record<string, unknown>;
   hint?: string;
@@ -1138,6 +1174,15 @@ export interface CqDecisionResponse {
   summary?: Record<string, unknown>;
 }
 
+export interface CqRunSourceStat {
+  total: number;
+  pass: number;
+  fail: number;
+  cannot_tell: number;
+  not_tested: number;
+  coverage_real: number;
+}
+
 export interface CqRun {
   suite: string;
   ran_at: string;
@@ -1147,6 +1192,10 @@ export interface CqRun {
   cannot_tell: number;
   not_tested: number;
   coverage_real: number;
+  /** #437：本轮按来源归集；来源筛选评估时只含被评估的来源。 */
+  by_source?: Record<string, CqRunSourceStat>;
+  /** #437：本轮只评估该来源时为来源 id，全量评估为 null。 */
+  source_id?: string | null;
   cases: CqRunCase[];
   actor_type?: string;
   actor?: string;
@@ -1414,11 +1463,11 @@ export const api = {
     ),
 
   /** 回归执行与历史（#156） */
-  cqRun: (actorType: 'human' | 'agent' = 'human') =>
+  cqRun: (actorType: 'human' | 'agent' = 'human', sourceId?: string) =>
     request<CqRun & { trend_delta: number | null }>('/api/domains/current/cq/regression/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor_type: actorType }),
+      body: JSON.stringify({ actor_type: actorType, ...(sourceId ? { source_id: sourceId } : {}) }),
     }),
 
   cqRuns: (limit = 20) =>

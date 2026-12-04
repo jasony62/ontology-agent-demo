@@ -253,6 +253,20 @@ export function statusLabel(value?: string | null): string {
   return STATUS_LABELS[raw] ?? raw;
 }
 
+/** #437：CQ 集来源类型（与 cq_store.SOURCE_KINDS 对齐）。 */
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  workspace: '工作区',
+  manual: '人工登记',
+  review: '评审',
+  legacy: '未登记',
+  unknown: '未登记',
+};
+
+export function sourceKindLabel(value?: string | null): string {
+  const raw = String(value || '').trim();
+  return SOURCE_KIND_LABELS[raw] ?? (raw || '未登记');
+}
+
 /** #210：没有后端摘要时的前端兜底；只描述业务结果，不出现判分类型名。 */
 export function assertionSummaryText(item: {
   assertion_summary?: string;

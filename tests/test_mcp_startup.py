@@ -298,6 +298,88 @@ def test_imported_runtime_binds_current_workspace(tmp_path, monkeypatch):
     assert "Widget" in engine.classes()[0]["name"]
 
 
+def test_reregister_tools_keeps_advice_tools(monkeypatch):
+    """#436：换域重挂工具后，框架级 advice 工具不能静默消失（22→16 回归）。"""
+    adapter = types.SimpleNamespace(NAME="imported", DISPLAY_NAME="导入的本体")
+    server = mcp_server.build_server(
+        lambda: None, lambda: adapter, "imported", "导入的本体",
+        with_domain_tools=False,
+    )
+    # 通用工具与业务无关，这里不重复验证；避免依赖策略 / 护栏配置文件。
+    monkeypatch.setattr(mcp_server, "_register_generic_tools", lambda *a, **k: None)
+
+    runtime = {
+        "domain": "imported",
+        "imported": True,
+        "server": server,
+        "domain_tools": set(),
+        "generic_tools": set(),
+        "extra_tools": set(),
+        "extra_tool_registrars": [
+            lambda srv: mcp_server.advice_tools_mod.register_tools(
+                mcp_server._ToolNameGuard(srv),
+                lambda: None,
+                lambda: ("ontology", "imported", []),
+            ),
+        ],
+    }
+
+    def status_provider():
+        return {"domain": "imported"}
+
+    def swap():
+        mcp_server.reregister_tools(
+            server, runtime,
+            get_engine=lambda: None, get_adapter=lambda: adapter,
+            status_provider=status_provider,
+        )
+
+    swap()
+    first = mcp_server._tool_names(server)
+    advice = {
+        "ontology_advice_context", "ontology_advice_shape", "ontology_advice_validate",
+        "ontology_advice_submit", "ontology_advice_resume", "ontology_advice_list",
+    }
+    assert advice <= first
+    assert runtime["extra_tools"] == advice
+    assert "mcp_status" in runtime["generic_tools"]
+
+    # 再换一次域：集合必须稳定，不能第一次就丢。
+    swap()
+    assert mcp_server._tool_names(server) == first
+    assert advice <= mcp_server._tool_names(server)
+
+
+def test_imported_startup_falls_back_to_default_domain(tmp_path, monkeypatch):
+    """#438：无导入态本体时 --domain imported 降级到默认域，而不是 exit 2。"""
+    from config import load_config
+
+    monkeypatch.setenv("ONTOLOGY_WORKSPACES_ROOT", str(tmp_path))
+    settings = load_config()
+    default = settings.effective_default()
+    assert default, "测试运行态应至少有一个已安装 / 临时副本领域"
+
+    module, engine, adapter, onto, imported, reason = (
+        mcp_server.load_imported_or_fallback(settings)
+    )
+    assert imported is False
+    assert module.NAME == default
+    assert engine is not None and adapter is not None
+    assert onto and os.path.isfile(onto)
+    assert "导入态本体" in (reason or "")
+
+
+def test_imported_startup_without_default_still_errors(monkeypatch):
+    """#438：没有可回退的默认领域时仍诚实报错，不猜一个领域。"""
+    monkeypatch.setattr(
+        mcp_server, "load_imported_runtime",
+        lambda: (_ for _ in ()).throw(RuntimeError("需要导入态本体")),
+    )
+    settings = types.SimpleNamespace(effective_default=lambda: None)
+    with pytest.raises(RuntimeError, match="导入态本体"):
+        mcp_server.load_imported_or_fallback(settings)
+
+
 def test_imported_runtime_requires_a_workspace(tmp_path, monkeypatch):
     """没有导入态工作区时诚实报错，不静默退回预置领域。"""
     monkeypatch.setenv("ONTOLOGY_WORKSPACES_ROOT", str(tmp_path))

@@ -104,6 +104,7 @@ function stubFetch(
     patchError?: Record<string, unknown>;
     evaluation?: Record<string, unknown>;
     mcp?: Record<string, unknown>;
+    runs?: Array<Record<string, unknown>>;
   } = {},
 ) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -236,7 +237,10 @@ function stubFetch(
       } as unknown as Response;
     }
     if (url.includes('/cq/runs')) {
-      return { ok: true, status: 200, json: async () => ({ ontology_id: 'ws-1', runs: [] }) } as unknown as Response;
+      return {
+        ok: true, status: 200,
+        json: async () => ({ ontology_id: 'ws-1', runs: options.runs ?? [] }),
+      } as unknown as Response;
     }
     if (url.includes('/cq/resume')) {
       if (options.hangResume) {
@@ -1192,6 +1196,61 @@ describe('CQ 集页（#151 / #203）', () => {
       .find((node) => node.textContent === '显示全部')!;
     act(() => reset.click());
     expect(container!.querySelectorAll('.cq-list .cq-row')).toHaveLength(2);
+  });
+
+  it('按来源统计覆盖率，点来源筛题并在详情展示来源卡片（#437）', async () => {
+    const withSources = {
+      ...SET,
+      sources: [
+        {
+          id: 'src-contract', kind: 'manual', name: '合同法务清单',
+          ref: 'docs/legal/2026q4.xlsx', registered_at: '2026-12-04T10:00:00+08:00',
+          actor: 'yang', total: 1, located: 1, answerable: 1,
+          coverage_light: 1, coverage_real: 1,
+        },
+        {
+          id: 'src-review', kind: 'review', name: '评审会补充',
+          total: 1, located: 0, answerable: 0, coverage_light: 0, coverage_real: 0,
+        },
+      ],
+      unknown_source_ids: [],
+      cases: [
+        { ...SET.cases[0], source_id: 'src-contract', source: { id: 'src-contract', kind: 'manual', name: '合同法务清单', ref: 'docs/legal/2026q4.xlsx', registered_at: '2026-12-04T10:00:00+08:00', actor: 'yang' } },
+        { ...SET.cases[1], source_id: 'src-review', source: { id: 'src-review', kind: 'review', name: '评审会补充' } },
+      ],
+    };
+    stubFetch(withSources, LOCATE, {
+      runs: [{
+        suite: 'demo_cq', ran_at: '2026-11-15T00:02:00+00:00', total: 2,
+        pass: 1, fail: 1, cannot_tell: 0, not_tested: 0, coverage_real: 0.5,
+        by_source: {
+          'src-contract': { total: 1, pass: 1, fail: 0, cannot_tell: 0, not_tested: 0, coverage_real: 1 },
+          'src-review': { total: 1, pass: 0, fail: 1, cannot_tell: 0, not_tested: 0, coverage_real: 0 },
+        },
+        cases: [],
+      }],
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const sourceStats = container!.querySelector('.cq-source-stats')!;
+    expect(sourceStats.textContent).toContain('合同法务清单');
+    expect(sourceStats.textContent).toContain('通过 1/1');
+    expect(sourceStats.textContent).toContain('评审会补充');
+
+    const contract = [...sourceStats.querySelectorAll<HTMLButtonElement>('.cq-source-stat')]
+      .find((node) => node.textContent?.includes('合同法务清单'))!;
+    act(() => contract.click());
+    const rows = [...container!.querySelectorAll<HTMLElement>('.cq-list .cq-row')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('哪些智能体可以执行');
+
+    act(() => rows[0].click());
+    await flush();
+    const card = container!.querySelector('.cq-source-card')!;
+    expect(card.textContent).toContain('题目来源');
+    expect(card.textContent).toContain('合同法务清单');
+    expect(card.textContent).toContain('docs/legal/2026q4.xlsx');
   });
 
   it('时间统一显示本地格式且不带时区后缀（#250 R5）', async () => {

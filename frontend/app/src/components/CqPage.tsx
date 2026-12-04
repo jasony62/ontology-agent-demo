@@ -12,6 +12,7 @@ import {
   expectedTypeLabel,
   lastRunLabel,
   runStateLabel,
+  sourceKindLabel,
   statusLabel,
 } from '../lib/cqLabels';
 import { ApiError } from '../api/client';
@@ -172,6 +173,8 @@ export default function CqPage() {
   const [noticeTone, setNoticeTone] = useState<'ok' | 'warn'>('ok');
   // #250 R6：点击整体缺口统计，把下方题目列表筛到对应题
   const [gapFilter, setGapFilter] = useState<string | null>(null);
+  // #437：按来源筛题 / 只评估某一来源。
+  const [sourceFilter, setSourceFilter] = useState<string | null>(null);
   // #395：智能体异步提交（加题 / 请求 / 裁决）的提示；只提示，点了才重读
   const [newContent, setNewContent] = useState(false);
 
@@ -314,7 +317,7 @@ export default function CqPage() {
     }
     return counts;
   }, [cases]);
-  useEffect(() => { setVisibleLimit(20); }, [query, gapFilter]);
+  useEffect(() => { setVisibleLimit(20); }, [query, gapFilter, sourceFilter]);
   // 换题时清掉上一题的处置 / 单题回归回执，避免把结果挂在另一道题上。
   useEffect(() => {
     setDispositionResult(null);
@@ -328,6 +331,8 @@ export default function CqPage() {
       .map((item, index) => ({ item, index }))
       .filter(({ item, index }) => {
         if (gapFilter && !blockerKeys(item).includes(gapFilter)) return false;
+        // #437：来源筛选与关键词 / 缺口筛选可叠加。
+        if (sourceFilter && (item.source_id || 'legacy') !== sourceFilter) return false;
         if (!needle) return true;
         const short = String(item.short_id || `Q${String(index + 1).padStart(2, '0')}`).toLowerCase();
         if (looksLikeNumber) {
@@ -344,7 +349,7 @@ export default function CqPage() {
           short,
         ].some((value) => String(value || '').toLowerCase().includes(needle));
       });
-  }, [cases, gapFilter, query]);
+  }, [cases, gapFilter, query, sourceFilter]);
 
   // 审核者逐题走：下一题 / 上一题按当前筛选后的列表顺序移动
   const currentIndexInVisible = useMemo(
@@ -550,11 +555,17 @@ export default function CqPage() {
     }
   };
 
-  const runRegression = async () => {
+  const runRegression = async (sourceId: string | null = null) => {
     // #250 R3：写操作先讲后果，确认后再生效。
+    const scopedTotal = sourceId
+      ? cases.filter((item) => (item.source_id || 'legacy') === sourceId).length
+      : preflight.total;
+    const sourceName = sourceId
+      ? (data?.sources?.find((item) => item.id === sourceId)?.name || sourceId)
+      : '';
     const confirmed = window.confirm(
       `跑一轮评估会：\n`
-      + `· 跑 ${preflight.total} 道题`
+      + `· 跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
       + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : '')
       + '\n'
       + '· 写本轮记录到评估历史\n'
@@ -566,7 +577,7 @@ export default function CqPage() {
     setError(null);
     setNotice(null);
     try {
-      const run = await api.cqRun('human');
+      const run = await api.cqRun('human', sourceId || undefined);
       setNoticeTone(run.pass > 0 ? 'ok' : 'warn');
       setNotice(`评估完成：${run.pass}/${run.total} 回归通过（回归通过覆盖 ${Math.round(run.coverage_real * 100)}%）。`);
       setRuns((currentRuns) => [run, ...currentRuns].slice(0, 20));
@@ -1190,6 +1201,64 @@ export default function CqPage() {
                 </div>
               </section>
               </details>
+
+              {/* #437：来源登记 + 按来源统计；点一项只看该来源，并可只评估该来源。 */}
+              {((data?.sources?.length ?? 0) > 0 || (data?.unknown_source_ids?.length ?? 0) > 0) && (
+                <section className="cq-gap-stats cq-source-stats" aria-label="按来源统计">
+                  <div className="cq-gap-stats-head">
+                    <b>来源</b>
+                    <span className="guide-muted">
+                      覆盖率与回归通过率按来源拆分；点一项只看该来源的题。通过率取最近一次评估，未评估时用已缓存结论。
+                    </span>
+                  </div>
+                  <div className="cq-gap-stats-actions">
+                    <button
+                      type="button"
+                      className={`cq-gap-stat${sourceFilter === null ? ' active' : ''}`}
+                      aria-pressed={sourceFilter === null}
+                      onClick={() => setSourceFilter(null)}
+                    >
+                      全部 <b>{summary.total}</b>
+                    </button>
+                    {(data?.sources ?? []).map((source) => {
+                      const latest = runs[0]?.by_source?.[source.id];
+                      const passed = latest ? latest.pass : source.answerable;
+                      const total = latest ? latest.total : source.total;
+                      return (
+                        <button
+                          key={source.id}
+                          type="button"
+                          className={`cq-gap-stat cq-source-stat${sourceFilter === source.id ? ' active' : ''}`}
+                          aria-pressed={sourceFilter === source.id}
+                          title={source.note || source.ref || source.name || source.id}
+                          onClick={() => setSourceFilter(sourceFilter === source.id ? null : source.id)}
+                        >
+                          <span>{source.name || source.id}</span>
+                          <b>{source.total} 题</b>
+                          <span>
+                            覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {sourceFilter && (
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        disabled={busy != null}
+                        onClick={() => void runRegression(sourceFilter)}
+                      >
+                        只评估该来源
+                      </button>
+                    )}
+                    {(data?.unknown_source_ids?.length ?? 0) > 0 && (
+                      <span className="cq-badge warn" title={(data?.unknown_source_ids ?? []).join('、')}>
+                        {data?.unknown_source_ids?.length} 个 source_id 未登记
+                      </span>
+                    )}
+                  </div>
+                </section>
+              )}
 
               {showTech && (
                 <section className="panel cq-mention-coverage" aria-label="题干提及覆盖">
@@ -2087,6 +2156,22 @@ function CqDetail({
         <div><span>题库状态</span><b>{statusLabel(item.status)}</b></div>
         <div><span>来自哪个需求</span><b>{item.requirement || '—'}</b></div>
       </div>
+
+      {item.source && (
+        <section className="cq-section cq-source-card" aria-label="题目来源">
+          <h4>题目来源</h4>
+          <div className="cq-kv">
+            <div><span>来源</span><b>{item.source.name || item.source.id}</b></div>
+            <div><span>类型</span><b>{sourceKindLabel(item.source.kind)}</b></div>
+            {item.source.ref && <div><span>原始资料</span><b>{item.source.ref}</b></div>}
+            {item.source.registered_at && (
+              <div><span>登记时间</span><b>{formatLocalTime(item.source.registered_at)}</b></div>
+            )}
+            {item.source.actor && <div><span>登记人</span><b>{item.source.actor}</b></div>}
+          </div>
+          {item.source.note && <p className="guide-muted">{item.source.note}</p>}
+        </section>
+      )}
 
       <section id="cq-step-evidence" className="cq-section cq-locate-section">
         <h4>定位证据</h4>

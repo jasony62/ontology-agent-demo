@@ -1616,6 +1616,15 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-gap-stat:hover { border-color: var(--link); }
 .cq-gap-stat.active { background: var(--primary); border-color: var(--primary); color: #fff; }
 .cq-gap-stat.active b { color: #fff; }
+/* #437：来源统计卡：名称 / 题数 / 覆盖率三行，点击筛题。 */
+.cq-source-stat {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  border-radius: 8px; padding: 5px 10px; text-align: left;
+}
+.cq-source-stat span { font-size: 11px; opacity: 0.85; }
+.cq-source-stat b { font-size: 12px; }
+.cq-source-stat.active span { opacity: 0.95; }
+.cq-source-card .cq-kv { margin-top: 4px; }
 .cq-dimension-note { margin: 4px 0; font-size: 11px; }
 .cq-inline-note {
   margin: 6px 0; padding: 6px 9px; border: 1px solid var(--border);

@@ -93,10 +93,10 @@ export interface InferStats {
 export interface EditModelPayload {
   ontologyName: string;
   namespace: string;
-  classes: { id: string; label: string; parent: string | null; description: string }[];
-  objectProps: { id: string; label: string; domain: string | null; range: string | null; characteristics: string[]; inverseOf?: string | null }[];
-  dataProps: { id: string; label: string; domain: string | null; range: string | null }[];
-  individuals: { id: string; label: string; types: string[]; assertions: { prop: string; value: string; isObject: boolean }[] }[];
+  classes: { id: string; label: string; labels?: { value: string; lang: string | null; datatype?: string | null }[] | null; parent: string | null; description: string }[];
+  objectProps: { id: string; label: string; labels?: { value: string; lang: string | null; datatype?: string | null }[] | null; domain: string | null; range: string | null; characteristics: string[]; inverseOf?: string | null }[];
+  dataProps: { id: string; label: string; labels?: { value: string; lang: string | null; datatype?: string | null }[] | null; domain: string | null; range: string | null }[];
+  individuals: { id: string; label: string; labels?: { value: string; lang: string | null; datatype?: string | null }[] | null; types: string[]; assertions: { prop: string; value: string; isObject: boolean }[] }[];
   /** 具名互斥公理（#112）；省略表示不修改底图，[] 表示显式清空 */
   disjoints?: { a: string; b: string }[];
   /** 模板定义类（#117）；省略表示不修改底图，[] 表示显式清空 */

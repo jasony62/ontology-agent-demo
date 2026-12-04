@@ -64,6 +64,60 @@ MINI_OWL_SLASH_IRI = """<?xml version="1.0"?>
 """
 
 
+# #433：SHACL 形状带来的 sh: 术语数超过业务 TBox 术语数——旧实现按全图频率
+# 会把默认 NS 判成 sh:#，保存时把业务实体写进元词表。
+SHACL_HEAVY_TTL = """@prefix ex: <http://example.org/r30#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/r30#> a owl:Ontology .
+ex:Contract a owl:Class ; rdfs:label "合同"@zh .
+ex:Party a owl:Class ; rdfs:label "当事方"@zh .
+ex:hasBuyer a owl:ObjectProperty ; rdfs:range ex:Party .
+ex:hasParty a owl:ObjectProperty ; rdfs:range ex:Party .
+ex:contract1 a ex:Contract ; ex:hasBuyer ex:party1 .
+ex:party1 a ex:Party .
+ex:PurchaseContractShape a sh:NodeShape ;
+    sh:targetClass ex:Contract ;
+    sh:targetClass ex:Party ;
+    sh:property [
+        sh:path ex:hasBuyer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:description "买方"@zh ;
+        sh:datatype xsd:string ;
+        sh:nodeKind sh:IRI ;
+        sh:class ex:Party ;
+        sh:qualifiedValueShape [ sh:class ex:Party ] ;
+        sh:qualifiedMinCount 1
+    ] .
+"""
+
+# #433 边界：没有 TBox 声明、只有 SKOS 注解时，频率兜底也不能选 skos:#。
+SKOS_HEAVY_TTL = """@prefix ex: <http://example.org/sk#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+
+ex:e1 a ex:Thing ;
+    ex:name "甲" ;
+    skos:altLabel "别名" ;
+    skos:prefLabel "首选名" ;
+    skos:definition "定义" ;
+    skos:broader ex:e2 ;
+    skos:narrower ex:e3 ;
+    skos:related ex:e4 ;
+    skos:exactMatch ex:e5 ;
+    skos:closeMatch ex:e6 ;
+    skos:note "注" ;
+    skos:scopeNote "范围注" ;
+    skos:historyNote "历史注" ;
+    skos:editorialNote "编辑注" ;
+    skos:changeNote "变更注" .
+"""
+
+
 def _write(tmp_path, content: str, name: str) -> str:
     p = tmp_path / name
     p.write_text(content, encoding="utf-8")
@@ -107,6 +161,23 @@ def test_ns_tie_picks_lexicographically_smallest(tmp_path):
     path = _write(tmp_path, tie_owl, "mini_tie.owl")
     engine = OntologyEngine(path)
     assert str(engine.NS) == "http://a.example.org#"
+
+
+def test_ns_prefers_tbox_over_shacl_metadata(tmp_path):
+    """#433：SHACL 术语多于业务术语时，默认 NS 仍取业务 TBox 所在前缀。"""
+    path = _write(tmp_path, SHACL_HEAVY_TTL, "r30.ttl")
+    engine = OntologyEngine(path)
+    assert str(engine.NS) == "http://example.org/r30#"
+    # 短名查询随 NS 绑定，不会解析到 sh: 命名空间
+    assert engine.label("Contract") == "合同"
+    assert engine.label("contract1") == "contract1"
+
+
+def test_ns_frequency_fallback_excludes_skos_metadata(tmp_path):
+    """#433 边界：无 TBox 时，频率兜底也不能把 SKOS 注解词表当默认 NS。"""
+    path = _write(tmp_path, SKOS_HEAVY_TTL, "skos-heavy.ttl")
+    engine = OntologyEngine(path)
+    assert str(engine.NS) == "http://example.org/sk#"
 
 
 def test_ns_defaults_for_upstream_ontology():

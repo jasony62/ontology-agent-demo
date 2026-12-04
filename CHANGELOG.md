@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **编辑模型新增 `labels` 全量语言变体，保存按语言逐条对齐（#434）**：`GET /api/ontology/edit-model` 在单值 `label`（显示用，按 zh > en > 无语言 > 其他语言选）之外，为类 / 对象属性 / 数据属性 / 个体补充只读 `labels: [{value, lang, datatype?}]`。`POST /api/ontology/save` 不再用单值覆盖 `rdfs:label`：无改动另存逐条保留双语 / 三语 / 无语言 / 显式 datatype 标签；只改显示语言那一档时，其余语言原样保留。`labels` 缺省（null / 省略）仍按旧单值语义写回，旧调用方不感知。
+
+### Fixed
+
+- **导入含 SHACL / SKOS 的本体不再把默认命名空间判成 `sh:#` / `skos:#`（#433）**：`resolve_ns()` 在 xml:base 之后新增「TBox 声明主语所在前缀」优先级——`owl:Class` / `owl:ObjectProperty` / `owl:DatatypeProperty` / `owl:AnnotationProperty` / `owl:NamedIndividual` 的主语命名空间优先于全图术语频率，且业务词表优先于 SHACL / SKOS / DC 等元词表；频率兜底也扩展排除了这些元词表。SHACL 形状带来 9 个 `sh:` 术语、业务只有 8 个 `ex:` 术语时，`edit-model.namespace` 仍为业务前缀，保存不再把类 / 属性写进 `sh:` 并删除原实体；原 `skos:altLabel` / SHACL 声明原样保留。默认 `agent_task` 与带 `xml:base` 的 RDF/XML 行为不变。
+
 ## [0.11.1] - 2026-12-03
 
 ### Added

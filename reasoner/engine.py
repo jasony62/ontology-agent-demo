@@ -34,6 +34,7 @@ from . import rdf_format
 try:
     from ontology_plugin_sdk.engine import local as _sdk_local
     from ontology_plugin_sdk.engine import pick_label as _sdk_pick_label
+    from ontology_plugin_sdk.engine import pick_label_from as _sdk_pick_label_from
     from ontology_plugin_sdk.engine import resolve_ns as _sdk_resolve_ns
 except ModuleNotFoundError as exc:
     # SDK 是本仓库内的 workspace 包（packages/ontology-plugin-sdk），
@@ -107,6 +108,7 @@ local = _sdk_local
 # 多语言 label 取值同属纯图函数：实现已迁至 SDK（`FakeEngine` 与宿主共用一份
 # 优先级），这里保留同名符号（#431）。
 pick_label = _sdk_pick_label
+pick_label_from = _sdk_pick_label_from
 
 
 def _resolve_ns(onto_path: str, g: "Graph", use_xml_base: bool = True) -> str:
@@ -1304,6 +1306,28 @@ class OntologyEngine:
         })
 
     @staticmethod
+    def _labels_of(g: Graph, node) -> list[dict]:
+        """`rdfs:label` 全量语言变体（#434）：[{value, lang, datatype?}]。
+
+        编辑模型的单值 `label` 只负责显示（`pick_label` 选一个），保存若只写
+        回它，其余语言会被当作「旧值」删掉。这里把全量变体作为只读补充输出，
+        保存时按语言逐条对齐；排序只影响输出稳定性，不改变语义。
+        """
+        values = sorted(
+            (v for v in g.objects(node, RDFS.label) if isinstance(v, Literal)),
+            key=lambda v: ((v.language or "").lower(), str(v), str(v.datatype or "")),
+        )
+        labels: list[dict] = []
+        for value in values:
+            item: dict = {"value": str(value), "lang": value.language}
+            # 语言标签字面量的 datatype 由 RDF 1.1 隐含；只有显式 datatype
+            # （如 xsd:string）才需要记录，否则写回会把它降级成裸字面量。
+            if value.datatype is not None and not value.language:
+                item["datatype"] = str(value.datatype)
+            labels.append(item)
+        return labels
+
+    @staticmethod
     def _sh_count(value, default):
         if value is None:
             return default
@@ -1350,10 +1374,10 @@ class OntologyEngine:
         """从当前本体（原始断言图）提取结构化编辑模型 JSON。
 
         任意 OWL 可提取（rdflib 全量解析，不受前端 parser 子集限制）：
-          classes      id / label / altLabels / parent（直接父类短名）/ description
-          objectProps  id / label / altLabels / domain / range / parent / characteristics
-          dataProps    id / label / altLabels / domain / range / parent
-          individuals  id / label / altLabels / types（类型断言）/ assertions
+          classes      id / label / labels / altLabels / parent / description
+          objectProps  id / label / labels / altLabels / domain / range / parent / characteristics
+          dataProps    id / label / labels / altLabels / domain / range / parent
+          individuals  id / label / labels / altLabels / types / assertions
           shapes       SHACL 具名 NodeShape [{shape, targetClass, properties}]
           disjoints    owl:disjointWith 的具名对 [{a, b}]（#112）
           definedClasses  模板定义类 [{name, baseClass, property, valueClass}]（#117）
@@ -1363,6 +1387,10 @@ class OntologyEngine:
         不建模，写回时原样保留。`definedClasses` 只提取
         `X ≡ A ⊓ ∃p.C` 这一种模板，且从断言图（self.raw）读——物化图里
         owlrl 会把每个类展开成自反等价，从那里读会看到 32 条假公理。
+
+        #434 只读补充：每个实体新增 `labels`（全量 `rdfs:label` 语言变体），
+        单值 `label` 仍按 `pick_label` 选显示值；保存按 `labels` 逐语言对齐，
+        没改的语言原样保留。
 
         #420 只读补充（不改变写回协议）：
           - `shapes` 放开 BNode 遍历提取 `sh:property`，但 `sh:path` 只处理
@@ -1399,6 +1427,7 @@ class OntologyEngine:
             classes.append({
                 "id": local(cls),
                 "label": label_of(cls),
+                "labels": self._labels_of(g, cls),
                 "altLabels": self._alt_labels_of(g, cls),
                 "parent": local(parent) if parent is not None else None,
                 "description": str(comment) if comment is not None else "",
@@ -1426,6 +1455,7 @@ class OntologyEngine:
             object_props.append({
                 "id": local(p),
                 "label": label_of(p),
+                "labels": self._labels_of(g, p),
                 "altLabels": self._alt_labels_of(g, p),
                 # owl:Thing 无约束意义，归一为 None
                 "domain": local(domain) if domain is not None and domain != OWL.Thing else None,
@@ -1447,6 +1477,7 @@ class OntologyEngine:
             data_props.append({
                 "id": local(p),
                 "label": label_of(p),
+                "labels": self._labels_of(g, p),
                 "altLabels": self._alt_labels_of(g, p),
                 "domain": local(domain) if domain is not None and domain != OWL.Thing else None,
                 "range": local(rng) if rng is not None else None,
@@ -1479,6 +1510,7 @@ class OntologyEngine:
             individuals.append({
                 "id": local(ind),
                 "label": label_of(ind),
+                "labels": self._labels_of(g, ind),
                 "altLabels": self._alt_labels_of(g, ind),
                 "types": types,
                 "assertions": assertions,
@@ -1526,6 +1558,75 @@ class OntologyEngine:
                 g.remove((node, pred, old))
         if keep is None:
             g.add((node, pred, Literal(text)))
+
+    @staticmethod
+    def _set_labels(g: Graph, node, label, labels) -> None:
+        """按语言变体写回 `rdfs:label`（#434）；`labels is None` 时退回旧单值语义。
+
+        `labels` 来自编辑模型的全量快照（只读补充）。写回规则：
+          - 空 `label` → 删除该实体全部 label（沿用旧「清空」语义）；
+          - 其余语言变体原样保留，只把**显示语言那一档**替换成新的 `label`；
+          - 未改动的快照与底图逐条相等时不动图（#108「不改就不变」）。
+        `label` 为空但 `labels` 非空表示用户清空了表单字段，仍按清空处理。
+        """
+        if labels is None:
+            OntologyEngine._set_literal(g, node, RDFS.label, label)
+            return
+
+        text = "" if label is None else str(label)
+        existing = [o for o in g.objects(node, RDFS.label) if isinstance(o, Literal)]
+        if not text:
+            for old in existing:
+                g.remove((node, RDFS.label, old))
+            return
+
+        def from_payload(item) -> Literal | None:
+            if isinstance(item, dict):
+                value = item.get("value")
+                lang = item.get("lang")
+                datatype = item.get("datatype")
+            else:
+                value = getattr(item, "value", None)
+                lang = getattr(item, "lang", None)
+                datatype = getattr(item, "datatype", None)
+            if value is None or str(value) == "":
+                return None
+            if lang:
+                return Literal(str(value), lang=str(lang))
+            if datatype:
+                return Literal(str(value), datatype=URIRef(str(datatype)))
+            return Literal(str(value))
+
+        base = [v for v in (from_payload(item) for item in labels) if v is not None]
+        preferred = pick_label_from(base)
+        if preferred is None:
+            desired = [Literal(text)]
+        elif str(preferred) == text:
+            desired = base
+        else:
+            # 只替换显示语言那一档；同语言已有多个值时也一并归并成新值。
+            if preferred.language:
+                same_slot = lambda v: (v.language or "").lower() == preferred.language.lower()
+            elif preferred.datatype:
+                same_slot = lambda v: not v.language and v.datatype == preferred.datatype
+            else:
+                same_slot = lambda v: not v.language
+            replacement = (
+                Literal(text, lang=preferred.language) if preferred.language
+                else Literal(text, datatype=preferred.datatype) if preferred.datatype
+                else Literal(text)
+            )
+            desired = [v for v in base if not same_slot(v)]
+            desired.append(replacement)
+
+        # 去重但保持输出稳定；与底图完全一致时不碰图。
+        desired = list(dict.fromkeys(desired))
+        if set(desired) == set(existing):
+            return
+        for old in existing:
+            g.remove((node, RDFS.label, old))
+        for value in desired:
+            g.add((node, RDFS.label, value))
 
     @staticmethod
     def _set_iri_object(g: Graph, node, pred, value, resolve) -> None:
@@ -1737,7 +1838,7 @@ class OntologyEngine:
         for cls in model.get("classes", []):
             node = iri(cls["id"])
             g.add((node, RDF.type, OWL.Class))
-            self._set_literal(g, node, RDFS.label, cls.get("label"))
+            self._set_labels(g, node, cls.get("label"), cls.get("labels"))
             self._set_literal(g, node, RDFS.comment, cls.get("description"))
             parent = cls.get("parent")
             if parent:
@@ -1786,7 +1887,7 @@ class OntologyEngine:
         for p in model.get("objectProps", []):
             node = iri(p["id"])
             g.add((node, RDF.type, OWL.ObjectProperty))
-            self._set_literal(g, node, RDFS.label, p.get("label"))
+            self._set_labels(g, node, p.get("label"), p.get("labels"))
             # rdfs:comment 不在编辑模型里 → 不动底图（#108：属性注释必须保留）
             self._set_iri_object(g, node, RDFS.domain, p.get("domain"), iri)
             # #420 R3：range 可能是从 rdfs:subPropertyOf 父属性回填的只读视图。
@@ -1809,7 +1910,7 @@ class OntologyEngine:
         for p in model.get("dataProps", []):
             node = iri(p["id"])
             g.add((node, RDF.type, OWL.DatatypeProperty))
-            self._set_literal(g, node, RDFS.label, p.get("label"))
+            self._set_labels(g, node, p.get("label"), p.get("labels"))
             self._set_iri_object(g, node, RDFS.domain, p.get("domain"), iri)
             range_value = p.get("range")
             inherited = p.get("parent")
@@ -1823,7 +1924,7 @@ class OntologyEngine:
         for ind in model.get("individuals", []):
             node = iri(ind["id"])
             g.add((node, RDF.type, OWL.NamedIndividual))
-            self._set_literal(g, node, RDFS.label, ind.get("label"))
+            self._set_labels(g, node, ind.get("label"), ind.get("labels"))
 
             wanted_types = {iri(t) for t in ind.get("types", [])}
             for o in list(g.objects(node, RDF.type)):

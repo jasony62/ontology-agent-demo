@@ -82,7 +82,7 @@
 
 | 能力 | 方法 | 说明 |
 |---|---|---|
-| 标签 | `label(iri)` | 读本体 `rdfs:label` 中文名；同时接受 **URIRef 与短名**，无 label 回退短名。多语言时按 `pick_label()` 优先级取值（zh 系 > en > 无语言标签，语言标签大小写不敏感），不依赖图插入序（#431） |
+| 标签 | `label(iri)` | 读本体 `rdfs:label` 中文名；同时接受 **URIRef 与短名**，无 label 回退短名。多语言时按 `pick_label()` 优先级取值（zh 系 > en > 无语言标签，语言标签大小写不敏感），不依赖图插入序（#431）。编辑模型的 `labels` 给出全量语言变体，保存按语言逐条对齐，未改的语言不会被删（#434） |
 | 个体 | `individuals_of(class)` / `individuals(class)` | 类（含子类）下全部个体，IRI→短名 |
 | 属性取值 | `objects_of(subject, prop)` | 主体-属性 的取值列表（IRI 转短名） |
 | 关系对 | `subject_objects(prop)` | 属性全部 (s, o) 对 |

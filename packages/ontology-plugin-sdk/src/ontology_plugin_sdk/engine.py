@@ -26,13 +26,14 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
-from rdflib import Graph, Literal, RDF, RDFS, URIRef
+from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 
 __all__ = [
     "EngineProtocol",
     "local",
     "resolve_ns",
     "pick_label",
+    "pick_label_from",
     "chain_properties",
     "find_chain_path",
 ]
@@ -58,8 +59,8 @@ def local(iri: Any) -> str:
     return tail or text
 
 
-# 标准词汇命名空间（自动推导默认 NS 时排除；同时覆盖带 '#' 与无 '#' 写法）
-_RESERVED_NS = frozenset({
+# 核心 RDF/OWL 词汇：默认 NS 推导时永远不选（它们描述语言本身，不是业务命名空间）。
+_CORE_NS = frozenset({
     "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
     "http://www.w3.org/1999/02/22-rdf-syntax-ns",
     "http://www.w3.org/2000/01/rdf-schema#",
@@ -72,20 +73,45 @@ _RESERVED_NS = frozenset({
     "http://www.w3.org/XML/1998/namespace",
 })
 
+# 常见元数据词表：SHACL 形状、SKOS 别名、DC 元数据等会带来大量术语，但它们
+# 描述的是「业务本体的注解」，不是业务命名空间。频率兜底时排除（#433）。
+# 注意：这里只影响**没有 TBox 声明**时的兜底；若本体真的以 FOAF / schema.org
+# 建模，TBox 主语判定仍会选中它（见 resolve_ns 第 2 步）。
+_METADATA_NS = frozenset({
+    "http://www.w3.org/ns/shacl#",
+    "http://www.w3.org/2004/02/skos/core#",
+    "http://www.w3.org/2004/02/skos/core",
+    "http://www.w3.org/2008/05/skos-xl#",
+    "http://purl.org/dc/terms/",
+    "http://purl.org/dc/elements/1.1/",
+    "http://xmlns.com/foaf/0.1/",
+    "http://www.w3.org/ns/prov#",
+    "http://purl.org/vocab/vann/",
+    "http://rdfs.org/ns/void#",
+    "http://www.w3.org/2003/06/sw-vocab-status/ns#",
+    "http://www.w3.org/2006/time#",
+    "http://www.w3.org/ns/dcat#",
+    "http://www.w3.org/ns/org#",
+    "http://www.w3.org/ns/adms#",
+})
 
-def pick_label(g: Graph, node) -> Literal | None:
-    """按语言优先级选 `rdfs:label`（#431）：zh 系 > en > 无语言标签 > 其他语言。
+_RESERVED_NS = _CORE_NS | _METADATA_NS
 
-    `Graph.value()` 返回迭代序首个宾语，与语言无关：同一 IRI 上先写 `@en` 就取
-    en、先写 `@zh` 就取 zh；Turtle 行序、raw 与物化图的不同插入序、重建图都会
-    让同一调用翻转。这里按 BCP47 语义**大小写不敏感**匹配（rdflib 保留 `zh-CN`
-    的书写原样，精确比较会漏掉 `zh-cn`）；同档多个取值按字面量排序，保证
-    确定性，不再依赖插入序。完全没有 label 时返回 None，由调用方决定回落。
+# TBox 声明主语：默认命名空间优先取这些声明所在的 IRI 前缀（#433）。只按
+# 「全图术语频率」会被 SHACL / SKOS 的注解术语淹没——业务类只有 2 个，而
+# 一个 sh:NodeShape 就能带来 9 个 sh: 术语。
+_TBOX_TYPES = (
+    "Class", "ObjectProperty", "DatatypeProperty", "AnnotationProperty",
+    "NamedIndividual",
+)
 
-    放在 SDK 而不是宿主：`FakeEngine.label()` 要与真引擎给同一答案，而领域包
-    不能反向 import 宿主。
+
+def pick_label_from(values) -> Literal | None:
+    """按语言优先级从一组字面量里选 `rdfs:label`（#431）：zh > en > 无语言 > 其他。
+
+    同档多值按字面量排序，保证确定性；空集合返回 None。
     """
-    values = [v for v in g.objects(node, RDFS.label) if isinstance(v, Literal)]
+    values = [value for value in values if isinstance(value, Literal)]
     if not values:
         return None
 
@@ -104,6 +130,21 @@ def pick_label(g: Graph, node) -> Literal | None:
     return min(values, key=lambda value: (lang(value), str(value)))
 
 
+def pick_label(g: Graph, node) -> Literal | None:
+    """按语言优先级选 `rdfs:label`（#431）：zh 系 > en > 无语言标签 > 其他语言。
+
+    `Graph.value()` 返回迭代序首个宾语，与语言无关：同一 IRI 上先写 `@en` 就取
+    en、先写 `@zh` 就取 zh；Turtle 行序、raw 与物化图的不同插入序、重建图都会
+    让同一调用翻转。这里按 BCP47 语义**大小写不敏感**匹配（rdflib 保留 `zh-CN`
+    的书写原样，精确比较会漏掉 `zh-cn`）；同档多个取值按字面量排序，保证
+    确定性，不再依赖插入序。完全没有 label 时返回 None，由调用方决定回落。
+
+    放在 SDK 而不是宿主：`FakeEngine.label()` 要与真引擎给同一答案，而领域包
+    不能反向 import 宿主。
+    """
+    return pick_label_from(g.objects(node, RDFS.label))
+
+
 def resolve_ns(
     onto_path: str, g: Any, use_xml_base: bool = True, *, default_ns: str = "",
 ) -> str:
@@ -113,9 +154,17 @@ def resolve_ns(
       1. RDF/XML 根元素的 xml:base（本体作者的显式声明，追加 '#'），
          仅当图中确有以该前缀开头的术语时采用（避免误导）；
          仅单文件模式启用（多文件时文件头无全局意义）；
-      2. 断言图中最高频的 IRI 前缀——'#' 分隔优先，无 '#' 时取最后一个
-         '/' 分隔（排除 rdf/rdfs/owl/xsd 标准词汇）；频率并列取字典序最小者；
-      3. `default_ns` 兜底（调用方给什么就是什么）。
+      2. TBox 声明主语（`owl:Class` / `owl:ObjectProperty` /
+         `owl:DatatypeProperty` / `owl:AnnotationProperty` /
+         `owl:NamedIndividual`）所在的 IRI 前缀——优先非元词表前缀；同一档
+         按声明数取最高频，并列取字典序最小者（#433）；
+      3. 断言图中最高频的 IRI 前缀——'#' 分隔优先，无 '#' 时取最后一个
+         '/' 分隔（排除核心 RDF/OWL 词汇与 SHACL/SKOS/DC 等元词表）；
+         频率并列取字典序最小者；
+      4. `default_ns` 兜底（调用方给什么就是什么）。
+
+    第 2 步是 #433 的关键：SHACL 形状 / SKOS 别名会产生大量注解术语，只按
+    全图频率会把默认 NS 判成 `sh:#` / `skos:#`，保存时把业务实体写进元词表。
 
     在原始断言图（raw，未推理）上统计，避免推理产物干扰。
 
@@ -142,7 +191,34 @@ def resolve_ns(
         except Exception:
             pass
 
-    # 2) 图中最高频 IRI 前缀（排除标准词汇；并列取字典序最小，保证确定性）
+    def prefix_of(term) -> str | None:
+        """IRI → 命名空间前缀；不是可识别的绝对 IRI 时返回 None。"""
+        text = str(term)
+        if "#" in text:
+            return text.rsplit("#", 1)[0] + "#"
+        # 无 '#' 的 IRI：取最后一个 '/' 前缀（协议+域名+路径，且短名非空）
+        head, _, tail = text.rpartition("/")
+        if not (head and tail and "//" in head):
+            return None
+        return head + "/"
+
+    # 2) TBox 声明主语优先（#433）：业务命名空间由「定义了哪些类 / 属性 /
+    #    个体」决定，而不是由注解术语数量决定。元词表（SHACL/SKOS/DC…）即使
+    #    声明了类也排在业务词表之后；没有业务 TBox 时才回退到元词表 TBox。
+    tbox: Counter[str] = Counter()
+    for kind_name in _TBOX_TYPES:
+        for subject in g.subjects(RDF.type, OWL[kind_name]):
+            if not isinstance(subject, URIRef):
+                continue
+            prefix = prefix_of(subject)
+            if prefix and prefix not in _CORE_NS:
+                tbox[prefix] += 1
+    if tbox:
+        business = {p: n for p, n in tbox.items() if p not in _METADATA_NS}
+        pool = business or tbox
+        return min(pool, key=lambda p: (-pool[p], p))
+
+    # 3) 图中最高频 IRI 前缀（排除核心词汇与元词表；并列取字典序最小）
     #    单次 for s,p,o in g 遍历收集（seen 去重保持「每个术语计 1 次」的原语义，
     #    避免对同一断言图中的高重复术语加权；字面量不含 IRI 前缀，直接跳过）。
     counter: Counter[str] = Counter()
@@ -152,22 +228,14 @@ def resolve_ns(
             if isinstance(term, Literal) or term in seen:
                 continue
             seen.add(term)
-            text = str(term)
-            if "#" in text:
-                prefix = text.rsplit("#", 1)[0] + "#"
-            else:
-                # 无 '#' 的 IRI：取最后一个 '/' 前缀（协议+域名+路径，且短名非空）
-                head, _, tail = text.rpartition("/")
-                if not (head and tail and "//" in head):
-                    continue
-                prefix = head + "/"
-            if prefix not in _RESERVED_NS:
+            prefix = prefix_of(term)
+            if prefix and prefix not in _RESERVED_NS:
                 counter[prefix] += 1
     if counter:
         # 最高频；频率并列时取字典序最小，避免 set 迭代顺序导致的不确定
         return min(counter, key=lambda p: (-counter[p], p))
 
-    # 3) 兜底
+    # 4) 兜底
     return default_ns
 
 

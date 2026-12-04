@@ -379,11 +379,32 @@ class CqDecisionRequest(BaseModel):
 
 # ---------------- 在线编辑（v1.4.0：编辑模型 / 保存写回） ----------------
 
+class EditModelLabel(BaseModel):
+    """`rdfs:label` 的一个语言变体（#434，只读补充）。"""
+
+    value: str = Field(..., description="标签文本。")
+    lang: str | None = Field(
+        None,
+        description="BCP 47 语言标签（如 zh / en / en-gb）；null 表示无语言标签。",
+    )
+    datatype: str | None = Field(
+        None,
+        description="显式 datatype IRI（如 xsd:string）；语言标签字面量为 null。",
+    )
+
+
 class EditModelClass(BaseModel):
-    """类：id / label / altLabels / parent（直接父类短名）/ description。"""
+    """类：id / label / labels / altLabels / parent（直接父类短名）/ description。"""
 
     id: str = Field(..., description="类短名（IRI 的 local name），在当前本体中唯一。")
     label: str = Field("", description="rdfs:label；留空时界面回落到显示 id。")
+    labels: list[EditModelLabel] | None = Field(
+        None,
+        description=(
+            "rdfs:label 全量语言变体（只读补充，#434）。edit-model 总是返回数组；"
+            "保存时按语言逐条对齐，null / 省略表示按单值 label 的旧语义写回。"
+        ),
+    )
     altLabels: list[str] = Field(
         default_factory=list,
         description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
@@ -396,10 +417,14 @@ class EditModelClass(BaseModel):
 
 
 class EditModelObjectProp(BaseModel):
-    """对象属性：id / label / altLabels / domain / range / parent / characteristics / inverseOf。"""
+    """对象属性：id / label / labels / altLabels / domain / range / parent / characteristics / inverseOf。"""
 
     id: str = Field(..., description="对象属性短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    labels: list[EditModelLabel] | None = Field(
+        None,
+        description="rdfs:label 全量语言变体（只读补充，#434）；保存时逐语言对齐。",
+    )
     altLabels: list[str] = Field(
         default_factory=list,
         description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
@@ -442,10 +467,14 @@ class EditModelDefinedClass(BaseModel):
 
 
 class EditModelDataProp(BaseModel):
-    """数据属性：id / label / altLabels / domain / range / parent。"""
+    """数据属性：id / label / labels / altLabels / domain / range / parent。"""
 
     id: str = Field(..., description="数据属性短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    labels: list[EditModelLabel] | None = Field(
+        None,
+        description="rdfs:label 全量语言变体（只读补充，#434）；保存时逐语言对齐。",
+    )
     altLabels: list[str] = Field(
         default_factory=list,
         description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",
@@ -482,10 +511,14 @@ class EditModelAssertion(BaseModel):
 
 
 class EditModelIndividual(BaseModel):
-    """个体：id / label / altLabels / types（类型断言）/ assertions（属性断言）。"""
+    """个体：id / label / labels / altLabels / types（类型断言）/ assertions（属性断言）。"""
 
     id: str = Field(..., description="个体短名（IRI 的 local name）。")
     label: str = Field("", description="rdfs:label；留空时显示 id。")
+    labels: list[EditModelLabel] | None = Field(
+        None,
+        description="rdfs:label 全量语言变体（只读补充，#434）；保存时逐语言对齐。",
+    )
     altLabels: list[str] = Field(
         default_factory=list,
         description="skos:altLabel 文本（去重，不回落短名；#420）。无别名时为空数组。",

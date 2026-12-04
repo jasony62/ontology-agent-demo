@@ -34,7 +34,10 @@ from __future__ import annotations
 from .abox import AboxStore
 from .context import PluginContext, ToolRegistrar
 from .derivation import expand, render_step, resolve
-from .engine import EngineProtocol, chain_properties, find_chain_path, local, pick_label, resolve_ns
+from .engine import (
+    EngineProtocol, chain_properties, find_chain_path, local, pick_label,
+    pick_label_from, resolve_ns,
+)
 from .fakes import FakeEngine
 from .protocol import (
     BUSINESS_METHODS,
@@ -127,6 +130,7 @@ __all__ = [
     "local",
     "resolve_ns",
     "pick_label",
+    "pick_label_from",
     "chain_properties",
     "find_chain_path",
     # 配置与推导链

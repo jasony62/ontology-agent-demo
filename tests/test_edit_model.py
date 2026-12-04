@@ -67,6 +67,60 @@ ex:InverseShape a sh:NodeShape ; sh:targetClass ex:Contract ;
 ex:contract1 a ex:Contract ; skos:altLabel "合同一"@zh .
 """
 
+# #434：多语言 rdfs:label 样本——无改动另存必须保留全部语言变体。
+MULTILINGUAL_LABEL_TTL = """@prefix ex: <http://example.org/ls#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:AlarmEvent a owl:Class ;
+    rdfs:label "告警事件"@zh , "AlarmEvent"@en , "Alarm"@en-gb .
+ex:hasLevel a owl:DatatypeProperty ;
+    rdfs:label "告警级别"@zh , "Level"@en .
+ex:e1 a ex:AlarmEvent ;
+    rdfs:label "事件一"@zh , "Event One"@en .
+ex:OnlyEnglish a owl:Class ; rdfs:label "Only English"@en .
+ex:Mixed a owl:Class ; rdfs:label "English"@en , "Plain" .
+ex:Typed a owl:Class ; rdfs:label "Typed"^^xsd:string .
+"""
+
+
+# #433：SHACL 形状的术语数超过业务 TBox，导入后默认 NS 不能取成 sh:#。
+SHACL_NAMESPACE_TTL = """@prefix ex: <http://example.org/r30#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/r30#> a owl:Ontology .
+ex:Contract a owl:Class ; rdfs:label "合同"@zh ; skos:altLabel "契约"@zh , "Agreement"@en .
+ex:Party a owl:Class ; rdfs:label "当事方"@zh .
+ex:hasBuyer a owl:ObjectProperty ; rdfs:range ex:Party .
+ex:hasParty a owl:ObjectProperty ; rdfs:range ex:Party .
+ex:contract1 a ex:Contract ; ex:hasBuyer ex:party1 .
+ex:party1 a ex:Party .
+ex:PurchaseContractShape a sh:NodeShape ;
+    sh:targetClass ex:Contract ;
+    sh:targetClass ex:Party ;
+    sh:property [
+        sh:path ex:hasBuyer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:description "买方"@zh ;
+        sh:datatype xsd:string ;
+        sh:nodeKind sh:IRI ;
+        sh:class ex:Party ;
+        sh:qualifiedValueShape [ sh:class ex:Party ] ;
+        sh:qualifiedMinCount 1
+    ] .
+"""
+
+
+def _label_set(graph, node):
+    return set(graph.objects(node, RDFS.label))
+
+
 # #409：RDF/XML 常见写法——个体用 rdf:Description + 业务类 rdf:type，
 # 不显式写 owl:NamedIndividual。编辑器必须与计数 / 图谱同一宽口径。
 RDF_DESCRIPTION_OWL = """<?xml version="1.0"?>
@@ -558,6 +612,182 @@ def test_model_to_rdf_lossless_on_foreign_ontology(tmp_path):
             E.Literal("p 的注释", datatype=E.URIRef("http://www.w3.org/2001/XMLSchema#string"))) in g2
     # 原本没有 label 的实体不会凭空长出 label（编辑模型 label 留空即不写）
     assert not list(g2.objects(E.URIRef(ns + "C"), E.RDFS.label))
+
+
+def test_edit_model_exposes_all_label_variants(tmp_path):
+    """#434：edit_model 的单值 label 之外，labels 给出全量语言变体。"""
+    src = tmp_path / "labels.ttl"
+    src.write_text(MULTILINGUAL_LABEL_TTL, encoding="utf-8")
+    eng = E.OntologyEngine(str(src))
+    model = eng.edit_model()
+
+    classes = {c["id"]: c for c in model["classes"]}
+    assert classes["AlarmEvent"]["label"] == "告警事件"
+    assert classes["AlarmEvent"]["labels"] == [
+        {"value": "AlarmEvent", "lang": "en"},
+        {"value": "Alarm", "lang": "en-gb"},
+        {"value": "告警事件", "lang": "zh"},
+    ]
+    assert classes["Mixed"]["labels"] == [
+        {"value": "Plain", "lang": None},
+        {"value": "English", "lang": "en"},
+    ]
+    assert classes["Typed"]["labels"] == [
+        {"value": "Typed", "lang": None, "datatype": "http://www.w3.org/2001/XMLSchema#string"},
+    ]
+    assert {p["id"]: p for p in model["dataProps"]}["hasLevel"]["labels"] == [
+        {"value": "Level", "lang": "en"},
+        {"value": "告警级别", "lang": "zh"},
+    ]
+    assert {i["id"]: i for i in model["individuals"]}["e1"]["labels"] == [
+        {"value": "Event One", "lang": "en"},
+        {"value": "事件一", "lang": "zh"},
+    ]
+
+
+def test_model_to_rdf_preserves_all_label_variants_when_unchanged(tmp_path):
+    """#434 验收 1/3：无改动另存逐条保留双语 / 三语 / 单语 / 无语言 / datatype。"""
+    src = tmp_path / "labels.ttl"
+    src.write_text(MULTILINGUAL_LABEL_TTL, encoding="utf-8")
+    eng = E.OntologyEngine(str(src))
+    xml = eng.model_to_rdf(eng.edit_model())
+    g2 = E.Graph()
+    g2.parse(data=xml, format="xml")
+
+    ns = "http://example.org/ls#"
+    for name in ("AlarmEvent", "hasLevel", "e1", "OnlyEnglish", "Mixed", "Typed"):
+        node = E.URIRef(ns + name)
+        assert _label_set(g2, node) == _label_set(eng.raw, node), name
+
+
+def test_model_to_rdf_foreign_namespace_keeps_label_variants(tmp_path):
+    """#434：另存为另一个命名空间时，labels 仍携带全部语言变体。"""
+    src = tmp_path / "labels.ttl"
+    src.write_text(MULTILINGUAL_LABEL_TTL, encoding="utf-8")
+    eng = E.OntologyEngine(str(src))
+    model = eng.edit_model()
+    model["namespace"] = "http://example.org/new#"
+
+    g2 = E.Graph()
+    g2.parse(data=eng.model_to_rdf(model), format="xml")
+    node = E.URIRef("http://example.org/new#AlarmEvent")
+    assert _label_set(g2, node) == {
+        E.Literal("告警事件", lang="zh"),
+        E.Literal("AlarmEvent", lang="en"),
+        E.Literal("Alarm", lang="en-gb"),
+    }
+
+
+def test_model_to_rdf_changing_zh_keeps_other_languages(tmp_path):
+    """#434 验收 2：只改 @zh 时，@en / en-gb 原样保留。"""
+    src = tmp_path / "labels.ttl"
+    src.write_text(MULTILINGUAL_LABEL_TTL, encoding="utf-8")
+    eng = E.OntologyEngine(str(src))
+    model = eng.edit_model()
+    for cls in model["classes"]:
+        if cls["id"] == "AlarmEvent":
+            cls["label"] = "告警事件（改）"
+
+    g2 = E.Graph()
+    g2.parse(data=eng.model_to_rdf(model), format="xml")
+    node = E.URIRef("http://example.org/ls#AlarmEvent")
+    assert _label_set(g2, node) == {
+        E.Literal("告警事件（改）", lang="zh"),
+        E.Literal("AlarmEvent", lang="en"),
+        E.Literal("Alarm", lang="en-gb"),
+    }
+
+
+def test_import_shacl_heavy_keeps_business_namespace(restore_engine):
+    """#433：SHACL 术语多于业务术语时，namespace / 保存都落在业务前缀。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("r30.ttl", SHACL_NAMESPACE_TTL.encode("utf-8"), "text/turtle")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    assert model["namespace"] == "http://example.org/r30#"
+    saved = client.post("/api/ontology/save", json={
+        "model": model, "filename": "r30-saved.owl", "mode": "new",
+    })
+    assert saved.status_code == 200, saved.text
+
+    content = client.get("/api/ontology/source").json()["content"]
+    graph = Graph().parse(data=content, format="xml")
+    ex = Namespace("http://example.org/r30#")
+    sh = Namespace("http://www.w3.org/ns/shacl#")
+
+    # 业务类 / 属性仍在 ex:，没有被迁进 sh:
+    assert (ex.Contract, RDF.type, E.OWL.Class) in graph
+    assert (ex.hasBuyer, RDF.type, E.OWL.ObjectProperty) in graph
+    assert not list(graph.triples((sh.Contract, None, None)))
+    assert not list(graph.triples((sh.hasBuyer, None, None)))
+    # 原 SKOS 别名与 SHACL 声明原样保留
+    assert (ex.Contract, E.SKOS.altLabel, Literal("契约", lang="zh")) in graph
+    assert (ex.Contract, E.SKOS.altLabel, Literal("Agreement", lang="en")) in graph
+    assert (ex.PurchaseContractShape, RDF.type, sh.NodeShape) in graph
+    assert (ex.PurchaseContractShape, sh.targetClass, ex.Contract) in graph
+
+
+def test_import_multilingual_labels_save_is_lossless(restore_engine):
+    """#434 验收 1：真实 HTTP load → 不修改 → save，保存文件保留全部语言。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("labels.ttl", MULTILINGUAL_LABEL_TTL.encode("utf-8"), "text/turtle")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    assert model["namespace"] == "http://example.org/ls#"
+    saved = client.post("/api/ontology/save", json={
+        "model": model, "filename": "labels-saved.owl", "mode": "new",
+    })
+    assert saved.status_code == 200, saved.text
+
+    content = client.get("/api/ontology/source").json()["content"]
+    graph = Graph().parse(data=content, format="xml")
+    ns = "http://example.org/ls#"
+    assert _label_set(graph, URIRef(ns + "AlarmEvent")) == {
+        Literal("告警事件", lang="zh"),
+        Literal("AlarmEvent", lang="en"),
+        Literal("Alarm", lang="en-gb"),
+    }
+    assert _label_set(graph, URIRef(ns + "hasLevel")) == {
+        Literal("告警级别", lang="zh"),
+        Literal("Level", lang="en"),
+    }
+    assert _label_set(graph, URIRef(ns + "e1")) == {
+        Literal("事件一", lang="zh"),
+        Literal("Event One", lang="en"),
+    }
+    assert _label_set(graph, URIRef(ns + "Mixed")) == {
+        Literal("English", lang="en"),
+        Literal("Plain"),
+    }
+
+
+def test_import_multilingual_labels_edit_zh_keeps_en(restore_engine):
+    """#434 验收 2：真实 HTTP 只改 @zh，@en / en-gb 不丢。"""
+    assert client.post(
+        "/api/ontology/load",
+        files={"file": ("labels.ttl", MULTILINGUAL_LABEL_TTL.encode("utf-8"), "text/turtle")},
+    ).status_code == 200
+
+    model = client.get("/api/ontology/edit-model").json()
+    for cls in model["classes"]:
+        if cls["id"] == "AlarmEvent":
+            cls["label"] = "告警事件（改）"
+    assert client.post("/api/ontology/save", json={
+        "model": model, "filename": "labels-edited.owl", "mode": "new",
+    }).status_code == 200
+
+    content = client.get("/api/ontology/source").json()["content"]
+    graph = Graph().parse(data=content, format="xml")
+    node = URIRef("http://example.org/ls#AlarmEvent")
+    assert _label_set(graph, node) == {
+        Literal("告警事件（改）", lang="zh"),
+        Literal("AlarmEvent", lang="en"),
+        Literal("Alarm", lang="en-gb"),
+    }
 
 
 def test_model_to_rdf_foreign_namespace_starts_empty():

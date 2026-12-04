@@ -1,8 +1,18 @@
 /** 在线编辑模型（后端 rdflib 提取/重建，与 Playground 子集模型解耦） */
 
+/** rdfs:label 的一个语言变体（#434，只读补充）。 */
+export interface EditModelLabel {
+  value: string;
+  lang: string | null;
+  /** 显式 datatype IRI（如 xsd:string）；语言标签字面量没有。 */
+  datatype?: string | null;
+}
+
 export interface EditModelClass {
   id: string;
   label: string;
+  /** 全量语言变体；后端 edit-model 总是返回，保存时按语言对齐。 */
+  labels?: EditModelLabel[] | null;
   parent: string | null;
   description: string;
 }
@@ -10,6 +20,7 @@ export interface EditModelClass {
 export interface EditModelObjectProp {
   id: string;
   label: string;
+  labels?: EditModelLabel[] | null;
   domain: string | null;
   range: string | null;
   /** FunctionalProperty / InverseFunctionalProperty / TransitiveProperty / SymmetricProperty / AsymmetricProperty / ReflexiveProperty / IrreflexiveProperty */
@@ -21,6 +32,7 @@ export interface EditModelObjectProp {
 export interface EditModelDataProp {
   id: string;
   label: string;
+  labels?: EditModelLabel[] | null;
   domain: string | null;
   /** 标量类型短名（xsd:string / integer / decimal / boolean / date / datetime…） */
   range: string | null;
@@ -36,6 +48,7 @@ export interface EditModelAssertion {
 export interface EditModelIndividual {
   id: string;
   label: string;
+  labels?: EditModelLabel[] | null;
   types: string[];
   assertions: EditModelAssertion[];
 }

@@ -24,10 +24,24 @@ from reasoner.cq_locate import locate_cq
 from reasoner.engine import SparqlTimeoutError
 
 _SAFE_ID = re.compile(r"^[\w-]+$")
+# #440：actor 是调用方自报的角色（管家 / 出题官 …），只校验格式、不做白名单，
+# 新增角色不该改代码；语义类仍是 agent，不开放 actor_type。
+_ACTOR = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_ACTOR_HINT = "actor 只接受小写字母开头、最长 32 位的 [a-z0-9_-]（如 guanjia / chutiguan）"
 
 
 def _error(code: str, message: str, **extra) -> dict:
     return {"ok": False, "error": {"code": code, "message": message}, **extra}
+
+
+def _actor_name(actor: str) -> tuple[str, dict | None]:
+    """空值回落 mcp（旧客户端行为不变）；非法格式返回结构化 invalid_actor。"""
+    value = str(actor or "").strip()
+    if not value:
+        return "mcp", None
+    if not _ACTOR.match(value):
+        return "", _error("invalid_actor", _ACTOR_HINT)
+    return value, None
 
 
 def _write_error(exc: Exception, code: str) -> dict:
@@ -130,7 +144,10 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "则按导入规则校验后覆盖。两种方式都原子写并记审计。"))
     def cq_set_write(suite: str = "", cases: list[dict] | None = None,
                      content: str = "", sources: list[dict] | None = None,
-                     ontology_id: str = "") -> dict:
+                     actor: str = "", ontology_id: str = "") -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -150,7 +167,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         try:
             if content.strip():
                 data = cq_store.import_set(
-                    target, content.encode("utf-8"), actor_type="agent", actor="mcp",
+                    target, content.encode("utf-8"), actor_type="agent", actor=actor_name,
                 )
             else:
                 payload = {"suite": suite, "cases": cases or []}
@@ -159,7 +176,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     payload["sources"] = sources
                 data = cq_store.save_set(
                     target, payload,
-                    actor_type="agent", actor="mcp", action="save",
+                    actor_type="agent", actor=actor_name, action="save",
                 )
         except ValueError as exc:
             return _write_error(exc, "invalid_set")
@@ -170,9 +187,12 @@ def register_tools(server, get_engine, get_cq_context) -> None:
 
     @server.tool(description=(
         "新增或更新单题：case 含 cq；带 id 且已存在则更新，否则新增（自动分配 id）。"))
-    def cq_case_upsert(case: dict, ontology_id: str = "") -> dict:
+    def cq_case_upsert(case: dict, actor: str = "", ontology_id: str = "") -> dict:
         if not isinstance(case, dict):
             return _error("invalid_case", "case 必须是对象")
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -188,9 +208,9 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             )
             item = (
                 cq_store.update_case(
-                    target, case_id, case, actor_type="agent", actor="mcp",
+                    target, case_id, case, actor_type="agent", actor=actor_name,
                 ) if exists else cq_store.add_case(
-                    target, case, actor_type="agent", actor="mcp",
+                    target, case, actor_type="agent", actor=actor_name,
                 )
             )
         except ValueError as exc:
@@ -201,19 +221,23 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         training_service.auto_case_event(
             target, str(item.get("id") or ""),
             added=not exists, status=str(item.get("status") or ""),
+            actor=actor_name,
         )
         return {"ok": True, "ontology_id": target, "case": item,
                 "action": "update" if exists else "add"}
 
     @server.tool(description="按稳定 id 删除单题。")
-    def cq_case_remove(case_id: str, ontology_id: str = "") -> dict:
+    def cq_case_remove(case_id: str, actor: str = "", ontology_id: str = "") -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
             return _error("invalid_ontology", str(exc))
         try:
             removed = cq_store.delete_case(
-                target, case_id, actor_type="agent", actor="mcp",
+                target, case_id, actor_type="agent", actor=actor_name,
             )
         except ValueError as exc:
             return _error("not_found", str(exc))
@@ -435,8 +459,12 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         basis: str = "",
         authorized: bool | None = None,
         method: str = "",
+        actor: str = "",
         ontology_id: str = "",
     ) -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
             if action == "ask":
@@ -464,7 +492,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 return _error("invalid_action", f"未知动作 {action!r}")
             result = training_service.decide(
                 target, action, payload,
-                actor_type="agent", actor="mcp", source="agent_relay",
+                actor_type="agent", actor=actor_name, source="agent_relay",
             )
         except training_service.TrainingError as exc:
             return _error(exc.code, str(exc))
@@ -508,13 +536,16 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "标记决策回写的机器行动完成（#238）：action_id + status=done/failed/cancelled；"
         "完成后该行动从 cq_resume.next_actions 消失，形成闭环④⑤。"))
     def cq_action_complete(action_id: str, status: str = "done", note: str = "",
-                           ontology_id: str = "") -> dict:
+                           actor: str = "", ontology_id: str = "") -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
             result = training_service.training_write(
                 target, "action_completed",
                 {"action_id": action_id, "status": status, "note": note},
-                actor_type="agent", actor="mcp",
+                actor_type="agent", actor=actor_name,
             )
         except training_service.TrainingError as exc:
             return _error(exc.code, str(exc))
@@ -566,12 +597,15 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "evidence/<事件编号>.json，事件行只含引用。决策生命周期事件请走 cq_decision。"))
     def cq_training_write(event: str, content: dict | None = None,
                           evidence: dict | None = None,
-                          ontology_id: str = "") -> dict:
+                          actor: str = "", ontology_id: str = "") -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
             result = training_service.training_write(
                 target, event, content, evidence,
-                actor_type="agent", actor="mcp",
+                actor_type="agent", actor=actor_name,
             )
         except training_service.TrainingError as exc:
             return _error(exc.code, str(exc))
@@ -590,8 +624,12 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         gate_snapshot: dict | None = None,
         ttl: str = "",
         status: str = "applied",
+        actor: str = "",
         ontology_id: str = "",
     ) -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             target, _ = resolve(ontology_id)
             result = training_service.iteration_write(
@@ -601,7 +639,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 gate_snapshot=gate_snapshot or {},
                 ttl=ttl,
                 status=status,
-                actor_type="agent", actor="mcp",
+                actor_type="agent", actor=actor_name,
             )
         except training_service.TrainingError as exc:
             return _error(exc.code, str(exc))

@@ -162,6 +162,8 @@ export default function CqPage() {
   const [roundOutcome, setRoundOutcome] = useState<'closed' | 'abandoned' | 'carried'>('closed');
   const [nextRound, setNextRound] = useState('');
   const [roundMessage, setRoundMessage] = useState<string | null>(null);
+  const [roundCaseIds, setRoundCaseIds] = useState<Set<string> | null>(null);
+  const roundFilterRef = useRef(roundFilter);
 
   // #269 / R22：领域显示名（有中文标签时领导模式不露 snake_case 标识符）。
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
@@ -267,11 +269,13 @@ export default function CqPage() {
       const next = await api.cqSet();
       setData(next);
       setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
+      const scopedRound = roundFilterRef.current === '__unassigned__' ? '' : roundFilterRef.current;
       const [
         healthResult, resumeResult, auditResult, metricsResult, coverageResult, domainsResult, guideResult,
         roundsResult,
       ] = await Promise.allSettled([
-        api.health(), api.cqResume(), api.cqAudit(5), api.cqMetrics(), api.cqCoverage(), api.domains(), api.guide(),
+        api.health(), api.cqResume('snapshot', scopedRound), api.cqAudit(5),
+        api.cqMetrics(scopedRound), api.cqCoverage(scopedRound), api.domains(), api.guide(),
         api.cqRounds(),
       ]);
       const failed: string[] = [];
@@ -326,6 +330,12 @@ export default function CqPage() {
   );
   const suggestedRoundId = `R${(roundList?.rounds.length ?? 0) + 1}-${new Date()
     .toISOString().slice(0, 10).replace(/-/g, '')}`;
+  // #470：把「现在这组数字是什么口径」写清楚；未归属视图下指标只能回落到全量。
+  const roundScopeLabel = roundFilter === ''
+    ? '题集累计'
+    : roundFilter === '__unassigned__'
+      ? '未归属视图（指标仍为全量）'
+      : '本轮口径';
 
   const openRound = async () => {
     const id = roundDraft.trim() || suggestedRoundId;
@@ -378,11 +388,15 @@ export default function CqPage() {
     }
   };
 
-  // 轮次筛选变化时重读回归记录；时间线由 CqTrainingPage 的 round prop 自行取数。
+  // 轮次筛选变化时重读回归记录 / 指标 / 覆盖 / 现场；时间线由 CqTrainingPage 的 round prop 自行取数。
+  useEffect(() => {
+    roundFilterRef.current = roundFilter;
+  }, [roundFilter]);
   useEffect(() => {
     if (!data) return;
+    const scoped = roundFilter === '__unassigned__' ? '' : roundFilter;
     let cancelled = false;
-    api.cqRuns(20, roundFilter === '__unassigned__' ? '' : roundFilter)
+    api.cqRuns(20, scoped)
       .then((history) => {
         if (cancelled) return;
         setRuns(roundFilter === '__unassigned__'
@@ -390,6 +404,24 @@ export default function CqPage() {
           : history.runs);
       })
       .catch(() => undefined);
+    api.cqMetrics(scoped)
+      .then((next) => { if (!cancelled) setMetrics(next); })
+      .catch(() => undefined);
+    api.cqCoverage(scoped)
+      .then((next) => { if (!cancelled) setCoverage(next); })
+      .catch(() => undefined);
+    api.cqResume('snapshot', roundFilter)
+      .then((next) => { if (!cancelled) setResumePreview(next); })
+      .catch(() => undefined);
+    if (roundFilter && roundFilter !== '__unassigned__') {
+      api.cqRoundCases(roundFilter)
+        .then((result) => {
+          if (!cancelled) setRoundCaseIds(new Set(result.case_ids));
+        })
+        .catch(() => { if (!cancelled) setRoundCaseIds(new Set()); });
+    } else {
+      setRoundCaseIds(null);
+    }
     return () => { cancelled = true; };
   }, [data, roundFilter]);
 
@@ -677,13 +709,19 @@ export default function CqPage() {
       + '不改本体，也不改题干和断言。继续？',
     );
     if (!confirmed) return;
+    // #471：选中具体轮次就归该轮；「全部轮次」回落到 resume.current_round；
+    // 「未归属」视图下不静默归到当前轮，按未归属写入。
+    const runRound = roundFilter === '__unassigned__'
+      ? ''
+      : roundFilter || (resumePreview?.current_round || '');
     setBusy('run');
     setError(null);
     setNotice(null);
     try {
-      const run = await api.cqRun('human', sourceId || undefined);
+      const run = await api.cqRun('human', sourceId || undefined, runRound);
       setNoticeTone(run.pass > 0 ? 'ok' : 'warn');
-      setNotice(`评估完成：${run.pass}/${run.total} 回归通过（回归通过覆盖 ${Math.round(run.coverage_real * 100)}%）。`);
+      setNotice(`评估完成：${run.pass}/${run.total} 回归通过（回归通过覆盖 ${Math.round(run.coverage_real * 100)}%）`
+        + (run.round_id ? `，归入轮次 ${run.round_id}。` : '，归入未归属。'));
       setRuns((currentRuns) => [run, ...currentRuns].slice(0, 20));
       await load();
     } catch (e) {
@@ -714,7 +752,9 @@ export default function CqPage() {
 
   const summary = data?.summary;
   // #255：三态化——null 表示「还没取到」，绝不能用 0 兜底说成「没有待决」。
-  const pendingQuestions = resumePreview?.lifecycle?.summary?.pending_questions ?? null;
+  const pendingQuestions = roundFilter
+    ? (resumePreview?.pending_decisions ?? []).length
+    : resumePreview?.lifecycle?.summary?.pending_questions ?? null;
   const agentEntry = recentAudit.find((entry) => entry.actor_type === 'agent');
   const pendingAgentActions = resumePreview?.next_actions ?? [];
   const agentText = pendingAgentActions.length > 0
@@ -758,7 +798,8 @@ export default function CqPage() {
     setCoverageLoading(true);
     setCoverageError(null);
     try {
-      setCoverage(await api.cqCoverage());
+      const scopedRound = roundFilter === '__unassigned__' ? '' : roundFilter;
+      setCoverage(await api.cqCoverage(scopedRound));
     } catch (e) {
       setCoverageError(`检查覆盖失败：${e instanceof Error ? e.message : String(e)}`);
       setCoverage(null);
@@ -986,6 +1027,7 @@ export default function CqPage() {
               ))}
             </select>
           </label>
+          <span className="guide-muted">指标口径：{roundScopeLabel}</span>
           <div className="cq-round-actions">
             <button
               type="button"
@@ -1297,7 +1339,7 @@ export default function CqPage() {
 
               {metrics && (
                 <details className="cq-metrics-panel">
-                  <summary>协同指标（产品观测）</summary>
+                  <summary>协同指标（产品观测 · {roundScopeLabel}）</summary>
                   <div className="cq-metrics-grid">
                     <span>决策面填充率：{percentOrNA(metrics.decision_fill_rate)}</span>
                     <span>智能体建议采纳率：{percentOrNA(metrics.adoption_rate)}</span>
@@ -1535,10 +1577,16 @@ export default function CqPage() {
                       <p className="guide-muted">
                         共 {coverage.summary.elements} 个类/属性，题干提到 {coverage.summary.mentioned} 个
                         （{Math.round(coverage.summary.mention_coverage * 100)}%），未提到 {coverage.summary.uncovered} 个。
+                        <span className="guide-badge muted">{roundScopeLabel}</span>
                         {coverage.summary.locate_errors > 0
                           ? ` ${coverage.summary.locate_errors} 道题定位失败，结果不完整。`
                           : ''}
                       </p>
+                      {roundFilter && roundFilter !== '__unassigned__' && coverage.summary.cases === 0 && (
+                        <div className="guide-empty-inline">
+                          本轮没有涉及当前题集内的题目；覆盖率按 0 题计算。
+                        </div>
+                      )}
                       {coverage.uncovered.length === 0 ? (
                         <div className="guide-empty-inline">所有类/属性都已被题干提到。</div>
                       ) : (
@@ -1597,6 +1645,14 @@ export default function CqPage() {
                       <span>{visibleCases.length} 道</span>
                     </div>
                   </div>
+                  {roundFilter && roundFilter !== '__unassigned__' && roundCaseIds !== null && (
+                    <p className="guide-muted cq-round-list-hint">
+                      题目保持全量显示；标「本轮有动作」的是按轮反查命中的题。
+                      {roundCaseIds.size === 0
+                        ? ' 本轮没有匹配到当前题集内的题目（题目 id 可能已变更）。'
+                        : ` 本轮涉及 ${roundCaseIds.size} 题。`}
+                    </p>
+                  )}
                   {batchSelected.size > 0 && (
                     <div className="cq-batch-bar" role="region" aria-label="批量处置">
                       <b>已选 {batchCases.length} 题</b>
@@ -1663,6 +1719,13 @@ export default function CqPage() {
                             </span>
                             <span className="cq-row-meta">
                               <span>{expectedTypeLabel(item.expected_type)}</span>
+                              {roundCaseIds?.has(String(item.id)) && (
+                                <span className="cq-badge ok">本轮有动作</span>
+                              )}
+                              {roundFilter && roundFilter !== '__unassigned__'
+                                && String(item.coverage_cache?.round_id || '') === roundFilter && (
+                                  <span className="cq-badge muted">本轮已回归</span>
+                                )}
                               {hasLatinIdentifier(item.cq) && (
                                 <span className="cq-badge muted" title="题干里的英文是本体的类/属性/个体标识符，不是错别字">含本体标识符</span>
                               )}

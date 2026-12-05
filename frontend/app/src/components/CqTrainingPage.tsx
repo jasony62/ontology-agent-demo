@@ -36,6 +36,7 @@ export default function CqTrainingPage({
           focusCaseId={focusCaseId}
           onFocusHandled={clearFocus}
           onGoToCases={onGoToCases}
+          round={round}
         />
       </section>
       <section className="cq-training-log" aria-label="事件记录">

@@ -966,6 +966,8 @@ export interface CqDecision {
   background?: string;
   context?: string;
   case_id?: string | null;
+  /** #470：决策的轮次归属（来自 decision_asked 事件）。 */
+  round_id?: string;
   asked_at?: string;
   since?: string;
   status?: 'pending' | 'resolved' | 'followup' | 'withdrawn' | string;
@@ -1368,8 +1370,11 @@ export const api = {
     }),
 
   /** 训练现场自举（#196）：状态 / 待决 / 待跟进 / 缺口 / 下一步 */
-  cqResume: (depth: 'snapshot' | 'full' = 'snapshot') =>
-    request<CqResumeResponse>(`/api/domains/current/cq/resume?${new URLSearchParams({ depth })}`),
+  cqResume: (depth: 'snapshot' | 'full' = 'snapshot', round = '') => {
+    const params = new URLSearchParams({ depth });
+    if (round) params.set('round', round);
+    return request<CqResumeResponse>(`/api/domains/current/cq/resume?${params}`);
+  },
 
   /** 训练时间线（#197）：四源聚合，只读 */
   cqTimeline: (params: { since?: string; kinds?: string; limit?: number; round?: string } = {}) => {
@@ -1562,11 +1567,15 @@ export const api = {
     ),
 
   /** 回归执行与历史（#156） */
-  cqRun: (actorType: 'human' | 'agent' = 'human', sourceId?: string) =>
+  cqRun: (actorType: 'human' | 'agent' = 'human', sourceId?: string, roundId = '') =>
     request<CqRun & { trend_delta: number | null }>('/api/domains/current/cq/regression/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor_type: actorType, ...(sourceId ? { source_id: sourceId } : {}) }),
+      body: JSON.stringify({
+        actor_type: actorType,
+        ...(sourceId ? { source_id: sourceId } : {}),
+        ...(roundId ? { round_id: roundId } : {}),
+      }),
     }),
 
   cqRuns: (limit = 20, round = '') => {

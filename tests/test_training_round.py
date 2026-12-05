@@ -334,3 +334,47 @@ def test_round_filters_reject_reserved_value(ws):
         response = client.get(path)
         assert response.status_code == 400, path
         assert "保留" in response.text
+
+
+def _ask_decision(ws: str, round_id: str, question: str) -> dict:
+    payload = {
+        "kind": "expectation", "question": question, "options": ["A", "B"],
+        "recommended": "A", "reason": "理由", "background": "背景",
+    }
+    if round_id:
+        payload["round_id"] = round_id
+    return training_service.decide(ws, "ask", payload)
+
+
+def test_resume_projects_and_filters_round(ws):
+    """#470：决策投影带 round_id；resume 按轮只返回该轮待决。"""
+    in_round = _ask_decision(ws, "R20", "本轮的问题")
+    legacy = _ask_decision(ws, "", "未归属的问题")
+
+    client = TestClient(M.app)
+    body = client.get("/api/domains/current/cq/resume?round=R20").json()
+    assert [item["decision_id"] for item in body["pending_decisions"]] == [in_round["decision_id"]]
+    assert body["pending_decisions"][0]["round_id"] == "R20"
+    assert body["counts"]["pending"] == 1
+
+    loose = client.get("/api/domains/current/cq/resume?round=__unassigned__").json()
+    assert [item["decision_id"] for item in loose["pending_decisions"]] == [legacy["decision_id"]]
+    assert loose["pending_decisions"][0]["round_id"] == ""
+
+    everything = client.get("/api/domains/current/cq/resume").json()
+    all_ids = {item["decision_id"] for item in everything["pending_decisions"]}
+    assert {in_round["decision_id"], legacy["decision_id"]} <= all_ids
+
+
+def test_regression_run_cache_and_run_carry_round(ws):
+    """#471：界面传入的 round_id 落进 run 与 coverage_cache。"""
+    client = TestClient(M.app)
+    response = client.post(
+        "/api/domains/current/cq/regression/run", json={"round_id": "R21"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["round_id"] == "R21"
+    run = cq_store.list_runs(ws, limit=1)[0]
+    assert run["round_id"] == "R21"
+    cache = cq_store.get_set(ws)["cases"][0]["coverage_cache"]
+    assert cache["round_id"] == "R21"

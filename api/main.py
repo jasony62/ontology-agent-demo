@@ -3049,14 +3049,15 @@ def cq_resume(
     since: str = Query("", description="full 时历史的时间下界（UTC ISO 秒）"),
     kinds: str = Query("", description="full 时历史类别过滤，逗号分隔"),
     limit: int = Query(200, ge=1, le=1000, description="full 时历史条数上限"),
+    round: str = Query("", description="可选轮次过滤；传 __unassigned__ 查未归属的待决 / 行动"),
 ):
-    """训练现场自举（#196）：实时聚合、不落快照；议程由 #207 生成器推导后合并。"""
+    """训练现场自举（#196）：实时聚合、不落快照；#470 支持按轮过滤待决与行动。"""
     ontology_id, seed = _cq_identity()
     try:
         result = training_service.resume(
             ENGINE, ontology_id, seed, depth=depth, since=since,
             kinds=[item for item in kinds.split(",") if item.strip()] or None,
-            limit=limit,
+            limit=limit, round_id=round,
         )
     except training_service.TrainingError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

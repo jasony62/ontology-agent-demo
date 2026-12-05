@@ -131,6 +131,15 @@ function stubFetch(
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = String(init?.method || 'GET').toUpperCase();
+    if (url.includes('/cq/rounds/') && url.includes('/cases')) {
+      const roundId = decodeURIComponent(url.split('/cq/rounds/')[1]?.split('/')[0] || '');
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          ontology_id: 'ws-1', round_id: roundId, case_ids: ['Q1'], count: 1,
+        }),
+      } as unknown as Response;
+    }
     if (url.includes('/cq/rounds')) {
       if (method === 'POST') {
         const payload = JSON.parse(String(init?.body || '{}'));
@@ -508,6 +517,31 @@ describe('CQ 集页（#151 / #203）', () => {
     const closeBody = JSON.parse(String((closeCall![1] as RequestInit).body));
     expect(closeBody.outcome).toBe('carried');
     expect(closeBody.next_round).toBe('R04-MVP-20261207');
+  });
+
+  it('选中具体轮次后回归归入该轮（#471）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const select = container!.querySelector<HTMLSelectElement>('.cq-round-filter select')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(select, 'R01-MVP-20261204');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '跑一轮评估')!;
+    await act(async () => { run.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/regression/run') && String(init?.method) === 'POST');
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body)).round_id)
+      .toBe('R01-MVP-20261204');
+    confirm.mockRestore();
   });
 
   it('没有开轮记录时明确显示「当前未开轮」（#466）', async () => {

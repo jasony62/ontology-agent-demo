@@ -653,24 +653,55 @@ def resume(
     since: str = "",
     kinds: list[str] | None = None,
     limit: int = 200,
+    round_id: str = "",
 ) -> dict:
     if depth not in {"snapshot", "full"}:
         raise TrainingError("invalid_depth", "depth 只能是 snapshot / full")
+    round_filter = str(round_id or "")
+    unassigned = round_filter == UNASSIGNED_ROUND
+    if round_filter and not unassigned:
+        try:
+            round_filter = training_log.validate_round_id(round_filter)
+        except ValueError as exc:
+            raise TrainingError("invalid_round_id", str(exc))
+
+    def in_round(item: dict) -> bool:
+        rid = str(item.get("round_id") or "")
+        if unassigned:
+            return not rid
+        if round_filter:
+            return rid == round_filter
+        return True
+
     data = cq_store.get_set(ontology_id, seed_path)
     view = cq_store.build_view(engine, data)
     events = _events(ontology_id)
     state = _project(ontology_id, events)
-    last_regression = (cq_store.list_runs(ontology_id, limit=1) or [None])[0]
+    if round_filter or unassigned:
+        runs = cq_store.list_runs(ontology_id, limit=1000)
+        if unassigned:
+            runs = [run for run in runs if not run.get("round_id")]
+        else:
+            runs = [run for run in runs if str(run.get("round_id") or "") == round_filter]
+        last_regression = runs[0] if runs else None
+    else:
+        last_regression = (cq_store.list_runs(ontology_id, limit=1) or [None])[0]
     question_count = int((view.get("summary") or {}).get("total") or 0)
     gaps = context_gaps(ontology_id, state, last_regression, question_count)
     # #207：议程由智能体侧的生成器推导，读接口只负责合并与透传。
     items = agenda.build_agenda(engine, ontology_id, seed_path, view=view, state=state)
-    pending = list(state["pending_decisions"]) + items
+    # #470：按轮时只保留该轮产生的待决 / 待跟进 / 行动；议程是当前推导，不归任何轮。
+    state_pending = [item for item in state["pending_decisions"] if in_round(item)]
+    state_followups = [item for item in state["pending_followups"] if in_round(item)]
+    pending_actions = [
+        item for item in state.get("pending_actions") or [] if in_round(item)
+    ]
+    pending = state_pending + ([] if round_filter or unassigned else items)
     resolved = sorted(
         [
             training_state._decision_view(decision)
             for decision in state["decisions"].values()
-            if decision.get("status") == "resolved"
+            if decision.get("status") == "resolved" and in_round(decision)
         ],
         key=lambda item: str(item.get("since") or ""),
     )
@@ -692,14 +723,19 @@ def resume(
         "last_regression": last_regression,
         "pending_decisions": pending,
         "resolved_decisions": resolved,
-        "pending_followups": state["pending_followups"],
-        "next_actions": state.get("pending_actions") or [],
-        "counts": {**state["counts"], "pending": len(pending)},
+        "pending_followups": state_followups,
+        "next_actions": pending_actions,
+        "counts": {
+            **state["counts"],
+            "pending": len(pending),
+            "followup": len(state_followups),
+            "pending_actions": len(pending_actions),
+        },
         "circuit_breaker": state["circuit_breaker"],
         "iterations": state["iterations"],
         "recent_iteration": (state["iterations"] or [None])[-1],
         "intent_pending": state["intent_pending"],
-        "agenda": items,
+        "agenda": [] if round_filter or unassigned else items,
         "lifecycle": board,
         "context_gaps": gaps,
         "next_suggested": (

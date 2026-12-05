@@ -87,6 +87,9 @@ export default function CqTrainingPanel({
   const [eventsLoading, setEventsLoading] = useState(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
   const viewReported = useRef(false);
+  // #460：轮级决策不挂题，单列一区；默认展开，免得「去处理」点了看不到内容。
+  const [roundOpen, setRoundOpen] = useState(true);
+  const roundRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -182,11 +185,16 @@ export default function CqTrainingPanel({
         ...payload,
       });
       const anchor = decision.case_id ? `#${decision.case_id}` : '';
-      // #334 / #335：第一步只记录回答，不改题目状态；明确指向第二步处置区。
+      // #460：轮级决策不挂题，提交后没有「题目详情 → 处置区」这一步。
+      const suffix = decision.case_id
+        ? (payload.option
+          ? `请到题目详情 → 处置区决定这题怎么处理。`
+          : `这题仍在待裁定，可继续选择回答或到处置区处理。`)
+        : '这是轮级决策，不需要再到题目处置区。';
       setLastResult(
         (payload.option
-          ? `回答已记录${anchor ? ` ${anchor}` : ''}；请到题目详情 → 处置区决定这题怎么处理。`
-          : `说明已记录${anchor ? ` ${anchor}` : ''}；这题仍在待裁定，可继续选择回答或到处置区处理。`)
+          ? `回答已记录${anchor ? ` ${anchor}` : ''}；${suffix}`
+          : `说明已记录${anchor ? ` ${anchor}` : ''}；${suffix}`)
         + (result.intent_pending_marked ? ' · 题目意图待确认' : ''),
       );
       await load();
@@ -205,6 +213,12 @@ export default function CqTrainingPanel({
   const pendingCases = cases.filter(
     (item) => item.stage === 'pending' && item.pending_decision,
   );
+  // #460：轮级决策没有 case_id，题卡是唯一渲染单元时会被漏掉；单列一区。
+  const roundDecisions = useMemo(
+    () => (resume?.pending_decisions ?? []).filter((item) => !String(item.case_id || '')),
+    [resume],
+  );
+  const pendingTotal = pendingCases.length + roundDecisions.length;
   // #280：审核是另一条队列——与「待决」同页但含义不同，统一叫「待审核」。
   const reviewPending = cases.filter(
     (item) => item.review?.required
@@ -257,11 +271,19 @@ export default function CqTrainingPanel({
     ? `评估有效（${formatLocalTime(evaluation?.ran_at)}），无需重跑；可请求智能体生成更多题`
     : (plainCopy(resume?.next_suggested?.text) || '—');
   const nextDisabled = !nextAction
-    || (nextAction === 'answer_decisions' && pendingCases.length === 0);
+    || (nextAction === 'answer_decisions' && pendingTotal === 0);
   const handleNext = () => {
     if (nextAction === 'answer_decisions') {
-      setFilter('pending');
-      setFocusMode(true);
+      if (pendingCases.length > 0) {
+        setFilter('pending');
+        setFocusMode(true);
+        return;
+      }
+      // 只有轮级决策时，题卡区没有可聚焦的行，直接定位到轮级待确认区。
+      if (roundDecisions.length > 0) {
+        setRoundOpen(true);
+        roundRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      }
       return;
     }
     if (nextAction === 'follow_up') {
@@ -351,15 +373,47 @@ export default function CqTrainingPanel({
             </>
           )}
           {resumeState === 'ready' && (
-            pendingCases.length > 0
-              ? `${pendingCases.length} 件待决定`
+            pendingTotal > 0
+              ? `${pendingTotal} 件待决定`
               : '当前没有待决；可确认题目或运行评估'
           )}
-          {resumeState === 'ready' && pendingCases.length > 0 && (
-            <span className="guide-muted">用下方「逐题处理」开始</span>
+          {resumeState === 'ready' && pendingTotal > 0 && (
+            <span className="guide-muted">
+              {pendingCases.length > 0 ? '用下方「逐题处理」开始' : '用下方「轮级待确认」回答'}
+            </span>
           )}
         </span>
       </div>
+      {resumeState === 'ready' && roundDecisions.length > 0 && (
+        <section
+          className="cq-round-decisions"
+          aria-label="轮级待确认"
+          ref={roundRef}
+        >
+          <div className="cq-round-decisions-head">
+            <div>
+              <b>轮级待确认</b>
+              <span className="guide-muted">对整轮的表态，不挂具体题目</span>
+            </div>
+            <button
+              type="button"
+              className="btn link"
+              aria-expanded={roundOpen}
+              onClick={() => setRoundOpen((open) => !open)}
+            >
+              {roundOpen ? '收起' : `展开（${roundDecisions.length}）`}
+            </button>
+          </div>
+          {roundOpen && roundDecisions.map((decision) => (
+            <DecisionCard
+              key={decision.decision_id}
+              decision={decision}
+              busy={busy === decision.decision_id}
+              onSubmit={submit}
+            />
+          ))}
+        </section>
+      )}
       {reviewPending > 0 && (
         <p className="guide-section-hint cq-training-todo">
           有 {reviewPending} 题在等审核结论；在题目详情 → 处置区点「审核通过并启用」或「修改」，不再拦回归。
@@ -438,7 +492,9 @@ export default function CqTrainingPanel({
             <span>
               {pendingCases.length > 0
                 ? `智能体已经把待决事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
-                : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}
+                : roundDecisions.length > 0
+                  ? `有 ${roundDecisions.length} 件轮级待确认：在「轮级待确认」区回答，不挂具体题目。`
+                  : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}
             </span>
             <span className="guide-muted">
               概览看总量 → 题看板看每题 → 点题卡看这道题的记录；全部事件记录在下方。

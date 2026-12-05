@@ -9,6 +9,7 @@
 
 ### Added
 
+- **训练页补齐轮级决策入口（#460）**：不带 `case_id` 的决策（是否接受收口依据、放行、下一轮方向、熔断恢复等）原来只显示计数、没有可操作落点，人只能口述让智能体转述。训练页在「人机分工」条下方新增「轮级待确认」区，复用题级决策卡（授权 → 选项 / 说明 → 二次确认 → 提交）；角色条「N 件待决定」与「下一步 → 去处理」把轮级决策并入门槛，只有轮级待决时「去处理」也会定位到该区。概览的 `decision_counts` / `pending_questions` / `next_suggested` 口径不变，`feedback_received` 仍由通道注入来源（Web = `direct`）。
 - **单题增删改与处置支持轮次归属（#455）**：`cq_store.add_case` / `update_case` / `delete_case` 与 REST 三个单题端点、MCP `cq_case_upsert` / `cq_case_remove` 新增可选 `round_id`；处置端点（`POST /cq/cases/{id}/disposition` 的 `round_id` body 字段）同步支持。同一值写进题集审计行、`case_authored` / `case_released`、`case_disposed` 与 revise 派生的 `action_requested`，`timeline(round_id=…)` 能召回本轮改过 / 处置过哪几道题。Web 题目页的增删改与处置自动从 `cq_resume.current_round` 取值；`round_id` 只做事件归属标签，不写进题目对象，不传时旧调用方行为与落盘结构不变。
 - **决策事件支持轮次归属（#451）**：`cq_decision` 的 `ask` / `feedback` / `withdraw` 新增可选 `round_id`（REST `POST /cq/decision` 同步支持）；同一值写进 `decision_asked` / `feedback_received` / `intent_pending_marked` / `action_requested` / `decision_resolved_by_self` 的事件 `content`，按轮时间线可召回人裁定与派生动作。`cq_resume` 新增 `current_round`（最近一条开轮的轮次号，无开轮时为空串），Web 决策卡自动带上它，拿不到时仍按原行为提交。字段可选、非法格式不落盘，来源（`direct` / `agent_relay`）与决策状态语义不变。
 - **`mcp_status` 补系统 / 本体版本字段（#450）**：MCP 自省工具新增 `system_version`（发版号，取 `config.version.project_version()`）与 `ontology_version`（优先 `owl:versionInfo`，否则本体文件 mtime），与 `GET /api/health` 同名同义、同一解析函数；只按工具查询的调用方也能拿到版本号。字段每次调用现读当前运行时，换域 / 热重载后跟随当前本体，`system_version` 不变。握手层 `serverInfo.version` 与既有工具数量不变。

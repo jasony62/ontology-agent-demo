@@ -436,6 +436,68 @@ describe('训练现场（#198 / #203）', () => {
     expect(history.textContent).not.toContain('提问：期望口径是什么？');
   });
 
+  it('轮级决策不挂题也能在训练页提交（#460）', async () => {
+    const round = {
+      ...DECISION, decision_id: 'd-round', case_id: '',
+      question: '是否接受本轮收口依据？',
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [round],
+      summary: { ...RESUME.summary, pending_decisions: 1 },
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          pending_questions: 0,
+          decision_counts: { pending: 1, followup: 0, resolved: 1 },
+        },
+        cases: RESUME.lifecycle!.cases.map((item) => ({
+          ...item, stage: 'resolved', stage_label: '已裁定', pending_decision: null,
+        })),
+      },
+      next_suggested: { action: 'answer_decisions', count: 1, text: '回答 1 个待决问题' },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain('1 件待决定');
+    expect(text).not.toContain('当前没有待决');
+    const roundSection = container!.querySelector('.cq-round-decisions')!;
+    expect(roundSection).not.toBeNull();
+    expect(roundSection.textContent).toContain('是否接受本轮收口依据？');
+
+    // 「下一步 → 去处理」不再因为题数为 0 而禁用。
+    const go = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '去处理')!;
+    expect(go.disabled).toBe(false);
+
+    // 与题级卡同构：授权勾选 → 选项 → 二次确认 → 提交。
+    const authorize = roundSection.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...roundSection.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const confirm = roundSection.querySelector('.cq-decision-confirm')!;
+    const submit = [...confirm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST');
+    expect(call).toBeTruthy();
+    const body = JSON.parse(String((call![1] as RequestInit).body));
+    expect(body).toMatchObject({
+      action: 'feedback', decision_id: 'd-round', option: 'A',
+      round_id: 'R02-MVP-20261205',
+    });
+    expect(body).not.toHaveProperty('case_id');
+  });
+
   it('有待决时只保留「逐题处理」入口，点击进入逐题（#228）', async () => {
     stubFetch({
       ...RESUME,

@@ -85,6 +85,16 @@ def _decision_id() -> str:
 # ---------------- cq_decision（#195） ----------------
 
 
+def _decision_round(payload: dict) -> tuple[dict, str]:
+    """#451：决策族的轮次归属；空串表示不归轮，非法格式不落盘。"""
+    try:
+        round_id = training_log.validate_round_id(payload.get("round_id") or "")
+    except ValueError as exc:
+        raise TrainingError("invalid_round_id", str(exc))
+    rest = {key: value for key, value in payload.items() if key != "round_id"}
+    return rest, round_id
+
+
 def decide(
     ontology_id: str,
     action: str,
@@ -98,12 +108,23 @@ def decide(
         raise TrainingError("invalid_action", f"未知动作 {action!r}；允许：{' / '.join(DECISION_ACTIONS)}")
     if source not in FEEDBACK_SOURCES:
         raise TrainingError("invalid_source", f"未知反馈来源 {source!r}")
+    payload, round_id = _decision_round(payload)
+    round_content = {"round_id": round_id} if round_id else {}
 
     if action == "ask":
-        return _ask(ontology_id, payload, actor_type=actor_type, actor=actor)
+        return _ask(
+            ontology_id, payload, actor_type=actor_type, actor=actor,
+            round_content=round_content,
+        )
     if action == "feedback":
-        return _feedback(ontology_id, payload, actor_type=actor_type, actor=actor, source=source)
-    return _withdraw(ontology_id, payload, actor_type=actor_type, actor=actor)
+        return _feedback(
+            ontology_id, payload, actor_type=actor_type, actor=actor,
+            source=source, round_content=round_content,
+        )
+    return _withdraw(
+        ontology_id, payload, actor_type=actor_type, actor=actor,
+        round_content=round_content,
+    )
 
 
 def _reject_extra(payload: dict, allowed: set[str]) -> None:
@@ -114,7 +135,14 @@ def _reject_extra(payload: dict, allowed: set[str]) -> None:
         )
 
 
-def _ask(ontology_id: str, payload: dict, *, actor_type: str, actor: str) -> dict:
+def _ask(
+    ontology_id: str,
+    payload: dict,
+    *,
+    actor_type: str,
+    actor: str,
+    round_content: dict,
+) -> dict:
     _reject_extra(payload, {
         "kind", "question", "options", "recommended", "reason", "background",
         "context", "case_id",
@@ -163,6 +191,7 @@ def _ask(ontology_id: str, payload: dict, *, actor_type: str, actor: str) -> dic
         "background": background,
         **({"context": context} if context else {}),
         **({"case_id": case_id} if case_id else {}),
+        **round_content,
     }, actor_type=actor_type, actor=actor)
     return {"action": "ask", "decision_id": decision_id, "event": line}
 
@@ -188,7 +217,15 @@ def _next_action(decision: dict, option: str, conclusion: str) -> str:
     return "rerun_regression"
 
 
-def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, source: str) -> dict:
+def _feedback(
+    ontology_id: str,
+    payload: dict,
+    *,
+    actor_type: str,
+    actor: str,
+    source: str,
+    round_content: dict,
+) -> dict:
     _reject_extra(payload, {
         "decision_id", "feedback_text", "option", "follow_up_with",
         "conclusion", "basis", "authorized", "context",
@@ -215,6 +252,7 @@ def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, s
         context_text = context or str(item.get("context") or "").strip()
         if context_text:
             content["context"] = context_text
+        content.update(round_content)
         _append(ontology_id, "decision_asked", content,
                 actor_type="system", actor="cq")
         state = _project(ontology_id)
@@ -248,6 +286,7 @@ def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, s
         "option": option,
         "follow_up_with": follow_up_with,
         "source": source,
+        **round_content,
     }
     if conclusion:
         content["conclusion"] = conclusion
@@ -276,6 +315,7 @@ def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, s
     ):
         _append(ontology_id, "intent_pending_marked", {
             "case_id": decision["case_id"], "decision_id": decision_id,
+            **round_content,
         }, actor_type=actor_type, actor=actor)
         intent_marked = True
 
@@ -299,6 +339,7 @@ def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, s
             "action": action_name,
             "decision_id": decision_id,
             "note": option or feedback_text[:120],
+            **round_content,
         }
         if decision.get("case_id"):
             action_content["case_id"] = str(decision["case_id"])
@@ -349,7 +390,14 @@ def _feedback(ontology_id: str, payload: dict, *, actor_type: str, actor: str, s
     }
 
 
-def _withdraw(ontology_id: str, payload: dict, *, actor_type: str, actor: str) -> dict:
+def _withdraw(
+    ontology_id: str,
+    payload: dict,
+    *,
+    actor_type: str,
+    actor: str,
+    round_content: dict,
+) -> dict:
     _reject_extra(payload, {"decision_id", "method"})
     decision_id = str(payload.get("decision_id") or "").strip()
     method = str(payload.get("method") or "").strip()
@@ -362,6 +410,7 @@ def _withdraw(ontology_id: str, payload: dict, *, actor_type: str, actor: str) -
         raise TrainingError("invalid_decision", f"决策不存在：{decision_id}")
     line = _append(ontology_id, "decision_resolved_by_self", {
         "decision_id": decision_id, "method": method,
+        **round_content,
     }, actor_type=actor_type, actor=actor)
     return {"action": "withdraw", "decision_id": decision_id, "status": "withdrawn", "event": line}
 
@@ -577,6 +626,22 @@ def evaluation_freshness(engine, data: dict, last_regression: dict | None) -> di
     }
 
 
+def _current_round(events: list[dict]) -> str:
+    """最近一条 `round_opened` 的轮次号（#451）；无开轮记录时为空串。
+
+    只做回读派生，不引入轮次状态机；已关闭的轮次仍返回其 id，前端只把它
+    当作决策事件的归属标签，不据此限制提交。事件流按追加顺序读，最后一条
+    开轮即当前轮，不依赖同秒时间戳排序。
+    """
+    for event in reversed(events):
+        if event.get("event") != "round_opened":
+            continue
+        round_id = str((event.get("content") or {}).get("round_id") or "")
+        if round_id:
+            return round_id
+    return ""
+
+
 def resume(
     engine,
     ontology_id: str,
@@ -618,6 +683,8 @@ def resume(
     result = {
         "ontology_id": ontology_id,
         "depth": depth,
+        # #451：最近一轮的轮次号，供前端给决策事件贴归属标签；无开轮时为空串。
+        "current_round": _current_round(events),
         "evaluation": evaluation_freshness(engine, data, last_regression),
         "summary": view["summary"],
         "last_regression": last_regression,

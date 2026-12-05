@@ -25,6 +25,7 @@ const RESOLVED = {
 const RESUME: CqResumeResponse = {
   ontology_id: 'ws-1',
   depth: 'snapshot',
+  current_round: 'R02-MVP-20261205',
   summary: {
     total: 2, by_type: {}, by_status: {}, located: 1, answerable: 1, gap: 1,
     coverage_light: 0.5, coverage_real: 0.5, pending_decisions: 1,
@@ -224,6 +225,7 @@ describe('训练现场（#198 / #203）', () => {
     const body = JSON.parse(String((call![1] as RequestInit).body));
     expect(body).toMatchObject({
       action: 'feedback', decision_id: 'd-1', option: 'A', authorized: true,
+      round_id: 'R02-MVP-20261205',
     });
     expect(body).not.toHaveProperty('feedback_text');
     expect(body).not.toHaveProperty('basis');
@@ -232,6 +234,32 @@ describe('训练现场（#198 / #203）', () => {
     expect(body).not.toHaveProperty('conclusion');
     const resumeCalls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/cq/resume'));
     expect(resumeCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('无当前轮次时决策仍提交，payload 不带 round_id（#451）', async () => {
+    stubFetch({ ...RESUME, current_round: '' });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const authorize = container!.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const confirm = container!.querySelector('.cq-decision-confirm')!;
+    const submit = [...confirm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST');
+    const body = JSON.parse(String((call![1] as RequestInit).body));
+    expect(body.option).toBe('A');
+    expect(body).not.toHaveProperty('round_id');
+    expect(container!.textContent).toContain('回答已记录 #Q1');
   });
 
   it('未授权时选项与「其他」都不可提交（#212 / #334）', async () => {

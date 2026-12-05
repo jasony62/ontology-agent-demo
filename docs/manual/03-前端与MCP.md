@@ -139,7 +139,7 @@ docker compose up -d mcp
 | `cq_audit(limit?, offset?, case_id?, ontology_id?)` | CQ 变更审计（时间倒序） |
 | `cq_coverage(ontology_id?)` | 题干提及覆盖（只读）：哪些类/属性被 CQ 题干提到、哪些从未提到；字面口径，不代表解答依赖 |
 | `cq_action_complete(action_id, status?, note?, actor?, ontology_id?)` | 标记决策回写的机器行动完成；完成后从 `cq_resume.next_actions` 消失 |
-| `cq_decision(action, ..., actor?)` | **唯一决策入口**：`ask` 提问 / `feedback` 反馈 / `withdraw` 自答撤问；反馈可带选项（可选）、选填说明（写入 `feedback_text`）与授权确认；第一步只记录回答，不改题目状态，处置走 REST 处置端点。结论字段（adopt / reject / defer）仅保留历史兼容 |
+| `cq_decision(action, ..., actor?, round_id?)` | **唯一决策入口**：`ask` 提问 / `feedback` 反馈 / `withdraw` 自答撤问；`round_id` 给决策族事件贴轮次（#451）；反馈可带选项（可选）、选填说明（写入 `feedback_text`）与授权确认；第一步只记录回答，不改题目状态，处置走 REST 处置端点。结论字段（adopt / reject / defer）仅保留历史兼容 |
 | `cq_agenda(limit?, ontology_id?)` | 决策议程：从 CQ 集现场推导未锚定 / 质检 / 回归失败 / 覆盖缺口 / 冗余，业务话给背景、选项、推荐与理由；只读，前端经 `cq_resume` 消费 |
 | `cq_resume(depth?, since?, kinds?, limit?)` | 训练现场：摘要 / 上次回归 / 待决（含议程）/ 待跟进 / 机器行动 `next_actions` / 熔断 / 迭代 / 意图标记 + `context_gaps`（G1–G7）+ `next_suggested` |
 | `cq_timeline(since?, kinds?, limit?, round_id?)` | 训练事件 + 审计 + 回归历史 + 迭代档案四源聚合，只读；`round_id` 对四源按轮过滤（`__unassigned__` 查未归属条目） |

@@ -92,6 +92,8 @@ TRAINING_STATE_EVENTS = (
 TRAINING_OBSERVATION_EVENTS = (
     "case_authored",
     "case_released",
+    # #463：整集入库的套件级留痕；与逐题 case_authored 并存，不改后者的语义。
+    "case_suite_authored",
     "regression_run",
     "gate_result",
     "evidence_recorded",
@@ -155,6 +157,11 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
     },
     "case_authored": {"case_id": (str, True, None)},
     "case_released": {"case_id": (str, True, None)},
+    # #463：套件级留痕不要求 case_id；summary 可选，round_id 由全局 setdefault 补。
+    "case_suite_authored": {
+        "suite": (str, True, None),
+        "summary": (str, False, None),
+    },
     "regression_run": {
         "run_ref": (str, True, None),
         "total": (int, True, None),

@@ -112,9 +112,12 @@ def _write(ontology_id: str, data: dict) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     data = {**data, "version": VERSION, "updated_at": _now()}
     payload = json.dumps(data, ensure_ascii=False, indent=2)
-    tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    os.replace(tmp, target)
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _key(source: str, source_id: str | None) -> str:

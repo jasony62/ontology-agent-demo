@@ -732,6 +732,7 @@ def _category(event: str) -> str:
 _EVENT_LABELS = {
     "case_authored": "新题入库",
     "case_released": "题目放行",
+    "case_suite_authored": "整集入库",
     "regression_run": "回归评估",
     "gate_result": "闸门检查",
     "evidence_recorded": "证据记录",
@@ -818,6 +819,10 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
         return f"新题入库：{content.get('case_id', '')}"
     if event == "case_released":
         return f"题目放行：{content.get('case_id', '')}"
+    if event == "case_suite_authored":
+        suite = str(content.get("suite") or "")
+        summary = str(content.get("summary") or "")
+        return f"整集入库：{suite}" + (f"（{summary}）" if summary else "")
     if event == "regression_run":
         parts = [
             f"通过 {content.get('pass', 0)} 题",

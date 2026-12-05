@@ -9,6 +9,8 @@
 
 ### Added
 
+- **整集入库可写套件级作者留痕（#463）**：新增观测事件 `case_suite_authored`（`suite` 必填、`summary` 可选，可带 `round_id` 与 `actor`），经 `cq_training_write` 写入；整集覆盖入库不再只能靠审计 `save` 充当间接证据。既有逐题 `case_authored` / `case_released` 的 schema、文案与写入路径不变；时间线归入观测类，事件记录显示「整集入库」。
+- **`cq_case_upsert` 标明「按新增处理」（#464）**：传入的 `id` 在当前题集中不存在时，返回新增的 `id_not_found` 字段说明「已按新增处理」，调用方不必再读 `action` 才能发现旧 id 没命中；id 存在时响应与当前一致，不改变 upsert 的「有则更新、无则新增」语义。
 - **训练页补齐轮级决策入口（#460）**：不带 `case_id` 的决策（是否接受收口依据、放行、下一轮方向、熔断恢复等）原来只显示计数、没有可操作落点，人只能口述让智能体转述。训练页在「人机分工」条下方新增「轮级待确认」区，复用题级决策卡（授权 → 选项 / 说明 → 二次确认 → 提交）；角色条「N 件待决定」与「下一步 → 去处理」把轮级决策并入门槛，只有轮级待决时「去处理」也会定位到该区。概览的 `decision_counts` / `pending_questions` / `next_suggested` 口径不变，`feedback_received` 仍由通道注入来源（Web = `direct`）。
 - **单题增删改与处置支持轮次归属（#455）**：`cq_store.add_case` / `update_case` / `delete_case` 与 REST 三个单题端点、MCP `cq_case_upsert` / `cq_case_remove` 新增可选 `round_id`；处置端点（`POST /cq/cases/{id}/disposition` 的 `round_id` body 字段）同步支持。同一值写进题集审计行、`case_authored` / `case_released`、`case_disposed` 与 revise 派生的 `action_requested`，`timeline(round_id=…)` 能召回本轮改过 / 处置过哪几道题。Web 题目页的增删改与处置自动从 `cq_resume.current_round` 取值；`round_id` 只做事件归属标签，不写进题目对象，不传时旧调用方行为与落盘结构不变。
 - **决策事件支持轮次归属（#451）**：`cq_decision` 的 `ask` / `feedback` / `withdraw` 新增可选 `round_id`（REST `POST /cq/decision` 同步支持）；同一值写进 `decision_asked` / `feedback_received` / `intent_pending_marked` / `action_requested` / `decision_resolved_by_self` 的事件 `content`，按轮时间线可召回人裁定与派生动作。`cq_resume` 新增 `current_round`（最近一条开轮的轮次号，无开轮时为空串），Web 决策卡自动带上它，拿不到时仍按原行为提交。字段可选、非法格式不落盘，来源（`direct` / `agent_relay`）与决策状态语义不变。
@@ -23,6 +25,7 @@
 
 ### Fixed
 
+- **并发写题集不再静默丢写（#462）**：`cq_store` 按工作区加进程内可重入锁，把 `save_set` / 单题增删改 / 导入 / 覆盖缓存写回的「读-改-写」整段串行化；MCP `cq_case_upsert` 的 exists 判断与写入也纳入同一把锁。临时文件名改为 `uuid` 唯一，避免并发写同一个 `.json.tmp` 互相截断；`requirements` 的落盘同步处理。单进程部署下并行 upsert 不再出现「返回 ok 但断言被覆盖」，串行行为与返回结构不变；多进程部署仍需文件锁或单写队列。
 - **未归属统计不再混算体验埋点（#458）**：`timeline` 的 `unassigned_count` / `unassigned_by_source` 原来把所有无 `round_id` 的事件都算作漏轮，导致真人一打开训练页（`workbench_viewed`）`training` 未归属必然非零，判据 2 出现假阳性。现在按 `ROUND_AGNOSTIC_EVENTS` 分层：轮次无关的体验 / 埋点事件单列到 `round_agnostic_by_source`，`unassigned_count` 只统计真正漏轮的业务事件；`timeline(round_id=…)` 的 `items` 过滤不变，`__unassigned__` 仍可回读这些事件。
 - **回归写回覆盖率的审计行补轮次号（#454）**：`cq_store.record_run_cache()` 写回每题 `coverage_cache` 时，`save_set()` 调用漏传 `round_id`，导致带本轮时间戳的 `system/system` 审计行在 `timeline(round_id=R)` 里查不到，`unassigned_by_source.audit` 多计一条。现在随 `run["round_id"]` 透传（MCP 与 REST 两条路径同时覆盖），不传轮次的回归仍写旧结构、行为不变；actor 保持 `system/system`，不改单题增删改的轮次归属。
 - **切换领域后 MCP 不再丢失框架级建议工具（#436）**：`/control/switch-domain` 的 `_reregister_tools()` 把 6 个 `ontology_advice_*` 混进「通用工具」集合，换域时按并集删除、却只重挂引擎通用工具，导致工具数从 22 掉到 16 且无法自愈。工具改为按生命周期分三类：领域工具 / 框架通用工具 / 框架级扩展工具（建议工具等，登记为可重放的注册器），换域时各走各的注册器。`/control/status` 新增 `extra_tools` 计数，API 的 `mcp_sync` 同步透传 `generic_tools` / `extra_tools`。

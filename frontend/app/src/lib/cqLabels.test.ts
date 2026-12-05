@@ -84,6 +84,7 @@ describe('事件文案中文化（#252）', () => {
     expect(auditActionLabel('import')).toBe('导入题集');
     expect(auditActionLabel('weird')).toBe('题集变更');
     expect(eventLabel('workbench_viewed')).toBe('查看工作台');
+    expect(eventLabel('case_suite_authored')).toBe('整集入库');
     expect(eventLabel('action_completed')).toBe('动作完成');
     expect(eventLabel('criterion_result')).toBe('判据核对');
     expect(eventLabel('weird')).toBe('weird');

@@ -117,6 +117,20 @@ def test_workbench_views_are_round_agnostic(ws):
     assert body["unassigned_count"] == 1
 
 
+def test_case_suite_authored_is_observation_and_round_tracked(ws):
+    """#463：整集入库事件归轮、进观测类，摘要不是空占位。"""
+    _write("round_opened", {"round_id": "R07"})
+    _write("case_suite_authored", {
+        "suite": "第 2 轮整集", "summary": "8 题", "round_id": "R07",
+    })
+
+    body = _round_items("R07")
+    item = next(i for i in body["items"] if i["kind"] == "case_suite_authored")
+    assert item["category"] == "observations"
+    assert item["summary"] == "整集入库：第 2 轮整集（8 题）"
+    assert body["unassigned_by_source"]["training"] == 0
+
+
 def test_invalid_round_values_are_rejected_without_writing(ws):
     """验收 3：非法收口状态 / 轮次标识返回 invalid_event，不落盘。"""
     before = _event_count()

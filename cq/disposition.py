@@ -17,11 +17,21 @@
 
 from __future__ import annotations
 
+import functools
 import uuid
 from datetime import datetime, timezone
 
 from cq import cq_store, training_log, training_state
 from cq.constants import DISPOSITION_ACTIONS
+
+
+def _serialized_write(fn):
+    """#462：处置同样是「读-改-写」，整段放进工作区锁；RLock 允许嵌套 save_set。"""
+    @functools.wraps(fn)
+    def wrapper(ontology_id, *args, **kwargs):
+        with cq_store.ontology_lock(ontology_id):
+            return fn(ontology_id, *args, **kwargs)
+    return wrapper
 
 
 def _now() -> str:
@@ -73,6 +83,7 @@ def _disposed_event(
     )
 
 
+@_serialized_write
 def dispose_case(
     ontology_id: str,
     case_id: str,

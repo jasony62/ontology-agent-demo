@@ -129,7 +129,7 @@ docker compose up -d mcp
 |---|---|
 | `cq_set_read(format?, ontology_id?)` | 读当前 CQ 集 + 概览（承诺 / 已定位 / 可答 / 缺口、两档覆盖率）；`format=cq-test` 返回 rdf-construct 兼容 YAML |
 | `cq_set_write(suite?, cases?, content?, sources?, actor?, round_id?, ontology_id?)` | 整集覆盖：直接传 suite+cases，或传 `content`（cq_set.json 文本）走校验导入；原子写 + 审计；`round_id` 写进审计行（#446） |
-| `cq_case_upsert(case, actor?, round_id?, ontology_id?)` | 单条增改：带 id 且存在则更新，否则自动分配 id 新增；`round_id` 写进审计与 `case_authored` / `case_released` 事件（#455） |
+| `cq_case_upsert(case, actor?, round_id?, ontology_id?)` | 单条增改：带 id 且存在则更新，否则自动分配 id 新增；`round_id` 写进审计与 `case_authored` / `case_released` 事件（#455）；传入的 id 不存在时返回 `id_not_found` 提示「已按新增处理」（#464） |
 | `cq_case_remove(case_id, actor?, round_id?, ontology_id?)` | 按稳定 id 删除单题；`round_id` 写进审计（#455） |
 | `cq_locate(cq, ontology_id?)` | 单题依据定位（只读、不落库）：anchors / coverage / evidence / counts / hint，与 REST `/cq/locate` 一致 |
 | `cq_validate(cases, ontology_id?)` | 批量质检（只读、不落库）：题型是否 CQ4OE 四类、锚点是否命中当前本体、是否与现有集/本批重复；返回每条 `{ok, reasons, warnings}` |
@@ -143,7 +143,7 @@ docker compose up -d mcp
 | `cq_agenda(limit?, ontology_id?)` | 决策议程：从 CQ 集现场推导未锚定 / 质检 / 回归失败 / 覆盖缺口 / 冗余，业务话给背景、选项、推荐与理由；只读，前端经 `cq_resume` 消费 |
 | `cq_resume(depth?, since?, kinds?, limit?)` | 训练现场：摘要 / 上次回归 / 待决（含议程）/ 待跟进 / 机器行动 `next_actions` / 熔断 / 迭代 / 意图标记 + `context_gaps`（G1–G7）+ `next_suggested` |
 | `cq_timeline(since?, kinds?, limit?, round_id?)` | 训练事件 + 审计 + 回归历史 + 迭代档案四源聚合，只读；`round_id` 对四源按轮过滤（`__unassigned__` 查未归属条目） |
-| `cq_training_write(event, content?, evidence?, actor?)` | 观测 / 证据族留痕；大体积证据落 `evidence/<id>.json`，事件只存引用；决策事件请走 `cq_decision` |
+| `cq_training_write(event, content?, evidence?, actor?)` | 观测 / 证据族留痕；大体积证据落 `evidence/<id>.json`，事件只存引用；整集入库可用 `case_suite_authored(suite, summary?, round_id?)` 做套件级留痕（#463）；决策事件请走 `cq_decision` |
 | `cq_iteration_write(business_translation, ..., actor?, round_id?)` | 迭代档案 + 业务话翻译 / 闸门快照 / TTL，连带记 `iteration_*` 事件；`round_id` 同时写进档案与事件（#446） |
 
 `ontology_id` 缺省取当前本体身份（预置领域名 / 导入工作区 uuid，与 REST 一致）；显式覆盖只接受当前身份或已存在工作区。`actor` 是调用方自报的角色（如 `guanjia` / `chutiguan` / `lianluoguan`），只校验格式、不做白名单，不传回落 `mcp`；MCP 语义类固定为 `agent`，不开放 `actor_type`。CQ 字段规格、题型 / 状态 / 判分枚举与旧格式迁移见 [09 CQ 集管理](09-CQ集管理.md)。

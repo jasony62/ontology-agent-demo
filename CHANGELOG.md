@@ -9,6 +9,7 @@
 
 ### Added
 
+- **轮次筛选覆盖概览、待决与题目标注（#470）**：切换轮次时，协同指标、题干提及覆盖、`cq_resume` 的待决 / 待跟进 / 轮级待确认与回归历史一起按轮重取，并标注「题集累计 / 本轮口径 / 未归属视图」；未归属视图下指标回落到全量并明示。决策投影补 `round_id`，`GET /cq/resume` 新增可选 `round`。题目列表保持全量，只给本轮有动作的题打标、标出最近回归所属轮次；反查不到当前题集 id 时给出说明。
 - **CQ 轮次在界面可见、可选、可开收（#466）**：概览 / 题目 / 训练共用轮次条，显示当前轮次号、进行中 / 已收口、开轮时间与收口后追加条数，无开轮记录时明确写「当前未开轮」；下拉可按轮筛选，训练时间线与回归记录跟随。新增 `GET /cq/rounds`、`POST /cq/rounds`（开轮）、`POST /cq/rounds/{id}/close`（收轮）三个 HTTP 出口，人不必再绕道 MCP；题目详情与最近评估补轮次标记。
 - **CQ 按轮消费口径（#467）**：回归 run 与 `coverage_cache` 补 `round_id`（缓存保留最新一次但标明来源轮）；`GET /cq/runs` / `/cq/coverage` / `/cq/metrics` 新增可选 `round`，不传保持全量口径；`coverage` 按轮时只算该轮涉及的题，`metrics` 按轮过滤事件 / 审计 / run / 已归轮度量；新增 `GET /cq/rounds/{id}/cases` 从事件流反查题目，不改题目结构。已知轮次的回归度量写入 `round_id`，系统级度量仍不带轮。
 - **轮次边界规则（#468）**：`round_id` 校验拒绝系统保留值 `__unassigned__`，避免该轮事件既查不到也不进未归属桶；`timeline` 的 `round` 视图补 `opened_count` / `closed_count` / `post_close_count`，重复开收与收口后追加如实计数，不静默采用最后一条。
@@ -28,6 +29,7 @@
 
 ### Fixed
 
+- **界面发起的回归归入当前轮次（#471）**：`cqRun` 请求补可选 `round_id`；发起回归时优先用轮次筛选值，选「全部轮次」时回落到 `cq_resume.current_round`，选「未归属」时显式按未归属写入。新 run 与 `coverage_cache` 不再落进「未归属」桶，按轮回归查询能立即看到刚跑的结果。
 - **并发写题集不再静默丢写（#462）**：`cq_store` 按工作区加进程内可重入锁，把 `save_set` / 单题增删改 / 导入 / 覆盖缓存写回的「读-改-写」整段串行化；MCP `cq_case_upsert` 的 exists 判断与写入也纳入同一把锁。临时文件名改为 `uuid` 唯一，避免并发写同一个 `.json.tmp` 互相截断；`requirements` 的落盘同步处理。单进程部署下并行 upsert 不再出现「返回 ok 但断言被覆盖」，串行行为与返回结构不变；多进程部署仍需文件锁或单写队列。
 - **未归属统计不再混算体验埋点（#458）**：`timeline` 的 `unassigned_count` / `unassigned_by_source` 原来把所有无 `round_id` 的事件都算作漏轮，导致真人一打开训练页（`workbench_viewed`）`training` 未归属必然非零，判据 2 出现假阳性。现在按 `ROUND_AGNOSTIC_EVENTS` 分层：轮次无关的体验 / 埋点事件单列到 `round_agnostic_by_source`，`unassigned_count` 只统计真正漏轮的业务事件；`timeline(round_id=…)` 的 `items` 过滤不变，`__unassigned__` 仍可回读这些事件。
 - **回归写回覆盖率的审计行补轮次号（#454）**：`cq_store.record_run_cache()` 写回每题 `coverage_cache` 时，`save_set()` 调用漏传 `round_id`，导致带本轮时间戳的 `system/system` 审计行在 `timeline(round_id=R)` 里查不到，`unassigned_by_source.audit` 多计一条。现在随 `run["round_id"]` 透传（MCP 与 REST 两条路径同时覆盖），不传轮次的回归仍写旧结构、行为不变；actor 保持 `system/system`，不改单题增删改的轮次归属。

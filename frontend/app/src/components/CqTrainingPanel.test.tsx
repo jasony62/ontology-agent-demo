@@ -702,6 +702,18 @@ describe('训练现场（#198 / #203）', () => {
     expect(after).toBeGreaterThan(before);
   });
 
+  it('按轮读取训练现场并只把该轮待决计入待裁定（#470）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel round="R02-MVP-20261205" />));
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).includes('/cq/resume'));
+    expect(call).toBeTruthy();
+    expect(String(call![0])).toContain('round=R02-MVP-20261205');
+    expect(container!.textContent).toContain('1 件待决定');
+  });
+
   it('决策卡首行给出题号与题干片段，两张同问句也能区分（#257）', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel />));

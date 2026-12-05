@@ -61,11 +61,12 @@ const DISPOSITION_LABELS: Record<string, string> = {
 };
 
 export default function CqTrainingPanel({
-  focusCaseId, onFocusHandled, onGoToCases,
+  focusCaseId, onFocusHandled, onGoToCases, round = '',
 }: {
   focusCaseId?: string | null;
   onFocusHandled?: () => void;
   onGoToCases?: () => void;
+  round?: string;
 } = {}) {
   const [resume, setResume] = useState<CqResumeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +96,7 @@ export default function CqTrainingPanel({
     setLoading(true);
     setError(null);
     try {
-      const next = await api.cqResume();
+      const next = await api.cqResume('snapshot', round);
       setResume(next);
       if (!viewReported.current) {
         viewReported.current = true;
@@ -107,7 +108,7 @@ export default function CqTrainingPanel({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [round]);
 
   useEffect(() => {
     void load();
@@ -210,8 +211,15 @@ export default function CqTrainingPanel({
   const lifecycle = resume?.lifecycle;
   const summary = lifecycle?.summary;
   const cases = lifecycle?.cases ?? [];
+  // #470：resume 已按轮过滤待决；题卡仍全量展示，但「待裁定」只认本轮返回的决策。
+  const roundPendingIds = useMemo(
+    () => new Set((resume?.pending_decisions ?? []).map((item) => item.decision_id)),
+    [resume],
+  );
   const pendingCases = cases.filter(
-    (item) => item.stage === 'pending' && item.pending_decision,
+    (item) => item.stage === 'pending'
+      && item.pending_decision
+      && (!round || roundPendingIds.has(item.pending_decision.decision_id)),
   );
   // #460：轮级决策没有 case_id，题卡是唯一渲染单元时会被漏掉；单列一区。
   const roundDecisions = useMemo(
@@ -259,6 +267,13 @@ export default function CqTrainingPanel({
     followup: resume?.counts?.followup ?? 0,
     resolved: resume?.counts?.resolved ?? 0,
   };
+  // #470：按轮时概览数字跟随后端过滤结果，不再显示题集累计。
+  const pendingQuestionCount = round
+    ? pendingCases.length
+    : summary?.pending_questions ?? 0;
+  const pendingDecisionCount = round
+    ? (resume?.pending_decisions ?? []).length
+    : decisionCounts.pending;
   const gaps = resume?.context_gaps ?? [];
   const evaluation = resume?.evaluation;
   const evaluationFresh = evaluation?.state === 'fresh';
@@ -375,7 +390,9 @@ export default function CqTrainingPanel({
           {resumeState === 'ready' && (
             pendingTotal > 0
               ? `${pendingTotal} 件待决定`
-              : '当前没有待决；可确认题目或运行评估'
+              : round
+                ? '当前轮次没有待决；可确认题目或运行评估'
+                : '当前没有待决；可确认题目或运行评估'
           )}
           {resumeState === 'ready' && pendingTotal > 0 && (
             <span className="guide-muted">
@@ -443,8 +460,8 @@ export default function CqTrainingPanel({
                 if (pendingCases.length > 0) setFocusMode(true);
               }}
             >
-              <b>{summary?.pending_questions ?? 0}</b>
-              <span>待裁定题 · {decisionCounts.pending} 条决策</span>
+              <b>{pendingQuestionCount}</b>
+              <span>待裁定题 · {pendingDecisionCount} 条决策</span>
             </button>
             <button
               type="button"

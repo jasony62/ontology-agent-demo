@@ -441,3 +441,49 @@ def test_status_tool_is_generic_and_reports_live_state():
     server = _FakeServer()
     mcp_server.register_status_tool(server, lambda: {"domain": "agent_task", "tools": 23})
     assert server.tools["mcp_status"]()["domain"] == "agent_task"
+
+
+def test_runtime_status_reports_versions_and_follows_current_onto():
+    """#450：mcp_status 的版本字段与 /api/health 同源，且换域后跟随当前本体。"""
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from rdflib import OWL, Graph, Literal, URIRef
+
+    import api.main as M
+    from config.version import ontology_version, project_version
+
+    handle = M.DOMAINS.current()
+    runtime = {
+        "domain": handle.name,
+        "imported": False,
+        "adapter": handle.adapter,
+        "settings": SimpleNamespace(installed=lambda: [handle.name]),
+        "domain_tools": set(),
+        "generic_tools": set(),
+        "extra_tools": set(),
+        "server": None,
+        "loaded_at": handle.loaded_at,
+        "engine": handle.engine,
+        "onto": handle.onto_path,
+        "degraded_reason": None,
+    }
+
+    body = mcp_server._runtime_status(runtime)
+    assert body["system_version"] == project_version()
+    assert body["ontology_version"] == ontology_version(
+        handle.engine.g, handle.onto_path,
+    )
+    health = TestClient(M.app).get("/api/health").json()
+    assert body["ontology_version"] == health["ontology_version"]
+
+    # 换域 / 热重载只改 runtime：同一个状态函数再调用时读新引擎与本体。
+    graph = Graph()
+    graph.add((URIRef("urn:test:onto"), OWL.versionInfo, Literal("R02-test")))
+    followed = mcp_server._runtime_status({
+        **runtime,
+        "engine": SimpleNamespace(g=graph, onto_path=handle.onto_path),
+        "onto": handle.onto_path,
+    })
+    assert followed["system_version"] == body["system_version"]
+    assert followed["ontology_version"] == "R02-test"

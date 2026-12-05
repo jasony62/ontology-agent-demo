@@ -104,7 +104,7 @@ docker compose up -d mcp
 | `run_rules(max_iterations?, dry_run?, rules?)` | **SHACL 规则执行**：执行领域包 rules/*.ttl 规则（W3C 标准、pyshacl 原生），CONSTRUCT 产出派生三元组 |
 | `list_rules(rules?)` | **SHACL 规则清单**：列出规则 id/类型/语义标注（只解析不执行） |
 | `merge_check(rdf_content, format?)` | **合并冲突预检**：外部本体与当前领域**原始声明图**（raw，不含推理物化）做同义异定义/名称冲突/公理矛盾三类扫描，分级返回处置建议 |
-| `mcp_status()` | **MCP 自省**：当前领域 / 来源（installed / imported）/ 已注册领域与通用工具数 / 载入时间 / 可切换领域 |
+| `mcp_status()` | **MCP 自省**：当前领域 / 来源（installed / imported）/ 系统版本与本体版本（与 `/api/health` 同源）/ 已注册领域与通用工具数 / 载入时间 / 可切换领域 |
 
 **领域工具**（`domains/agent_task/mcp.py`，绑定默认领域包，语义配置化）：
 

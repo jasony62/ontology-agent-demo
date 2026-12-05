@@ -546,11 +546,12 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "训练时间线（#197）：聚合训练事件 + 变更审计 + 回归历史 + 迭代档案，"
         "支持 since / kinds / limit（默认 200，上限 1000）。只读、不落盘。"))
     def cq_timeline(since: str = "", kinds: list[str] | None = None,
-                    limit: int = 200, ontology_id: str = "") -> dict:
+                    limit: int = 200, round_id: str = "",
+                    ontology_id: str = "") -> dict:
         try:
             target, _ = resolve(ontology_id)
             result = training_service.timeline(
-                target, since=since, kinds=kinds, limit=limit,
+                target, since=since, kinds=kinds, limit=limit, round_id=round_id,
             )
         except training_service.TrainingError as exc:
             return _error(exc.code, str(exc))

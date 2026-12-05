@@ -146,7 +146,7 @@ _BARE_CODES = (
 
 
 def test_event_labels_cover_all_observation_events():
-    """#252 R2：标签表必须覆盖 13 种观测 / 证据事件，否则会掉到「记录：」空占位。"""
+    """#252 R2：标签表必须覆盖全部观测 / 证据事件，否则会掉到「记录：」空占位。"""
     assert set(training_service._EVENT_LABELS) == set(constants.TRAINING_OBSERVATION_EVENTS)
 
 

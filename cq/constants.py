@@ -70,6 +70,12 @@ ACTION_NAMES = (
     "rerun_regression", "lock_graduation", "generate_cases",
 )
 
+# 轮次收口状态（#442）：closed 正常收口 / abandoned 放弃 / carried 顺延。
+ROUND_OUTCOMES = ("closed", "abandoned", "carried")
+
+# 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
+CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")
+
 # 处置动作（#332）：人对一道题的业务动作，封闭枚举，经专用端点写入。
 # 与 DECISION_KINDS（智能体问什么）正交，不复用、不让调用方自由填。
 DISPOSITION_ACTIONS = ("approve_activate", "revise", "reject", "defer")
@@ -97,6 +103,9 @@ TRAINING_OBSERVATION_EVENTS = (
     "action_requested",
     "action_completed",
     "workbench_viewed",
+    "round_opened",
+    "round_closed",
+    "criterion_result",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -194,4 +203,31 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
     "workbench_viewed": {
         "pending": (bool, True, None),
     },
+    # #442：轮次边界。round_opened / round_closed 自带必填 round_id；
+    # 其余事件由下方统一补可选 round_id，供 timeline 按轮过滤。
+    "round_opened": {
+        "round_id": (str, True, None),
+        "snapshot_ref": (str, False, None),
+        "baseline": (str, False, None),
+        "note": (str, False, None),
+    },
+    "round_closed": {
+        "round_id": (str, True, None),
+        "outcome": (str, True, ROUND_OUTCOMES),
+        "next_round": (str, False, None),
+        "note": (str, False, None),
+    },
+    # #443：每条验收判据一条事件；criterion 是跨轮稳定的 slug，不是当轮序号。
+    "criterion_result": {
+        "round_id": (str, True, None),
+        "criterion": (str, True, None),
+        "result": (str, True, CRITERION_RESULTS),
+        "evidence_ref": (str, False, None),
+        "note": (str, False, None),
+    },
 }
+
+# 轮次是横切维度：所有既有事件都可选携带 round_id，不设必填以免旧调用方升级即失败。
+for _schema in TRAINING_EVENT_SCHEMAS.values():
+    _schema.setdefault("round_id", (str, False, None))
+del _schema

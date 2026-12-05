@@ -1156,13 +1156,27 @@ export interface CqTimelineItem {
   summary: string;
   actor_type?: string;
   actor?: string;
+  round_id?: string;
   content?: Record<string, unknown>;
+}
+
+export interface CqRoundView {
+  id: string;
+  unassigned: boolean;
+  event_count: number;
+  opened: boolean;
+  closed: boolean;
+  outcome?: string;
+  warning?: string;
+  warning_text?: string;
 }
 
 export interface CqTimelineResponse {
   ontology_id: string;
   items: CqTimelineItem[];
   limit: number;
+  unassigned_count?: number;
+  round?: CqRoundView;
 }
 
 export interface CqDecisionResponse {
@@ -1325,11 +1339,12 @@ export const api = {
     request<CqResumeResponse>(`/api/domains/current/cq/resume?${new URLSearchParams({ depth })}`),
 
   /** 训练时间线（#197）：四源聚合，只读 */
-  cqTimeline: (params: { since?: string; kinds?: string; limit?: number } = {}) => {
+  cqTimeline: (params: { since?: string; kinds?: string; limit?: number; round?: string } = {}) => {
     const query = new URLSearchParams();
     if (params.since) query.set('since', params.since);
     if (params.kinds) query.set('kinds', params.kinds);
     if (params.limit) query.set('limit', String(params.limit));
+    if (params.round) query.set('round', params.round);
     return request<CqTimelineResponse>(`/api/domains/current/cq/timeline?${query}`);
   },
 

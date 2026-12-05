@@ -22,6 +22,8 @@ from cq.constants import (
 )
 
 G3_ROUNDS = 3
+# #442：timeline(round_id=...) 的保留值——查「没有 round_id 的训练事件」。
+UNASSIGNED_ROUND = "__unassigned__"
 
 
 class TrainingError(ValueError):
@@ -671,6 +673,9 @@ _EVENT_LABELS = {
     "action_requested": "动作请求",
     "action_completed": "动作完成",
     "workbench_viewed": "查看工作台",
+    "round_opened": "开轮",
+    "round_closed": "收轮",
+    "criterion_result": "判据核对",
 }
 
 # 用户可见的中文动作名（#252）；码本身仍原样落盘，只翻译展示。
@@ -704,6 +709,22 @@ _RUN_STATE_LABELS = {
     "ok": "通过",
     "violation": "不通过",
     "unknown": "未知",
+}
+
+# 轮次收口状态（#442）。
+_ROUND_OUTCOME_LABELS = {
+    "closed": "已收口",
+    "abandoned": "已放弃",
+    "carried": "顺延下轮",
+}
+
+# 验收判据结论（#443）：deferred / unverified 分开，下一步动作不同。
+_CRITERION_RESULT_LABELS = {
+    "pass": "通过",
+    "fail": "不成立",
+    "deferred": "待验",
+    "unverified": "未验",
+    "not_applicable": "不适用",
 }
 
 # 闸门名沿用专名（G1–G4）；仅把内部英文代号翻成中文。
@@ -773,6 +794,19 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
             if content.get("pending") is True
             else "查看了工作台"
         )
+    if event == "round_opened":
+        round_id = str(content.get("round_id") or "")
+        note = str(content.get("note") or "").strip()
+        return f"开轮：{round_id}" + (f"：{note}" if note else "")
+    if event == "round_closed":
+        round_id = str(content.get("round_id") or "")
+        outcome = _ROUND_OUTCOME_LABELS.get(str(content.get("outcome") or ""), "已收口")
+        return f"收轮：{round_id}（{outcome}）"
+    if event == "criterion_result":
+        criterion = str(content.get("criterion") or "")
+        result = _CRITERION_RESULT_LABELS.get(str(content.get("result") or ""), "未知")
+        note = str(content.get("note") or "").strip()
+        return f"判据 {criterion} — {result}" + (f"：{note}" if note else "")
     # 兜底：至少给出事件名，绝不留「记录：」这种空冒号。
     label = _EVENT_LABELS.get(event, "事件")
     detail = str(content.get("summary") or content.get("reason") or "").strip()
@@ -802,10 +836,13 @@ def timeline(
     kinds: list[str] | None = None,
     limit: int = 200,
     case_id: str = "",
+    round_id: str = "",
 ) -> dict:
     limit = max(1, min(int(limit or 200), 1000))
     wanted = set(kinds or [])
     wanted_case = str(case_id or "").strip()
+    round_filter = str(round_id or "").strip()
+    unassigned = round_filter == UNASSIGNED_ROUND
     items: list[dict] = []
     events = _events(ontology_id)
     cases = [
@@ -855,6 +892,7 @@ def timeline(
             "summary": _event_summary(item, action_names),
             "actor_type": item.get("actor_type"),
             "actor": item.get("actor"),
+            "round_id": str(content.get("round_id") or ""),
             "content": content,
         })
 
@@ -948,8 +986,62 @@ def timeline(
             item for item in items
             if item["category"] in wanted or item["kind"] in wanted
         ]
+    # #442：轮次过滤只作用于训练事件；题集审计 / 回归 / 迭代档案尚无轮次载体。
+    if unassigned:
+        items = [
+            item for item in items
+            if item.get("source") == "training" and not item.get("round_id")
+        ]
+    elif round_filter:
+        items = [item for item in items if item.get("round_id") == round_filter]
     items.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
-    return {"ontology_id": ontology_id, "items": items[:limit], "limit": limit}
+    result = {
+        "ontology_id": ontology_id,
+        "items": items[:limit],
+        "limit": limit,
+        "unassigned_count": sum(
+            1 for event in events
+            if not str((event.get("content") or {}).get("round_id") or "")
+        ),
+    }
+    if round_filter:
+        result["round"] = _round_view(events, round_filter)
+    return result
+
+
+def _round_view(events: list[dict], round_id: str) -> dict:
+    """按轮查询的回读标记（#442）：开轮 / 收轮是否在、事件条数、未归属提示。"""
+    if round_id == UNASSIGNED_ROUND:
+        matched = [
+            event for event in events
+            if not str((event.get("content") or {}).get("round_id") or "")
+        ]
+        return {
+            "id": "",
+            "unassigned": True,
+            "event_count": len(matched),
+            "opened": False,
+            "closed": False,
+            "warning": "",
+            "warning_text": "",
+        }
+    matched = [
+        event for event in events
+        if str((event.get("content") or {}).get("round_id") or "") == round_id
+    ]
+    opened = [event for event in matched if event.get("event") == "round_opened"]
+    closed = [event for event in matched if event.get("event") == "round_closed"]
+    return {
+        "id": round_id,
+        "unassigned": False,
+        "event_count": len(matched),
+        "opened": bool(opened),
+        "closed": bool(closed),
+        "outcome": str((closed[-1].get("content") or {}).get("outcome") or "") if closed else "",
+        # 弱一致：允许先写带 round_id 的事件、后补开轮；回读如实标「无开轮记录」。
+        "warning": "" if opened else "no_round_opened",
+        "warning_text": "" if opened else "该轮没有开轮记录（round_opened）",
+    }
 
 
 # ---------------- 证据 / 迭代写入（#197 / #199） ----------------

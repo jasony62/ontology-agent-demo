@@ -1133,6 +1133,9 @@ def record_run_cache(ontology_id: str, run: dict) -> dict:
     save_set(
         ontology_id, data, actor_type="system", actor="system", action="save",
         after={"run": run.get("ran_at")},
+        # #454：写回覆盖率也是本轮产生的审计行，轮次号随 run 透传；
+        # run 无轮次号时传空串，validate_round_id("") 原样返回，行为不变。
+        round_id=str(run.get("round_id") or ""),
     )
     return data
 

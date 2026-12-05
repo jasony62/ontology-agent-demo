@@ -173,3 +173,63 @@ def test_invalid_round_id_is_rejected_by_all_four_writes(ws):
     assert len(read_events(ws)) == before_events
     assert len(cq_store.read_audit(ws, limit=1000)) == before_audits
     assert len(cq_store.list_runs(ws, limit=1000)) == before_runs
+
+
+def _cache_audit(ws: str) -> dict:
+    """`record_run_cache` 写回覆盖率的那条审计行（system/system 的整集 save）。"""
+    rows = [
+        entry for entry in cq_store.read_audit(ws, limit=1000)
+        if entry.get("action") == "save"
+        and entry.get("actor_type") == "system"
+        and entry.get("actor") == "system"
+        and (entry.get("after") or {}).get("run")
+    ]
+    assert rows, "没有找到覆盖率写回的审计行"
+    return rows[0]
+
+
+def test_record_run_cache_audit_carries_round_rest(ws):
+    """验收 1 / 4：REST 带 round_id 时，写回缓存的审计行也归轮，按轮只剩 seed 未归属。"""
+    client = TestClient(M.app)
+    response = client.post("/api/domains/current/cq/regression/run", json={"round_id": ROUND})
+    assert response.status_code == 200, response.text
+
+    audit = _cache_audit(ws)
+    assert audit["round_id"] == ROUND
+    # 写回是系统内部行为，actor 不跟着轮次变。
+    assert (audit["actor_type"], audit["actor"]) == ("system", "system")
+
+    body = training_service.timeline(ws, round_id=ROUND, limit=1000)
+    # fixture 建集那条 seed/save 审计没有轮次，是唯一未归属的审计行。
+    assert body["unassigned_by_source"]["audit"] == 1
+    assert all(
+        item["round_id"] == ROUND
+        for item in body["items"] if item["source"] == "audit"
+    )
+
+
+def test_record_run_cache_audit_carries_round_mcp(ws):
+    """验收 1：MCP 路径同一条写回审计行也带 round_id（run 与事件已由 #446 覆盖）。"""
+    server = mcp_server.build_cq_server(
+        lambda: M.DOMAINS.current().engine, lambda: (ws, None),
+    )
+    result = asyncio.run(server.call_tool("cq_regression", {"round_id": ROUND}))
+    payload = result.structured_content
+    if payload is None:
+        payload = json.loads(result.content[0].text)
+    assert payload["ok"] is True, payload
+
+    audit = _cache_audit(ws)
+    assert audit["round_id"] == ROUND
+    assert (audit["actor_type"], audit["actor"]) == ("system", "system")
+
+    body = training_service.timeline(ws, round_id=ROUND, limit=1000)
+    assert body["unassigned_by_source"]["audit"] == 1
+
+
+def test_record_run_cache_without_round_stays_legacy(ws):
+    """验收 3：不传 round_id 时审计行结构与改前一致，不写该键也不报错。"""
+    client = TestClient(M.app)
+    response = client.post("/api/domains/current/cq/regression/run", json={})
+    assert response.status_code == 200, response.text
+    assert "round_id" not in _cache_audit(ws)

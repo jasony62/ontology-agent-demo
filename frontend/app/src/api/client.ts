@@ -1081,6 +1081,8 @@ export interface CqEvaluationFreshness {
 export interface CqResumeResponse {
   ontology_id: string;
   depth: 'snapshot' | 'full' | string;
+  /** #451：最近一轮的轮次号；无开轮记录时为空串，前端仅作决策归属标签。 */
+  current_round?: string;
   /** #291：评估新鲜度；stale/none 时页面才出现「重新验证」。 */
   evaluation?: CqEvaluationFreshness;
   summary: CqSetSummary & { pending_decisions: number };
@@ -1352,6 +1354,8 @@ export const api = {
   /** 决策反馈（#198）：来源与操作者由服务端注入，不接受状态参数 */
   cqDecision: (payload: {
     action: 'ask' | 'feedback' | 'withdraw';
+    /** #451：轮次归属；前端从 cq_resume.current_round 取，不手工输入。 */
+    round_id?: string;
     kind?: string;
     question?: string;
     options?: string[];

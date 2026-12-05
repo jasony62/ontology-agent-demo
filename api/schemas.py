@@ -359,6 +359,13 @@ class CqDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: str = Field(..., description="ask / feedback / withdraw")
+    round_id: str = Field(
+        "",
+        description=(
+            "轮次归属（ask / feedback / withdraw 通用，可选）：1–64 位字母 / 数字 / "
+            "`.` `_` `-`；不传则不归轮（#451）。"
+        ),
+    )
     kind: str = Field("", description="ask 专用：semantic / expectation / priority / term / scope")
     question: str = Field("", description="ask 专用：问题")
     options: list[str] | None = Field(None, description="ask 专用：至少 2 个选项")

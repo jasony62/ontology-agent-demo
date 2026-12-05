@@ -175,6 +175,8 @@ export default function CqTrainingPanel({
       const result = await api.cqDecision({
         action: 'feedback',
         decision_id: decision.decision_id,
+        // #451：轮次从 cq_resume 回读；拿不到时仍按原行为提交，不归轮也不报错。
+        ...(resume?.current_round ? { round_id: resume.current_round } : {}),
         // #327：投影修复前 context 可能是 null；前端再兜一层，绝不把 null 发出去。
         context: decision.context ?? '',
         ...payload,

@@ -485,11 +485,15 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         authorized: bool | None = None,
         method: str = "",
         actor: str = "",
+        round_id: str = "",
         ontology_id: str = "",
     ) -> dict:
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, _ = resolve(ontology_id)
             if action == "ask":
@@ -497,6 +501,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     "kind": kind, "question": question, "options": options or [],
                     "recommended": recommended, "reason": reason,
                     "background": background, "context": context,
+                    "round_id": round_name,
                 }
                 if case_id:
                     payload["case_id"] = case_id
@@ -508,11 +513,15 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     "follow_up_with": follow_up_with,
                     "conclusion": conclusion,
                     "basis": basis,
+                    "round_id": round_name,
                 }
                 if authorized is not None:
                     payload["authorized"] = authorized
             elif action == "withdraw":
-                payload = {"decision_id": decision_id, "method": method}
+                payload = {
+                    "decision_id": decision_id, "method": method,
+                    "round_id": round_name,
+                }
             else:
                 return _error("invalid_action", f"未知动作 {action!r}")
             result = training_service.decide(

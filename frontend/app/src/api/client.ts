@@ -1169,8 +1169,34 @@ export interface CqRoundView {
   opened: boolean;
   closed: boolean;
   outcome?: string;
+  next_round?: string;
+  note?: string;
+  opened_count?: number;
+  closed_count?: number;
+  post_close_count?: number;
   warning?: string;
   warning_text?: string;
+}
+
+/** #466：轮次清单里的一项（从事件流派生）。 */
+export interface CqRoundSummary {
+  round_id: string;
+  opened_at: string;
+  closed_at: string;
+  opened_count: number;
+  closed_count: number;
+  event_count: number;
+  post_close_count?: number;
+  outcome: string;
+  next_round: string;
+  note: string;
+  is_current: boolean;
+}
+
+export interface CqRoundListResponse {
+  ontology_id: string;
+  current_round: string;
+  rounds: CqRoundSummary[];
 }
 
 export interface CqTimelineResponse {
@@ -1215,6 +1241,8 @@ export interface CqRun {
   by_source?: Record<string, CqRunSourceStat>;
   /** #437：本轮只评估该来源时为来源 id，全量评估为 null。 */
   source_id?: string | null;
+  /** #446 / #467：回归 run 的轮次归属。 */
+  round_id?: string;
   cases: CqRunCase[];
   actor_type?: string;
   actor?: string;
@@ -1381,11 +1409,47 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  /** 题干提及覆盖（#215）：只读，字面口径 */
-  cqCoverage: () => request<CqCoverageResponse>('/api/domains/current/cq/coverage'),
+  /** 题干提及覆盖（#215）：只读，字面口径；#467 可按轮只看该轮涉及的题 */
+  cqCoverage: (round = '') => {
+    const query = round ? `?round=${encodeURIComponent(round)}` : '';
+    return request<CqCoverageResponse>(`/api/domains/current/cq/coverage${query}`);
+  },
 
-  /** 协同/质量指标（#239） */
-  cqMetrics: () => request<CqMetricsResponse>('/api/domains/current/cq/metrics'),
+  /** 协同/质量指标（#239）；#467 可按轮 */
+  cqMetrics: (round = '') => {
+    const query = round ? `?round=${encodeURIComponent(round)}` : '';
+    return request<CqMetricsResponse>(`/api/domains/current/cq/metrics${query}`);
+  },
+
+  /** 轮次清单（#466）：当前轮 + 全部轮次 */
+  cqRounds: () => request<CqRoundListResponse>('/api/domains/current/cq/rounds'),
+
+  /** 开轮（#466）：写 round_opened */
+  cqOpenRound: (payload: { round_id: string; snapshot_ref?: string; baseline?: string; note?: string }) =>
+    request<CqRoundListResponse & { event: unknown }>('/api/domains/current/cq/rounds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  /** 收轮（#466）：写 round_closed */
+  cqCloseRound: (roundId: string, payload: {
+    outcome: 'closed' | 'abandoned' | 'carried'; next_round?: string; note?: string;
+  }) =>
+    request<CqRoundListResponse & { event: unknown }>(
+      `/api/domains/current/cq/rounds/${encodeURIComponent(roundId)}/close`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  /** 按轮反查题目（#467）：只读，从事件流推导 */
+  cqRoundCases: (roundId: string) =>
+    request<{ ontology_id: string; round_id: string; case_ids: string[]; count: number }>(
+      `/api/domains/current/cq/rounds/${encodeURIComponent(roundId)}/cases`,
+    ),
 
   /** 记录一次工作台打开（#239 填充率底座） */
   cqTelemetryView: (payload: { pending: boolean }) =>
@@ -1505,8 +1569,13 @@ export const api = {
       body: JSON.stringify({ actor_type: actorType, ...(sourceId ? { source_id: sourceId } : {}) }),
     }),
 
-  cqRuns: (limit = 20) =>
-    request<{ ontology_id: string; runs: CqRun[] }>(`/api/domains/current/cq/runs?limit=${limit}`),
+  cqRuns: (limit = 20, round = '') => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (round) params.set('round', round);
+    return request<{ ontology_id: string; round_id?: string; runs: CqRun[] }>(
+      `/api/domains/current/cq/runs?${params}`,
+    );
+  },
 
   /** CQ 变更审计（#165） */
   cqAudit: (limit = 50, offset = 0, caseId = '') => {

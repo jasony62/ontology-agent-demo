@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CqRoundListResponse } from '../api/client';
 import CqPage from './CqPage';
 
 /** React 19 的 act 环境标记 */
@@ -92,6 +93,25 @@ const NO_ANCHORS = {
   hint: '题干中未匹配到本体术语。这份本体有 248 个中文术语（例如员工、姓名、岗位）。',
 };
 
+const ROUNDS: CqRoundListResponse = {
+  ontology_id: 'ws-1',
+  current_round: 'R02-MVP-20261205',
+  rounds: [
+    {
+      round_id: 'R02-MVP-20261205', opened_at: '2026-12-05T05:00:00+00:00',
+      closed_at: '', opened_count: 1, closed_count: 0, event_count: 3,
+      post_close_count: 0, outcome: '', next_round: '', note: '本轮目标：补齐收口依据',
+      is_current: true,
+    },
+    {
+      round_id: 'R01-MVP-20261204', opened_at: '2026-12-04T05:00:00+00:00',
+      closed_at: '2026-12-04T09:00:00+00:00', opened_count: 1, closed_count: 1,
+      event_count: 8, post_close_count: 0, outcome: 'closed', next_round: '', note: '',
+      is_current: false,
+    },
+  ],
+};
+
 function stubFetch(
   set = SET,
   locate = LOCATE,
@@ -105,11 +125,26 @@ function stubFetch(
     evaluation?: Record<string, unknown>;
     mcp?: Record<string, unknown>;
     runs?: Array<Record<string, unknown>>;
+    rounds?: CqRoundListResponse;
   } = {},
 ) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = String(init?.method || 'GET').toUpperCase();
+    if (url.includes('/cq/rounds')) {
+      if (method === 'POST') {
+        const payload = JSON.parse(String(init?.body || '{}'));
+        const roundId = payload.round_id || decodeURIComponent(url.split('/cq/rounds/')[1]?.split('/')[0] || '');
+        return {
+          ok: true, status: 200,
+          json: async () => ({ ...(options.rounds ?? ROUNDS), round_id: roundId, event: {} }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => options.rounds ?? ROUNDS,
+      } as unknown as Response;
+    }
     if (url.includes('/cq/locate')) {
       return { ok: true, status: 200, json: async () => locate } as unknown as Response;
     }
@@ -392,6 +427,102 @@ afterEach(() => {
 });
 
 describe('CQ 集页（#151 / #203）', () => {
+  it('轮次条显示当前轮、支持筛选并传给时间线（#466）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const bar = container!.querySelector('.cq-round-bar')!;
+    expect(bar).not.toBeNull();
+    expect(bar.textContent).toContain('R02-MVP-20261205');
+    expect(bar.textContent).toContain('进行中');
+
+    const select = bar.querySelector<HTMLSelectElement>('select')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(select, 'R01-MVP-20261204');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const training = [...container!.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((tab) => tab.textContent === '训练')!;
+    await act(async () => { training.click(); });
+    await flush();
+
+    const timelineCalls = vi.mocked(fetch).mock.calls.filter(([url]) =>
+      String(url).includes('/cq/timeline'));
+    expect(timelineCalls.some(([url]) =>
+      String(url).includes('round=R01-MVP-20261204'))).toBe(true);
+  });
+
+  it('可开轮与收轮，保留收口结论（#466 / #468）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const openButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '开轮')!;
+    act(() => openButton.click());
+    const openForm = container!.querySelector('.cq-round-form')!;
+    const openInput = openForm.querySelector<HTMLInputElement>('input')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(openInput, 'R03-MVP-20261206');
+      openInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const confirmOpen = [...openForm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认开轮')!;
+    await act(async () => { confirmOpen.click(); });
+    await flush();
+
+    const openCall = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/rounds') && String(init?.method) === 'POST');
+    expect(openCall).toBeTruthy();
+    expect(JSON.parse(String((openCall![1] as RequestInit).body)).round_id)
+      .toBe('R03-MVP-20261206');
+
+    const closeButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '收轮')!;
+    act(() => closeButton.click());
+    const closeForm = container!.querySelector('.cq-round-form')!;
+    const outcome = closeForm.querySelector<HTMLSelectElement>('select')!;
+    const setSelect = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setSelect.call(outcome, 'carried');
+      outcome.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const nextInput = [...closeForm.querySelectorAll<HTMLInputElement>('input')]
+      .find((input) => input.placeholder.includes('下一轮'))!;
+    await act(async () => {
+      setValue.call(nextInput, 'R04-MVP-20261207');
+      nextInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const confirmClose = [...closeForm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认收轮')!;
+    await act(async () => { confirmClose.click(); });
+    await flush();
+
+    const closeCall = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/close') && String(init?.method) === 'POST');
+    expect(closeCall).toBeTruthy();
+    const closeBody = JSON.parse(String((closeCall![1] as RequestInit).body));
+    expect(closeBody.outcome).toBe('carried');
+    expect(closeBody.next_round).toBe('R04-MVP-20261207');
+  });
+
+  it('没有开轮记录时明确显示「当前未开轮」（#466）', async () => {
+    stubFetch(SET, LOCATE, {
+      rounds: { ontology_id: 'ws-1', current_round: '', rounds: [] },
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const bar = container!.querySelector('.cq-round-bar')!;
+    expect(bar.textContent).toContain('当前未开轮');
+    expect([...bar.querySelectorAll<HTMLButtonElement>('button')]
+      .some((button) => button.textContent === '收轮')).toBe(false);
+  });
+
   it('页面给出可交付判定、验收线与差距换算（#258 / #259）', async () => {
     stubFetch();
     act(() => root!.render(<CqPage />));

@@ -293,6 +293,35 @@ class CqDispositionRequest(BaseModel):
     )
 
 
+class CqRoundOpenRequest(BaseModel):
+    """开轮（#466）：写一条 `round_opened`，不引入轮次状态机。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    round_id: str = Field(
+        ...,
+        description=(
+            "轮次号：1–64 位字母 / 数字 / `.` `_` `-`；系统保留值 "
+            "`__unassigned__` 不可用（#468）。"
+        ),
+    )
+    snapshot_ref: str = Field("", description="可选：本轮现场快照引用")
+    baseline: str = Field("", description="可选：本轮基线（如上一版本体 / 题集）")
+    note: str = Field("", description="可选：本轮目标与范围")
+
+
+class CqRoundCloseRequest(BaseModel):
+    """收轮（#466）：写一条 `round_closed`，收口后仍允许追加事件。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["closed", "abandoned", "carried"] = Field(
+        ..., description="收口结论：closed 正常收口 / abandoned 放弃 / carried 顺延",
+    )
+    next_round: str = Field("", description="可选：carried 时顺延到的下一轮轮次号")
+    note: str = Field("", description="可选：收口说明")
+
+
 class AdviceDispositionRequest(BaseModel):
     """本体改进建议处置（#391）：四动作封闭枚举，枚举外返回 400。"""
 

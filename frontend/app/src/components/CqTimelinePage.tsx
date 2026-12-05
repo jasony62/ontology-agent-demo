@@ -37,9 +37,10 @@ const KINDS = [
  * 不是第三个标签、也不是独立页面。
  */
 export default function CqTimelinePage({
-  onOpenCase,
+  onOpenCase, round = '',
 }: {
   onOpenCase?: (caseId: string) => void;
+  round?: string;
 } = {}) {
   const [items, setItems] = useState<CqTimelineItem[]>([]);
   const [kinds, setKinds] = useState('');
@@ -54,14 +55,14 @@ export default function CqTimelinePage({
     setLoading(true);
     setError(null);
     try {
-      const data = await api.cqTimeline({ kinds, limit: 500 });
+      const data = await api.cqTimeline({ kinds, limit: 500, ...(round ? { round } : {}) });
       setItems(data.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [kinds, isIterations]);
+  }, [kinds, isIterations, round]);
 
   useEffect(() => {
     void load();
@@ -82,6 +83,7 @@ export default function CqTimelinePage({
           <h3>全部事件记录</h3>
           <p className="guide-muted">
             整轮跑分 / 整库保存 / 迭代归档等整体动作，新到旧；单题轨迹在题卡的「这道题的记录」。
+            {round && ` 当前只看轮次「${round === '__unassigned__' ? '未归属' : round}」。`}
           </p>
         </div>
         <div className="cq-timeline-actions">
@@ -118,6 +120,9 @@ export default function CqTimelinePage({
                 <div className="cq-timeline-head">
                   <code>{SOURCE_LABELS[item.source] ?? item.source}</code>
                   <span className="guide-badge muted">{CATEGORY_LABELS[item.category] ?? item.category}</span>
+                  {item.round_id && (
+                    <span className="guide-badge muted">轮次 {item.round_id}</span>
+                  )}
                   <time>{formatLocalTime(item.ts)}</time>
                   {item.actor && (
                     <span className="guide-muted">

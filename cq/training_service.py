@@ -20,11 +20,12 @@ from cq.constants import (
     FEEDBACK_BASES,
     FEEDBACK_SOURCES,
     ROUND_AGNOSTIC_EVENTS,
+    ROUND_UNASSIGNED,
 )
 
 G3_ROUNDS = 3
 # #442 / #446：timeline(round_id=...) 的保留值——查「没有轮次归属」的条目。
-UNASSIGNED_ROUND = "__unassigned__"
+UNASSIGNED_ROUND = ROUND_UNASSIGNED
 # #446：四源按轮过滤时统一的来源顺序（响应里按源拆分未归属条数也用它）。
 TIMELINE_SOURCES = ("training", "audit", "regression", "iteration")
 
@@ -1099,7 +1100,7 @@ def timeline(
 
 
 def _round_view(events: list[dict], round_id: str) -> dict:
-    """按轮查询的回读标记（#442）：开轮 / 收轮是否在、事件条数、未归属提示。"""
+    """按轮查询的回读标记（#442 / #468）：开收次数、事件条数、收口后追加。"""
     if round_id == UNASSIGNED_ROUND:
         matched = [
             event for event in events
@@ -1111,6 +1112,9 @@ def _round_view(events: list[dict], round_id: str) -> dict:
             "event_count": len(matched),
             "opened": False,
             "closed": False,
+            "opened_count": 0,
+            "closed_count": 0,
+            "post_close_count": 0,
             "warning": "",
             "warning_text": "",
         }
@@ -1120,17 +1124,104 @@ def _round_view(events: list[dict], round_id: str) -> dict:
     ]
     opened = [event for event in matched if event.get("event") == "round_opened"]
     closed = [event for event in matched if event.get("event") == "round_closed"]
+    # #468：收口后仍允许追加事件（弱一致），但如实计数，供按轮统计区分「结论后补」。
+    last_closed_index = -1
+    for index, event in enumerate(matched):
+        if event.get("event") == "round_closed":
+            last_closed_index = index
+    post_close = matched[last_closed_index + 1:] if last_closed_index >= 0 else []
+    last_closed = (closed[-1].get("content") or {}) if closed else {}
     return {
         "id": round_id,
         "unassigned": False,
         "event_count": len(matched),
         "opened": bool(opened),
         "closed": bool(closed),
-        "outcome": str((closed[-1].get("content") or {}).get("outcome") or "") if closed else "",
+        "outcome": str(last_closed.get("outcome") or ""),
+        "next_round": str(last_closed.get("next_round") or ""),
+        "note": str(last_closed.get("note") or ""),
+        "opened_count": len(opened),
+        "closed_count": len(closed),
+        "post_close_count": len(post_close),
         # 弱一致：允许先写带 round_id 的事件、后补开轮；回读如实标「无开轮记录」。
         "warning": "" if opened else "no_round_opened",
         "warning_text": "" if opened else "该轮没有开轮记录（round_opened）",
     }
+
+
+def list_rounds(ontology_id: str) -> dict:
+    """轮次清单（#466 / #467）：从事件流派生，不新增存储。
+
+    每轮给出开 / 收次数、最近一次收口结论、事件数与收口后追加数；当前轮取
+    最近一条 `round_opened`，与 `_current_round` 同口径。时间新到旧排列。
+    """
+    events = _events(ontology_id)
+    current = _current_round(events)
+    seen: dict[str, dict] = {}
+    order: list[str] = []
+    for event in events:
+        content = event.get("content") or {}
+        rid = str(content.get("round_id") or "")
+        if not rid:
+            continue
+        if rid not in seen:
+            seen[rid] = {
+                "round_id": rid,
+                "opened_at": "",
+                "closed_at": "",
+                "opened_count": 0,
+                "closed_count": 0,
+                "event_count": 0,
+                "outcome": "",
+                "next_round": "",
+                "note": "",
+            }
+            order.append(rid)
+        entry = seen[rid]
+        entry["event_count"] += 1
+        if event.get("event") == "round_opened":
+            entry["opened_count"] += 1
+            entry["opened_at"] = str(event.get("ts") or "")
+        elif event.get("event") == "round_closed":
+            entry["closed_count"] += 1
+            entry["closed_at"] = str(event.get("ts") or "")
+            entry["outcome"] = str(content.get("outcome") or "")
+            entry["next_round"] = str(content.get("next_round") or "")
+            entry["note"] = str(content.get("note") or "")
+    rounds = []
+    for rid in reversed(order):
+        entry = {**seen[rid], "is_current": rid == current}
+        view = _round_view(events, rid)
+        entry["post_close_count"] = view["post_close_count"]
+        rounds.append(entry)
+    return {"current_round": current, "rounds": rounds}
+
+
+def case_ids_for_round(ontology_id: str, round_id: str) -> set[str]:
+    """按轮反查涉及的题目（#467）：只从事件流推导，不给题目加 round 字段。"""
+    round_id = training_log.validate_round_id(round_id)
+    if not round_id:
+        return set()
+    events = _events(ontology_id)
+    decision_case: dict[str, str] = {}
+    for event in events:
+        content = event.get("content") or {}
+        if event.get("event") == "decision_asked":
+            did = str(content.get("decision_id") or "")
+            cid = str(content.get("case_id") or "")
+            if did and cid:
+                decision_case[did] = cid
+    ids: set[str] = set()
+    for event in events:
+        content = event.get("content") or {}
+        if str(content.get("round_id") or "") != round_id:
+            continue
+        case_id = str(content.get("case_id") or "") or decision_case.get(
+            str(content.get("decision_id") or ""), ""
+        )
+        if case_id:
+            ids.add(case_id)
+    return ids
 
 
 # ---------------- 证据 / 迭代写入（#197 / #199） ----------------
@@ -1286,13 +1377,22 @@ def auto_regression_event(ontology_id: str, run: dict, run_ref: str) -> None:
 # ---------------- 指标 / 请求生成（#235 / #239） ----------------
 
 
-def metrics_for(engine, ontology_id: str, seed_path=None) -> dict:
-    """只读聚合协同/质量指标（#239）；不写 metrics.jsonl。"""
+def metrics_for(engine, ontology_id: str, seed_path=None, *, round_id: str = "") -> dict:
+    """只读聚合协同/质量指标（#239）；#467 可选按轮过滤，不传保持全量口径。"""
+    round_id = training_log.validate_round_id(round_id)
     data = cq_store.get_set(ontology_id, seed_path)
     view = cq_store.build_view(engine, data)
     events = _events(ontology_id)
+    if round_id:
+        events = [
+            event for event in events
+            if str((event.get("content") or {}).get("round_id") or "") == round_id
+        ]
     state = _project(ontology_id, events)
-    last_regression = (cq_store.list_runs(ontology_id, limit=1) or [None])[0]
+    if round_id:
+        last_regression = (cq_store.list_runs(ontology_id, limit=1, round_id=round_id) or [None])[0]
+    else:
+        last_regression = (cq_store.list_runs(ontology_id, limit=1) or [None])[0]
     items = agenda.build_agenda(engine, ontology_id, seed_path, view=view, state=state)
     board = lifecycle.build_lifecycle(
         view=view,
@@ -1302,17 +1402,29 @@ def metrics_for(engine, ontology_id: str, seed_path=None) -> dict:
         events=events,
         agenda_items=items,
     )
+    cases = [
+        {"id": case.get("id"), "graduated": bool(case.get("graduated"))}
+        for case in view.get("cases") or []
+    ]
+    if round_id:
+        wanted = case_ids_for_round(ontology_id, round_id)
+        cases = [case for case in cases if str(case.get("id") or "") in wanted]
+    audit = cq_store.read_audit(ontology_id, limit=100000)
+    metrics_events = cq_store.read_metrics(ontology_id)
+    if round_id:
+        audit = [entry for entry in audit if str(entry.get("round_id") or "") == round_id]
+        metrics_events = [
+            item for item in metrics_events
+            if str(item.get("round_id") or "") == round_id
+        ]
     return cq_metrics.compute_metrics(
         events,
         lifecycle_summary=board["summary"],
         view_summary=view["summary"],
         # #247：护栏统一从 guardrails 读同一份数据源（metrics.jsonl / 审计 / 题集）
-        cases=[
-            {"id": case.get("id"), "graduated": bool(case.get("graduated"))}
-            for case in view.get("cases") or []
-        ],
-        audit=cq_store.read_audit(ontology_id, limit=100000),
-        metrics_events=cq_store.read_metrics(ontology_id),
+        cases=cases,
+        audit=audit,
+        metrics_events=metrics_events,
     )
 
 

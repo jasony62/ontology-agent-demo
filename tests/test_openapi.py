@@ -73,7 +73,8 @@ def test_domain_endpoints_are_namespaced_under_current():
     #391/#392 新增 advice 的 10 个路径（context / 列表 / 详情 / preflight /
     # disposition / requests / requirements / prompts / prompts preview）。
     #405 不改路径；#406/#407 新增 ontology/session-graph（含 audit）与
-    # ontology/judgements。
+    # ontology/judgements；#466 新增 cq/rounds、cq/rounds/{round_id}/close 与
+    # cq/rounds/{round_id}/cases。
     旧路径必须从 `spec["paths"]` 里彻底消失——不做别名、deprecated 或重定向。
     """
     spec = client.get("/openapi.json").json()
@@ -81,11 +82,11 @@ def test_domain_endpoints_are_namespaced_under_current():
     prefixed = {
         path for path in paths if path.startswith("/api/domains/current/")
     }
-    assert len(prefixed) == 49
+    assert len(prefixed) == 52
     assert not MOVED_PATHS & set(paths), (
         f"旧路径仍在 OpenAPI 中：{sorted(MOVED_PATHS & set(paths))}"
     )
-    assert len(paths) == 78
+    assert len(paths) == 81
 
 
 def test_every_operation_is_tagged_and_summarised():

@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from api import workspaces
-from cq.constants import TRAINING_EVENT_SCHEMAS, TRAINING_EVENTS
+from cq.constants import ROUND_RESERVED_IDS, TRAINING_EVENT_SCHEMAS, TRAINING_EVENTS
 
 LOG_FILE = "training_log.jsonl"
 EVENT_KEYS = ("ts", "event", "ontology_id", "actor_type", "actor", "content")
@@ -58,6 +58,10 @@ def validate_round_id(value: str) -> str:
     if not _ROUND_ID.match(text):
         raise ValueError(
             f"round_id 非法：{text!r}；只接受 1–64 位字母 / 数字 / . _ -"
+        )
+    if text in ROUND_RESERVED_IDS:
+        raise ValueError(
+            f"round_id 非法：{text!r} 是系统保留值（timeline 的未归属过滤），不能用作轮次号"
         )
     return text
 

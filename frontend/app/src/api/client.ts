@@ -1176,6 +1176,7 @@ export interface CqTimelineResponse {
   items: CqTimelineItem[];
   limit: number;
   unassigned_count?: number;
+  unassigned_by_source?: Record<string, number>;
   round?: CqRoundView;
 }
 

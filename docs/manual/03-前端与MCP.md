@@ -128,23 +128,23 @@ docker compose up -d mcp
 | 工具 | 说明 |
 |---|---|
 | `cq_set_read(format?, ontology_id?)` | 读当前 CQ 集 + 概览（承诺 / 已定位 / 可答 / 缺口、两档覆盖率）；`format=cq-test` 返回 rdf-construct 兼容 YAML |
-| `cq_set_write(suite?, cases?, content?, sources?, actor?, ontology_id?)` | 整集覆盖：直接传 suite+cases，或传 `content`（cq_set.json 文本）走校验导入；原子写 + 审计 |
+| `cq_set_write(suite?, cases?, content?, sources?, actor?, round_id?, ontology_id?)` | 整集覆盖：直接传 suite+cases，或传 `content`（cq_set.json 文本）走校验导入；原子写 + 审计；`round_id` 写进审计行（#446） |
 | `cq_case_upsert(case, actor?, ontology_id?)` | 单条增改：带 id 且存在则更新，否则自动分配 id 新增 |
 | `cq_case_remove(case_id, actor?, ontology_id?)` | 按稳定 id 删除单题 |
 | `cq_locate(cq, ontology_id?)` | 单题依据定位（只读、不落库）：anchors / coverage / evidence / counts / hint，与 REST `/cq/locate` 一致 |
 | `cq_validate(cases, ontology_id?)` | 批量质检（只读、不落库）：题型是否 CQ4OE 四类、锚点是否命中当前本体、是否与现有集/本批重复；返回每条 `{ok, reasons, warnings}` |
 | `cq_author(focus?, draft?, ontology_id?)` | 出题 + 质检合一：`draft` 为空返回出题指引（next_step 指向 `cq_validate`）；非空对草稿做确定性质检 |
 | `cq_to_schema(cqs, ttl?, ontology_id?)` | TBox 指引 + 校验合一：`ttl` 为空返回生成指令；非空做 L1–L5 校验 |
-| `cq_regression(want?, ontology_id?)` | 当前内存引擎跑回归；`want=json / junit / cq-test` |
+| `cq_regression(want?, round_id?, ontology_id?)` | 当前内存引擎跑回归；`want=json / junit / cq-test`；`round_id` 同时写进 run 与 `regression_run` 事件（#446） |
 | `cq_audit(limit?, offset?, case_id?, ontology_id?)` | CQ 变更审计（时间倒序） |
 | `cq_coverage(ontology_id?)` | 题干提及覆盖（只读）：哪些类/属性被 CQ 题干提到、哪些从未提到；字面口径，不代表解答依赖 |
 | `cq_action_complete(action_id, status?, note?, actor?, ontology_id?)` | 标记决策回写的机器行动完成；完成后从 `cq_resume.next_actions` 消失 |
 | `cq_decision(action, ..., actor?)` | **唯一决策入口**：`ask` 提问 / `feedback` 反馈 / `withdraw` 自答撤问；反馈可带选项（可选）、选填说明（写入 `feedback_text`）与授权确认；第一步只记录回答，不改题目状态，处置走 REST 处置端点。结论字段（adopt / reject / defer）仅保留历史兼容 |
 | `cq_agenda(limit?, ontology_id?)` | 决策议程：从 CQ 集现场推导未锚定 / 质检 / 回归失败 / 覆盖缺口 / 冗余，业务话给背景、选项、推荐与理由；只读，前端经 `cq_resume` 消费 |
 | `cq_resume(depth?, since?, kinds?, limit?)` | 训练现场：摘要 / 上次回归 / 待决（含议程）/ 待跟进 / 机器行动 `next_actions` / 熔断 / 迭代 / 意图标记 + `context_gaps`（G1–G7）+ `next_suggested` |
-| `cq_timeline(since?, kinds?, limit?, round_id?)` | 训练事件 + 审计 + 回归历史 + 迭代档案四源聚合，只读；`round_id` 按轮过滤（`__unassigned__` 查未归属训练事件） |
+| `cq_timeline(since?, kinds?, limit?, round_id?)` | 训练事件 + 审计 + 回归历史 + 迭代档案四源聚合，只读；`round_id` 对四源按轮过滤（`__unassigned__` 查未归属条目） |
 | `cq_training_write(event, content?, evidence?, actor?)` | 观测 / 证据族留痕；大体积证据落 `evidence/<id>.json`，事件只存引用；决策事件请走 `cq_decision` |
-| `cq_iteration_write(business_translation, ..., actor?)` | 迭代档案 + 业务话翻译 / 闸门快照 / TTL，连带记 `iteration_*` 事件 |
+| `cq_iteration_write(business_translation, ..., actor?, round_id?)` | 迭代档案 + 业务话翻译 / 闸门快照 / TTL，连带记 `iteration_*` 事件；`round_id` 同时写进档案与事件（#446） |
 
 `ontology_id` 缺省取当前本体身份（预置领域名 / 导入工作区 uuid，与 REST 一致）；显式覆盖只接受当前身份或已存在工作区。`actor` 是调用方自报的角色（如 `guanjia` / `chutiguan` / `lianluoguan`），只校验格式、不做白名单，不传回落 `mcp`；MCP 语义类固定为 `agent`，不开放 `actor_type`。CQ 字段规格、题型 / 状态 / 判分枚举与旧格式迁移见 [09 CQ 集管理](09-CQ集管理.md)。
 

@@ -103,7 +103,7 @@ from domains.imported import display_filename
 from . import workspaces
 from . import session_graph
 from . import judgement
-from cq import cq_runner, cq_store, prompts_store, requirements as requirements_store, training_service
+from cq import cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import disposition
 from cq import agenda as cq_agenda
 from cq import coverage as cq_coverage
@@ -2415,11 +2415,14 @@ def cq_set():
         **ERROR_400,
     },
 )
-def cq_set_put(payload: dict = Body(..., description="cq_set.json 结构：suite / version / cases[]。")):
+def cq_set_put(
+    payload: dict = Body(..., description="cq_set.json 结构：suite / version / cases[]。"),
+    round_id: str = Query("", description="轮次标识（可选，写入审计行；#446）"),
+):
     """整集覆盖当前 CQ 集并立即重算概览；非法骨架返回 400。"""
     ontology_id, _ = _cq_identity()
     try:
-        saved = cq_store.save_set(ontology_id, payload)
+        saved = cq_store.save_set(ontology_id, payload, round_id=round_id)
     except ValueError as exc:
         raise _cq_http_error(exc)
     return {"ontology_id": ontology_id, **cq_store.build_view(ENGINE, saved)}
@@ -2437,12 +2440,15 @@ def cq_set_put(payload: dict = Body(..., description="cq_set.json 结构：suite
         **ERROR_400,
     },
 )
-async def cq_import(file: UploadFile = File(..., description="cq_set.json（UTF-8 JSON，cases 数组必填）。")):
+async def cq_import(
+    file: UploadFile = File(..., description="cq_set.json（UTF-8 JSON，cases 数组必填）。"),
+    round_id: str = Query("", description="轮次标识（可选，写入审计行；#446）"),
+):
     """导入一份 CQ 集（multipart JSON，整集原子覆盖）；内容按原字节保存。"""
     ontology_id, _ = _cq_identity()
     raw = await file.read()
     try:
-        data = cq_store.import_set(ontology_id, raw)
+        data = cq_store.import_set(ontology_id, raw, round_id=round_id)
     except ValueError as exc:
         raise _cq_http_error(exc)
     return {
@@ -2760,6 +2766,10 @@ def cq_regression_run(payload: dict | None = Body(None)):
     actor_type, actor = _cq_actor(
         str(body.get("actor_type") or "human"), str(body.get("actor") or "web"),
     )
+    try:
+        round_id = training_log.validate_round_id(str(body.get("round_id") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     ontology_id, seed = _cq_identity()
     data = cq_store.get_set(ontology_id, seed)
     cases = data.get("cases") or []
@@ -2777,6 +2787,9 @@ def cq_regression_run(payload: dict | None = Body(None)):
     run = cq_runner.run_suite(ENGINE, cases, suite=str(data.get("suite") or ""))
     run["actor_type"] = actor_type
     run["actor"] = actor
+    # #446：run 与同轮 regression_run 事件同值；不传就不写该键。
+    if round_id:
+        run["round_id"] = round_id
     run["source_id"] = source_id or None
     run_path = cq_store.save_run(ontology_id, run)
     cq_store.record_run_cache(ontology_id, run)

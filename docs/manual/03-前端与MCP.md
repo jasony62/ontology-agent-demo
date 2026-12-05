@@ -135,7 +135,7 @@ docker compose up -d mcp
 | `cq_validate(cases, ontology_id?)` | 批量质检（只读、不落库）：题型是否 CQ4OE 四类、锚点是否命中当前本体、是否与现有集/本批重复；返回每条 `{ok, reasons, warnings}` |
 | `cq_author(focus?, draft?, ontology_id?)` | 出题 + 质检合一：`draft` 为空返回出题指引（next_step 指向 `cq_validate`）；非空对草稿做确定性质检 |
 | `cq_to_schema(cqs, ttl?, ontology_id?)` | TBox 指引 + 校验合一：`ttl` 为空返回生成指令；非空做 L1–L5 校验 |
-| `cq_regression(want?, round_id?, ontology_id?)` | 当前内存引擎跑回归；`want=json / junit / cq-test`；`round_id` 同时写进 run 与 `regression_run` 事件（#446） |
+| `cq_regression(want?, actor?, round_id?, ontology_id?)` | 当前内存引擎跑回归；`want=json / junit / cq-test`；`actor` 同值写进 run / `regression_run` 事件 / `cq_evaluated_real` 指标（#448），`round_id` 同时写进 run 与事件（#446） |
 | `cq_audit(limit?, offset?, case_id?, ontology_id?)` | CQ 变更审计（时间倒序） |
 | `cq_coverage(ontology_id?)` | 题干提及覆盖（只读）：哪些类/属性被 CQ 题干提到、哪些从未提到；字面口径，不代表解答依赖 |
 | `cq_action_complete(action_id, status?, note?, actor?, ontology_id?)` | 标记决策回写的机器行动完成；完成后从 `cq_resume.next_actions` 消失 |

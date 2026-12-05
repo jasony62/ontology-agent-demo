@@ -82,6 +82,7 @@ _CQ_INVALID_CALLS = [
     ("cq_action_complete", {"action_id": "a1"}),
     ("cq_training_write", {"event": "evidence_recorded"}),
     ("cq_iteration_write", {"business_translation": "改一处"}),
+    ("cq_regression", {}),
 ]
 
 
@@ -126,6 +127,48 @@ def test_cq_actor_defaults_to_mcp(ws):
     assert result["ok"] is True
     assert _audit()[-1]["actor"] == "mcp"
     assert _event("case_authored")["actor"] == "mcp"
+
+
+def test_cq_regression_records_actor_in_run_event_and_metric(ws):
+    """#448：cq_regression 的 actor 同值落 run / 回归事件 / 指标三处。"""
+    import api.main as M
+
+    tools = _cq_tools(engine=M.DOMAINS.current().engine)
+    result = tools["cq_regression"](actor="duanyanguan")
+    assert result["ok"] is True, result
+
+    run = cq_store.list_runs(ws, limit=1)[0]
+    assert (run["actor_type"], run["actor"]) == ("agent", "duanyanguan")
+
+    event = _event("regression_run")
+    assert (event["actor_type"], event["actor"]) == ("agent", "duanyanguan")
+
+    metric = [
+        item for item in cq_store.read_metrics(ws)
+        if item["event"] == "cq_evaluated_real"
+    ][-1]
+    assert (metric["actor_type"], metric["actor"]) == ("agent", "duanyanguan")
+
+
+def test_cq_regression_defaults_actor_to_mcp(ws):
+    """#448：不传 actor 时三处仍是 agent/mcp，旧调用方行为不变。"""
+    import api.main as M
+
+    tools = _cq_tools(engine=M.DOMAINS.current().engine)
+    result = tools["cq_regression"]()
+    assert result["ok"] is True, result
+
+    run = cq_store.list_runs(ws, limit=1)[0]
+    assert (run["actor_type"], run["actor"]) == ("agent", "mcp")
+
+    event = _event("regression_run")
+    assert (event["actor_type"], event["actor"]) == ("agent", "mcp")
+
+    metric = [
+        item for item in cq_store.read_metrics(ws)
+        if item["event"] == "cq_evaluated_real"
+    ][-1]
+    assert (metric["actor_type"], metric["actor"]) == ("agent", "mcp")
 
 
 def test_remaining_cq_write_tools_record_actor(ws):
@@ -206,5 +249,22 @@ def test_actor_is_exposed_in_write_tool_schema():
     for name in (
         "cq_set_write", "cq_case_upsert", "cq_case_remove", "cq_decision",
         "cq_action_complete", "cq_training_write", "cq_iteration_write",
+        "cq_regression",
     ):
         assert "actor" in tools[name].input_schema.get("properties", {}), name
+
+
+def test_actor_is_exposed_in_advice_tool_schema():
+    """#448：建议工具在 /mcp/ontology 上，单独取 schema，避免一份 list_tools 漏项。"""
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer(
+        name="advice-actor-test", title="建议工具", description="测试", version="0",
+    )
+    mcp_server.advice_tools_mod.register_tools(
+        mcp_server._ToolNameGuard(server),
+        lambda: None,
+        lambda: ("agent_task", "agent_task", []),
+    )
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    assert "actor" in tools["ontology_advice_submit"].input_schema.get("properties", {})

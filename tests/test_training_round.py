@@ -71,29 +71,50 @@ def test_round_opened_and_events_are_filtered_by_round(ws):
 
 
 def test_unassigned_events_are_excluded_from_round_and_queryable(ws):
-    """验收 2：同轮混入一条无 round_id 的事件，按轮查询不返回，未归属可查。"""
+    """验收 2 / 3：按轮查不到无轮事件；漏轮业务计入未归属，体验埋点单列。"""
     _write("round_opened", {"round_id": "R02-x"})
     _write("gate_result", {"gate": "G1", "status": "pass", "round_id": "R02-x"})
     _write("workbench_viewed", {"pending": False})
+    _write("gate_result", {"gate": "G2", "status": "pass"})  # 真漏轮的业务事件
 
     round_body = _round_items("R02-x")
     assert len(round_body["items"]) == 2
     assert all(item["round_id"] == "R02-x" for item in round_body["items"])
     # #446：未归属统计覆盖四源，fixture 建集写的那条审计也在内。
+    # #458：workbench_viewed 不计入漏轮，单独进 round_agnostic_by_source。
     assert round_body["unassigned_count"] == 2
     assert round_body["unassigned_by_source"]["training"] == 1
     assert round_body["unassigned_by_source"]["audit"] == 1
+    assert round_body["round_agnostic_by_source"]["training"] == 1
 
     loose = _round_items(training_service.UNASSIGNED_ROUND)
-    assert len(loose["items"]) == 2
+    assert len(loose["items"]) == 3
     assert {item["source"] for item in loose["items"]} == {"training", "audit"}
-    training_item = next(item for item in loose["items"] if item["source"] == "training")
-    assert training_item["kind"] == "workbench_viewed"
-    assert training_item["round_id"] == ""
+    training_kinds = {
+        item["kind"] for item in loose["items"] if item["source"] == "training"
+    }
+    assert training_kinds == {"workbench_viewed", "gate_result"}
+    workbench = next(
+        item for item in loose["items"] if item["kind"] == "workbench_viewed"
+    )
+    assert workbench["round_id"] == ""
     assert loose["round"] == {
-        "id": "", "unassigned": True, "event_count": 1,
+        "id": "", "unassigned": True, "event_count": 2,
         "opened": False, "closed": False, "warning": "", "warning_text": "",
     }
+
+
+def test_workbench_views_are_round_agnostic(ws):
+    """验收 1：真人打开训练页两次，只进 round_agnostic，不污染漏轮统计。"""
+    _write("round_opened", {"round_id": "R05"})
+    _write("workbench_viewed", {"pending": False})
+    _write("workbench_viewed", {"pending": True})
+
+    body = _round_items("R05")
+    assert body["unassigned_by_source"]["training"] == 0
+    assert body["round_agnostic_by_source"]["training"] == 2
+    # fixture 建集写的那条 seed 审计仍在未归属里。
+    assert body["unassigned_count"] == 1
 
 
 def test_invalid_round_values_are_rejected_without_writing(ws):
@@ -161,7 +182,10 @@ def test_legacy_write_without_round_id_is_unchanged(ws):
 
     body = training_service.timeline("agent_task", kinds=["observations"])
     assert [item["kind"] for item in body["items"]] == ["workbench_viewed"]
-    assert body["unassigned_count"] == 1
+    # #458：打开工作台是体验埋点，不算漏轮业务。
+    assert body["unassigned_count"] == 0
+    assert body["unassigned_by_source"]["training"] == 0
+    assert body["round_agnostic_by_source"]["training"] == 1
     assert "round" not in body
 
 

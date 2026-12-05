@@ -19,6 +19,7 @@ from cq.constants import (
     DECISION_KINDS,
     FEEDBACK_BASES,
     FEEDBACK_SOURCES,
+    ROUND_AGNOSTIC_EVENTS,
 )
 
 G3_ROUNDS = 3
@@ -1060,12 +1061,19 @@ def timeline(
             if item["category"] in wanted or item["kind"] in wanted
         ]
     # #446：四源都贴轮次，过滤与「未归属」统计不再只作用于训练事件。
+    # #458：体验 / 埋点事件本就不属于任何一轮，单独计数，不污染判据 2。
     unassigned_by_source = {source: 0 for source in TIMELINE_SOURCES}
+    round_agnostic_by_source = {source: 0 for source in TIMELINE_SOURCES}
     for item in items:
-        if not item.get("round_id"):
-            source = str(item.get("source") or "")
-            if source in unassigned_by_source:
-                unassigned_by_source[source] += 1
+        if item.get("round_id"):
+            continue
+        source = str(item.get("source") or "")
+        if source not in unassigned_by_source:
+            continue
+        if str(item.get("kind") or "") in ROUND_AGNOSTIC_EVENTS:
+            round_agnostic_by_source[source] += 1
+        else:
+            unassigned_by_source[source] += 1
     if unassigned:
         items = [item for item in items if not item.get("round_id")]
     elif round_filter:
@@ -1075,9 +1083,10 @@ def timeline(
         "ontology_id": ontology_id,
         "items": items[:limit],
         "limit": limit,
-        # 保留字段名作为四源总和；按源拆分让「本轮被排除了多少条」可见。
+        # 保留字段名作为「漏轮业务事件」的四源总和；体验埋点单列在下一栏。
         "unassigned_count": sum(unassigned_by_source.values()),
         "unassigned_by_source": unassigned_by_source,
+        "round_agnostic_by_source": round_agnostic_by_source,
     }
     if round_filter:
         result["round"] = _round_view(events, round_filter)

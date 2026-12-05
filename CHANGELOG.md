@@ -7,6 +7,7 @@
 
 ### Added
 
+- **单题增删改与处置支持轮次归属（#455）**：`cq_store.add_case` / `update_case` / `delete_case` 与 REST 三个单题端点、MCP `cq_case_upsert` / `cq_case_remove` 新增可选 `round_id`；处置端点（`POST /cq/cases/{id}/disposition` 的 `round_id` body 字段）同步支持。同一值写进题集审计行、`case_authored` / `case_released`、`case_disposed` 与 revise 派生的 `action_requested`，`timeline(round_id=…)` 能召回本轮改过 / 处置过哪几道题。Web 题目页的增删改与处置自动从 `cq_resume.current_round` 取值；`round_id` 只做事件归属标签，不写进题目对象，不传时旧调用方行为与落盘结构不变。
 - **决策事件支持轮次归属（#451）**：`cq_decision` 的 `ask` / `feedback` / `withdraw` 新增可选 `round_id`（REST `POST /cq/decision` 同步支持）；同一值写进 `decision_asked` / `feedback_received` / `intent_pending_marked` / `action_requested` / `decision_resolved_by_self` 的事件 `content`，按轮时间线可召回人裁定与派生动作。`cq_resume` 新增 `current_round`（最近一条开轮的轮次号，无开轮时为空串），Web 决策卡自动带上它，拿不到时仍按原行为提交。字段可选、非法格式不落盘，来源（`direct` / `agent_relay`）与决策状态语义不变。
 - **`mcp_status` 补系统 / 本体版本字段（#450）**：MCP 自省工具新增 `system_version`（发版号，取 `config.version.project_version()`）与 `ontology_version`（优先 `owl:versionInfo`，否则本体文件 mtime），与 `GET /api/health` 同名同义、同一解析函数；只按工具查询的调用方也能拿到版本号。字段每次调用现读当前运行时，换域 / 热重载后跟随当前本体，`system_version` 不变。握手层 `serverInfo.version` 与既有工具数量不变。
 - **`cq_regression` 接入 actor 自报（#448）**：MCP 回归写侧补齐 #440 漏掉的最后一个写工具，新增可选 `actor`（格式与其余工具同尺子，不传回落 `mcp`，非法返回 `invalid_actor`）。传入后同一值同时落进回归 run、`regression_run` 事件与 `cq_evaluated_real` 指标，`actor_type` 保持 `agent`；断言官（`duanyanguan`）在 MCP 通道不再固定记为 `mcp`。`actor` 仍是自报，不构成调用者身份验证。

@@ -201,12 +201,17 @@ def register_tools(server, get_engine, get_cq_context) -> None:
 
     @server.tool(description=(
         "新增或更新单题：case 含 cq；带 id 且已存在则更新，否则新增（自动分配 id）。"))
-    def cq_case_upsert(case: dict, actor: str = "", ontology_id: str = "") -> dict:
+    def cq_case_upsert(
+        case: dict, actor: str = "", round_id: str = "", ontology_id: str = "",
+    ) -> dict:
         if not isinstance(case, dict):
             return _error("invalid_case", "case 必须是对象")
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -223,8 +228,10 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             item = (
                 cq_store.update_case(
                     target, case_id, case, actor_type="agent", actor=actor_name,
+                    round_id=round_name,
                 ) if exists else cq_store.add_case(
                     target, case, actor_type="agent", actor=actor_name,
+                    round_id=round_name,
                 )
             )
         except ValueError as exc:
@@ -235,16 +242,21 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         training_service.auto_case_event(
             target, str(item.get("id") or ""),
             added=not exists, status=str(item.get("status") or ""),
-            actor=actor_name,
+            actor=actor_name, round_id=round_name,
         )
         return {"ok": True, "ontology_id": target, "case": item,
                 "action": "update" if exists else "add"}
 
     @server.tool(description="按稳定 id 删除单题。")
-    def cq_case_remove(case_id: str, actor: str = "", ontology_id: str = "") -> dict:
+    def cq_case_remove(
+        case_id: str, actor: str = "", round_id: str = "", ontology_id: str = "",
+    ) -> dict:
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -252,6 +264,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         try:
             removed = cq_store.delete_case(
                 target, case_id, actor_type="agent", actor=actor_name,
+                round_id=round_name,
             )
         except ValueError as exc:
             return _error("not_found", str(exc))

@@ -284,6 +284,13 @@ class CqDispositionRequest(BaseModel):
         ),
     )
     note: str = Field("", description="可选说明，写入处置事件与修改待办。")
+    round_id: str = Field(
+        "",
+        description=(
+            "轮次标识（可选，写入审计行与处置事件）：1–64 位字母 / 数字 / "
+            "`.` `_` `-`；不传则不归轮（#455）。"
+        ),
+    )
 
 
 class AdviceDispositionRequest(BaseModel):

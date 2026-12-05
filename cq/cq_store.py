@@ -984,6 +984,7 @@ def add_case(
     *,
     actor_type: str = "human",
     actor: str = "web",
+    round_id: str = "",
 ) -> dict:
     if not isinstance(case, dict):
         raise ValueError("题目必须是对象")
@@ -997,6 +998,7 @@ def add_case(
     saved = save_set(
         ontology_id, data, actor_type=actor_type, actor=actor,
         action="add", case_id=item["id"], after=_summary(item),
+        round_id=round_id,
     )
     # 返回真正落盘的那份（含服务端补的 short_id）。
     return next(
@@ -1012,6 +1014,7 @@ def update_case(
     *,
     actor_type: str = "human",
     actor: str = "web",
+    round_id: str = "",
 ) -> dict:
     if not isinstance(patch, dict):
         raise ValueError("patch 必须是对象")
@@ -1032,6 +1035,7 @@ def update_case(
     saved = save_set(
         ontology_id, data, actor_type=actor_type, actor=actor,
         action="update", case_id=case_id, before=before, after=_summary(item),
+        round_id=round_id,
     )
     # 审核自动重置可能同时改 status/review：返回真正落盘的那份。
     return next(
@@ -1046,6 +1050,7 @@ def delete_case(
     *,
     actor_type: str = "human",
     actor: str = "web",
+    round_id: str = "",
 ) -> dict:
     data = get_set(ontology_id)
     cases = data.get("cases") or []
@@ -1055,6 +1060,7 @@ def delete_case(
     save_set(
         ontology_id, data, actor_type=actor_type, actor=actor,
         action="delete", case_id=case_id, before=before,
+        round_id=round_id,
     )
     return removed
 

@@ -1225,12 +1225,17 @@ def auto_case_event(
     status: str,
     actor_type: str = "agent",
     actor: str = "mcp",
+    round_id: str = "",
 ) -> None:
     try:
         event = "case_authored" if added else "case_released"
         if not added and status != "active":
             return
-        _append(ontology_id, event, {"case_id": case_id},
+        # #455：轮次只做归属标签，不传时事件结构与旧调用方逐字节一致。
+        content = {"case_id": case_id}
+        if round_id:
+            content["round_id"] = str(round_id)
+        _append(ontology_id, event, content,
                 actor_type=actor_type, actor=actor)
     except Exception:  # noqa: BLE001 —— 留痕失败不拖垮主写入
         return

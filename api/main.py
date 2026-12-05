@@ -2606,18 +2606,22 @@ def cq_add_case(
     case: dict = Body(..., description="题目对象：至少有非空 cq；缺 id 时自动分配。"),
     actor_type: str = Query("human", description="human / agent（审计用）"),
     actor: str = Query("web", description="操作者标识（审计用）"),
+    round_id: str = Query("", description="轮次标识（可选，写入审计行与训练事件）"),
 ):
     """新增一道 CQ：自动分配稳定 id，写回受管存储并追加审计。"""
     ontology_id, _ = _cq_identity()
     actor_type, actor = _cq_actor(actor_type, actor)
     try:
-        item = cq_store.add_case(ontology_id, case, actor_type=actor_type, actor=actor)
+        item = cq_store.add_case(
+            ontology_id, case, actor_type=actor_type, actor=actor,
+            round_id=round_id,
+        )
     except ValueError as exc:
         raise _cq_http_error(exc)
     training_service.auto_case_event(
         ontology_id, str(item.get("id") or ""),
         added=True, status=str(item.get("status") or ""),
-        actor_type=actor_type, actor=actor,
+        actor_type=actor_type, actor=actor, round_id=round_id,
     )
     data = cq_store.get_set(ontology_id)
     return {"case": item, **cq_store.build_view(ENGINE, data)}
@@ -2637,6 +2641,7 @@ def cq_update_case(
     patch: dict = Body(..., description="要覆盖的字段；id 不可改。"),
     actor_type: str = Query("human", description="human / agent（审计用）"),
     actor: str = Query("web", description="操作者标识（审计用）"),
+    round_id: str = Query("", description="轮次标识（可选，写入审计行与训练事件）"),
 ):
     """修改一道 CQ：按稳定 id 合并字段，写回受管存储并追加审计。"""
     ontology_id, _ = _cq_identity()
@@ -2649,6 +2654,7 @@ def cq_update_case(
     try:
         item = cq_store.update_case(
             ontology_id, case_id, patch, actor_type=actor_type, actor=actor,
+            round_id=round_id,
         )
     except ValueError as exc:
         raise _cq_http_error(exc)
@@ -2659,7 +2665,7 @@ def cq_update_case(
     ):
         training_service.auto_case_event(
             ontology_id, case_id, added=False, status="active",
-            actor_type=actor_type, actor=actor,
+            actor_type=actor_type, actor=actor, round_id=round_id,
         )
     data = cq_store.get_set(ontology_id)
     return {"case": item, **cq_store.build_view(ENGINE, data)}
@@ -2693,6 +2699,7 @@ def cq_dispose_case(
         result = disposition.dispose_case(
             ontology_id, case_id, req.action,
             actor_type=actor_type, actor=actor, note=req.note,
+            round_id=req.round_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2713,6 +2720,7 @@ def cq_delete_case(
     case_id: str = ApiPath(..., description="题目稳定 id"),
     actor_type: str = Query("human", description="human / agent（审计用）"),
     actor: str = Query("web", description="操作者标识（审计用）"),
+    round_id: str = Query("", description="轮次标识（可选，写入审计行）"),
 ):
     """删除一道 CQ：按稳定 id 移除，写回受管存储并追加审计。"""
     ontology_id, _ = _cq_identity()
@@ -2720,6 +2728,7 @@ def cq_delete_case(
     try:
         removed = cq_store.delete_case(
             ontology_id, case_id, actor_type=actor_type, actor=actor,
+            round_id=round_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

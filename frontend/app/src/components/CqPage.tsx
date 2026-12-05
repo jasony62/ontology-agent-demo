@@ -405,7 +405,10 @@ export default function CqPage() {
     for (const { item } of batchCases) {
       if (!item.id) continue;
       try {
-        await api.cqDispose(String(item.id), batchAction, batchNote.trim());
+        await api.cqDispose(
+          String(item.id), batchAction, batchNote.trim(),
+          resumePreview?.current_round || '',
+        );
         ok += 1;
       } catch (e) {
         failed.push(item.short_id ? `#${item.short_id}` : String(item.id));
@@ -480,9 +483,10 @@ export default function CqPage() {
     setBusy('save');
     try {
       const patch = toCasePatch(draft);
+      const round = resumePreview?.current_round || '';
       const saved = editing.mode === 'create'
-        ? await api.cqAddCase(patch)
-        : await api.cqUpdateCase(String(draft.id), patch);
+        ? await api.cqAddCase(patch, round)
+        : await api.cqUpdateCase(String(draft.id), patch, round);
       setNotice(editing.mode === 'create' ? '已新增题目。' : '已保存题目。');
       setEditing(null);
       setData(saved);
@@ -513,7 +517,9 @@ export default function CqPage() {
     setBusy('delete');
     setError(null);
     try {
-      const next = await api.cqDeleteCase(String(current.id));
+      const next = await api.cqDeleteCase(
+        String(current.id), resumePreview?.current_round || '',
+      );
       setNotice('已删除题目。');
       setEditing(null);
       setSelected(null);
@@ -544,7 +550,9 @@ export default function CqPage() {
     setError(null);
     setNotice(null);
     try {
-      const result = await api.cqDispose(String(current.id), action, note);
+      const result = await api.cqDispose(
+        String(current.id), action, note, resumePreview?.current_round || '',
+      );
       setDispositionResult(result.disposition);
       setNotice(`已处置：${result.disposition.label}。`);
       setData(result);

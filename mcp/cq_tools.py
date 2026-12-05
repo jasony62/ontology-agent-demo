@@ -221,19 +221,21 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             return guard
         try:
             case_id = str(case.get("id") or "")
-            data = cq_store.get_set(target)
-            exists = bool(case_id) and any(
-                str(item.get("id") or "") == case_id for item in data.get("cases") or []
-            )
-            item = (
-                cq_store.update_case(
-                    target, case_id, case, actor_type="agent", actor=actor_name,
-                    round_id=round_name,
-                ) if exists else cq_store.add_case(
-                    target, case, actor_type="agent", actor=actor_name,
-                    round_id=round_name,
+            # #462：读 exists 与写回是同一次读-改-写，必须与其它写路径共用工作区锁。
+            with cq_store.ontology_lock(target):
+                data = cq_store.get_set(target)
+                exists = bool(case_id) and any(
+                    str(item.get("id") or "") == case_id for item in data.get("cases") or []
                 )
-            )
+                item = (
+                    cq_store.update_case(
+                        target, case_id, case, actor_type="agent", actor=actor_name,
+                        round_id=round_name,
+                    ) if exists else cq_store.add_case(
+                        target, case, actor_type="agent", actor=actor_name,
+                        round_id=round_name,
+                    )
+                )
         except ValueError as exc:
             return _write_error(exc, "invalid_case")
         except Exception as exc:  # noqa: BLE001
@@ -244,8 +246,14 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             added=not exists, status=str(item.get("status") or ""),
             actor=actor_name, round_id=round_name,
         )
-        return {"ok": True, "ontology_id": target, "case": item,
-                "action": "update" if exists else "add"}
+        result = {"ok": True, "ontology_id": target, "case": item,
+                  "action": "update" if exists else "add"}
+        # #464：传了不存在的 id 时 upsert 会静默走新增，调用方只看 ok 会误以为更新成功。
+        if case_id and not exists:
+            result["id_not_found"] = (
+                f"传入的 id「{case_id}」在当前题集中不存在，已按新增处理"
+            )
+        return result
 
     @server.tool(description="按稳定 id 删除单题。")
     def cq_case_remove(

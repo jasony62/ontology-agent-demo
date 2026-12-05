@@ -137,6 +137,7 @@ export const EVENT_KIND_LABELS: Record<string, string> = {
   intent_pending_marked: '意图待确认',
   case_authored: '新题入库',
   case_released: '题目放行',
+  case_suite_authored: '整集入库',
   regression_run: '整轮回归',
   regression_case: '回归结果',
   iteration_archive: '迭代档案',

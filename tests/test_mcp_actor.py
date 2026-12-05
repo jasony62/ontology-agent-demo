@@ -6,10 +6,11 @@ import asyncio
 import importlib.util
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from cq import cq_store
+from cq import cq_store, training_service
 from cq.training_log import read_events
 
 _SERVER_PATH = os.path.join(
@@ -127,6 +128,81 @@ def test_cq_actor_defaults_to_mcp(ws):
     assert result["ok"] is True
     assert _audit()[-1]["actor"] == "mcp"
     assert _event("case_authored")["actor"] == "mcp"
+
+
+def test_cq_case_upsert_flags_missing_id_as_add(ws):
+    """#464：传入不存在的 id 时，返回值显式说明「已按新增处理」。"""
+    tools = _cq_tools()
+    missing_id = "id-from-previous-round"
+    added = tools["cq_case_upsert"](case={
+        "id": missing_id, "cq": "本体里有哪些类？", "expected_type": "retrieval",
+    })
+    assert added["ok"] is True
+    assert added["action"] == "add"
+    assert missing_id in added["id_not_found"]
+    assert "不存在" in added["id_not_found"]
+
+    updated = tools["cq_case_upsert"](case={
+        "id": missing_id, "cq": "本体里有哪些类？", "expected_type": "retrieval",
+    })
+    assert updated["ok"] is True
+    assert updated["action"] == "update"
+    assert "id_not_found" not in updated
+
+
+def test_concurrent_cq_case_upsert_keeps_all_cases_and_assertions(ws):
+    """#462：8 条并行 upsert（不同 id）全部落盘，审计与题集一致，文件仍是合法 JSON。"""
+    import api.main as M
+
+    tools = _cq_tools(engine=M.DOMAINS.current().engine)
+
+    def upsert(index: int) -> dict:
+        return tools["cq_case_upsert"](case={
+            "id": f"concurrent-{index}",
+            "cq": "本体里有哪些类？",
+            "expected_type": "retrieval",
+            "regression": {"query": "ASK { ?s ?p ?o }", "expect": True},
+        })
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(upsert, range(8)))
+
+    assert all(result["ok"] is True for result in results), results
+    cases = {str(item["id"]): item for item in cq_store.get_set(ws)["cases"]}
+    for index in range(8):
+        case = cases.get(f"concurrent-{index}")
+        assert case is not None, f"并发写入丢失 concurrent-{index}"
+        assert case["regression"] == {"query": "ASK { ?s ?p ?o }", "expect": True}
+    audits = [
+        entry for entry in cq_store.read_audit(ws, limit=1000)
+        if entry.get("action") == "add"
+    ]
+    assert len(audits) == 8
+    # 落盘始终是合法 JSON（固定 tmp 名并发时可能写出半截内容）。
+    json.loads(cq_store.set_path(ws).read_text(encoding="utf-8"))
+
+
+def test_case_suite_authored_is_round_tracked(ws):
+    """#463：整集入库可用套件级事件留痕，归轮且不新增未归属。"""
+    tools = _cq_tools()
+    result = tools["cq_training_write"](
+        event="case_suite_authored",
+        content={
+            "suite": "第 2 轮整集",
+            "summary": "8 题，含断言",
+            "round_id": "R02",
+        },
+        actor="chutiguan",
+    )
+    assert result["ok"] is True, result
+    event = _event("case_suite_authored")
+    assert event["actor"] == "chutiguan"
+    assert event["content"]["suite"] == "第 2 轮整集"
+    assert event["content"]["round_id"] == "R02"
+
+    body = training_service.timeline(ws, round_id="R02", limit=1000)
+    assert any(item["kind"] == "case_suite_authored" for item in body["items"])
+    assert body["unassigned_by_source"]["training"] == 0
 
 
 def test_cq_regression_records_actor_in_run_event_and_metric(ws):

@@ -17,11 +17,14 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
+import threading
 import uuid
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -85,6 +88,37 @@ def set_fingerprint_provider(provider) -> None:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# #462：同一工作区的「读-改-写」必须串行，否则并发 upsert 会各自基于旧快照
+# 回写，后写覆盖前写，返回值却仍是 ok。进程内 RLock 覆盖单进程部署（当前形态）；
+# 多进程部署需再换文件锁或单写队列。可重入让 add/update/delete 能包住 save_set。
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def ontology_lock(ontology_id: str):
+    """按工作区串行化读-改-写（#462）；同线程可重入。"""
+    key = str(ontology_id or "")
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        yield
+
+
+def _serialized_write(fn):
+    """把首参为 `ontology_id` 的写函数包进工作区锁（#462）。"""
+    @functools.wraps(fn)
+    def wrapper(ontology_id, *args, **kwargs):
+        with ontology_lock(ontology_id):
+            return fn(ontology_id, *args, **kwargs)
+    return wrapper
+
+
+def _tmp_path(path: Path) -> Path:
+    """唯一临时文件名（#462）：固定 `.json.tmp` 在并发写时会互相截断。"""
+    return path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
 
 
 def ontology_fingerprint(engine) -> dict:
@@ -591,9 +625,12 @@ def _validate(data: dict) -> list:
 def _write_set(ontology_id: str, payload: dict) -> None:
     path = set_path(ontology_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    tmp = _tmp_path(path)
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     # #306：审核意见随题集落盘后沉淀为出题要求；失败不影响题集写入。
     try:
         requirements.collect_cases(ontology_id, payload.get("cases") or [])
@@ -725,6 +762,7 @@ def _review_gate(previous: dict, cases: list[dict]) -> None:
     raise ReviewPendingError(blocking, total_pending)
 
 
+@_serialized_write
 def save_set(
     ontology_id: str,
     data: dict,
@@ -916,6 +954,7 @@ def read_audit(
     return entries[offset:offset + max(0, limit)]
 
 
+@_serialized_write
 def import_set(
     ontology_id: str,
     raw: bytes,
@@ -943,9 +982,12 @@ def import_set(
     _review_gate(_read_json(set_path(ontology_id)) or {}, cases)
     path = set_path(ontology_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, path)
+    tmp = _tmp_path(path)
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     # #306：整集导入的直写分支同样收集审核意见。
     try:
         requirements.collect_cases(ontology_id, cases)
@@ -978,6 +1020,7 @@ def _find(cases: list, case_id: str) -> int:
     raise ValueError(f"题目不存在：{case_id}")
 
 
+@_serialized_write
 def add_case(
     ontology_id: str,
     case: dict,
@@ -1007,6 +1050,7 @@ def add_case(
     )
 
 
+@_serialized_write
 def update_case(
     ontology_id: str,
     case_id: str,
@@ -1044,6 +1088,7 @@ def update_case(
     )
 
 
+@_serialized_write
 def delete_case(
     ontology_id: str,
     case_id: str,
@@ -1123,6 +1168,7 @@ def read_metrics(ontology_id: str) -> list[dict]:
     return events
 
 
+@_serialized_write
 def record_run_cache(ontology_id: str, run: dict) -> dict:
     """把本次回归结论写回每题 coverage_cache，让 coverage_real 反映真实结果。"""
     data = get_set(ontology_id)

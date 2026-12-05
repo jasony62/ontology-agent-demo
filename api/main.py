@@ -97,7 +97,7 @@ from reasoner.protocol import (
     undeclared_missing,
     validate_entity_schema,
 )
-from config.version import project_version
+from config.version import ontology_version, project_version
 from domains import DomainManager, DomainContractError, DomainNotFoundError
 from domains.imported import display_filename
 from . import workspaces
@@ -634,12 +634,8 @@ def _baseline_hash() -> str:
 
 
 def _ontology_version() -> str:
-    """本体版本：优先 owl:versionInfo，未配置时回退文件 mtime（REQ-03）。"""
-    for obj in ENGINE.g.objects(None, OWL.versionInfo):
-        return str(obj)
-    return datetime.fromtimestamp(
-        os.path.getmtime(DOMAINS.current().onto_path)
-    ).isoformat(timespec="seconds")
+    """本体版本：与 MCP `mcp_status` 共用同一解析（#450）。"""
+    return ontology_version(ENGINE.g, DOMAINS.current().onto_path)
 
 
 def _count(method: str) -> int:

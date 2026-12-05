@@ -5,9 +5,10 @@
 回归记录按 health 抄版本号时，抄到的本体版本在系统升级后纹丝不动，
 版本维度直接失效。
 
-这里只做一件事：把「系统发版版本」从 `pyproject.toml` 读出来，供
-`api.main`（health / OpenAPI）与 `mcp.mcp_server` 共用。**本体版本**是另一个
-概念，仍由 `api.main._ontology_version()` 提供（`owl:versionInfo` 或文件 mtime）。
+这里做两件事：把「系统发版版本」从 `pyproject.toml` 读出来，以及把「本体版本」
+（`owl:versionInfo` 或文件 mtime）解析成同一个值，供 `api.main`（health /
+OpenAPI）与 `mcp.mcp_server`（`mcp_status`）共用，避免两端各抄一份解析逻辑后
+漂移（#364 / #450）。
 
 解析顺序：
 
@@ -24,10 +25,18 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-__all__ = ["UNKNOWN_VERSION", "project_version", "pyproject_path"]
+from rdflib import OWL
+
+__all__ = [
+    "UNKNOWN_VERSION",
+    "ontology_version",
+    "project_version",
+    "pyproject_path",
+]
 
 UNKNOWN_VERSION = "0.0.0+unknown"
 
@@ -101,3 +110,17 @@ def project_version() -> str:
         if found != UNKNOWN_VERSION:
             return found
     return _installed_version() or UNKNOWN_VERSION
+
+
+def ontology_version(graph, onto_path) -> str:
+    """本体版本：优先 `owl:versionInfo`，未配置时回退文件 mtime（REQ-03）。
+
+    `graph` 是 rdflib 图（`engine.g`），`onto_path` 是当前生效的本体文件。
+    解析口径与 `GET /api/health` 的 `ontology_version` 完全一致（#450）：
+    MCP 的 `mcp_status` 直接复用本函数，不再在 MCP 侧复制一份 mtime 逻辑。
+    """
+    for obj in graph.objects(None, OWL.versionInfo):
+        return str(obj)
+    return datetime.fromtimestamp(
+        os.path.getmtime(onto_path)
+    ).isoformat(timespec="seconds")

@@ -81,7 +81,7 @@ from reasoner.pipeline_gate import run_gates
 from reasoner.proof import build_proof
 from reasoner import rules as rules_mod
 from config import load_config
-from config.version import project_version
+from config.version import ontology_version, project_version
 from cq import cq_store
 from domains import load_domain, load_domain_module, package_onto_path
 from mcp.server.mcpserver import MCPServer
@@ -211,11 +211,41 @@ def register_domain_tools(server, domain_name: str, get_adapter) -> set[str]:
     return set(guard._names)
 
 
+def _runtime_status(runtime: dict) -> dict:
+    """运行时自省快照：mcp_status / `/control/status` 与换域回执共用。
+
+    #450：补 `system_version` / `ontology_version`，与 `GET /api/health` 同名同义。
+    每次调用都从 `runtime` 现读引擎与本体路径，因此换域、热重载后自然跟随
+    当前本体；`system_version` 取发版号，不随本体变化。
+    """
+    server = runtime.get("server")
+    tools = _tool_names(server) if server is not None else set()
+    engine = runtime["engine"]
+    onto_path = runtime.get("onto") or getattr(engine, "onto_path", "")
+    return {
+        "domain": runtime["domain"],
+        "source": "imported" if runtime["imported"] else "installed",
+        "adapter": getattr(runtime["adapter"], "NAME", runtime["domain"]),
+        "installed": runtime["settings"].installed(),
+        "domain_tools": len(runtime["domain_tools"]),
+        "generic_tools": len(runtime["generic_tools"]),
+        "extra_tools": len(runtime["extra_tools"]),
+        "tools": len(tools),
+        "loaded_at": runtime["loaded_at"],
+        "ontology": os.path.basename(onto_path or ""),
+        "system_version": project_version(),
+        "ontology_version": ontology_version(engine.g, onto_path),
+        # #438：启动期降级（--domain imported 但无导入态本体）。
+        "degraded": bool(runtime.get("degraded_reason")),
+        "degraded_reason": runtime.get("degraded_reason"),
+    }
+
+
 def register_status_tool(server, status_provider) -> None:
     """通用自省工具 mcp_status（#277 R4）：不随领域变，任何领域下都可用。"""
     @server.tool(description=(
-        "MCP 自省：当前领域 / 领域来源（installed / imported）/ 已注册领域工具数与"
-        "通用工具数 / 载入时间 / 可切换的已安装领域。"))
+        "MCP 自省：当前领域 / 领域来源（installed / imported）/ 系统版本与本体版本 /"
+        "已注册领域工具数与通用工具数 / 载入时间 / 可切换的已安装领域。"))
     def mcp_status() -> dict:
         return status_provider()
 
@@ -826,23 +856,7 @@ def main() -> int:
         return f"{getattr(adapter, 'NAME', runtime['domain'])} 领域"
 
     def _status() -> dict:
-        server = runtime.get("server")
-        tools = _tool_names(server) if server is not None else set()
-        return {
-            "domain": runtime["domain"],
-            "source": "imported" if runtime["imported"] else "installed",
-            "adapter": getattr(runtime["adapter"], "NAME", runtime["domain"]),
-            "installed": settings.installed(),
-            "domain_tools": len(runtime["domain_tools"]),
-            "generic_tools": len(runtime["generic_tools"]),
-            "extra_tools": len(runtime["extra_tools"]),
-            "tools": len(tools),
-            "loaded_at": runtime["loaded_at"],
-            "ontology": os.path.basename(runtime["onto"] or ""),
-            # #438：启动期降级（--domain imported 但无导入态本体）。
-            "degraded": bool(runtime.get("degraded_reason")),
-            "degraded_reason": runtime.get("degraded_reason"),
-        }
+        return _runtime_status(runtime)
 
     def _reregister_tools() -> None:
         """换域后只换注册表：领域 / 通用 / 框架级扩展工具各按生命周期重挂（#436）。"""

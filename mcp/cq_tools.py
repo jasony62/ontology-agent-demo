@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from api import workspaces
-from cq import agenda, assertion_namespace, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_service
+from cq import agenda, assertion_namespace, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import coverage as cq_mention_coverage
 from cq.constants import EXPECTED_TYPES
 from ontology_plugin_sdk.cq import gen, tbox
@@ -42,6 +42,14 @@ def _actor_name(actor: str) -> tuple[str, dict | None]:
     if not _ACTOR.match(value):
         return "", _error("invalid_actor", _ACTOR_HINT)
     return value, None
+
+
+def _round_name(round_id: str) -> tuple[str, dict | None]:
+    """#446：轮次标识与事件流同尺子；空值表示未归属，不报错。"""
+    try:
+        return training_log.validate_round_id(round_id), None
+    except ValueError as exc:
+        return "", _error("invalid_round_id", str(exc))
 
 
 def _write_error(exc: Exception, code: str) -> dict:
@@ -144,10 +152,14 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         "则按导入规则校验后覆盖。两种方式都原子写并记审计。"))
     def cq_set_write(suite: str = "", cases: list[dict] | None = None,
                      content: str = "", sources: list[dict] | None = None,
-                     actor: str = "", ontology_id: str = "") -> dict:
+                     actor: str = "", round_id: str = "",
+                     ontology_id: str = "") -> dict:
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, _ = resolve(ontology_id)
         except ValueError as exc:
@@ -168,6 +180,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             if content.strip():
                 data = cq_store.import_set(
                     target, content.encode("utf-8"), actor_type="agent", actor=actor_name,
+                    round_id=round_name,
                 )
             else:
                 payload = {"suite": suite, "cases": cases or []}
@@ -177,6 +190,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 data = cq_store.save_set(
                     target, payload,
                     actor_type="agent", actor=actor_name, action="save",
+                    round_id=round_name,
                 )
         except ValueError as exc:
             return _write_error(exc, "invalid_set")
@@ -387,7 +401,11 @@ def register_tools(server, get_engine, get_cq_context) -> None:
     @server.tool(description=(
         "对当前 CQ 集执行回归（当前内存引擎，LLM-free）。want=json 返回结构化结果；"
         "want=junit / cq-test 返回对应文本。会写 runs/、回写 coverage_cache 与指标。"))
-    def cq_regression(want: str = "json", ontology_id: str = "") -> dict:
+    def cq_regression(want: str = "json", round_id: str = "",
+                      ontology_id: str = "") -> dict:
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, seed = resolve(ontology_id)
             data = cq_store.get_set(target, seed)
@@ -396,6 +414,9 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             )
             run["actor_type"] = "agent"
             run["actor"] = "mcp"
+            # #446：run 与 regression_run 事件同值，按轮回读两处都命中。
+            if round_name:
+                run["round_id"] = round_name
             run_path = cq_store.save_run(target, run)
             cq_store.record_run_cache(target, run)
             # #197：回归落盘自动留痕
@@ -625,11 +646,15 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         ttl: str = "",
         status: str = "applied",
         actor: str = "",
+        round_id: str = "",
         ontology_id: str = "",
     ) -> dict:
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        round_name, round_error = _round_name(round_id)
+        if round_error:
+            return round_error
         try:
             target, _ = resolve(ontology_id)
             result = training_service.iteration_write(
@@ -639,6 +664,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 gate_snapshot=gate_snapshot or {},
                 ttl=ttl,
                 status=status,
+                round_id=round_name,
                 actor_type="agent", actor=actor_name,
             )
         except training_service.TrainingError as exc:

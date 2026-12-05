@@ -46,6 +46,22 @@ def _invalid(message: str) -> TrainingEventError:
     return TrainingEventError(f"invalid_event：{message}")
 
 
+def validate_round_id(value: str) -> str:
+    """轮次标识形状校验（#442 / #446）：空串表示「未归属」，不是非法值。
+
+    供事件流与三源（题集审计 / 回归 run / 迭代档案）共用同一把尺子；
+    只校验形状，不校验该轮是否存在，也不跨源核对。
+    """
+    text = str(value or "")
+    if not text:
+        return ""
+    if not _ROUND_ID.match(text):
+        raise ValueError(
+            f"round_id 非法：{text!r}；只接受 1–64 位字母 / 数字 / . _ -"
+        )
+    return text
+
+
 def validate_event(event: str, content: dict) -> dict:
     """校验并返回补了 `event_id` 的 content（不写盘）。"""
     if event not in TRAINING_EVENTS:
@@ -79,11 +95,11 @@ def validate_event(event: str, content: dict) -> dict:
             )
         if kind is str and required and field not in {"option"} and not value.strip():
             raise _invalid(f"{event}.{field} 不能为空")
-    if "round_id" in content and not _ROUND_ID.match(content["round_id"]):
-        raise _invalid(
-            f"{event}.round_id 非法：{content['round_id']!r}；"
-            "只接受 1–64 位字母 / 数字 / . _ -"
-        )
+    if "round_id" in content:
+        try:
+            validate_round_id(content["round_id"])
+        except ValueError as exc:
+            raise _invalid(f"{event}.{exc}") from None
     # 轮次相关可选字段：给了就必须是非空字符串，不接受空串占位。
     for field in ("snapshot_ref", "baseline", "next_round"):
         if field in content and not str(content[field]).strip():

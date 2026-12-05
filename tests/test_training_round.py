@@ -79,12 +79,17 @@ def test_unassigned_events_are_excluded_from_round_and_queryable(ws):
     round_body = _round_items("R02-x")
     assert len(round_body["items"]) == 2
     assert all(item["round_id"] == "R02-x" for item in round_body["items"])
-    assert round_body["unassigned_count"] == 1
+    # #446：未归属统计覆盖四源，fixture 建集写的那条审计也在内。
+    assert round_body["unassigned_count"] == 2
+    assert round_body["unassigned_by_source"]["training"] == 1
+    assert round_body["unassigned_by_source"]["audit"] == 1
 
     loose = _round_items(training_service.UNASSIGNED_ROUND)
-    assert len(loose["items"]) == 1
-    assert loose["items"][0]["kind"] == "workbench_viewed"
-    assert loose["items"][0]["round_id"] == ""
+    assert len(loose["items"]) == 2
+    assert {item["source"] for item in loose["items"]} == {"training", "audit"}
+    training_item = next(item for item in loose["items"] if item["source"] == "training")
+    assert training_item["kind"] == "workbench_viewed"
+    assert training_item["round_id"] == ""
     assert loose["round"] == {
         "id": "", "unassigned": True, "event_count": 1,
         "opened": False, "closed": False, "warning": "", "warning_text": "",

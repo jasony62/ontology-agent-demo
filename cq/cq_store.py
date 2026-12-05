@@ -41,6 +41,7 @@ from cq.constants import (
     STATUS_UNSET,
 )
 from cq.graduation import graduation_view
+from cq.training_log import validate_round_id
 from reasoner.cq_locate import locate_cq
 from ontology_plugin_sdk.cq import tbox
 
@@ -233,7 +234,9 @@ def _audit(
     case_id: str | None = None,
     before: dict | None = None,
     after: dict | None = None,
+    round_id: str = "",
 ) -> None:
+    round_id = validate_round_id(round_id)
     line = {
         "ts": _now(),
         "ontology_id": ontology_id,
@@ -244,6 +247,9 @@ def _audit(
         "before": before,
         "after": after,
     }
+    # #446：轮次只在传了才写，旧审计行结构逐字节不变。
+    if round_id:
+        line["round_id"] = round_id
     path = audit_path(ontology_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
@@ -259,11 +265,12 @@ def record_audit(
     case_id: str | None = None,
     before: dict | None = None,
     after: dict | None = None,
+    round_id: str = "",
 ) -> None:
     """公开的审计写入（#276）：本体工作区生命周期事件复用同一份格式。"""
     _audit(
         ontology_id, action, actor_type=actor_type, actor=actor,
-        case_id=case_id, before=before, after=after,
+        case_id=case_id, before=before, after=after, round_id=round_id,
     )
 
 
@@ -729,8 +736,10 @@ def save_set(
     case_id: str | None = None,
     before: dict | None = None,
     after: dict | None = None,
+    round_id: str = "",
 ) -> dict:
     """校验骨架 + 补 id 后原子写，并追加审计。"""
+    round_id = validate_round_id(round_id)
     validated = _validate(data)
     # 复制一份再改写（审核自动重置 / 补 id），不污染调用方传入的 dict。
     cases = [dict(item) for item in validated]
@@ -774,7 +783,7 @@ def save_set(
         audit_after = {"cases": [_summary(item) for item in cases]}
     _audit(
         ontology_id, action, actor_type=actor_type, actor=actor,
-        case_id=case_id, before=before, after=audit_after,
+        case_id=case_id, before=before, after=audit_after, round_id=round_id,
     )
     return payload
 
@@ -913,8 +922,10 @@ def import_set(
     *,
     actor_type: str = "human",
     actor: str = "web",
+    round_id: str = "",
 ) -> dict:
     """整集导入：校验后按原字节写入（无缺 id 时导出可逐字还原）。"""
+    round_id = validate_round_id(round_id)
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -925,7 +936,7 @@ def import_set(
         data["cases"] = cases
         saved = save_set(
             ontology_id, data, actor_type=actor_type, actor=actor,
-            action="import", after={"cases": len(cases)},
+            action="import", after={"cases": len(cases)}, round_id=round_id,
         )
         return saved
     # 直写字节分支此前绕过了 save_set 的门（#285）；补上 diff 门。
@@ -942,7 +953,7 @@ def import_set(
         pass
     _audit(
         ontology_id, "import", actor_type=actor_type, actor=actor,
-        after={"cases": len(cases)},
+        after={"cases": len(cases)}, round_id=round_id,
     )
     return data
 

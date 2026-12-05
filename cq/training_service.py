@@ -22,8 +22,10 @@ from cq.constants import (
 )
 
 G3_ROUNDS = 3
-# #442：timeline(round_id=...) 的保留值——查「没有 round_id 的训练事件」。
+# #442 / #446：timeline(round_id=...) 的保留值——查「没有轮次归属」的条目。
 UNASSIGNED_ROUND = "__unassigned__"
+# #446：四源按轮过滤时统一的来源顺序（响应里按源拆分未归属条数也用它）。
+TIMELINE_SOURCES = ("training", "audit", "regression", "iteration")
 
 
 class TrainingError(ValueError):
@@ -921,6 +923,7 @@ def timeline(
             "summary": _audit_summary(entry),
             "actor_type": entry.get("actor_type"),
             "actor": entry.get("actor"),
+            "round_id": str(entry.get("round_id") or ""),
         })
 
     for run in cq_store.list_runs(ontology_id, limit=1000):
@@ -944,6 +947,7 @@ def timeline(
                 "summary": "回归：" + _RUN_STATE_LABELS.get(state, state or "已回归"),
                 "actor_type": run.get("actor_type") or "human",
                 "actor": run.get("actor") or "web",
+                "round_id": str(run.get("round_id") or ""),
                 "content": case_result,
             })
         else:
@@ -957,6 +961,7 @@ def timeline(
                 "summary": f"回归：{run.get('pass', 0)}/{run.get('total', 0)} 通过",
                 "actor_type": run.get("actor_type") or "human",
                 "actor": run.get("actor") or "web",
+                "round_id": str(run.get("round_id") or ""),
             })
 
     for archive in _all_iterations(ontology_id):
@@ -977,6 +982,7 @@ def timeline(
             "summary": str(archive.get("business_translation") or archive.get("iteration_id") or ""),
             "actor_type": "human",
             "actor": "web",
+            "round_id": str(archive.get("round_id") or ""),
             "content": archive,
         })
 
@@ -986,12 +992,15 @@ def timeline(
             item for item in items
             if item["category"] in wanted or item["kind"] in wanted
         ]
-    # #442：轮次过滤只作用于训练事件；题集审计 / 回归 / 迭代档案尚无轮次载体。
+    # #446：四源都贴轮次，过滤与「未归属」统计不再只作用于训练事件。
+    unassigned_by_source = {source: 0 for source in TIMELINE_SOURCES}
+    for item in items:
+        if not item.get("round_id"):
+            source = str(item.get("source") or "")
+            if source in unassigned_by_source:
+                unassigned_by_source[source] += 1
     if unassigned:
-        items = [
-            item for item in items
-            if item.get("source") == "training" and not item.get("round_id")
-        ]
+        items = [item for item in items if not item.get("round_id")]
     elif round_filter:
         items = [item for item in items if item.get("round_id") == round_filter]
     items.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
@@ -999,10 +1008,9 @@ def timeline(
         "ontology_id": ontology_id,
         "items": items[:limit],
         "limit": limit,
-        "unassigned_count": sum(
-            1 for event in events
-            if not str((event.get("content") or {}).get("round_id") or "")
-        ),
+        # 保留字段名作为四源总和；按源拆分让「本轮被排除了多少条」可见。
+        "unassigned_count": sum(unassigned_by_source.values()),
+        "unassigned_by_source": unassigned_by_source,
     }
     if round_filter:
         result["round"] = _round_view(events, round_filter)
@@ -1089,6 +1097,7 @@ def iteration_write(
     ttl: str = "",
     status: str = "applied",
     translation_ref: str = "",
+    round_id: str = "",
     actor_type: str = "agent",
     actor: str = "mcp",
 ) -> dict:
@@ -1096,6 +1105,10 @@ def iteration_write(
         raise TrainingError("invalid_status", "status 只能是 started / applied / accepted")
     if not str(business_translation or "").strip():
         raise TrainingError("invalid_translation", "business_translation 不能为空")
+    try:
+        round_id = training_log.validate_round_id(round_id)
+    except ValueError as exc:
+        raise TrainingError("invalid_round_id", str(exc))
     iteration_id = f"it-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
     archive = {
         "iteration_id": iteration_id,
@@ -1106,26 +1119,30 @@ def iteration_write(
         "ttl": ttl,
         "status": status,
     }
+    # #446：轮次只在传了才写，旧档案结构不变。
+    if round_id:
+        archive["round_id"] = round_id
     directory = iterations_dir(ontology_id)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{iteration_id}.json"
     path.write_text(json.dumps(archive, ensure_ascii=False, indent=2), encoding="utf-8")
     ref = translation_ref or f"iterations/{iteration_id}.json"
+    round_content = {"round_id": round_id} if round_id else {}
     _append(ontology_id, "iteration_started", {
-        "iteration_id": iteration_id, "translation_ref": ref,
+        "iteration_id": iteration_id, "translation_ref": ref, **round_content,
     }, actor_type=actor_type, actor=actor)
     if gate_snapshot:
         _append(ontology_id, "gate_result", {
             "gate": "iteration", "status": str(gate_snapshot.get("status") or "unknown"),
-            "evidence_ref": ref,
+            "evidence_ref": ref, **round_content,
         }, actor_type=actor_type, actor=actor)
     if status in {"applied", "accepted"}:
         _append(ontology_id, "iteration_applied", {
-            "iteration_id": iteration_id, "translation_ref": ref,
+            "iteration_id": iteration_id, "translation_ref": ref, **round_content,
         }, actor_type=actor_type, actor=actor)
     if status == "accepted":
         _append(ontology_id, "iteration_accepted", {
-            "iteration_id": iteration_id,
+            "iteration_id": iteration_id, **round_content,
         }, actor_type=actor_type, actor=actor)
     return {"iteration": archive, "path": str(path)}
 
@@ -1161,15 +1178,21 @@ def auto_regression_event(ontology_id: str, run: dict, run_ref: str) -> None:
     """
     actor_type = str(run.get("actor_type") or "unknown")
     actor = str(run.get("actor") or "unknown")
+    # #446：run 与同轮 regression_run 事件同值，按轮回读才能两处都命中。
+    round_id = str(run.get("round_id") or "")
+    content = {
+        "run_ref": run_ref,
+        "total": int(run.get("total") or 0),
+        "pass": int(run.get("pass") or 0),
+        "fail": int(run.get("fail") or 0),
+        "cannot_tell": int(run.get("cannot_tell") or 0),
+        "not_tested": int(run.get("not_tested") or 0),
+    }
+    if round_id:
+        content["round_id"] = round_id
     try:
-        _append(ontology_id, "regression_run", {
-            "run_ref": run_ref,
-            "total": int(run.get("total") or 0),
-            "pass": int(run.get("pass") or 0),
-            "fail": int(run.get("fail") or 0),
-            "cannot_tell": int(run.get("cannot_tell") or 0),
-            "not_tested": int(run.get("not_tested") or 0),
-        }, actor_type=actor_type, actor=actor)
+        _append(ontology_id, "regression_run", content,
+                actor_type=actor_type, actor=actor)
     except Exception:  # noqa: BLE001
         return
 

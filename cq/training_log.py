@@ -26,6 +26,8 @@ LOG_FILE = "training_log.jsonl"
 EVENT_KEYS = ("ts", "event", "ontology_id", "actor_type", "actor", "content")
 # #442：轮次标识，如 R01-20261205；与 event_id 一样由写侧校验，读侧不改历史行。
 _ROUND_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# #443：判据 slug 跨轮稳定（如 judge-separation），不是当轮序号 C1。
+_CRITERION = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 
 class TrainingEventError(ValueError):
@@ -86,6 +88,15 @@ def validate_event(event: str, content: dict) -> dict:
     for field in ("snapshot_ref", "baseline", "next_round"):
         if field in content and not str(content[field]).strip():
             raise _invalid(f"{event}.{field} 不能为空")
+    if event == "criterion_result":
+        criterion = str(content.get("criterion") or "")
+        if not _CRITERION.match(criterion):
+            raise _invalid(
+                f"criterion_result.criterion 非法：{criterion!r}；"
+                "只接受小写字母开头、最长 32 位的 [a-z0-9_-]（如 judge-separation）"
+            )
+        if "evidence_ref" in content and not str(content["evidence_ref"]).strip():
+            raise _invalid("criterion_result.evidence_ref 不能为空")
     if event == "decision_asked":
         # #334：选项与推荐项都可缺省；给了选项就至少 2 项，给了推荐项就必须属于选项。
         options = content.get("options") or []

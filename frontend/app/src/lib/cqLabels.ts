@@ -150,6 +150,7 @@ export const EVENT_KIND_LABELS: Record<string, string> = {
   action_requested: '动作请求',
   action_completed: '动作完成',
   workbench_viewed: '查看工作台',
+  criterion_result: '判据核对',
   add: '新增',
   update: '修改',
   delete: '删除',

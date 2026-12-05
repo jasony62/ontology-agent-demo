@@ -109,6 +109,10 @@ TRAINING_OBSERVATION_EVENTS = (
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
+# 轮次无关事件（#458）：体验 / 埋点类事件，不是某一轮的业务动作。
+# `timeline` 的「未归属」只统计漏轮的业务事件；这类事件单列，判据 2 不看。
+ROUND_AGNOSTIC_EVENTS = frozenset({"workbench_viewed"})
+
 # 每类事件的 content 字段规格：字段名 → (类型, 是否必填, 允许的枚举/约束)。
 # 额外字段一律拒绝（extra=forbid 语义）；event_id 由服务端注入，全局允许。
 TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = {

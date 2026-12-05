@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- **未归属统计不再混算体验埋点（#458）**：`timeline` 的 `unassigned_count` / `unassigned_by_source` 原来把所有无 `round_id` 的事件都算作漏轮，导致真人一打开训练页（`workbench_viewed`）`training` 未归属必然非零，判据 2 出现假阳性。现在按 `ROUND_AGNOSTIC_EVENTS` 分层：轮次无关的体验 / 埋点事件单列到 `round_agnostic_by_source`，`unassigned_count` 只统计真正漏轮的业务事件；`timeline(round_id=…)` 的 `items` 过滤不变，`__unassigned__` 仍可回读这些事件。
 - **回归写回覆盖率的审计行补轮次号（#454）**：`cq_store.record_run_cache()` 写回每题 `coverage_cache` 时，`save_set()` 调用漏传 `round_id`，导致带本轮时间戳的 `system/system` 审计行在 `timeline(round_id=R)` 里查不到，`unassigned_by_source.audit` 多计一条。现在随 `run["round_id"]` 透传（MCP 与 REST 两条路径同时覆盖），不传轮次的回归仍写旧结构、行为不变；actor 保持 `system/system`，不改单题增删改的轮次归属。
 - **切换领域后 MCP 不再丢失框架级建议工具（#436）**：`/control/switch-domain` 的 `_reregister_tools()` 把 6 个 `ontology_advice_*` 混进「通用工具」集合，换域时按并集删除、却只重挂引擎通用工具，导致工具数从 22 掉到 16 且无法自愈。工具改为按生命周期分三类：领域工具 / 框架通用工具 / 框架级扩展工具（建议工具等，登记为可重放的注册器），换域时各走各的注册器。`/control/status` 新增 `extra_tools` 计数，API 的 `mcp_sync` 同步透传 `generic_tools` / `extra_tools`。
 - **`--domain imported` 无导入态本体时降级启动，不再 `exit 2`（#438）**：当前导入工作区被删除后重启 MCP，`load_imported_runtime()` 抛错被 `main()` 转成 argparse 错误直接退出。现在启动期回退到配置的默认领域继续服务，stderr 打警告，`/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。成功换域后降级标记清除。没有任何可回退的默认领域时仍诚实报错，不随便猜一个领域。

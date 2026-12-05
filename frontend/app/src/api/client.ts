@@ -1179,6 +1179,8 @@ export interface CqTimelineResponse {
   limit: number;
   unassigned_count?: number;
   unassigned_by_source?: Record<string, number>;
+  /** #458：轮次无关的体验 / 埋点事件（如 workbench_viewed），不计入漏轮统计。 */
+  round_agnostic_by_source?: Record<string, number>;
   round?: CqRoundView;
 }
 

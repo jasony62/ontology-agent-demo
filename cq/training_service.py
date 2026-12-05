@@ -675,6 +675,7 @@ _EVENT_LABELS = {
     "workbench_viewed": "查看工作台",
     "round_opened": "开轮",
     "round_closed": "收轮",
+    "criterion_result": "判据核对",
 }
 
 # 用户可见的中文动作名（#252）；码本身仍原样落盘，只翻译展示。
@@ -715,6 +716,15 @@ _ROUND_OUTCOME_LABELS = {
     "closed": "已收口",
     "abandoned": "已放弃",
     "carried": "顺延下轮",
+}
+
+# 验收判据结论（#443）：deferred / unverified 分开，下一步动作不同。
+_CRITERION_RESULT_LABELS = {
+    "pass": "通过",
+    "fail": "不成立",
+    "deferred": "待验",
+    "unverified": "未验",
+    "not_applicable": "不适用",
 }
 
 # 闸门名沿用专名（G1–G4）；仅把内部英文代号翻成中文。
@@ -792,6 +802,11 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
         round_id = str(content.get("round_id") or "")
         outcome = _ROUND_OUTCOME_LABELS.get(str(content.get("outcome") or ""), "已收口")
         return f"收轮：{round_id}（{outcome}）"
+    if event == "criterion_result":
+        criterion = str(content.get("criterion") or "")
+        result = _CRITERION_RESULT_LABELS.get(str(content.get("result") or ""), "未知")
+        note = str(content.get("note") or "").strip()
+        return f"判据 {criterion} — {result}" + (f"：{note}" if note else "")
     # 兜底：至少给出事件名，绝不留「记录：」这种空冒号。
     label = _EVENT_LABELS.get(event, "事件")
     detail = str(content.get("summary") or content.get("reason") or "").strip()

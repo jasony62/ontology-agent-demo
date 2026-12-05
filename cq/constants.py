@@ -73,6 +73,9 @@ ACTION_NAMES = (
 # 轮次收口状态（#442）：closed 正常收口 / abandoned 放弃 / carried 顺延。
 ROUND_OUTCOMES = ("closed", "abandoned", "carried")
 
+# 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
+CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")
+
 # 处置动作（#332）：人对一道题的业务动作，封闭枚举，经专用端点写入。
 # 与 DECISION_KINDS（智能体问什么）正交，不复用、不让调用方自由填。
 DISPOSITION_ACTIONS = ("approve_activate", "revise", "reject", "defer")
@@ -102,6 +105,7 @@ TRAINING_OBSERVATION_EVENTS = (
     "workbench_viewed",
     "round_opened",
     "round_closed",
+    "criterion_result",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -211,6 +215,14 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "round_id": (str, True, None),
         "outcome": (str, True, ROUND_OUTCOMES),
         "next_round": (str, False, None),
+        "note": (str, False, None),
+    },
+    # #443：每条验收判据一条事件；criterion 是跨轮稳定的 slug，不是当轮序号。
+    "criterion_result": {
+        "round_id": (str, True, None),
+        "criterion": (str, True, None),
+        "result": (str, True, CRITERION_RESULTS),
+        "evidence_ref": (str, False, None),
         "note": (str, False, None),
     },
 }

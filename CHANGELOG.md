@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- **回归写回覆盖率的审计行补轮次号（#454）**：`cq_store.record_run_cache()` 写回每题 `coverage_cache` 时，`save_set()` 调用漏传 `round_id`，导致带本轮时间戳的 `system/system` 审计行在 `timeline(round_id=R)` 里查不到，`unassigned_by_source.audit` 多计一条。现在随 `run["round_id"]` 透传（MCP 与 REST 两条路径同时覆盖），不传轮次的回归仍写旧结构、行为不变；actor 保持 `system/system`，不改单题增删改的轮次归属。
 - **切换领域后 MCP 不再丢失框架级建议工具（#436）**：`/control/switch-domain` 的 `_reregister_tools()` 把 6 个 `ontology_advice_*` 混进「通用工具」集合，换域时按并集删除、却只重挂引擎通用工具，导致工具数从 22 掉到 16 且无法自愈。工具改为按生命周期分三类：领域工具 / 框架通用工具 / 框架级扩展工具（建议工具等，登记为可重放的注册器），换域时各走各的注册器。`/control/status` 新增 `extra_tools` 计数，API 的 `mcp_sync` 同步透传 `generic_tools` / `extra_tools`。
 - **`--domain imported` 无导入态本体时降级启动，不再 `exit 2`（#438）**：当前导入工作区被删除后重启 MCP，`load_imported_runtime()` 抛错被 `main()` 转成 argparse 错误直接退出。现在启动期回退到配置的默认领域继续服务，stderr 打警告，`/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。成功换域后降级标记清除。没有任何可回退的默认领域时仍诚实报错，不随便猜一个领域。
 - **导入含 SHACL / SKOS 的本体不再把默认命名空间判成 `sh:#` / `skos:#`（#433）**：`resolve_ns()` 在 xml:base 之后新增「TBox 声明主语所在前缀」优先级——`owl:Class` / `owl:ObjectProperty` / `owl:DatatypeProperty` / `owl:AnnotationProperty` / `owl:NamedIndividual` 的主语命名空间优先于全图术语频率，且业务词表优先于 SHACL / SKOS / DC 等元词表；频率兜底也扩展排除了这些元词表。SHACL 形状带来 9 个 `sh:` 术语、业务只有 8 个 `ex:` 术语时，`edit-model.namespace` 仍为业务前缀，保存不再把类 / 属性写进 `sh:` 并删除原实体；原 `skos:altLabel` / SHACL 声明原样保留。默认 `agent_task` 与带 `xml:base` 的 RDF/XML 行为不变。

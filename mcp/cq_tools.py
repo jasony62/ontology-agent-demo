@@ -401,8 +401,11 @@ def register_tools(server, get_engine, get_cq_context) -> None:
     @server.tool(description=(
         "对当前 CQ 集执行回归（当前内存引擎，LLM-free）。want=json 返回结构化结果；"
         "want=junit / cq-test 返回对应文本。会写 runs/、回写 coverage_cache 与指标。"))
-    def cq_regression(want: str = "json", round_id: str = "",
+    def cq_regression(want: str = "json", actor: str = "", round_id: str = "",
                       ontology_id: str = "") -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         round_name, round_error = _round_name(round_id)
         if round_error:
             return round_error
@@ -413,7 +416,8 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 get_engine(), data.get("cases") or [], suite=str(data.get("suite") or ""),
             )
             run["actor_type"] = "agent"
-            run["actor"] = "mcp"
+            # #448：断言官的自报角色要落进 run；回归事件与指标都从这里取值。
+            run["actor"] = actor_name
             # #446：run 与 regression_run 事件同值，按轮回读两处都命中。
             if round_name:
                 run["round_id"] = round_name
@@ -424,7 +428,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 target, run, f"runs/{run_path.name}")
             if run["total"] > 0:
                 cq_store.record_metric(target, "cq_evaluated_real", {
-                    "actor_type": "agent", "actor": "mcp",
+                    "actor_type": "agent", "actor": actor_name,
                     "coverage_real": run["coverage_real"],
                     "trend_delta": None, "total": run["total"], "pass": run["pass"],
                 })

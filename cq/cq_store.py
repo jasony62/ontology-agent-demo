@@ -1126,28 +1126,42 @@ def save_run(ontology_id: str, run: dict, kind: str = "cq") -> Path:
     return path
 
 
-def list_runs(ontology_id: str, limit: int = 20, kind: str = "cq") -> list[dict]:
+def list_runs(
+    ontology_id: str, limit: int = 20, kind: str = "cq", round_id: str = "",
+) -> list[dict]:
+    """回归历史（新到旧）；#467 传 round_id 时只返回该轮的 run。"""
     directory = runs_dir(ontology_id, kind)
     if not directory.is_dir():
         return []
     runs = []
-    for path in sorted(directory.glob("*.json"), reverse=True)[:limit]:
+    for path in sorted(directory.glob("*.json"), reverse=True):
         data = _read_json(path)
-        if data:
-            runs.append(data)
+        if not data:
+            continue
+        if round_id and str(data.get("round_id") or "") != round_id:
+            continue
+        runs.append(data)
+        if len(runs) >= limit:
+            break
     return runs
 
 
-def record_metric(ontology_id: str, event: str, payload: dict) -> None:
+def record_metric(
+    ontology_id: str, event: str, payload: dict, *, round_id: str = "",
+) -> None:
     path = metrics_path(ontology_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    line = {
+        "ts": _now(),
+        "event": event,
+        "ontology_id": ontology_id,
+        **payload,
+    }
+    # #467：度量事件能归轮的就归轮（如回归结果）；无轮度量保持旧结构。
+    if round_id:
+        line["round_id"] = str(round_id)
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({
-            "ts": _now(),
-            "event": event,
-            "ontology_id": ontology_id,
-            **payload,
-        }, ensure_ascii=False) + "\n")
+        handle.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 def read_metrics(ontology_id: str) -> list[dict]:
@@ -1181,6 +1195,8 @@ def record_run_cache(ontology_id: str, run: dict) -> dict:
             "conclusion": 1 if result.get("state") == "pass" else 0,
             "earl": result.get("state"),
             "ran_at": run.get("ran_at"),
+            # #467：缓存标明来自哪一轮；按轮覆盖从 runs/<round> 回看，不覆盖写历史。
+            "round_id": str(run.get("round_id") or ""),
         }
     save_set(
         ontology_id, data, actor_type="system", actor="system", action="save",

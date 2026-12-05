@@ -100,7 +100,9 @@ def test_unassigned_events_are_excluded_from_round_and_queryable(ws):
     assert workbench["round_id"] == ""
     assert loose["round"] == {
         "id": "", "unassigned": True, "event_count": 2,
-        "opened": False, "closed": False, "warning": "", "warning_text": "",
+        "opened": False, "closed": False,
+        "opened_count": 0, "closed_count": 0, "post_close_count": 0,
+        "warning": "", "warning_text": "",
     }
 
 
@@ -220,3 +222,115 @@ def test_rest_and_mcp_timeline_expose_round_filter(ws):
         payload = json.loads(result.content[0].text)
     assert len(payload["items"]) == 2
     assert payload["round"]["id"] == "R06"
+
+
+def test_reserved_round_id_is_rejected(ws):
+    """#468：保留值 __unassigned__ 不能被当成真实轮次号。"""
+    with pytest.raises(ValueError, match="保留"):
+        training_log.validate_round_id("__unassigned__")
+    with pytest.raises(training_service.TrainingError, match="保留"):
+        _write("round_opened", {"round_id": "__unassigned__"})
+
+    client = TestClient(M.app)
+    response = client.post(
+        "/api/domains/current/cq/rounds", json={"round_id": "__unassigned__"},
+    )
+    assert response.status_code == 400
+    assert "保留" in response.text
+
+
+def test_round_view_reports_repeat_open_close_and_post_close(ws):
+    """#468：重复开收与收口后追加如实计数，不静默吞掉。"""
+    _write("round_opened", {"round_id": "R08"})
+    _write("round_opened", {"round_id": "R08"})
+    _write("gate_result", {"gate": "G1", "status": "pass", "round_id": "R08"})
+    _write("round_closed", {"round_id": "R08", "outcome": "closed"})
+    _write("gate_result", {"gate": "G2", "status": "pass", "round_id": "R08"})
+
+    view = _round_items("R08")["round"]
+    assert view["opened_count"] == 2
+    assert view["closed_count"] == 1
+    assert view["post_close_count"] == 1
+    assert view["outcome"] == "closed"
+
+
+def test_rounds_endpoint_and_open_close(ws):
+    """#466：轮次清单 / 开轮 / 收轮三个 HTTP 出口。"""
+    client = TestClient(M.app)
+    opened = client.post("/api/domains/current/cq/rounds", json={
+        "round_id": "R09", "note": "本轮目标：补齐收口依据",
+    })
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    assert body["current_round"] == "R09"
+    entry = next(item for item in body["rounds"] if item["round_id"] == "R09")
+    assert entry["opened_count"] == 1
+    assert entry["is_current"] is True
+    assert body["event"]["event"] == "round_opened"
+    assert body["event"]["content"]["note"] == "本轮目标：补齐收口依据"
+
+    listed = client.get("/api/domains/current/cq/rounds")
+    assert listed.status_code == 200
+    assert listed.json()["current_round"] == "R09"
+
+    closed = client.post("/api/domains/current/cq/rounds/R09/close", json={
+        "outcome": "carried", "next_round": "R10", "note": "顺延到下一轮",
+    })
+    assert closed.status_code == 200, closed.text
+    entry = next(item for item in closed.json()["rounds"] if item["round_id"] == "R09")
+    assert entry["closed_count"] == 1
+    assert entry["outcome"] == "carried"
+    assert entry["next_round"] == "R10"
+    assert entry["note"] == "顺延到下一轮"
+
+
+def test_round_scoped_runs_cache_coverage_metrics_and_cases(ws):
+    """#467：回归缓存 / runs / coverage / metrics / 按轮反查都有轮次口径。"""
+    run_round = {
+        "ran_at": "2026-12-05T10:00:00+00:00", "suite": "t",
+        "total": 1, "pass": 1, "fail": 0, "cannot_tell": 0, "not_tested": 0,
+        "coverage_real": 1.0, "cases": [{"id": "Q1", "state": "pass"}],
+        "round_id": "R11",
+    }
+    run_other = {
+        **run_round, "ran_at": "2026-12-05T11:00:00+00:00", "round_id": "R12",
+    }
+    cq_store.save_run(ws, run_round)
+    cq_store.record_run_cache(ws, run_round)
+    cq_store.save_run(ws, run_other)
+    cq_store.record_run_cache(ws, run_other)
+    cache = cq_store.get_set(ws)["cases"][0]["coverage_cache"]
+    assert cache["round_id"] == "R12"  # 缓存仍是最新一次，但标明来源轮次
+
+    client = TestClient(M.app)
+    runs = client.get("/api/domains/current/cq/runs?round=R11")
+    assert runs.status_code == 200, runs.text
+    assert [run["round_id"] for run in runs.json()["runs"]] == ["R11"]
+
+    _write("case_authored", {"case_id": "Q1", "round_id": "R11"})
+    cases = client.get("/api/domains/current/cq/rounds/R11/cases")
+    assert cases.status_code == 200, cases.text
+    assert cases.json()["case_ids"] == ["Q1"]
+
+    coverage = client.get("/api/domains/current/cq/coverage?round=R11")
+    assert coverage.status_code == 200, coverage.text
+    assert coverage.json()["round_id"] == "R11"
+    assert coverage.json()["summary"]["cases"] == 1
+
+    metrics = client.get("/api/domains/current/cq/metrics?round=R11")
+    assert metrics.status_code == 200, metrics.text
+    assert metrics.json()["round_id"] == "R11"
+
+
+def test_round_filters_reject_reserved_value(ws):
+    """#468：读端点的轮次参数同样拒绝保留值。"""
+    client = TestClient(M.app)
+    for path in (
+        "/api/domains/current/cq/runs?round=__unassigned__",
+        "/api/domains/current/cq/coverage?round=__unassigned__",
+        "/api/domains/current/cq/metrics?round=__unassigned__",
+        "/api/domains/current/cq/rounds/__unassigned__/cases",
+    ):
+        response = client.get(path)
+        assert response.status_code == 400, path
+        assert "保留" in response.text

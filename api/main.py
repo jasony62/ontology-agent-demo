@@ -120,6 +120,7 @@ from .schemas import (
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
     DescribeRequest, SaveOntologyRequest, EditModel, SimulationRequest, CqLocateRequest,
     CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqDispositionRequest, CqDecisionRequest,
+    CqRoundOpenRequest, CqRoundCloseRequest,
     AdviceDispositionRequest, AdviceRequestCreate,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest,
     QueryVisualRequest,
@@ -2809,7 +2810,7 @@ def cq_regression_run(payload: dict | None = Body(None)):
             "trend_delta": trend,
             "total": run["total"],
             "pass": run["pass"],
-        })
+        }, round_id=round_id)
     return {**run, "trend_delta": trend}
 
 
@@ -2908,11 +2909,18 @@ def cq_regression_explain_case(
         200: {"model": OpenEnvelope, "description": "最近若干次回归结果（新到旧）与趋势。"},
     },
 )
-def cq_regression_runs(limit: int = Query(20, ge=1, le=100, description="最多返回多少条历史（新到旧）")):
-    """返回最近若干次回归结果（新到旧），供页面显示趋势。"""
+def cq_regression_runs(
+    limit: int = Query(20, ge=1, le=100, description="最多返回多少条历史（新到旧）"),
+    round: str = Query("", description="可选轮次过滤；空 = 全部"),
+):
+    """返回最近若干次回归结果（新到旧），供页面显示趋势；#467 支持按轮过滤。"""
     ontology_id, _ = _cq_identity()
-    runs = cq_store.list_runs(ontology_id, limit=limit)
-    return {"ontology_id": ontology_id, "runs": runs}
+    try:
+        round_id = training_log.validate_round_id(round)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    runs = cq_store.list_runs(ontology_id, limit=limit, round_id=round_id)
+    return {"ontology_id": ontology_id, "round_id": round_id, "runs": runs}
 
 
 @app.get(
@@ -2924,14 +2932,18 @@ def cq_regression_runs(limit: int = Query(20, ge=1, le=100, description="最多�
         **ERROR_400,
     },
 )
-def cq_mention_coverage():
-    """哪些类/属性从未被任何 CQ 题干提到（#215，字面口径、纯读）。"""
+def cq_mention_coverage(round: str = Query("", description="可选轮次过滤：只算该轮事件涉及的题目")):
+    """哪些类/属性从未被任何 CQ 题干提到（#215，字面口径、纯读）；#467 支持按轮。"""
     ontology_id, seed = _cq_identity()
     try:
-        result = cq_coverage.coverage(ENGINE, ontology_id, seed)
+        round_id = training_log.validate_round_id(round)
+        case_ids = (
+            training_service.case_ids_for_round(ontology_id, round_id) if round_id else None
+        )
+        result = cq_coverage.coverage(ENGINE, ontology_id, seed, case_ids=case_ids)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"ontology_id": ontology_id, **result}
+    return {"ontology_id": ontology_id, "round_id": round_id or "", **result}
 
 
 @app.get(
@@ -2942,10 +2954,16 @@ def cq_mention_coverage():
         200: {"model": OpenEnvelope, "description": "填充率 / 采纳率 / 往返轮次 / 决策时延 / CQM 与质量分解；护栏无数据源时明确标注不可用。"},
     },
 )
-def cq_metrics():
-    """聚合北极星指标（#239）；只读，不写 metrics.jsonl。"""
+def cq_metrics(round: str = Query("", description="可选轮次过滤；空 = 全量口径")):
+    """聚合北极星指标（#239）；只读，不写 metrics.jsonl；#467 支持按轮。"""
     ontology_id, seed = _cq_identity()
-    return {"ontology_id": ontology_id, **training_service.metrics_for(ENGINE, ontology_id, seed)}
+    try:
+        result = training_service.metrics_for(
+            ENGINE, ontology_id, seed, round_id=round,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ontology_id": ontology_id, "round_id": training_log.validate_round_id(round), **result}
 
 
 @app.post(
@@ -3118,6 +3136,115 @@ def cq_timeline(
         limit=limit,
         round_id=round,
     )}
+
+
+@app.get(
+    "/api/domains/current/cq/rounds",
+    tags=["通用查询"],
+    summary="CQ 轮次清单",
+    responses={
+        200: {"model": OpenEnvelope, "description": "轮次清单（新到旧）、当前轮、开收次数与收口结论。"},
+    },
+)
+def cq_rounds():
+    """轮次清单（#466 / #467）：从事件流派生，不新增存储。"""
+    ontology_id, _ = _cq_identity()
+    return {"ontology_id": ontology_id, **training_service.list_rounds(ontology_id)}
+
+
+@app.post(
+    "/api/domains/current/cq/rounds",
+    tags=["通用查询"],
+    summary="开轮",
+    responses={
+        200: {"model": OpenEnvelope, "description": "写入 round_opened 后的轮次清单与事件。"},
+        **ERROR_400,
+    },
+)
+def cq_open_round(req: CqRoundOpenRequest):
+    """开一轮（#466）：只写 `round_opened`，不引入轮次状态机。"""
+    ontology_id, _ = _cq_identity()
+    payload: dict = {"round_id": req.round_id}
+    for key in ("snapshot_ref", "baseline", "note"):
+        value = str(getattr(req, key) or "").strip()
+        if value:
+            payload[key] = value
+    try:
+        result = training_service.training_write(
+            ontology_id, "round_opened", payload,
+            actor_type="human", actor="web",
+        )
+    except training_service.TrainingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ontology_id": ontology_id,
+        **training_service.list_rounds(ontology_id),
+        "event": result["event"],
+    }
+
+
+@app.post(
+    "/api/domains/current/cq/rounds/{round_id}/close",
+    tags=["通用查询"],
+    summary="收轮",
+    responses={
+        200: {"model": OpenEnvelope, "description": "写入 round_closed 后的轮次清单与事件。"},
+        **ERROR_400,
+    },
+)
+def cq_close_round(
+    round_id: str = ApiPath(..., description="要收口的轮次号"),
+    req: CqRoundCloseRequest = Body(..., description="收口结论与可选说明。"),
+):
+    """收一轮（#466）：写 `round_closed`；收口后仍允许追加事件（弱一致）。"""
+    ontology_id, _ = _cq_identity()
+    payload: dict = {"round_id": round_id, "outcome": req.outcome}
+    for key in ("next_round", "note"):
+        value = str(getattr(req, key) or "").strip()
+        if value:
+            payload[key] = value
+    try:
+        result = training_service.training_write(
+            ontology_id, "round_closed", payload,
+            actor_type="human", actor="web",
+        )
+    except training_service.TrainingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ontology_id": ontology_id,
+        **training_service.list_rounds(ontology_id),
+        "event": result["event"],
+    }
+
+
+@app.get(
+    "/api/domains/current/cq/rounds/{round_id}/cases",
+    tags=["通用查询"],
+    summary="按轮反查题目",
+    responses={
+        200: {"model": OpenEnvelope, "description": "该轮事件涉及的题目 id（从事件流派生）。"},
+        **ERROR_400,
+    },
+)
+def cq_round_cases(
+    round_id: str = ApiPath(..., description="轮次号；保留值 __unassigned__ 不支持"),
+):
+    """按轮反查涉及的题目（#467）：不改题目结构，只从事件流推导。"""
+    ontology_id, _ = _cq_identity()
+    try:
+        case_ids = training_service.case_ids_for_round(ontology_id, round_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ontology_id": ontology_id,
+        "round_id": round_id,
+        "case_ids": sorted(case_ids),
+        "count": len(case_ids),
+    }
 
 
 @app.post(

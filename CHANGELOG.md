@@ -9,6 +9,9 @@
 
 ### Added
 
+- **CQ 轮次在界面可见、可选、可开收（#466）**：概览 / 题目 / 训练共用轮次条，显示当前轮次号、进行中 / 已收口、开轮时间与收口后追加条数，无开轮记录时明确写「当前未开轮」；下拉可按轮筛选，训练时间线与回归记录跟随。新增 `GET /cq/rounds`、`POST /cq/rounds`（开轮）、`POST /cq/rounds/{id}/close`（收轮）三个 HTTP 出口，人不必再绕道 MCP；题目详情与最近评估补轮次标记。
+- **CQ 按轮消费口径（#467）**：回归 run 与 `coverage_cache` 补 `round_id`（缓存保留最新一次但标明来源轮）；`GET /cq/runs` / `/cq/coverage` / `/cq/metrics` 新增可选 `round`，不传保持全量口径；`coverage` 按轮时只算该轮涉及的题，`metrics` 按轮过滤事件 / 审计 / run / 已归轮度量；新增 `GET /cq/rounds/{id}/cases` 从事件流反查题目，不改题目结构。已知轮次的回归度量写入 `round_id`，系统级度量仍不带轮。
+- **轮次边界规则（#468）**：`round_id` 校验拒绝系统保留值 `__unassigned__`，避免该轮事件既查不到也不进未归属桶；`timeline` 的 `round` 视图补 `opened_count` / `closed_count` / `post_close_count`，重复开收与收口后追加如实计数，不静默采用最后一条。
 - **整集入库可写套件级作者留痕（#463）**：新增观测事件 `case_suite_authored`（`suite` 必填、`summary` 可选，可带 `round_id` 与 `actor`），经 `cq_training_write` 写入；整集覆盖入库不再只能靠审计 `save` 充当间接证据。既有逐题 `case_authored` / `case_released` 的 schema、文案与写入路径不变；时间线归入观测类，事件记录显示「整集入库」。
 - **`cq_case_upsert` 标明「按新增处理」（#464）**：传入的 `id` 在当前题集中不存在时，返回新增的 `id_not_found` 字段说明「已按新增处理」，调用方不必再读 `action` 才能发现旧 id 没命中；id 存在时响应与当前一致，不改变 upsert 的「有则更新、无则新增」语义。
 - **训练页补齐轮级决策入口（#460）**：不带 `case_id` 的决策（是否接受收口依据、放行、下一轮方向、熔断恢复等）原来只显示计数、没有可操作落点，人只能口述让智能体转述。训练页在「人机分工」条下方新增「轮级待确认」区，复用题级决策卡（授权 → 选项 / 说明 → 二次确认 → 提交）；角色条「N 件待决定」与「下一步 → 去处理」把轮级决策并入门槛，只有轮级待决时「去处理」也会定位到该区。概览的 `decision_counts` / `pending_questions` / `next_suggested` 口径不变，`feedback_received` 仍由通道注入来源（Web = `direct`）。

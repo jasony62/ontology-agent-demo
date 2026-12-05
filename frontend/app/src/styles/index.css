@@ -1504,6 +1504,33 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-meta-tech { margin-left: 4px; color: var(--muted); }
 .cq-toolbar-actions { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; justify-content: flex-start; }
 .cq-toolbar-actions .btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+/* #466：轮次条 —— 当前轮、筛选、开收入口；三页共用。 */
+.cq-round-bar {
+  display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap;
+  margin: 8px 0 10px; padding: 7px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.cq-round-current { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.cq-round-current b { color: var(--heading); font-size: 12.5px; }
+.cq-round-current code { font-size: 12.5px; color: var(--text); }
+.cq-round-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.cq-round-filter select {
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+  background: var(--panel); color: var(--text); font-size: 12px;
+}
+.cq-round-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.cq-round-message { font-size: 12px; color: var(--muted); }
+.cq-round-message.warn { color: var(--danger, #b45309); }
+.cq-round-form {
+  flex: 1 1 100%; display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px dashed var(--border);
+}
+.cq-round-form .field { min-width: 160px; flex: 0 1 240px; }
+.cq-round-form input, .cq-round-form select {
+  width: 100%; border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 8px; background: var(--panel); color: var(--text); font-size: 12.5px;
+}
 /* #250 R1 / #307：四组工具左对齐；组标签行内，去掉外框，压缩垂直空间。 */
 .cq-tool-group {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;

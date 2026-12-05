@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
-import type { CqAuditEntry, CqAxiomItem, CqAxiomsResult, CqCaseRunResult, CqCoverageResponse, CqDispositionResult, CqEvidence, CqLocateResult, CqMetricsResponse, CqResumeResponse, CqRun, CqSetCase, CqSetResponse, DomainInfo, GuideRuntime } from '../api/client';
+import type { CqAuditEntry, CqAxiomItem, CqAxiomsResult, CqCaseRunResult, CqCoverageResponse, CqDispositionResult, CqEvidence, CqLocateResult, CqMetricsResponse, CqResumeResponse, CqRoundListResponse, CqRun, CqSetCase, CqSetResponse, DomainInfo, GuideRuntime } from '../api/client';
 import {
   EXPECTED_TYPE_OPTIONS,
   STATUS_OPTIONS,
@@ -17,6 +17,7 @@ import {
 } from '../lib/cqLabels';
 import { ApiError } from '../api/client';
 import { formatLocalTime } from '../lib/time';
+import { notifyCqTrainingChanged } from '../lib/cqTrainingEvent';
 import CqPromptsPanel from './CqPromptsPanel';
 import CqTrainingPage from './CqTrainingPage';
 import CqOverviewView from './CqOverviewView';
@@ -89,6 +90,13 @@ function cqHash(tab: CqTabName, query: string): string {
   return trimmed ? `${base}?q=${encodeURIComponent(trimmed)}` : base;
 }
 
+// #466：轮次收口结论的人话；与后端 ROUND_OUTCOMES 一一对应。
+const ROUND_OUTCOME_LABELS: Record<string, string> = {
+  closed: '正常收口',
+  abandoned: '放弃',
+  carried: '顺延',
+};
+
 function toCasePatch(item: CqSetCase): Partial<CqSetCase> {
   const out: Record<string, unknown> = {};
   for (const key of CASE_WRITE_FIELDS) {
@@ -144,6 +152,16 @@ export default function CqPage() {
   const [coverageError, setCoverageError] = useState<string | null>(null);
   const [health, setHealth] = useState<Record<string, unknown> | null>(null);
   const [resumePreview, setResumePreview] = useState<CqResumeResponse | null>(null);
+  // #466：轮次可见 / 可选 / 可开收；轮次筛选同时传给时间线与回归记录。
+  const [roundList, setRoundList] = useState<CqRoundListResponse | null>(null);
+  const [roundFilter, setRoundFilter] = useState('');
+  const [roundPanel, setRoundPanel] = useState<'open' | 'close' | null>(null);
+  const [roundBusy, setRoundBusy] = useState(false);
+  const [roundDraft, setRoundDraft] = useState('');
+  const [roundNote, setRoundNote] = useState('');
+  const [roundOutcome, setRoundOutcome] = useState<'closed' | 'abandoned' | 'carried'>('closed');
+  const [nextRound, setNextRound] = useState('');
+  const [roundMessage, setRoundMessage] = useState<string | null>(null);
 
   // #269 / R22：领域显示名（有中文标签时领导模式不露 snake_case 标识符）。
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
@@ -251,14 +269,18 @@ export default function CqPage() {
       setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
       const [
         healthResult, resumeResult, auditResult, metricsResult, coverageResult, domainsResult, guideResult,
+        roundsResult,
       ] = await Promise.allSettled([
         api.health(), api.cqResume(), api.cqAudit(5), api.cqMetrics(), api.cqCoverage(), api.domains(), api.guide(),
+        api.cqRounds(),
       ]);
       const failed: string[] = [];
       if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
       else failed.push('服务健康');
       if (resumeResult.status === 'fulfilled') setResumePreview(resumeResult.value);
       else failed.push('待决状态');
+      if (roundsResult.status === 'fulfilled') setRoundList(roundsResult.value);
+      else failed.push('轮次');
       if (auditResult.status === 'fulfilled') setRecentAudit(auditResult.value.entries);
       else failed.push('最近变更');
       if (metricsResult.status === 'fulfilled') setMetrics(metricsResult.value);
@@ -296,6 +318,80 @@ export default function CqPage() {
     contentProbe.reset();
     await load();
   };
+
+  // #466：当前轮 / 建议轮次 / 开收动作；不改数据模型，只写 round_opened / round_closed。
+  const currentRoundId = roundList?.current_round || '';
+  const currentRoundEntry = roundList?.rounds.find(
+    (item) => item.round_id === currentRoundId,
+  );
+  const suggestedRoundId = `R${(roundList?.rounds.length ?? 0) + 1}-${new Date()
+    .toISOString().slice(0, 10).replace(/-/g, '')}`;
+
+  const openRound = async () => {
+    const id = roundDraft.trim() || suggestedRoundId;
+    setRoundBusy(true);
+    setError(null);
+    try {
+      await api.cqOpenRound({
+        round_id: id,
+        ...(roundNote.trim() ? { note: roundNote.trim() } : {}),
+      });
+      setRoundPanel(null);
+      setRoundDraft('');
+      setRoundNote('');
+      setNotice(`已开轮：${id}`);
+      setNoticeTone('ok');
+      setRoundMessage(`已开轮：${id}`);
+      await load();
+      notifyCqTrainingChanged();
+    } catch (e) {
+      setError(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
+      setRoundMessage(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRoundBusy(false);
+    }
+  };
+
+  const closeRound = async () => {
+    if (!currentRoundId) return;
+    setRoundBusy(true);
+    setError(null);
+    try {
+      await api.cqCloseRound(currentRoundId, {
+        outcome: roundOutcome,
+        ...(nextRound.trim() ? { next_round: nextRound.trim() } : {}),
+        ...(roundNote.trim() ? { note: roundNote.trim() } : {}),
+      });
+      setRoundPanel(null);
+      setRoundNote('');
+      setNextRound('');
+      setNotice(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
+      setNoticeTone(roundOutcome === 'closed' ? 'ok' : 'warn');
+      setRoundMessage(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
+      await load();
+      notifyCqTrainingChanged();
+    } catch (e) {
+      setError(`收轮失败：${e instanceof Error ? e.message : String(e)}`);
+      setRoundMessage(`收轮失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRoundBusy(false);
+    }
+  };
+
+  // 轮次筛选变化时重读回归记录；时间线由 CqTrainingPage 的 round prop 自行取数。
+  useEffect(() => {
+    if (!data) return;
+    let cancelled = false;
+    api.cqRuns(20, roundFilter === '__unassigned__' ? '' : roundFilter)
+      .then((history) => {
+        if (cancelled) return;
+        setRuns(roundFilter === '__unassigned__'
+          ? history.runs.filter((run) => !run.round_id)
+          : history.runs);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [data, roundFilter]);
 
   const cases = useMemo(() => data?.cases ?? [], [data]);
   const current = useMemo(() => {
@@ -850,6 +946,148 @@ export default function CqPage() {
         </div>
       </div>
 
+      {data && (
+        <section className="cq-round-bar" aria-label="轮次">
+          <div className="cq-round-current">
+            <b>轮次</b>
+            {currentRoundId ? (
+              <>
+                <code>{currentRoundId}</code>
+                <span className={`cq-badge ${currentRoundEntry?.closed_count ? 'muted' : 'ok'}`}>
+                  {currentRoundEntry?.closed_count
+                    ? `已收口${currentRoundEntry.outcome ? ` · ${ROUND_OUTCOME_LABELS[currentRoundEntry.outcome] ?? currentRoundEntry.outcome}` : ''}`
+                    : '进行中'}
+                </span>
+                {currentRoundEntry?.opened_at && (
+                  <span className="guide-muted">开于 {formatLocalTime(currentRoundEntry.opened_at)}</span>
+                )}
+                {(currentRoundEntry?.post_close_count ?? 0) > 0 && (
+                  <span className="guide-muted">收口后追加 {currentRoundEntry?.post_close_count} 条</span>
+                )}
+              </>
+            ) : (
+              <span className="guide-muted">当前未开轮</span>
+            )}
+          </div>
+          <label className="cq-round-filter">
+            <span>查看</span>
+            <select
+              aria-label="轮次筛选"
+              value={roundFilter}
+              onChange={(event) => setRoundFilter(event.target.value)}
+            >
+              <option value="">全部轮次</option>
+              <option value="__unassigned__">未归属</option>
+              {(roundList?.rounds ?? []).map((item) => (
+                <option key={item.round_id} value={item.round_id}>
+                  {item.round_id}
+                  {item.outcome ? ` · ${ROUND_OUTCOME_LABELS[item.outcome] ?? item.outcome}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="cq-round-actions">
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={roundBusy}
+              onClick={() => {
+                setRoundMessage(null);
+                setRoundPanel(roundPanel === 'open' ? null : 'open');
+                setRoundDraft(suggestedRoundId);
+                setRoundNote('');
+              }}
+            >
+              开轮
+            </button>
+            {currentRoundId && (
+              <button
+                type="button"
+                className="btn secondary"
+                disabled={roundBusy}
+                onClick={() => {
+                  setRoundMessage(null);
+                  setRoundPanel(roundPanel === 'close' ? null : 'close');
+                  setRoundNote('');
+                  setNextRound('');
+                }}
+              >
+                收轮
+              </button>
+            )}
+          </div>
+          {roundMessage && (
+            <span className={`cq-round-message${roundMessage.includes('失败') ? ' warn' : ''}`}>
+              {roundMessage}
+            </span>
+          )}
+          {roundPanel === 'open' && (
+            <div className="cq-round-form">
+              <label className="field">
+                <span className="field-label">轮次号</span>
+                <input
+                  value={roundDraft}
+                  onChange={(event) => setRoundDraft(event.target.value)}
+                  placeholder="如 R01-20261205"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">本轮目标 / 范围（选填）</span>
+                <input
+                  value={roundNote}
+                  onChange={(event) => setRoundNote(event.target.value)}
+                  placeholder="如：补齐收口依据，只改断言"
+                />
+              </label>
+              <span className="guide-muted">建议 R序号-YYYYMMDD；保留值 __unassigned__ 不可用。</span>
+              <button type="button" className="btn" disabled={roundBusy} onClick={() => void openRound()}>
+                确认开轮
+              </button>
+              <button type="button" className="btn link" onClick={() => setRoundPanel(null)}>取消</button>
+            </div>
+          )}
+          {roundPanel === 'close' && (
+            <div className="cq-round-form">
+              <label className="field">
+                <span className="field-label">收口结论</span>
+                <select
+                  value={roundOutcome}
+                  onChange={(event) => setRoundOutcome(
+                    event.target.value as 'closed' | 'abandoned' | 'carried',
+                  )}
+                >
+                  <option value="closed">正常收口</option>
+                  <option value="abandoned">放弃</option>
+                  <option value="carried">顺延</option>
+                </select>
+              </label>
+              {roundOutcome === 'carried' && (
+                <label className="field">
+                  <span className="field-label">顺延到</span>
+                  <input
+                    value={nextRound}
+                    onChange={(event) => setNextRound(event.target.value)}
+                    placeholder="下一轮轮次号（选填）"
+                  />
+                </label>
+              )}
+              <label className="field">
+                <span className="field-label">收口说明（选填）</span>
+                <input
+                  value={roundNote}
+                  onChange={(event) => setRoundNote(event.target.value)}
+                  placeholder="如：本轮通过，下一轮补边界用例"
+                />
+              </label>
+              <button type="button" className="btn" disabled={roundBusy} onClick={() => void closeRound()}>
+                确认收轮
+              </button>
+              <button type="button" className="btn link" onClick={() => setRoundPanel(null)}>取消</button>
+            </div>
+          )}
+        </section>
+      )}
+
       {showGlossary && tab === 'overview' && <CqGlossary onClose={() => setShowGlossary(false)} />}
       {showPrompts && <CqPromptsPanel onClose={() => setShowPrompts(false)} />}
       {demoCase && (
@@ -914,7 +1152,11 @@ export default function CqPage() {
           )}
         </>
       ) : tab === 'training' ? (
-        <CqTrainingPage onGoToCases={() => selectTab('cases')} cases={data?.cases ?? []} />
+        <CqTrainingPage
+          onGoToCases={() => selectTab('cases')}
+          cases={data?.cases ?? []}
+          round={roundFilter}
+        />
       ) : (
         <>
           {notice && <div className={`notice-banner${noticeTone === 'warn' ? ' warn' : ''}`} role="status">{notice}</div>}
@@ -1171,6 +1413,7 @@ export default function CqPage() {
                   {runs[0] && (
                     <span>
                       最近评估：{runs[0].pass}/{runs[0].total} 回归通过 · {formatLocalTime(runs[0].ran_at)}
+                      {runs[0].round_id ? ` · 轮次 ${runs[0].round_id}` : ''}
                       {trend === null
                         ? ''
                         : trend === 0
@@ -2150,6 +2393,9 @@ function CqDetail({
     <div className="cq-detail-body">
       <div className="cq-detail-head">
         <span className="guide-example-id" title={`题目 ID：${item.id || '未分配'}`}>#{item.short_id || `Q${String(index + 1).padStart(2, '0')}`}</span>
+        {cache?.round_id ? (
+          <span className="guide-badge muted">轮次 {String(cache.round_id)}</span>
+        ) : null}
         <h3>{item.cq}</h3>
       </div>
       {hasLatinIdentifier(item.cq) && (

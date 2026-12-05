@@ -452,7 +452,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     "actor_type": "agent", "actor": actor_name,
                     "coverage_real": run["coverage_real"],
                     "trend_delta": None, "total": run["total"], "pass": run["pass"],
-                })
+                }, round_id=round_name)
         except ValueError as exc:
             return _error("invalid_ontology", str(exc))
         except Exception as exc:  # noqa: BLE001

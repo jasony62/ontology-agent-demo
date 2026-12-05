@@ -72,6 +72,9 @@ ACTION_NAMES = (
 
 # 轮次收口状态（#442）：closed 正常收口 / abandoned 放弃 / carried 顺延。
 ROUND_OUTCOMES = ("closed", "abandoned", "carried")
+# #468：timeline 的保留过滤值；不能反过来被当成真实轮次号，否则数据会静默消失。
+ROUND_UNASSIGNED = "__unassigned__"
+ROUND_RESERVED_IDS = frozenset({ROUND_UNASSIGNED})
 
 # 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
 CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")

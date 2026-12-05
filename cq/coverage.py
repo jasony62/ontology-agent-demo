@@ -102,10 +102,20 @@ def _public(element: dict) -> dict:
     }
 
 
-def coverage(engine, ontology_id: str, seed_path=None) -> dict:
-    """计算题干提及覆盖；纯读：用 `read_set`，不播种、不写盘。"""
+def coverage(
+    engine, ontology_id: str, seed_path=None, *, case_ids: set[str] | None = None,
+) -> dict:
+    """计算题干提及覆盖；纯读：用 `read_set`，不播种、不写盘。
+
+    #467：`case_ids` 非空时只算这些题（按轮反查得到的题目子集），不传为全量。
+    """
     data = cq_store.read_set(ontology_id, seed_path)
     cases = data.get("cases") if isinstance(data.get("cases"), list) else []
+    if case_ids is not None:
+        cases = [
+            case for case in cases
+            if isinstance(case, dict) and str(case.get("id") or "") in case_ids
+        ]
     elements = _elements(engine)
     for element in elements:
         element["mentioned"] = False

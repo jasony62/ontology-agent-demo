@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +24,8 @@ from cq.constants import TRAINING_EVENT_SCHEMAS, TRAINING_EVENTS
 
 LOG_FILE = "training_log.jsonl"
 EVENT_KEYS = ("ts", "event", "ontology_id", "actor_type", "actor", "content")
+# #442：轮次标识，如 R01-20261205；与 event_id 一样由写侧校验，读侧不改历史行。
+_ROUND_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class TrainingEventError(ValueError):
@@ -73,6 +76,15 @@ def validate_event(event: str, content: dict) -> dict:
                 f"{event}.{field} 非法：{value!r}；合法值：{' / '.join(values)}"
             )
         if kind is str and required and field not in {"option"} and not value.strip():
+            raise _invalid(f"{event}.{field} 不能为空")
+    if "round_id" in content and not _ROUND_ID.match(content["round_id"]):
+        raise _invalid(
+            f"{event}.round_id 非法：{content['round_id']!r}；"
+            "只接受 1–64 位字母 / 数字 / . _ -"
+        )
+    # 轮次相关可选字段：给了就必须是非空字符串，不接受空串占位。
+    for field in ("snapshot_ref", "baseline", "next_round"):
+        if field in content and not str(content[field]).strip():
             raise _invalid(f"{event}.{field} 不能为空")
     if event == "decision_asked":
         # #334：选项与推荐项都可缺省；给了选项就至少 2 项，给了推荐项就必须属于选项。

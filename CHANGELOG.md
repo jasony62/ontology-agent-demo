@@ -7,6 +7,7 @@
 
 ### Added
 
+- **CQ 训练事件新增轮次边界与 `round_id` 过滤（#442）**：新增观测事件 `round_opened`（轮次标识 / 现场快照 / 基线 / 说明）与 `round_closed`（`closed` / `abandoned` / `carried` 收口状态），经 MCP `cq_training_write` 写入；`round_id` 限 1–64 位字母 / 数字 / `.` `_` `-`，轮次相关可选字段不接受空串。其余 18 类事件均可选携带 `round_id`，不传时旧客户端行为逐字节不变。`timeline()` / `GET /api/domains/current/cq/timeline`（`round`）/ MCP `cq_timeline`（`round_id`）支持按轮过滤：只返回同轮训练事件，回读 `round.opened` / `closed` / `outcome`，同轮缺开轮记录时标 `no_round_opened`；传保留值 `__unassigned__` 可查未归属训练事件，响应另带 `unassigned_count`。事件摘要与中文标签补齐「开轮 / 收轮」。
 - **CQ 集新增来源登记与按来源统计（#437）**：题集顶层新增 `sources[]`（`id` / `kind` / `name` / `ref` / `registered_at` / `actor` / `note`，`kind` 复用 `workspace` / `manual` / `review`），题目用 `source_id` 指向来源；缺失来源归入隐式 `legacy`，未知 `source_id` 只进 `unknown_source_ids` 软提示、不拒绝。三处消费方同时落地：CQ 页新增「来源」面板（逐来源题数 / 覆盖率 / 最近一次回归通过率，点击筛题并可「只评估该来源」）、题目详情新增来源卡片、回归 run 新增 `by_source` 归集且 `POST /api/domains/current/cq/regression/run` 支持可选 `source_id`。`sources` 缺省保持旧行为，单题增删改沿用磁盘登记，整集导入不传则重置；`cq_set_write` 支持可选 `sources`。未知字段 / 空 id / 重复 id / 非法 kind 写盘前 400。
 - **编辑模型新增 `labels` 全量语言变体，保存按语言逐条对齐（#434）**：`GET /api/ontology/edit-model` 在单值 `label`（显示用，按 zh > en > 无语言 > 其他语言选）之外，为类 / 对象属性 / 数据属性 / 个体补充只读 `labels: [{value, lang, datatype?}]`。`POST /api/ontology/save` 不再用单值覆盖 `rdfs:label`：无改动另存逐条保留双语 / 三语 / 无语言 / 显式 datatype 标签；只改显示语言那一档时，其余语言原样保留。`labels` 缺省（null / 省略）仍按旧单值语义写回，旧调用方不感知。
 

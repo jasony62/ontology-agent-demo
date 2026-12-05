@@ -129,8 +129,8 @@ docker compose up -d mcp
 |---|---|
 | `cq_set_read(format?, ontology_id?)` | 读当前 CQ 集 + 概览（承诺 / 已定位 / 可答 / 缺口、两档覆盖率）；`format=cq-test` 返回 rdf-construct 兼容 YAML |
 | `cq_set_write(suite?, cases?, content?, sources?, actor?, round_id?, ontology_id?)` | 整集覆盖：直接传 suite+cases，或传 `content`（cq_set.json 文本）走校验导入；原子写 + 审计；`round_id` 写进审计行（#446） |
-| `cq_case_upsert(case, actor?, ontology_id?)` | 单条增改：带 id 且存在则更新，否则自动分配 id 新增 |
-| `cq_case_remove(case_id, actor?, ontology_id?)` | 按稳定 id 删除单题 |
+| `cq_case_upsert(case, actor?, round_id?, ontology_id?)` | 单条增改：带 id 且存在则更新，否则自动分配 id 新增；`round_id` 写进审计与 `case_authored` / `case_released` 事件（#455） |
+| `cq_case_remove(case_id, actor?, round_id?, ontology_id?)` | 按稳定 id 删除单题；`round_id` 写进审计（#455） |
 | `cq_locate(cq, ontology_id?)` | 单题依据定位（只读、不落库）：anchors / coverage / evidence / counts / hint，与 REST `/cq/locate` 一致 |
 | `cq_validate(cases, ontology_id?)` | 批量质检（只读、不落库）：题型是否 CQ4OE 四类、锚点是否命中当前本体、是否与现有集/本批重复；返回每条 `{ok, reasons, warnings}` |
 | `cq_author(focus?, draft?, ontology_id?)` | 出题 + 质检合一：`draft` 为空返回出题指引（next_step 指向 `cq_validate`）；非空对草稿做确定性质检 |

@@ -55,6 +55,7 @@ def _disposed_event(
     status: str,
     actor_type: str,
     actor: str,
+    round_content: dict,
 ) -> dict:
     return training_log.append_event(
         ontology_id,
@@ -65,6 +66,7 @@ def _disposed_event(
             "note": note,
             "review_state": review_state,
             "status": status,
+            **round_content,
         },
         actor_type=actor_type,
         actor=actor,
@@ -79,9 +81,13 @@ def dispose_case(
     actor_type: str = "human",
     actor: str = "web",
     note: str = "",
+    round_id: str = "",
 ) -> dict:
     """按处置码原子写入；枚举外或非法状态直接拒绝，不产生半截状态。"""
     spec = _spec(action)
+    # #455：轮次只做归属标签；先校验形状，非法值在写题 / 写事件前就拒绝。
+    round_id = training_log.validate_round_id(round_id)
+    round_content = {"round_id": round_id} if round_id else {}
     note = str(note or "").strip()
     data = cq_store.get_set(ontology_id)
     index, case = _find(data, case_id)
@@ -128,6 +134,7 @@ def dispose_case(
             actor_type=actor_type, actor=actor,
             before={"status": before_status, "review": before_review},
             after={"status": case.get("status"), "review": review},
+            round_id=round_id,
         )
         case = next(
             (item for item in saved.get("cases") or []
@@ -145,6 +152,7 @@ def dispose_case(
                 "action": "revise_case",
                 "case_id": case_id,
                 "note": note or "请按裁定修改这道题",
+                **round_content,
             },
             actor_type="system",
             actor="cq",
@@ -164,6 +172,7 @@ def dispose_case(
         status=str(case.get("status") or ""),
         actor_type=actor_type,
         actor=actor,
+        round_content=round_content,
     )
     return {
         "action": action,

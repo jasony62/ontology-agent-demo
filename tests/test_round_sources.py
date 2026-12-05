@@ -233,3 +233,217 @@ def test_record_run_cache_without_round_stays_legacy(ws):
     response = client.post("/api/domains/current/cq/regression/run", json={})
     assert response.status_code == 200, response.text
     assert "round_id" not in _cache_audit(ws)
+
+
+def _event(kind: str, ws: str) -> dict:
+    return [event for event in read_events(ws) if event["event"] == kind][-1]
+
+
+def _audit_of(ws: str, action: str) -> dict:
+    rows = [
+        entry for entry in cq_store.read_audit(ws, limit=1000)
+        if entry.get("action") == action
+    ]
+    assert rows, f"没有找到 {action} 审计行"
+    return rows[0]  # read_audit 新到旧，取最近一条
+
+
+def _add_draft(ws: str, cq: str) -> str:
+    added = TestClient(M.app).post("/api/domains/current/cq/cases", json={
+        "cq": cq, "expected_type": "retrieval", "status": "draft",
+    })
+    assert added.status_code == 200, added.text
+    return str(added.json()["case"]["id"])
+
+
+def test_rest_case_crud_carries_round(ws):
+    """验收 1 / 6 / 7：REST 增 / 改 / 删同轮，审计与训练事件归轮，题目对象不被污染。"""
+    client = TestClient(M.app)
+    added = client.post(
+        "/api/domains/current/cq/cases", params={"round_id": ROUND},
+        json={"cq": "本体里有哪些类？", "expected_type": "retrieval", "status": "draft"},
+    )
+    assert added.status_code == 200, added.text
+    case = added.json()["case"]
+    assert case["id"]
+    assert "round_id" not in case
+    assert _audit_of(ws, "add")["round_id"] == ROUND
+    assert _event("case_authored", ws)["content"]["round_id"] == ROUND
+
+    patched = client.patch(
+        f"/api/domains/current/cq/cases/{case['id']}",
+        params={"round_id": ROUND}, json={"status": "active"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert "round_id" not in patched.json()["case"]
+    assert _audit_of(ws, "update")["round_id"] == ROUND
+    assert _event("case_released", ws)["content"]["round_id"] == ROUND
+
+    deleted = client.delete(
+        f"/api/domains/current/cq/cases/{case['id']}", params={"round_id": ROUND},
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert _audit_of(ws, "delete")["round_id"] == ROUND
+
+    body = training_service.timeline(ws, round_id=ROUND, limit=1000)
+    kinds = {item["kind"] for item in body["items"]}
+    assert {"case_authored", "case_released"} <= kinds
+    assert any(item["source"] == "audit" for item in body["items"])
+    # fixture 建集那一条审计是唯一未归属；本轮 CRUD 都归轮。
+    assert body["unassigned_by_source"]["audit"] == 1
+    assert body["unassigned_by_source"]["training"] == 0
+
+
+def test_mcp_case_upsert_and_remove_carry_round(ws):
+    """验收 2：MCP upsert 的新增 / 更新两个分支与 remove 都归轮。"""
+    server = mcp_server.build_cq_server(
+        lambda: M.DOMAINS.current().engine, lambda: (ws, None),
+    )
+
+    def call(name: str, arguments: dict) -> dict:
+        result = asyncio.run(server.call_tool(name, arguments))
+        payload = result.structured_content
+        if payload is None:
+            payload = json.loads(result.content[0].text)
+        return payload
+
+    added = call("cq_case_upsert", {
+        "case": {"cq": "本体里有哪些类？", "expected_type": "retrieval", "status": "draft"},
+        "round_id": ROUND,
+    })
+    assert added["ok"] is True, added
+    assert "round_id" not in added["case"]
+    case_id = added["case"]["id"]
+    assert _audit_of(ws, "add")["round_id"] == ROUND
+    assert _event("case_authored", ws)["content"]["round_id"] == ROUND
+
+    updated = call("cq_case_upsert", {
+        "case": {"id": case_id, "cq": "本体里有哪些类？", "expected_type": "retrieval",
+                 "status": "active"},
+        "round_id": ROUND,
+    })
+    assert updated["ok"] is True, updated
+    assert updated["action"] == "update"
+    assert _audit_of(ws, "update")["round_id"] == ROUND
+    assert _event("case_released", ws)["content"]["round_id"] == ROUND
+
+    removed = call("cq_case_remove", {"case_id": case_id, "round_id": ROUND})
+    assert removed["ok"] is True, removed
+    assert _audit_of(ws, "delete")["round_id"] == ROUND
+
+
+def test_disposition_events_and_audit_carry_round(ws):
+    """验收 3：通过 / 修改 / 暂缓都归轮；暂缓只写事件、不写题集审计。"""
+    client = TestClient(M.app)
+    approve_id = _add_draft(ws, "处置通过")
+    revise_id = _add_draft(ws, "处置修改")
+    defer_id = _add_draft(ws, "处置暂缓")
+
+    approved = client.post(
+        f"/api/domains/current/cq/cases/{approve_id}/disposition",
+        json={"action": "approve_activate", "round_id": ROUND},
+    )
+    assert approved.status_code == 200, approved.text
+    assert _audit_of(ws, "dispose")["round_id"] == ROUND
+    assert _event("case_disposed", ws)["content"]["round_id"] == ROUND
+
+    revised = client.post(
+        f"/api/domains/current/cq/cases/{revise_id}/disposition",
+        json={"action": "revise", "round_id": ROUND},
+    )
+    assert revised.status_code == 200, revised.text
+    assert _event("action_requested", ws)["content"]["round_id"] == ROUND
+    assert _event("case_disposed", ws)["content"]["round_id"] == ROUND
+
+    audits_before = len(cq_store.read_audit(ws, limit=1000))
+    deferred = client.post(
+        f"/api/domains/current/cq/cases/{defer_id}/disposition",
+        json={"action": "defer", "round_id": ROUND},
+    )
+    assert deferred.status_code == 200, deferred.text
+    assert len(cq_store.read_audit(ws, limit=1000)) == audits_before
+    assert _event("case_disposed", ws)["content"]["round_id"] == ROUND
+    assert _event("case_disposed", ws)["content"]["action"] == "defer"
+
+    body = training_service.timeline(ws, round_id=ROUND, limit=1000)
+    kinds = {item["kind"] for item in body["items"]}
+    assert {"case_disposed", "action_requested"} <= kinds
+
+
+def test_invalid_case_round_id_is_rejected_without_writes(ws):
+    """验收 5：REST 400 / MCP invalid_round_id，且不落审计、不落事件。"""
+    before_audits = len(cq_store.read_audit(ws, limit=1000))
+    before_events = len(read_events(ws))
+    client = TestClient(M.app)
+
+    response = client.post(
+        "/api/domains/current/cq/cases", params={"round_id": "R 01"},
+        json={"cq": "本体里有哪些类？", "expected_type": "retrieval"},
+    )
+    assert response.status_code == 400
+    assert "round_id" in response.text
+
+    case_id = _add_draft(ws, "非法轮次处置")
+    before_audits = len(cq_store.read_audit(ws, limit=1000))
+    before_events = len(read_events(ws))
+    response = client.post(
+        f"/api/domains/current/cq/cases/{case_id}/disposition",
+        json={"action": "defer", "round_id": "R" * 65},
+    )
+    assert response.status_code == 400
+    assert "round_id" in response.text
+
+    server = mcp_server.build_cq_server(
+        lambda: M.DOMAINS.current().engine, lambda: (ws, None),
+    )
+    for tool, payload in (
+        ("cq_case_upsert", {
+            "case": {"cq": "本体里有哪些类？", "expected_type": "retrieval"},
+            "round_id": "R 01",
+        }),
+        ("cq_case_remove", {"case_id": case_id, "round_id": "R 01"}),
+    ):
+        result = asyncio.run(server.call_tool(tool, payload))
+        body = result.structured_content
+        if body is None:
+            body = json.loads(result.content[0].text)
+        assert body["ok"] is False
+        assert body["error"]["code"] == "invalid_round_id"
+
+    assert len(cq_store.read_audit(ws, limit=1000)) == before_audits
+    assert len(read_events(ws)) == before_events
+
+
+def test_case_writes_without_round_stay_legacy(ws):
+    """验收 4：不传 round_id 照常写，审计 / 事件不出现该键，查询不归轮。"""
+    client = TestClient(M.app)
+    added = client.post("/api/domains/current/cq/cases", json={
+        "cq": "本体里有哪些类？", "expected_type": "retrieval", "status": "draft",
+    })
+    assert added.status_code == 200, added.text
+    case_id = added.json()["case"]["id"]
+    assert "round_id" not in _audit_of(ws, "add")
+    assert "round_id" not in _event("case_authored", ws)["content"]
+
+    patched = client.patch(
+        f"/api/domains/current/cq/cases/{case_id}", json={"status": "active"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert "round_id" not in _audit_of(ws, "update")
+    assert "round_id" not in _event("case_released", ws)["content"]
+
+    deleted = client.delete(f"/api/domains/current/cq/cases/{case_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert "round_id" not in _audit_of(ws, "delete")
+
+    body = training_service.timeline(
+        ws, round_id=training_service.UNASSIGNED_ROUND, limit=1000,
+    )
+    training_kinds = {
+        item["kind"] for item in body["items"] if item["source"] == "training"
+    }
+    assert {"case_authored", "case_released"} <= training_kinds
+    assert all(
+        item["round_id"] == ""
+        for item in body["items"] if item["source"] == "audit"
+    )

@@ -151,7 +151,7 @@ function stubFetch(
           json: async () => ({ detail: options.patchError }),
         } as unknown as Response;
       }
-      const caseId = decodeURIComponent(url.split('/cq/cases/')[1] || '');
+      const caseId = decodeURIComponent((url.split('/cq/cases/')[1] || '').split('?')[0]);
       const payload = JSON.parse(String(init?.body || '{}'));
       const updated = {
         ...(set.cases.find((item) => item.id === caseId) || {}),
@@ -253,6 +253,7 @@ function stubFetch(
         ok: true, status: 200,
         json: async () => ({
           ontology_id: 'ws-1', depth: 'snapshot',
+          current_round: 'R02-MVP-20261205',
           evaluation: options.evaluation,
           summary: { ...set.summary, pending_decisions: options.pending ?? 0 },
           last_regression: null, pending_decisions: [], pending_followups: [],
@@ -308,6 +309,18 @@ function stubFetch(
         json: async () => ({ suite: '导入的题集', cases: 3 }),
       } as unknown as Response;
     }
+    if (url.includes('/cq/cases/') && method === 'DELETE') {
+      const caseId = decodeURIComponent((url.split('/cq/cases/')[1] || '').split('?')[0]);
+      const removed = set.cases.find((item) => item.id === caseId) || set.cases[0];
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          ...set,
+          deleted: removed,
+          cases: set.cases.filter((item) => item.id !== caseId),
+        }),
+      } as unknown as Response;
+    }
     if (url.includes('/cq/cases') && method === 'POST') {
       const payload = JSON.parse(String(init?.body || '{}'));
       const newCase = { ...payload, id: 'NEW' };
@@ -352,6 +365,13 @@ async function flush() {
   await act(async () => {
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
   });
+}
+
+/** #455：当前轮次由 cq_resume.current_round 提供，测试与桩保持一致。 */
+const ROUND = 'R02-MVP-20261205';
+
+function roundOf(url: RequestInfo | URL): string | null {
+  return new URL(String(url), 'http://localhost').searchParams.get('round_id');
 }
 
 beforeEach(() => {
@@ -924,6 +944,7 @@ describe('CQ 集页（#151 / #203）', () => {
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
       String(url).includes('/cq/cases') && String(init?.method).toUpperCase() === 'POST');
     expect(call).toBeTruthy();
+    expect(roundOf(call![0])).toBe(ROUND);
     const body = JSON.parse(String((call![1] as RequestInit).body));
     expect(body.cq).toContain('新增：本体里有哪些类');
     expect(body.status).toBe('draft');
@@ -1021,6 +1042,7 @@ describe('CQ 集页（#151 / #203）', () => {
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
       String(url).includes('/cq/cases/') && String(init?.method).toUpperCase() === 'PATCH')!;
     expect(call).toBeTruthy();
+    expect(roundOf(call[0])).toBe(ROUND);
     const body = JSON.parse(String((call[1] as RequestInit).body));
     for (const readOnly of [
       'located', 'answerable', 'graduated', 'blockers', 'location',
@@ -1577,13 +1599,34 @@ describe('CQ 集页（#151 / #203）', () => {
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
       String(url).includes('/disposition') && String(init?.method) === 'POST');
     expect(call).toBeTruthy();
-    expect(JSON.parse(String((call![1] as RequestInit).body)).action).toBe('approve_activate');
+    const body = JSON.parse(String((call![1] as RequestInit).body));
+    expect(body.action).toBe('approve_activate');
+    expect(body.round_id).toBe(ROUND);
 
     const result = container!.querySelector('.cq-disposition-result')!;
     expect(result.textContent).toContain('处置结果：审核通过并启用');
     expect(result.textContent).toContain('审核：审核已通过');
     expect(result.textContent).toContain('状态：启用');
     expect(result.textContent).toContain('下一步：跑回归验证');
+  });
+
+  it('删除题目时请求带当前轮次（#455）', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const remove = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '删除')!;
+    await act(async () => { remove.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/cases/') && String(init?.method).toUpperCase() === 'DELETE');
+    expect(call).toBeTruthy();
+    expect(roundOf(call![0])).toBe(ROUND);
+    expect(container!.textContent).toContain('已删除题目');
+    confirmSpy.mockRestore();
   });
 
   it('单题回归就地显示结果，且不发全量评估请求（#338）', async () => {
@@ -1723,6 +1766,8 @@ describe('CQ 集页（#151 / #203）', () => {
     const posts = vi.mocked(fetch).mock.calls.filter(([url, init]) =>
       String(url).includes('/disposition') && String(init?.method) === 'POST');
     expect(posts).toHaveLength(SET.cases.length);
+    expect(posts.every(([, init]) =>
+      JSON.parse(String((init as RequestInit).body)).round_id === ROUND)).toBe(true);
     expect(container!.textContent).toContain('批量处置完成：成功');
     confirmSpy.mockRestore();
   });

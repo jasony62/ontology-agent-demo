@@ -1440,38 +1440,51 @@ export const api = {
   cqExportUrl: (format: 'json' | 'cq-test' | 'junit' | 'markdown' = 'json') =>
     `/api/domains/current/cq/export?format=${format}`,
 
-  /** 单题 CRUD（#154） */
-  cqAddCase: (payload: Partial<CqSetCase>) =>
-    request<CqSetResponse & { case: CqSetCase }>('/api/domains/current/cq/cases', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
+  /** 单题 CRUD（#154）；#455：roundId 取自 cq_resume.current_round，写入审计与训练事件 */
+  cqAddCase: (payload: Partial<CqSetCase>, roundId = '') => {
+    const query = roundId ? `?round_id=${encodeURIComponent(roundId)}` : '';
+    return request<CqSetResponse & { case: CqSetCase }>(
+      `/api/domains/current/cq/cases${query}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  },
 
-  cqUpdateCase: (caseId: string, patch: Partial<CqSetCase>) =>
-    request<CqSetResponse & { case: CqSetCase }>(
-      `/api/domains/current/cq/cases/${encodeURIComponent(caseId)}`,
+  cqUpdateCase: (caseId: string, patch: Partial<CqSetCase>, roundId = '') => {
+    const query = roundId ? `?round_id=${encodeURIComponent(roundId)}` : '';
+    return request<CqSetResponse & { case: CqSetCase }>(
+      `/api/domains/current/cq/cases/${encodeURIComponent(caseId)}${query}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       },
-    ),
+    );
+  },
 
-  cqDeleteCase: (caseId: string) =>
-    request<CqSetResponse & { deleted: CqSetCase }>(
-      `/api/domains/current/cq/cases/${encodeURIComponent(caseId)}`,
+  cqDeleteCase: (caseId: string, roundId = '') => {
+    const query = roundId ? `?round_id=${encodeURIComponent(roundId)}` : '';
+    return request<CqSetResponse & { deleted: CqSetCase }>(
+      `/api/domains/current/cq/cases/${encodeURIComponent(caseId)}${query}`,
       { method: 'DELETE' },
-    ),
+    );
+  },
 
-  /** #332：处置一道题（审核通过并启用 / 修改 / 拒绝出队 / 暂缓） */
-  cqDispose: (caseId: string, action: string, note = '') =>
+  /** #332：处置一道题（审核通过并启用 / 修改 / 拒绝出队 / 暂缓）；#455 带轮次 */
+  cqDispose: (caseId: string, action: string, note = '', roundId = '') =>
     request<CqDispositionResponse>(
       `/api/domains/current/cq/cases/${encodeURIComponent(caseId)}/disposition`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, note }),
+        body: JSON.stringify({
+          action,
+          note,
+          ...(roundId ? { round_id: roundId } : {}),
+        }),
       },
     ),
 

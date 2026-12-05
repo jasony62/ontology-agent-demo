@@ -18,13 +18,28 @@
 
 from __future__ import annotations
 
+import re
+
 from advice import context as advice_context
 from advice import diff as advice_diff
 from advice import store as advice_store
 
+# #440：与 cq_tools 同一口径——actor 只校验格式、不做白名单，空值回落 mcp。
+_ACTOR = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_ACTOR_HINT = "actor 只接受小写字母开头、最长 32 位的 [a-z0-9_-]（如 guanjia / chutiguan）"
+
 
 def _error(code: str, message: str, **extra) -> dict:
     return {"ok": False, "error": {"code": code, "message": message}, **extra}
+
+
+def _actor_name(actor: str) -> tuple[str, dict | None]:
+    value = str(actor or "").strip()
+    if not value:
+        return "mcp", None
+    if not _ACTOR.match(value):
+        return "", _error("invalid_actor", _ACTOR_HINT)
+    return value, None
 
 
 def _forbidden_keys(payload) -> list[str]:
@@ -109,7 +124,11 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         risk: str = "",
         note: str = "",
         request_id: str = "",
+        actor: str = "",
     ) -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         forbidden = _forbidden_keys({"title": title, "category": category, "diff": diff,
                                      "source": source, "why": why, "expected": expected,
                                      "risk": risk, "request_id": request_id})
@@ -159,10 +178,10 @@ def register_tools(server, get_engine, get_advice_context) -> None:
                     "note": note,
                     "request_id": request_id,
                     "actor_type": "agent",
-                    "actor": "mcp",
+                    "actor": actor_name,
                 },
                 actor_type="agent",
-                actor="mcp",
+                actor=actor_name,
             )
         except ValueError as exc:
             return _error("submit_failed", str(exc))

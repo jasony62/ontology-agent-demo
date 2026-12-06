@@ -30,8 +30,8 @@ class CapabilityQueryRequest(BaseModel):
     kind: str = Field(
         "",
         description=(
-            "能力名：框架内置 capability_match / orchestrate，"
-            "或当前领域通过 QUERY_HANDLERS 注册的只读能力。"
+            "能力名：由当前领域通过 QUERY_HANDLERS 注册的只读能力，"
+            "框架不再内置领域动作。"
             "当前可用值见 GET /api/health 的 contract.query_kinds。"
         ),
     )
@@ -62,7 +62,8 @@ class ApplyRequest(BaseModel):
     kind: str = Field(
         "",
         description=(
-            "能力名：框架内置 assign，或当前领域通过 APPLY_HANDLERS 注册的变更能力。"
+            "能力名：由当前领域通过 APPLY_HANDLERS 注册的变更能力，"
+            "框架不再内置领域动作。"
             "当前可用值见 GET /api/health 的 contract.apply_kinds。"
         ),
     )
@@ -607,7 +608,7 @@ class SimulationRequest(BaseModel):
 
     capability: str = Field(
         ...,
-        description="只读能力名：领域只读能力（capability_match / orchestrate / QUERY_HANDLERS）或 property_values。",
+        description="只读能力名：领域通过 QUERY_HANDLERS 注册的只读能力或 property_values。",
     )
     params: dict[str, Any] = Field(
         default_factory=dict,

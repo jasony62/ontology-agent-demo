@@ -318,6 +318,34 @@ def test_capability_request_models_ow_nothing_to_domains():
     assert set(schemas["ApplyRequest"]["properties"]) == {"kind", "persist", "params"}
 
 
+def test_capability_request_descriptions_drop_sunk_names():
+    """#507：请求体字段描述也不再宣讲已下沉到领域包的能力名。
+
+    #497 把 `capability_match` / `orchestrate` / `assign` 移出框架契约后，
+    `components.schemas` 仍可能残留这些名字；只守字段集合拦不住文案回退。
+    这里同时守住「可用值看 contract.query_kinds / apply_kinds」的指引。
+    """
+    spec = client.get("/openapi.json").json()
+    schemas = spec["components"]["schemas"]
+
+    query_kind = schemas["CapabilityQueryRequest"]["properties"]["kind"]["description"]
+    assert not any(
+        name in query_kind for name in ("capability_match", "orchestrate")
+    )
+    assert "QUERY_HANDLERS" in query_kind
+    assert "contract.query_kinds" in query_kind
+
+    apply_kind = schemas["ApplyRequest"]["properties"]["kind"]["description"]
+    assert "assign" not in apply_kind
+    assert "APPLY_HANDLERS" in apply_kind
+    assert "contract.apply_kinds" in apply_kind
+
+    # 推演端点同样只列领域注册的只读能力，不再宣讲框架内置动作。
+    simulation = schemas["SimulationRequest"]["properties"]["capability"]["description"]
+    assert not any(name in simulation for name in ("capability_match", "orchestrate"))
+    assert "QUERY_HANDLERS" in simulation
+
+
 def test_capability_legacy_top_level_fields_rejected():
     """旧形状（顶层 task / agent）明确失败：422 extra_forbidden，不静默兼容。
 

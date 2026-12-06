@@ -1080,7 +1080,9 @@ const AUTHORIZE_HINT_ID = 'cq-round-authorize-hint';
 type PendingDecision =
   | { kind: 'option'; option: string }
   | { kind: 'other' }
-  | { kind: 'text' };
+  | { kind: 'text' }
+  // #488：暂缓是状态转移（进 followup），不是对同一问题的另一种回答。
+  | { kind: 'defer' };
 
 function DecisionCard({
   decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onAuthorize,
@@ -1151,6 +1153,13 @@ function DecisionCard({
       });
       return;
     }
+    if (current.kind === 'defer') {
+      // #488：显式结论 defer —— 决策转入 followup，后续仍可继续表态。
+      void onSubmit(decision, {
+        conclusion: 'defer', feedback_text: note, ...receipt(),
+      });
+      return;
+    }
     void onSubmit(decision, { feedback_text: text, ...receipt() });
   };
 
@@ -1165,6 +1174,13 @@ function DecisionCard({
   const chooseOther = () => {
     setPending({ kind: 'other' });
     setNotice('将把这段回答记为「其他」；题目状态不变，下一步到处置区处理。');
+  };
+
+  const chooseDefer = () => {
+    // #488：暂缓与 #256/#262 的「不设第二个改结论控件」不冲突——
+    // 它不改变对问题的回答，只把决策挂起为 followup，等人稍后继续表态。
+    setPending({ kind: 'defer' });
+    setNotice('将把这件决策记为「暂缓作答」；它会进入待跟进，之后仍可继续表态。');
   };
 
   const submitText = () => {
@@ -1234,6 +1250,15 @@ function DecisionCard({
           onClick={chooseOther}
         >
           其他 / 自定义回答
+        </button>
+        {/* #488：暂缓作答 = 显式结论 defer，进入 followup 后可继续表态。 */}
+        <button
+          type="button"
+          className="btn secondary cq-training-defer"
+          disabled={busy}
+          onClick={chooseDefer}
+        >
+          暂缓作答
         </button>
       </div>
       <div className="cq-training-receipt">

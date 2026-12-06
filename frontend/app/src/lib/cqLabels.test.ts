@@ -87,6 +87,7 @@ describe('事件文案中文化（#252）', () => {
     expect(eventLabel('case_suite_authored')).toBe('整集入库');
     expect(eventLabel('action_completed')).toBe('动作完成');
     expect(eventLabel('criterion_result')).toBe('判据核对');
+    expect(eventLabel('advice_skipped')).toBe('零建议声明');
     expect(eventLabel('weird')).toBe('weird');
     expect(actionLabel('generate_cases')).toBe('生成候选题');
     expect(actionLabel('update_ontology')).toBe('补本体 / 术语');

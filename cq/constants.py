@@ -79,6 +79,9 @@ ROUND_RESERVED_IDS = frozenset({ROUND_UNASSIGNED})
 # 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
 CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")
 
+# 未关项类别（#485）：验证 / 已提 issue / 流程改进。
+OPEN_ITEM_KINDS = ("verification", "issue", "improvement")
+
 # 处置动作（#332）：人对一道题的业务动作，封闭枚举，经专用端点写入。
 # 与 DECISION_KINDS（智能体问什么）正交，不复用、不让调用方自由填。
 DISPOSITION_ACTIONS = ("approve_activate", "revise", "reject", "defer")
@@ -113,6 +116,9 @@ TRAINING_OBSERVATION_EVENTS = (
     "criterion_result",
     # #481：建模官零建议轮的自写声明；与建议提交互斥，用于区分「没有」和「漏了」。
     "advice_skipped",
+    # #485：跨轮未关项登记 / 关闭；同 item_ref 的两条事件构成跨轮关系。
+    "open_item_recorded",
+    "open_item_closed",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -246,6 +252,18 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "round_id": (str, True, None),
         "reason": (str, True, None),
         "evidence_ref": (str, False, None),
+    },
+    # #485：登记 / 关闭跨轮未关项；round_id 由全局横切注入（可选，但流程约定要带）。
+    "open_item_recorded": {
+        "title": (str, True, None),
+        "kind": (str, True, OPEN_ITEM_KINDS),
+        "item_ref": (str, True, None),
+        "detail": (str, False, None),
+    },
+    "open_item_closed": {
+        "item_ref": (str, True, None),
+        "evidence_ref": (str, True, None),
+        "resolution": (str, False, None),
     },
 }
 

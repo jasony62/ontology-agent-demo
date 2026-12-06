@@ -153,6 +153,8 @@ export const EVENT_KIND_LABELS: Record<string, string> = {
   workbench_viewed: '查看工作台',
   criterion_result: '判据核对',
   advice_skipped: '零建议声明',
+  open_item_recorded: '未关项登记',
+  open_item_closed: '未关项关闭',
   add: '新增',
   update: '修改',
   delete: '删除',

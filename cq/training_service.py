@@ -785,6 +785,8 @@ _EVENT_LABELS = {
     "round_closed": "收轮",
     "criterion_result": "判据核对",
     "advice_skipped": "零建议声明",
+    "open_item_recorded": "未关项登记",
+    "open_item_closed": "未关项关闭",
 }
 
 # 用户可见的中文动作名（#252）；码本身仍原样落盘，只翻译展示。
@@ -920,6 +922,16 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
         result = _CRITERION_RESULT_LABELS.get(str(content.get("result") or ""), "未知")
         note = str(content.get("note") or "").strip()
         return f"判据 {criterion} — {result}" + (f"：{note}" if note else "")
+    if event == "advice_skipped":
+        reason = str(content.get("reason") or "").strip()
+        return f"零建议声明：{reason}" if reason else "零建议声明"
+    if event == "open_item_recorded":
+        title = str(content.get("title") or "").strip()
+        return f"未关项登记：{title}" if title else "未关项登记"
+    if event == "open_item_closed":
+        item_ref = str(content.get("item_ref") or "").strip()
+        resolution = str(content.get("resolution") or "").strip()
+        return f"未关项关闭：{item_ref}" + (f" — {resolution}" if resolution else "")
     # 兜底：至少给出事件名，绝不留「记录：」这种空冒号。
     label = _EVENT_LABELS.get(event, "事件")
     detail = str(content.get("summary") or content.get("reason") or "").strip()

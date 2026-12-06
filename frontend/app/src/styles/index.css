@@ -1927,7 +1927,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .cq-training-stat:hover { border-color: var(--border-strong); }
 .cq-training-stat.active { border-color: var(--link); box-shadow: 0 0 0 1px var(--link) inset; }
-.cq-training-stat b { font-size: var(--fs-md); color: var(--heading); margin-right: 6px; }
+.cq-training-stat b { font-size: 18px; color: var(--heading); margin-right: 6px; }
 .cq-training-stat span { font-size: var(--fs-xs); color: var(--muted); }
 .cq-training-stat.danger b { color: var(--warning); }
 .cq-board { margin-top: 12px; }
@@ -2043,6 +2043,17 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   padding: 5px 8px; border: 1px solid #e6b36b; border-radius: 6px;
   background: #fff4e5; color: #8a5a00;
 }
+/* 授权按轮生效：勾选后给常驻肯定态，未授权时点回答高亮这一条。 */
+.cq-round-authorize {
+  display: flex; align-items: center; gap: 6px;
+  margin: 4px 0 2px; padding: 6px 10px;
+  border: 1px solid transparent; border-radius: 6px;
+}
+.cq-round-authorize.is-authorized {
+  border-color: var(--success-border); background: var(--success-bg); color: var(--success);
+}
+.cq-round-authorize.nudge { box-shadow: 0 0 0 3px rgba(216, 59, 1, .18); }
+
 .cq-decision-hint {
   padding: 6px 9px; border-radius: 6px; background: #fff4e5;
   border: 1px solid #e6b36b; color: #8a5a00; font-size: 12px;

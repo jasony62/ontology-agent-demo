@@ -313,7 +313,7 @@ function stubFetch(
               graduated_questions: 2, target_questions: 20, cqm: 0.1,
               quality: { anchored: 1, validated: 1, answerable: 1, retained: 2, graduated: 2 },
               delivery: {
-                verdict: '未达交付线：差 18 题可交付；其中 1 题未锚定（#Q2），建议改问法或补术语后重跑',
+                verdict: '未达交付线：差 18 题可交付；其中 1 题未对上本体（#Q2），建议改问法或补术语后重跑',
                 ready: false, target_questions: 20, graduated_questions: 2,
                 missing_questions: 18, unanchored_questions: 1,
                 unanchored_cases: (set.cases ?? []).filter((item) => !item.located).map((item) => item.id),
@@ -565,7 +565,7 @@ describe('CQ 集页（#151 / #203）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('未达交付线');
     expect(text).toContain('差 18 题可交付');
-    expect(text).toContain('未锚定（#Q2）');
+    expect(text).toContain('未对上本体（#Q2）');
     // 达标线与差距换算在 CQM 区可见，且公式收进技术细节
     expect(text).toContain('交付线 100%');
     expect(text).toContain('补齐到可交付 → 15%');
@@ -612,7 +612,7 @@ describe('CQ 集页（#151 / #203）', () => {
 
     const text = container!.textContent ?? '';
     expect(text).toContain('来源未记录');
-    expect(text).toContain('未锚定');
+    expect(text).toContain('未对上本体');
     expect(text).toContain('#Q2');
     expect(text).toContain('成熟度仅供参考');
   });
@@ -1756,9 +1756,21 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
+    // 后端 label 仍是「修改」，屏上统一显示「交回改写」
+    expect(container!.textContent).toContain('交回改写');
     const approve = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '审核通过并启用')!;
     await act(async () => { approve.click(); });
+    await flush();
+
+    // 不可逆处置先就地确认，确认前不写盘
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).includes('/disposition') && String(init?.method) === 'POST')).toBe(false);
+    const confirmBar = container!.querySelector('.cq-decision-confirm')!;
+    expect(confirmBar.textContent).toContain('确认「审核通过并启用」');
+    const confirm = [...confirmBar.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认处置')!;
+    await act(async () => { confirm.click(); });
     await flush();
 
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
@@ -1884,6 +1896,8 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(warn.textContent).toContain('「已启用」只代表进入运营队列');
 
     // 本单只改变告知，不改变写入语义：按钮依然可点。
+    // 后端 label 仍是「修改」，屏上统一显示「交回改写」
+    expect(container!.textContent).toContain('交回改写');
     const approve = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '审核通过并启用')!;
     expect(approve.disabled).toBe(false);

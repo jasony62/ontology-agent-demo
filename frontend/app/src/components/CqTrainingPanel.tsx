@@ -97,6 +97,14 @@ export default function CqTrainingPanel({
   const roundRef = useRef<HTMLElement | null>(null);
   // 授权按轮生效：勾一次，本轮所有决策卡都可提交；换轮重新确认。
   const [roundAuthorized, setRoundAuthorized] = useState(false);
+  const authRef = useRef<HTMLInputElement | null>(null);
+  const [authNudge, setAuthNudge] = useState(false);
+  const requireAuth = useCallback(() => {
+    setAuthNudge(true);
+    authRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    authRef.current?.focus();
+    window.setTimeout(() => setAuthNudge(false), 1600);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -296,6 +304,7 @@ export default function CqTrainingPanel({
     setVisibleLimit(8);
   }, [filter, sortMode]);
   const activeRound = resume?.current_round || '';
+  const authorizeRound = round && round !== '__unassigned__' ? round : activeRound;
   useEffect(() => {
     setRoundAuthorized(false);
   }, [round, activeRound]);
@@ -434,7 +443,10 @@ export default function CqTrainingPanel({
           )}
           {resumeState === 'ready' && (
             pendingTotal > 0
-              ? `${pendingTotal} 题待裁定`
+              ? [
+                pendingCases.length > 0 ? `${pendingCases.length} 题待裁定` : '',
+                roundItems.length > 0 ? `${roundItems.length} 条轮级待确认` : '',
+              ].filter(Boolean).join(' · ')
               : round
                 ? '当前轮次没有待裁定；可确认题目或运行评估'
                 : '当前没有待裁定；可确认题目或运行评估'
@@ -447,15 +459,31 @@ export default function CqTrainingPanel({
         </span>
       </div>
       {resumeState === 'ready' && pendingTotal > 0 && (
-        <label className={`cq-training-authorize cq-round-authorize${roundAuthorized ? '' : ' warn'}`}>
+        <label
+          className={
+            'cq-training-authorize cq-round-authorize'
+            + (roundAuthorized ? ' is-authorized' : ' warn')
+            + (authNudge ? ' nudge' : '')
+          }
+        >
           <input
+            ref={authRef}
             type="checkbox"
             checked={roundAuthorized}
             onChange={(event) => setRoundAuthorized(event.target.checked)}
           />
           <span>
-            <b>本轮授权</b>
-            ：勾选后可直接选择回答并提交；授权只对本轮有效。
+            {roundAuthorized ? (
+              <>
+                <b>已授权{authorizeRound ? `本轮（${authorizeRound}）` : '本页'}</b>
+                ：取消勾选可收回授权。
+              </>
+            ) : (
+              <>
+                <b>{authorizeRound ? `本轮授权（${authorizeRound}）` : '本次授权（当前未开轮）'}</b>
+                ：勾选后可直接选择回答并提交；只对{authorizeRound ? '本轮' : '本页操作'}有效。
+              </>
+            )}
           </span>
         </label>
       )}
@@ -486,13 +514,14 @@ export default function CqTrainingPanel({
               busy={busy === decision.decision_id}
               onSubmit={submit}
               authorized={roundAuthorized}
+              onRequireAuth={requireAuth}
             />
           ))}
         </section>
       )}
       {reviewPending > 0 && (
         <p className="guide-section-hint cq-training-todo">
-          有 {reviewPending} 题在等审核结论；在题目详情 → 处置区点「审核通过并启用」或「修改」，不再拦回归。
+          有 {reviewPending} 题在等审核结论；在题目详情 → 处置区点「审核通过并启用」或「交回改写」，不再拦回归。
         </p>
       )}
 
@@ -664,6 +693,7 @@ export default function CqTrainingPanel({
                     onHistory={(stage) => void openHistory(focusCase.case_id, stage)}
                     roundPendingIds={round ? roundPendingIds : undefined}
                     authorized={roundAuthorized}
+                    onRequireAuth={requireAuth}
                     focus
                   />
                   {openCaseId === focusCase.case_id && (
@@ -757,6 +787,7 @@ export default function CqTrainingPanel({
                       onHistory={(stage) => void openHistory(item.case_id, stage)}
                       roundPendingIds={round ? roundPendingIds : undefined}
                       authorized={roundAuthorized}
+                      onRequireAuth={requireAuth}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -817,11 +848,12 @@ export default function CqTrainingPanel({
 }
 
 function CaseCard({
-  item, busy, onSubmit, onHistory, roundPendingIds, authorized, focus = false,
+  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onRequireAuth, focus = false,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
   authorized: boolean;
+  onRequireAuth?: () => void;
   onSubmit: (decision: CqDecision, payload: {
     option?: string;
     feedback_text?: string;
@@ -895,6 +927,7 @@ function CaseCard({
             onSubmit={onSubmit}
             showAnchor={false}
             authorized={authorized}
+            onRequireAuth={onRequireAuth}
           />
         ))
       ) : (
@@ -1053,7 +1086,7 @@ type PendingDecision =
   | { kind: 'text' };
 
 function DecisionCard({
-  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized,
+  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onRequireAuth,
 }: {
   decision: CqDecision;
   caseId?: string;
@@ -1061,6 +1094,8 @@ function DecisionCard({
   busy: boolean;
   /** 由训练现场统一授权：本轮勾一次，所有卡共享。 */
   authorized: boolean;
+  /** 未授权时点回答：把焦点送到授权勾选，而不是把选项置灰。 */
+  onRequireAuth?: () => void;
   /** 嵌在题卡里时隐藏重复的 #Qxx 锚点 */
   showAnchor?: boolean;
   onSubmit: (decision: CqDecision, payload: {
@@ -1161,7 +1196,7 @@ function DecisionCard({
       {/* #263：未勾选授权时，把「为什么点不动」放在按钮上方，并关联到按钮。 */}
       {!authorized && (
         <div className="cq-decision-hint" id={hintId}>
-          先勾选上方「本轮授权」，下方按钮才可提交。
+          点击回答前，先勾选上方「本轮授权」。
         </div>
       )}
 
@@ -1171,9 +1206,9 @@ function DecisionCard({
             key={option}
             type="button"
             className={`btn ${decision.recommended === option ? 'primary' : 'secondary'}`}
-            disabled={busy || !authorized}
+            disabled={busy}
             aria-describedby={authorized ? undefined : hintId}
-            onClick={() => choose(option)}
+            onClick={() => { if (!authorized) { onRequireAuth?.(); return; } choose(option); }}
           >
             {plainCopy(option)}
             {decision.recommended === option && <span className="cq-training-rec">推荐</span>}
@@ -1183,9 +1218,9 @@ function DecisionCard({
         <button
           type="button"
           className="btn secondary"
-          disabled={busy || !authorized}
+          disabled={busy}
           aria-describedby={authorized ? undefined : hintId}
-          onClick={chooseOther}
+          onClick={() => { if (!authorized) { onRequireAuth?.(); return; } chooseOther(); }}
         >
           其他 / 自定义回答
         </button>

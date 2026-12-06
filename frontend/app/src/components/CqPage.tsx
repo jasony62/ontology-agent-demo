@@ -241,7 +241,9 @@ export default function CqPage() {
     selectTab('cases');
     window.setTimeout(() => {
       const el = document.getElementById(id);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
       el?.setAttribute('tabindex', '-1');
       (el as HTMLElement | null)?.focus?.();
     }, 60);
@@ -365,10 +367,11 @@ export default function CqPage() {
       setRoundPanel(null);
       setRoundDraft('');
       setRoundNote('');
-      setNotice(`已开轮：${id}`);
+      setNotice(`已开轮：${id}（已切到该轮）`);
       setNoticeTone('ok');
-      setRoundMessage(`已开轮：${id}`);
+      setRoundMessage(`已开轮：${id}（已切到该轮）`);
       await load();
+      setRoundFilter(id);
       notifyCqTrainingChanged();
     } catch (e) {
       setError(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
@@ -951,6 +954,7 @@ export default function CqPage() {
                 <span className="cq-tool-group-label">写操作</span>
                 <span className="guide-muted">生成候选题用上方判定条旁的按钮</span>
                 <button
+                  id="cq-step-create"
                   type="button"
                   className="btn secondary"
                   disabled={busy != null}
@@ -1074,6 +1078,8 @@ export default function CqPage() {
                 onClick={() => {
                   setRoundMessage(null);
                   setRoundPanel(roundPanel === 'close' ? null : 'close');
+                  // 按本轮真实数据预填结论：全部可交付→正常结束；否则默认带到下一轮
+                  setRoundOutcome(delivery?.ready ? 'closed' : 'carried');
                   setRoundNote('');
                   setNextRound('');
                 }}
@@ -1105,7 +1111,7 @@ export default function CqPage() {
                   placeholder="如：补齐收口依据，只改断言"
                 />
               </label>
-              <span className="guide-muted">建议 R序号-YYYYMMDD；保留值 __unassigned__ 不可用。</span>
+              <span className="guide-muted">建议 R序号-YYYYMMDD；留空会自动生成。</span>
               <button type="button" className="btn" disabled={roundBusy} onClick={() => void openRound()}>
                 确认开轮
               </button>
@@ -1114,17 +1120,22 @@ export default function CqPage() {
           )}
           {roundPanel === 'close' && (
             <div className="cq-round-form">
+              <p className="guide-muted">
+                本轮：现有 {summary?.total ?? 0} 题 · 回归通过 {summary?.answerable ?? 0}
+                {runs[0] ? ` · 最近评估 ${runs[0].pass}/${runs[0].total}` : ' · 尚未评估'}
+                {delivery?.ready ? ' · 已达交付线' : ` · 还差 ${delivery?.missing_questions ?? 0} 题`}
+              </p>
               <label className="field">
-                <span className="field-label">收口结论</span>
+                <span className="field-label">本轮怎么结束</span>
                 <select
                   value={roundOutcome}
                   onChange={(event) => setRoundOutcome(
                     event.target.value as 'closed' | 'abandoned' | 'carried',
                   )}
                 >
-                  <option value="closed">正常收口</option>
-                  <option value="abandoned">放弃</option>
-                  <option value="carried">顺延</option>
+                  <option value="closed">正常结束（本轮已交付）</option>
+                  <option value="carried">带到下一轮（继续修）</option>
+                  <option value="abandoned">放弃本轮（不带走）</option>
                 </select>
               </label>
               {roundOutcome === 'carried' && (

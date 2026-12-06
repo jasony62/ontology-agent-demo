@@ -1503,7 +1503,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-meta { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; }
 /* 题集 / 轮次这类标识符用等宽，避免 snake_case 混进正文语气 */
 .cq-id {
-  padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border);
+  padding: 1px 4px; border-radius: 3px; border: 0;
   background: var(--panel-2); color: var(--text);
   font-family: 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.92em;
@@ -1975,6 +1975,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-stage-badge.stage-passed { background: #e9f7f0; border-color: #9fd4b8; color: #1f6b4a; }
 .cq-stage-alert { font-size: 11px; color: var(--warning); }
 .cq-stage-bar { display: flex; flex-wrap: wrap; gap: 3px; }
+@media (max-width: 560px) {
+  .cq-stage-bar {
+    flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch; scrollbar-width: thin;
+  }
+  .cq-stage-step { flex: 0 0 auto; }
+}
 .cq-stage-step {
   border: 1px solid var(--border); background: transparent; border-radius: 999px;
   padding: 2px 8px; font-size: 11px; color: var(--muted); cursor: pointer;

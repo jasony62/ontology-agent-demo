@@ -51,6 +51,17 @@ function dispositionLabel(action: string, label: string): string {
   return DISPOSITION_LABELS[action] ?? label;
 }
 
+// 破坏性操作统一确认口径：标题 + 后果清单 + 可选的补充说明 + 继续？
+function confirmAction(title: string, lines: string[], note?: string): boolean {
+  return window.confirm([
+    title,
+    ...lines.map((line) => `· ${line}`),
+    ...(note ? ['', note] : []),
+    '',
+    '继续？',
+  ].join('\n'));
+}
+
 /**
  * 没跑过评估的题不应该显示「回归未通过」——那是结论，不是状态。
  * 以 coverage_cache.ran_at 判断是否评估过：没有就显示「未评估」。
@@ -585,7 +596,7 @@ export default function CqPage() {
     const action = batchCandidates.find((a) => a.action === batchAction);
     if (!action) return;
     const label = dispositionLabel(batchAction, action.label);
-    if (!window.confirm(`将对 ${batchCases.length} 题执行「${label}」，写入审计且不可撤销。继续？`)) return;
+    if (!confirmAction(`将对 ${batchCases.length} 题执行「${label}」`, ['写入审计且不可撤销'])) return;
     setBatchBusy(true);
     setError(null);
     let ok = 0;
@@ -653,7 +664,7 @@ export default function CqPage() {
   const importFile = async (file: File | null) => {
     if (!file) return;
     // #302 R4：整集原子覆盖，先确认再执行。
-    if (!window.confirm('导入会替换当前全部题目，此操作不可撤销。继续？')) return;
+    if (!confirmAction('导入会替换当前全部题目', ['此操作不可撤销'])) return;
     setNotice(null);
     setError(null);
     try {
@@ -701,7 +712,7 @@ export default function CqPage() {
   const deleteCurrent = async () => {
     if (!current?.id) return;
     const visibleId = current.short_id ? `#${current.short_id}` : current.id;
-    if (!window.confirm(`删除题目「${visibleId}」？此操作会写入审计日志。`)) return;
+    if (!confirmAction(`删除题目「${visibleId}」`, ['此操作会写入审计日志'])) return;
     setBusy('delete');
     setError(null);
     try {
@@ -765,15 +776,16 @@ export default function CqPage() {
       ? ''
       : roundFilter || (resumePreview?.current_round || '');
     const noRound = !runRound;
-    const confirmed = window.confirm(
-      `跑一轮评估会：\n`
-      + `· 跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
-      + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : '')
-      + '\n'
-      + '· 写本轮记录到评估历史\n'
-      + '· 更新每题「回归通过」与回归通过覆盖\n'
-      + (noRound ? '\n⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先开轮。\n' : '')
-      + '\n不改本体，也不改题干和断言。继续？',
+    const confirmed = confirmAction(
+      '跑一轮评估会：',
+      [
+        `跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
+          + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : ''),
+        '写本轮记录到评估历史',
+        '更新每题「回归通过」与回归通过覆盖',
+      ],
+      (noRound ? '⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先开轮。\n' : '')
+        + '不改本体，也不改题干和断言。',
     );
     if (!confirmed) return;
     setBusy('run');

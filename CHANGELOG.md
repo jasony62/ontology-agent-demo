@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-06
+
+### Added
+
+- **Web 决策卡支持「暂缓作答」（#488）**：选项旁新增 `暂缓作答`，提交 `conclusion=defer` + 可选说明，决策进入 `followup` 并出现在题级 / 轮级待跟进区，后续仍可继续表态。它不是第二个改结论控件——只挂起决策、不改变答案；defer 后授权语义与普通提交一致，真人不再需要脚本代发。
+- **跨轮未关项可登记与关闭（#485）**：新增观测事件 `open_item_recorded`（`title` / `kind` / `item_ref` 必填，`detail` 可选；`kind` 限 `verification / issue / improvement`）与 `open_item_closed`（`item_ref` / `evidence_ref` 必填，`resolution` 可选）。同 `item_ref` 的两条事件构成跨轮关系，`round_id` 由全局横切注入；关闭必须附证据由服务端强制。时间线可回溯「登记 → 跨轮带 → 附证据关闭」，不新增未归属读数；「连续 2 轮未关转人工」仍是流程约定，不在服务端做判龄机检。
+- **零建议轮可写 `advice_skipped` 声明（#481）**：新增观测事件 `advice_skipped`，由建模官在核对完证据包后亲自经 `cq_training_write` 写入；`round_id` 与 `reason` 必填，`evidence_ref` 可选。有建议时不写本事件，建议仍走既有通道，两者互斥供判定方交叉核对。事件必须归轮，按轮时间线可读，不计入未归属；「事件缺席」从此表示「未声明 / 待追问」，不再与「本轮无建议」混同。
+- **轮次筛选覆盖概览、待决与题目标注（#470）**：切换轮次时，协同指标、题干提及覆盖、`cq_resume` 的待决 / 待跟进 / 轮级待确认与回归历史一起按轮重取，并标注「题集累计 / 本轮口径 / 未归属视图」；未归属视图下指标回落到全量并明示。决策投影补 `round_id`，`GET /cq/resume` 新增可选 `round`。题目列表保持全量，只给本轮有动作的题打标、标出最近回归所属轮次；反查不到当前题集 id 时给出说明。
+- **CQ 轮次在界面可见、可选、可开收（#466）**：概览 / 题目 / 训练共用轮次条，显示当前轮次号、进行中 / 已收口、开轮时间与收口后追加条数，无开轮记录时明确写「当前未开轮」；下拉可按轮筛选，训练时间线与回归记录跟随。新增 `GET /cq/rounds`、`POST /cq/rounds`（开轮）、`POST /cq/rounds/{id}/close`（收轮）三个 HTTP 出口，人不必再绕道 MCP；题目详情与最近评估补轮次标记。
+- **CQ 按轮消费口径（#467）**：回归 run 与 `coverage_cache` 补 `round_id`（缓存保留最新一次但标明来源轮）；`GET /cq/runs` / `/cq/coverage` / `/cq/metrics` 新增可选 `round`，不传保持全量口径；`coverage` 按轮时只算该轮涉及的题，`metrics` 按轮过滤事件 / 审计 / run / 已归轮度量；新增 `GET /cq/rounds/{id}/cases` 从事件流反查题目，不改题目结构。已知轮次的回归度量写入 `round_id`，系统级度量仍不带轮。
+- **轮次边界规则（#468）**：`round_id` 校验拒绝系统保留值 `__unassigned__`，避免该轮事件既查不到也不进未归属桶；`timeline` 的 `round` 视图补 `opened_count` / `closed_count` / `post_close_count`，重复开收与收口后追加如实计数，不静默采用最后一条。
+- **整集入库可写套件级作者留痕（#463）**：新增观测事件 `case_suite_authored`（`suite` 必填、`summary` 可选，可带 `round_id` 与 `actor`），经 `cq_training_write` 写入；整集覆盖入库不再只能靠审计 `save` 充当间接证据。既有逐题 `case_authored` / `case_released` 的 schema、文案与写入路径不变；时间线归入观测类，事件记录显示「整集入库」。
+- **`cq_case_upsert` 标明「按新增处理」（#464）**：传入的 `id` 在当前题集中不存在时，返回新增的 `id_not_found` 字段说明「已按新增处理」，调用方不必再读 `action` 才能发现旧 id 没命中；id 存在时响应与当前一致，不改变 upsert 的「有则更新、无则新增」语义。
+- **训练页补齐轮级决策入口（#460）**：不带 `case_id` 的决策（是否接受收口依据、放行、下一轮方向、熔断恢复等）原来只显示计数、没有可操作落点，人只能口述让智能体转述。训练页在「人机分工」条下方新增「轮级待确认」区，复用题级决策卡（授权 → 选项 / 说明 → 二次确认 → 提交）；角色条「N 件待决定」与「下一步 → 去处理」把轮级决策并入门槛，只有轮级待决时「去处理」也会定位到该区。概览的 `decision_counts` / `pending_questions` / `next_suggested` 口径不变，`feedback_received` 仍由通道注入来源（Web = `direct`）。
+
 ### Changed
 
 - **CQ 复评修复（R4）**：`load()` 写操作后必须补一次刷新（单飞只丢重复挂载/探测）；训练页未评估时通过率显示「— / 未评估」并新增「18 待评估题」胶囊；决策卡把授权与选项提到说明框之前、嵌在题卡时隐藏重复题号，选项位置从 y≈874 提到 762。
@@ -23,20 +38,17 @@
 - **CQ P3 polish**：破坏性操作确认统一为「标题 + 后果清单 + 继续？」（批量 / 导入 / 删除 / 评估）；题集标识去掉边框只留等宽浅底，不再像可点徽标；390 阶段条改单行横向滚动，不再把「回归通过」挤到第二行。
 - **CQ 复评收尾（第四轮）**：授权改为使用中就地确认——点回答时卡内出现「这一条将记为『你已确认』+ ☐ 本轮剩下不再逐题确认」，顶部授权条只作加速器与状态显示；训练卡「还差」改用显示名（未对上本体 / 回归未通过）；收轮前按当前轮取未决数并需勾选「我知道还有未决项」才能收；批量/导入/删除/评估改用页内确认对话框，清单写真实后果；题目页未评估时只保留一个「跑一轮评估」并删掉指错的指路句。
 
+### Fixed
+
+- **同题多条待决决策不再被遮蔽（#475）**：题卡原来只渲染排序后的第一条 pending 决策，另一条在 Web 没有提交入口。现在题卡渲染该题全部 pending（及 followup）决策，先提交哪条不影响其余决策的可见性；按轮筛选时也按「任意一条属于本轮」判定待裁定，不再只看第一条。
+- **轮级 followup 决策回到可见区（#476）**：无 `case_id` 的决策被 defer / 未授权进入 `followup` 后，原来在轮级区、题卡与页面级待决列表里都消失。训练页「轮级待确认」区现在并入同轮的轮级 `pending_followups`，可继续授权 / 选择 / 提交，不再永久悬置。
+- **界面发起的回归归入当前轮次（#471）**：`cqRun` 请求补可选 `round_id`；发起回归时优先用轮次筛选值，选「全部轮次」时回落到 `cq_resume.current_round`，选「未归属」时显式按未归属写入。新 run 与 `coverage_cache` 不再落进「未归属」桶，按轮回归查询能立即看到刚跑的结果。
+- **并发写题集不再静默丢写（#462）**：`cq_store` 按工作区加进程内可重入锁，把 `save_set` / 单题增删改 / 导入 / 覆盖缓存写回的「读-改-写」整段串行化；MCP `cq_case_upsert` 的 exists 判断与写入也纳入同一把锁。临时文件名改为 `uuid` 唯一，避免并发写同一个 `.json.tmp` 互相截断；`requirements` 的落盘同步处理。单进程部署下并行 upsert 不再出现「返回 ok 但断言被覆盖」，串行行为与返回结构不变；多进程部署仍需文件锁或单写队列。
+
 ## [0.12.0] - 2026-12-05
 
 ### Added
 
-- **Web 决策卡支持「暂缓作答」（#488）**：选项旁新增 `暂缓作答`，提交 `conclusion=defer` + 可选说明，决策进入 `followup` 并出现在题级 / 轮级待跟进区，后续仍可继续表态。它不是第二个改结论控件——只挂起决策、不改变答案；defer 后授权语义与普通提交一致，真人不再需要脚本代发。
-- **跨轮未关项可登记与关闭（#485）**：新增观测事件 `open_item_recorded`（`title` / `kind` / `item_ref` 必填，`detail` 可选；`kind` 限 `verification / issue / improvement`）与 `open_item_closed`（`item_ref` / `evidence_ref` 必填，`resolution` 可选）。同 `item_ref` 的两条事件构成跨轮关系，`round_id` 由全局横切注入；关闭必须附证据由服务端强制。时间线可回溯「登记 → 跨轮带 → 附证据关闭」，不新增未归属读数；「连续 2 轮未关转人工」仍是流程约定，不在服务端做判龄机检。
-- **零建议轮可写 `advice_skipped` 声明（#481）**：新增观测事件 `advice_skipped`，由建模官在核对完证据包后亲自经 `cq_training_write` 写入；`round_id` 与 `reason` 必填，`evidence_ref` 可选。有建议时不写本事件，建议仍走既有通道，两者互斥供判定方交叉核对。事件必须归轮，按轮时间线可读，不计入未归属；「事件缺席」从此表示「未声明 / 待追问」，不再与「本轮无建议」混同。
-- **轮次筛选覆盖概览、待决与题目标注（#470）**：切换轮次时，协同指标、题干提及覆盖、`cq_resume` 的待决 / 待跟进 / 轮级待确认与回归历史一起按轮重取，并标注「题集累计 / 本轮口径 / 未归属视图」；未归属视图下指标回落到全量并明示。决策投影补 `round_id`，`GET /cq/resume` 新增可选 `round`。题目列表保持全量，只给本轮有动作的题打标、标出最近回归所属轮次；反查不到当前题集 id 时给出说明。
-- **CQ 轮次在界面可见、可选、可开收（#466）**：概览 / 题目 / 训练共用轮次条，显示当前轮次号、进行中 / 已收口、开轮时间与收口后追加条数，无开轮记录时明确写「当前未开轮」；下拉可按轮筛选，训练时间线与回归记录跟随。新增 `GET /cq/rounds`、`POST /cq/rounds`（开轮）、`POST /cq/rounds/{id}/close`（收轮）三个 HTTP 出口，人不必再绕道 MCP；题目详情与最近评估补轮次标记。
-- **CQ 按轮消费口径（#467）**：回归 run 与 `coverage_cache` 补 `round_id`（缓存保留最新一次但标明来源轮）；`GET /cq/runs` / `/cq/coverage` / `/cq/metrics` 新增可选 `round`，不传保持全量口径；`coverage` 按轮时只算该轮涉及的题，`metrics` 按轮过滤事件 / 审计 / run / 已归轮度量；新增 `GET /cq/rounds/{id}/cases` 从事件流反查题目，不改题目结构。已知轮次的回归度量写入 `round_id`，系统级度量仍不带轮。
-- **轮次边界规则（#468）**：`round_id` 校验拒绝系统保留值 `__unassigned__`，避免该轮事件既查不到也不进未归属桶；`timeline` 的 `round` 视图补 `opened_count` / `closed_count` / `post_close_count`，重复开收与收口后追加如实计数，不静默采用最后一条。
-- **整集入库可写套件级作者留痕（#463）**：新增观测事件 `case_suite_authored`（`suite` 必填、`summary` 可选，可带 `round_id` 与 `actor`），经 `cq_training_write` 写入；整集覆盖入库不再只能靠审计 `save` 充当间接证据。既有逐题 `case_authored` / `case_released` 的 schema、文案与写入路径不变；时间线归入观测类，事件记录显示「整集入库」。
-- **`cq_case_upsert` 标明「按新增处理」（#464）**：传入的 `id` 在当前题集中不存在时，返回新增的 `id_not_found` 字段说明「已按新增处理」，调用方不必再读 `action` 才能发现旧 id 没命中；id 存在时响应与当前一致，不改变 upsert 的「有则更新、无则新增」语义。
-- **训练页补齐轮级决策入口（#460）**：不带 `case_id` 的决策（是否接受收口依据、放行、下一轮方向、熔断恢复等）原来只显示计数、没有可操作落点，人只能口述让智能体转述。训练页在「人机分工」条下方新增「轮级待确认」区，复用题级决策卡（授权 → 选项 / 说明 → 二次确认 → 提交）；角色条「N 件待决定」与「下一步 → 去处理」把轮级决策并入门槛，只有轮级待决时「去处理」也会定位到该区。概览的 `decision_counts` / `pending_questions` / `next_suggested` 口径不变，`feedback_received` 仍由通道注入来源（Web = `direct`）。
 - **单题增删改与处置支持轮次归属（#455）**：`cq_store.add_case` / `update_case` / `delete_case` 与 REST 三个单题端点、MCP `cq_case_upsert` / `cq_case_remove` 新增可选 `round_id`；处置端点（`POST /cq/cases/{id}/disposition` 的 `round_id` body 字段）同步支持。同一值写进题集审计行、`case_authored` / `case_released`、`case_disposed` 与 revise 派生的 `action_requested`，`timeline(round_id=…)` 能召回本轮改过 / 处置过哪几道题。Web 题目页的增删改与处置自动从 `cq_resume.current_round` 取值；`round_id` 只做事件归属标签，不写进题目对象，不传时旧调用方行为与落盘结构不变。
 - **决策事件支持轮次归属（#451）**：`cq_decision` 的 `ask` / `feedback` / `withdraw` 新增可选 `round_id`（REST `POST /cq/decision` 同步支持）；同一值写进 `decision_asked` / `feedback_received` / `intent_pending_marked` / `action_requested` / `decision_resolved_by_self` 的事件 `content`，按轮时间线可召回人裁定与派生动作。`cq_resume` 新增 `current_round`（最近一条开轮的轮次号，无开轮时为空串），Web 决策卡自动带上它，拿不到时仍按原行为提交。字段可选、非法格式不落盘，来源（`direct` / `agent_relay`）与决策状态语义不变。
 - **`mcp_status` 补系统 / 本体版本字段（#450）**：MCP 自省工具新增 `system_version`（发版号，取 `config.version.project_version()`）与 `ontology_version`（优先 `owl:versionInfo`，否则本体文件 mtime），与 `GET /api/health` 同名同义、同一解析函数；只按工具查询的调用方也能拿到版本号。字段每次调用现读当前运行时，换域 / 热重载后跟随当前本体，`system_version` 不变。握手层 `serverInfo.version` 与既有工具数量不变。
@@ -50,10 +62,6 @@
 
 ### Fixed
 
-- **同题多条待决决策不再被遮蔽（#475）**：题卡原来只渲染排序后的第一条 pending 决策，另一条在 Web 没有提交入口。现在题卡渲染该题全部 pending（及 followup）决策，先提交哪条不影响其余决策的可见性；按轮筛选时也按「任意一条属于本轮」判定待裁定，不再只看第一条。
-- **轮级 followup 决策回到可见区（#476）**：无 `case_id` 的决策被 defer / 未授权进入 `followup` 后，原来在轮级区、题卡与页面级待决列表里都消失。训练页「轮级待确认」区现在并入同轮的轮级 `pending_followups`，可继续授权 / 选择 / 提交，不再永久悬置。
-- **界面发起的回归归入当前轮次（#471）**：`cqRun` 请求补可选 `round_id`；发起回归时优先用轮次筛选值，选「全部轮次」时回落到 `cq_resume.current_round`，选「未归属」时显式按未归属写入。新 run 与 `coverage_cache` 不再落进「未归属」桶，按轮回归查询能立即看到刚跑的结果。
-- **并发写题集不再静默丢写（#462）**：`cq_store` 按工作区加进程内可重入锁，把 `save_set` / 单题增删改 / 导入 / 覆盖缓存写回的「读-改-写」整段串行化；MCP `cq_case_upsert` 的 exists 判断与写入也纳入同一把锁。临时文件名改为 `uuid` 唯一，避免并发写同一个 `.json.tmp` 互相截断；`requirements` 的落盘同步处理。单进程部署下并行 upsert 不再出现「返回 ok 但断言被覆盖」，串行行为与返回结构不变；多进程部署仍需文件锁或单写队列。
 - **未归属统计不再混算体验埋点（#458）**：`timeline` 的 `unassigned_count` / `unassigned_by_source` 原来把所有无 `round_id` 的事件都算作漏轮，导致真人一打开训练页（`workbench_viewed`）`training` 未归属必然非零，判据 2 出现假阳性。现在按 `ROUND_AGNOSTIC_EVENTS` 分层：轮次无关的体验 / 埋点事件单列到 `round_agnostic_by_source`，`unassigned_count` 只统计真正漏轮的业务事件；`timeline(round_id=…)` 的 `items` 过滤不变，`__unassigned__` 仍可回读这些事件。
 - **回归写回覆盖率的审计行补轮次号（#454）**：`cq_store.record_run_cache()` 写回每题 `coverage_cache` 时，`save_set()` 调用漏传 `round_id`，导致带本轮时间戳的 `system/system` 审计行在 `timeline(round_id=R)` 里查不到，`unassigned_by_source.audit` 多计一条。现在随 `run["round_id"]` 透传（MCP 与 REST 两条路径同时覆盖），不传轮次的回归仍写旧结构、行为不变；actor 保持 `system/system`，不改单题增删改的轮次归属。
 - **切换领域后 MCP 不再丢失框架级建议工具（#436）**：`/control/switch-domain` 的 `_reregister_tools()` 把 6 个 `ontology_advice_*` 混进「通用工具」集合，换域时按并集删除、却只重挂引擎通用工具，导致工具数从 22 掉到 16 且无法自愈。工具改为按生命周期分三类：领域工具 / 框架通用工具 / 框架级扩展工具（建议工具等，登记为可重放的注册器），换域时各走各的注册器。`/control/status` 新增 `extra_tools` 计数，API 的 `mcp_sync` 同步透传 `generic_tools` / `extra_tools`。

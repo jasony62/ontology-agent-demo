@@ -103,6 +103,23 @@ def pytest_report_header(config):
 
 # ---------------------------------------------------------------- 隔离夹具
 
+@pytest.fixture(autouse=True)
+def isolate_artifact_root(tmp_path, monkeypatch):
+    """#501：每个测试用独立产物仓，并在结束时等后台导出收尾。
+
+    收轮会自动触发异步导出；不隔离的话测试会往仓库的 `data/artifact_repo/`
+    写派生副本，清理时也会与其它测试串味。
+    """
+    monkeypatch.setenv("ONTOLOGY_ARTIFACT_ROOT", str(tmp_path / "artifact_repo"))
+    yield
+    try:
+        from cq import artifact_repo
+
+        artifact_repo.wait_for_exports(timeout=5.0)
+    except Exception:  # noqa: BLE001 —— 清理失败不掩盖原测试结果
+        pass
+
+
 @pytest.fixture
 def restore_engine():
     """`/api/ontology/load` 与 `save(overwrite)` 之后把运行态还原。

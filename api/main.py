@@ -104,7 +104,7 @@ from . import workspaces
 from . import session_graph
 from . import judgement
 from . import ontology_audit
-from cq import cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
+from cq import artifact_repo, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import disposition
 from cq import agenda as cq_agenda
 from cq import coverage as cq_coverage
@@ -121,7 +121,7 @@ from .schemas import (
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
     DescribeRequest, SaveOntologyRequest, EditModel, SimulationRequest, CqLocateRequest,
     CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqDispositionRequest, CqDecisionRequest,
-    CqRoundOpenRequest, CqRoundCloseRequest,
+    CqRoundOpenRequest, CqRoundCloseRequest, CqArtifactExportRequest,
     AdviceDispositionRequest, AdviceRequestCreate,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest,
     QueryVisualRequest,
@@ -3144,6 +3144,78 @@ def cq_close_round(
         **training_service.list_rounds(ontology_id),
         "event": result["event"],
     }
+
+
+@app.post(
+    "/api/domains/current/cq/artifacts/export",
+    tags=["通用查询"],
+    summary="导出产物仓",
+    responses={
+        200: {"model": OpenEnvelope, "description": "导出指定轮次或全量重建后的切片与 manifest。"},
+        **ERROR_400,
+    },
+)
+def cq_artifacts_export(req: CqArtifactExportRequest):
+    """#501：手动补导一轮，或从运行态全量重建产物仓（只读运行态、不写回）。"""
+    ontology_id, _ = _cq_identity()
+    try:
+        if str(req.round_id or "").strip():
+            result = artifact_repo.export_round(
+                ontology_id, req.round_id,
+                onto_path=str(ENGINE.onto_path), trigger="manual",
+            )
+        else:
+            result = artifact_repo.export_all(
+                ontology_id, onto_path=str(ENGINE.onto_path), trigger="manual",
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ontology_id": ontology_id, **result}
+
+
+@app.get(
+    "/api/domains/current/cq/artifacts/manifest",
+    tags=["通用查询"],
+    summary="产物仓 manifest",
+    responses={
+        200: {"model": OpenEnvelope, "description": "按 timeline_id / subject_ref 建索引的产物仓 manifest。"},
+    },
+)
+def cq_artifacts_manifest():
+    """#501：只读产物仓 manifest；尚未导出时返回空结构。"""
+    ontology_id, _ = _cq_identity()
+    manifest = artifact_repo.read_manifest(ontology_id)
+    return {
+        "ontology_id": ontology_id,
+        "exists": artifact_repo.manifest_path(ontology_id).is_file(),
+        "manifest": manifest,
+    }
+
+
+@app.get(
+    "/api/domains/current/cq/artifacts/replay",
+    tags=["通用查询"],
+    summary="按 subject 独立重放",
+    responses={
+        200: {"model": OpenEnvelope, "description": "仅从产物仓重放一个 subject 的事件子序列；可选与运行态对比。"},
+        **ERROR_400,
+    },
+)
+def cq_artifacts_replay(
+    subject_ref: str = Query(..., min_length=1, description="subject 标识（如决策 / 行动 / 建议 / 题目 id）"),
+    verify: bool = Query(True, description="是否同时对比运行态投影（运行态被清时如实标记不可用）"),
+):
+    """#501：判据 2 的独立重放入口。"""
+    ontology_id, _ = _cq_identity()
+    try:
+        result = artifact_repo.replay_subject(ontology_id, subject_ref)
+        if verify:
+            result = {**result, "verify": artifact_repo.verify_subject(ontology_id, subject_ref)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not result.get("found"):
+        raise HTTPException(status_code=400, detail=f"产物仓里没有 subject_ref={subject_ref} 的事件")
+    return {"ontology_id": ontology_id, **result}
 
 
 @app.get(

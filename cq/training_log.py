@@ -172,7 +172,12 @@ def append_event(
 
 
 def read_events(ontology_id: str) -> list[dict]:
-    """读全部事件；坏行 / 非对象行跳过，不 500。"""
+    """读当前身份的事件；坏行 / 非对象行跳过，不 500。
+
+    #501：只认 `ontology_id` 与本工作区一致的行。复制运行态目录到新身份时，
+    旧事件仍留在同一份日志里，但不会被新身份读到，也不会被沿用为新
+    `timeline_id` 的起点——复制前后不混线。
+    """
     path = log_path(ontology_id)
     if not path.is_file():
         return []
@@ -189,6 +194,8 @@ def read_events(ontology_id: str) -> list[dict]:
         if set(item) not in (set(LEGACY_EVENT_KEYS), set(EVENT_KEYS)):
             continue
         if not isinstance(item.get("content"), dict):
+            continue
+        if str(item.get("ontology_id") or "") != str(ontology_id):
             continue
         events.append(item)
     return events

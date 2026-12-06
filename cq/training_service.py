@@ -13,7 +13,7 @@ from pathlib import Path
 
 from api import workspaces
 from ontology_plugin_sdk import process
-from cq import agenda, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state
+from cq import agenda, artifact_repo, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state
 from cq.constants import (
     DECISION_ACTIONS,
     DECISION_CONCLUSIONS,
@@ -1304,6 +1304,14 @@ def training_write(
         elif event == "gate_result":
             payload.setdefault("evidence_ref", f"evidence/{event_id}.json")
     line = _append(ontology_id, event, payload, actor_type=actor_type, actor=actor)
+    if event == "round_closed":
+        # #501：收轮后异步导出整轮；调度失败也不影响已经落盘的收口事件。
+        try:
+            artifact_repo.export_round_async(
+                ontology_id, str(payload.get("round_id") or ""),
+            )
+        except Exception:  # noqa: BLE001 —— 导出不是写盘事务的一部分
+            pass
     return {"event": line, "evidence_ref": line["content"].get("evidence_ref")}
 
 

@@ -17,6 +17,7 @@
     context.py    PluginContext（门面）+ ToolRegistrar（MCP 最小面）
     engine.py     EngineProtocol + local / resolve_ns / pick_label / 属性链路径判定
     fakes.py      FakeEngine（脱离宿主单测用，刻意不推理）
+    process.py    过程内核：事件形状、三态转移、轮次结论与时间线断档（零领域词、零 IO）
     cq/           CQ 工位：出题、质检、TBox 草稿引导与 L1-L5 校验
 
 兼容性契约（PLUGIN_API）：
@@ -77,6 +78,33 @@ from .semantic import (
     load_derivation_config,
     load_domain_config,
 )
+from . import process
+from .process import (
+    ACTION_STATUSES,
+    CRITERION_RESULTS,
+    DEFAULT_ENUMS,
+    DECISION_BASES,
+    DECISION_CONCLUSIONS,
+    DECISION_STATUSES,
+    DERIVED_ROUND_OUTCOMES,
+    ENVELOPE_KEYS,
+    EVENT_SHAPES,
+    FEEDBACK_SOURCES,
+    OPEN_ITEM_KINDS,
+    ROUND_OUTCOMES,
+    ProcessValidationError,
+    Vocabulary,
+    decision_status,
+    derive_round_outcome,
+    detect_timeline_gaps,
+    event_kind,
+    mint_timeline_id,
+    next_envelope,
+    normalize_event,
+    replay,
+    transition_status,
+    validate_event,
+)
 
 # CQ 工位（`cq` 子包）：放在最后导入，让上面各模块先完成绑定。
 # 它内部要 `from ..engine import local, resolve_ns`，顺序反了会拿到半初始化的模块。
@@ -84,12 +112,15 @@ from . import cq
 
 # 领域插件 API 主版本。整数而非 "1.2.3"：领域包只关心"还能不能用"，
 # 不关心 SDK 内部改了几次文档字符串。
-PLUGIN_API = "1"
+#
+# 2：契约去掉领域形状（capability_match / orchestrate / assign 等下沉领域包），
+#    `AboxStore.revoke` 参数改名；领域包须同步适配后声明 PLUGIN_API = "2"。
+PLUGIN_API = "2"
 
 # SDK 自身版本，仅用于诊断输出（不参与兼容性判断）。
 # 与 packages/ontology-plugin-sdk/pyproject.toml 的 version 保持一致：两处都得改，
 # 漏一处就会出现"装的是 1.1.0、对象自称 1.0.0"这种查起来很费劲的错位。
-__version__ = "1.3.0"
+__version__ = "2.0.0"
 
 __all__ = [
     # 兼容性
@@ -146,6 +177,32 @@ __all__ = [
     "PluginContext",
     "ToolRegistrar",
     "AboxStore",
+    # 过程内核
+    "process",
+    "ProcessValidationError",
+    "Vocabulary",
+    "EVENT_SHAPES",
+    "ENVELOPE_KEYS",
+    "DECISION_STATUSES",
+    "DERIVED_ROUND_OUTCOMES",
+    "DEFAULT_ENUMS",
+    "DECISION_CONCLUSIONS",
+    "DECISION_BASES",
+    "FEEDBACK_SOURCES",
+    "ACTION_STATUSES",
+    "ROUND_OUTCOMES",
+    "CRITERION_RESULTS",
+    "OPEN_ITEM_KINDS",
+    "normalize_event",
+    "event_kind",
+    "validate_event",
+    "transition_status",
+    "decision_status",
+    "replay",
+    "derive_round_outcome",
+    "detect_timeline_gaps",
+    "mint_timeline_id",
+    "next_envelope",
     # CQ 工位
     "cq",
 ]

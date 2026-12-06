@@ -290,12 +290,13 @@ def test_guide_generation_failure_keeps_previous_domain(monkeypatch, restore_eng
 def test_domain_specific_capabilities_are_really_unavailable(restore_engine):
     assert _upload(OWL_A, "people.owl").status_code == 200
 
-    # 领域内置能力名仍在框架表里，但当前适配器没有声明 → 400，而不是执行旧包
+    # #497 起领域动作不在框架能力表里：导入的本体不注册处理器 → 名字未知，
+    # 返回「不支持的能力名」，而不是执行旧领域包。
     r = client.post(CAPABILITY_QUERY_PATH, json={
         "kind": "capability_match", "params": {"task": "alice"},
     })
     assert r.status_code == 400
-    assert "未声明能力" in r.json()["detail"]
+    assert "不支持的能力名" in r.json()["detail"]
 
     # 图谱导出 / 实体创建 / 一致性检查同属领域专属能力
     assert client.get("/api/domains/current/ontology").status_code == 400

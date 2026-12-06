@@ -29,7 +29,7 @@
 | ---- | ---- | ---- |
 | **OWL 2 RL 推理引擎** | 加载 OWL 本体并物化推理；SPARQL / 类层次 / 个体 / 属性查询 | `scripts/query.py classes --local` |
 | **业务规则 R1 / R2 / R2a / R2b / R5 / R6** | 能力匹配、任务委派、认证有效期、担责判定、人工介入、双人复核与复核候选；R4 合规冲突由适配器在分配时校验。规则层可审查、可改口径，输出可解释推导链 | `make demo` |
-| **REST API** | 95 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
+| **REST API** | 93 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
 | **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 6）与 `/mcp/cq`（CQ 18），合计 50，智能体（豆包等）一行配置接入 | `make mcp` |
 | **当前领域单页** | 六问导航：定位 / 能问什么 / 能做什么 / 凭什么可信 / 怎么接入 / 现在跑的是哪一份；示例题按「看一次编排 / 预测一次变化 / 其余示例」分组 | 页头「当前领域」 |
 | **CQ 集页** | 题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit） | 页头「CQ 集」 |
@@ -212,8 +212,6 @@ npm run build               # 产物 frontend/app/dist
 | POST | `/api/ontology/reload` | 热重载本体（新引擎构造+推理全部成功才原子替换，失败返回 400 旧状态可用） |
 | GET  | `/api/ontology/status` | 本体状态（baseline_file_hash / dirty / pending_changes / changelog / last_commit / counts；v1.5.0 起含 `mode`：default=默认本体 / imported=导入的本体 / generic=旧版通用模式） |
 | DELETE | `/api/domains/current/ontology/individual/{name}` | 删除个体 `?persist&cascade`（被引用时保护，cascade 连带清理反向引用） |
-| POST | `/api/domains/current/ontology/revoke` | 撤销任务分配 `{task, agent, persist}` |
-| POST | `/api/domains/current/ontology/import` | 批量导入任务个体（事务：任一校验失败整体拒绝）`{individuals, persist}` |
 
 领域管理接口（v0.6.0 起，多领域与热切换）：
 
@@ -266,7 +264,7 @@ npm run build               # 产物 frontend/app/dist
 | 属性路径（`+` / `*` / `/` / `^` 等，如依赖闭包 `depends_on+`） | ✅ | 实测通过 |
 | 聚合与表达式（COUNT / SUM / AVG / GROUP BY、BIND、VALUES、STR / CONTAINS 等内置函数） | ✅ | 实测通过 |
 | 子查询 | ✅ | 实测通过 |
-| UPDATE（INSERT / DELETE） | ❌ | 解析即拒绝。**为什么不开放裸写入**：本服务的写路径必须「先校验、后留痕」——更新请走 `/api/domains/current/entities`、`/api/domains/current/ontology/import`、MCP `assign` / `classify` 等任务接口（带事务与变更记录），而不是让数据「改完就走」 |
+| UPDATE（INSERT / DELETE） | ❌ | 解析即拒绝。**为什么不开放裸写入**：本服务的写路径必须「先校验、后留痕」——更新请走 `/api/domains/current/entities`、领域自有能力（`APPLY_HANDLERS`）、MCP `assign` / `classify` 等任务接口（带事务与变更记录），而不是让数据「改完就走」 |
 | SERVICE（联邦查询） | ❌ | 解析层直接拒绝（#422）：SERVICE 缺隔离与超时控制，与单机、勿出网定位冲突；不再外呼远端端点，`FILTER(CONTAINS(?x, "SERVICE"))` 这类字面量不受影响 |
 | ASK（`ASK { ... }` 探活 / 布尔断言） | ✅ | 返回 `{askAnswer: true|false}`（#177）；与 `cq_runner` 的 ASK 分支一致 |
 | CONSTRUCT / DESCRIBE | ❌ | 未开放：这两种形态返回图而非行/布尔，当前报错拒绝（错误文案暂为底层异常信息，改进中） |

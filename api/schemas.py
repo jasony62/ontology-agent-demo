@@ -102,50 +102,6 @@ class EntityRequest(BaseModel):
     )
 
 
-# ---------------- CRUD（003 批次 REQ-09） ----------------
-
-class RevokeRequest(BaseModel):
-    """撤回分配。"""
-
-    task: str = Field(..., description="任务个体短名（也可传完整 IRI）。")
-    agent: str = Field(..., description="智能体个体短名（也可传完整 IRI）。")
-    persist: bool = Field(
-        False,
-        description="是否把撤回增量写入 extensions/；默认 false，仅改内存。",
-    )
-
-
-class ImportItem(BaseModel):
-    """批量导入的单个任务个体（agent_task 的领域形状，非框架契约）。"""
-
-    name: str = Field(..., description="新任务个体的短名；名称冲突时整批导入失败。")
-    capabilities: list[str] = Field(
-        default_factory=list,
-        description="任务需要的能力短名列表（须已存在于当前本体，否则校验失败）。",
-    )
-    constraints: list[str] = Field(
-        default_factory=list,
-        description="任务约束短名列表（如合规要求；须已存在于当前本体）。",
-    )
-    risk_level: int = Field(
-        3,
-        description="风险等级整数（示例领域为 1–5，5 最高）；推理后据此归类。",
-    )
-
-
-class ImportRequest(BaseModel):
-    """批量导入（事务：先全量校验，全部通过才应用）。"""
-
-    individuals: list[ImportItem] = Field(
-        ...,
-        description="待导入的任务个体列表；任一条校验失败则整批回滚，不产生半套数据。",
-    )
-    persist: bool = Field(
-        False,
-        description="是否把导入结果写入 extensions/；默认 false，仅改内存。",
-    )
-
-
 # ---------------- 通用查询接口（L1：与本体定义无关） ----------------
 
 class SparqlRequest(BaseModel):

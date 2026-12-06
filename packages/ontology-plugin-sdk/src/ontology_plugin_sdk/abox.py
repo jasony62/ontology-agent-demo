@@ -215,27 +215,32 @@ class AboxStore:
 
     def revoke(
         self,
-        task: str,
-        agent: str,
+        subject: str,
+        target: str,
         *,
         persist: bool = False,
         on_revoked: Callable[[str], None] | None = None,
     ) -> dict:
-        """撤回一条分配关系（移除 assignment_predicate 边）。"""
+        """撤回一条分配关系（移除 assignment_predicate 边）。
+
+        参数用中性的 `subject` / `target`：SDK 不知道「任务」与「智能体」这些
+        领域角色，只知道「从谁指向谁」的分配边。`on_revoked` 收到 subject 短名。
+        """
         if not self.assignment_predicate:
             raise ValueError("未配置 assignment_predicate，无法撤回分配")
         a_pred = self._p(self.assignment_predicate)
-        if (self.NS[task], a_pred, self.NS[agent]) not in self.engine.g:
-            raise ValueError(f"不存在分配: {task} → {agent}")
-        self.engine.remove_triples(task, self._pname(a_pred), agent)
+        if (self.NS[subject], a_pred, self.NS[target]) not in self.engine.g:
+            raise ValueError(f"不存在分配: {subject} → {target}")
+        self.engine.remove_triples(subject, self._pname(a_pred), target)
         if on_revoked:
-            on_revoked(task)
+            on_revoked(subject)
 
         persisted = None
         if persist:
-            persisted = self.write_increment("revoke", task, [(task, a_pred, agent)], is_del=True)
-        self.note_change("revoke", {"task": task, "agent": agent}, persisted)
-        return {"task": task, "agent": agent, "revoked": True, "persisted": persisted}
+            persisted = self.write_increment(
+                "revoke", subject, [(subject, a_pred, target)], is_del=True)
+        self.note_change("revoke", {"subject": subject, "target": target}, persisted)
+        return {"subject": subject, "target": target, "revoked": True, "persisted": persisted}
 
     def import_individuals(
         self,

@@ -20,7 +20,7 @@ from ontology_plugin_sdk import PluginContext
 from .adapter import QUERY_HANDLERS, OntoPlaygroundAdapter
 
 NAME = "onto_playground"
-PLUGIN_API = "1"
+PLUGIN_API = "2"
 DESCRIPTION = "本体平台元模型：领域包 / 模块 / 能力 / 落点 / 闸门 / 通道的结构与合规推理"
 ONTO_FILE = "onto_playground.owl"
 SHAPES_FILE = os.path.join("shapes", "onto_playground.ttl")

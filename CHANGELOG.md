@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **SDK 过程内核 `process`（#496）**：新增零领域词、零 IO 的纯函数模块，集中事件形状（17 类：决策 / 轮次 / 未关项 / 判据 / 证据 / 闸门 / 动作 / 迭代 / 熔断 / 零建议声明）、决策三态转移（`pending / followup / resolved`，撤回优先）、轮次结论派生（只给 `closed / carried`，`abandoned` 必须由人显式填写）、时间线断档检测与 `timeline_id` / `seq` 信封。训练线的读时投影与写路径改为共用 `process.decision_status`，删除两份独立转移实现；`training_log.jsonl` 追加两个信件封键，旧行仍可读。存量事件重放投影与改造前逐字节一致（`tests/fixtures/` 留档）。
+
+### Changed
+
+- **框架契约去领域化，`PLUGIN_API` 升至 `"2"`（#497）**：`capability_match` / `orchestrate` / `assign` 三个「智能体任务编排」动作移出适配器契约，改由领域包经 `QUERY_HANDLERS` / `APPLY_HANDLERS` 注册；框架能力表默认清空，契约只保留 `consistency` 等通用方法。`AboxStore.revoke` 参数改为中性的 `subject` / `target`。删除 `/api/domains/current/ontology/revoke` 与 `/api/domains/current/ontology/import` 两个领域形状端点（批量导入 / 撤回能力由领域按自己的出口承载），REST 端点总数 95 → 93。SDK 版本升至 `2.0.0`；示例领域与内置「导入的本体」同步声明 `PLUGIN_API = "2"`。
+
 ## [0.12.2] - 2026-12-06
 
 ### Added

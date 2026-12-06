@@ -734,10 +734,10 @@ class AgentTaskAdapter:
         """删除后清理领域自身缓存（分配缓存）。"""
         self.assignments.pop(name, None)
 
-    def revoke(self, task: str, agent: str, persist: bool = False) -> dict:
+    def revoke(self, subject: str, target: str, persist: bool = False) -> dict:
         """撤回分配：移除 assigned_to 图边（权威源为图断言）并更新兼容缓存。"""
         return self.abox.revoke(
-            task, agent,
+            subject, target,
             persist=persist,
             on_revoked=lambda t: self.assignments.pop(t, None),
         )
@@ -893,3 +893,48 @@ class AgentTaskAdapter:
             "requires": self.required_capabilities(iri),
             "constraints": self.constraints_of(iri),
         }
+
+
+# ---------------- 领域能力注册（#497） ----------------
+#
+# 能力匹配 / 编排 / 分配是本领域的业务动作，不是框架契约。框架的内置表
+# 不再认识这些名字；本包把它们注册到 QUERY_HANDLERS / APPLY_HANDLERS，
+# REST 能力端点按副作用分派，MCP 工具仍直接调适配器方法。
+# 处理器签名与框架内置表一致：(adapter, request) -> dict。
+
+
+def _param(request, name: str) -> str:
+    value = (getattr(request, "params", {}) or {}).get(name, "")
+    if not value:
+        raise ValueError(
+            f"能力 {getattr(request, 'kind', '')} 缺少必填参数：params.{name}"
+        )
+    return str(value)
+
+
+def _handle_capability_match(adapter, request):
+    return adapter.capability_match(adapter.NS[_param(request, "task")])
+
+
+def _handle_orchestrate(adapter, request):
+    return adapter.orchestrate(adapter.NS[_param(request, "task")])
+
+
+def _handle_assign(adapter, request):
+    return adapter.assign(
+        adapter.NS[_param(request, "task")],
+        adapter.NS[_param(request, "agent")],
+        persist=bool(getattr(request, "persist", False)),
+    )
+
+
+QUERY_HANDLERS = {
+    "capability_match": _handle_capability_match,
+    "orchestrate": _handle_orchestrate,
+}
+APPLY_HANDLERS = {
+    "assign": _handle_assign,
+}
+
+AgentTaskAdapter.QUERY_HANDLERS = QUERY_HANDLERS
+AgentTaskAdapter.APPLY_HANDLERS = APPLY_HANDLERS

@@ -35,7 +35,7 @@ from ontology_plugin_sdk.protocol import validate_domain_guide
 
 NAME = "imported"
 DISPLAY_NAME = "导入的本体"
-PLUGIN_API = "1"
+PLUGIN_API = "2"
 DESCRIPTION = (
     "当前导入的本体：结构 / 推理 / 查询 / 依据等通用只读能力；"
     "领域专属推理（能力匹配 / 编排 / 合规）需要领域适配器，当前不可用"

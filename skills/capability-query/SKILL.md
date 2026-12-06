@@ -57,7 +57,7 @@ curl -s -X POST http://127.0.0.1:8000/api/query -H "Content-Type: application/js
 |---|---|
 | SELECT 基本语法 / FILTER / OPTIONAL / UNION / ORDER BY / 聚合 / 子查询 / BIND / VALUES | ✅ |
 | 属性路径（`+` `*` `/` `^`） | ✅ |
-| UPDATE（INSERT / DELETE） | ❌ 解析即拒——**写路径必须「先校验后留痕」**，更新走 `/api/domains/current/entities`、`/api/domains/current/ontology/import`、MCP `assign` 等带事务与变更记录的任务接口 |
+| UPDATE（INSERT / DELETE） | ❌ 解析即拒——**写路径必须「先校验后留痕」**，更新走 `/api/domains/current/entities`、领域自有能力（`APPLY_HANDLERS`）、MCP `assign` 等带事务与变更记录的任务接口 |
 | SERVICE（联邦查询） | ❌ 不作为产品能力承诺 |
 | ASK / CONSTRUCT / DESCRIBE | ❌ 仅 SELECT |
 
@@ -75,7 +75,7 @@ curl -s -X POST http://127.0.0.1:8000/api/domains/current/entities \
   -H "Content-Type: application/json" -d '{"payload": {...按 schema...}}'
 ```
 
-未知字段/缺必填/类型不符 → 400（不是 500）；`persist: true` 才落盘。批量导入走 `/api/domains/current/ontology/import`（任一校验失败整体拒绝，事务语义）。
+未知字段/缺必填/类型不符 → 400（不是 500）；`persist: true` 才落盘。多实体批量写入请在领域包里注册自己的 `APPLY_HANDLERS`（事务边界由领域掌握）。
 
 ### 3.5 CLI 兜底（无服务时）
 

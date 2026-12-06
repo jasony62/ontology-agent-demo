@@ -2061,6 +2061,35 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .cq-round-authorize.nudge { box-shadow: 0 0 0 3px rgba(216, 59, 1, .18); }
 
+
+
+/* 破坏性操作统一用页内确认，不再用原生 confirm；卡内确认也复用这套视觉。 */
+.cq-confirm-backdrop {
+  position: fixed; inset: 0; z-index: 70;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: rgba(15, 23, 42, .35);
+}
+.cq-confirm-dialog {
+  width: min(480px, 100%);
+  padding: 16px 18px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
+}
+.cq-confirm-dialog h3 { margin: 0 0 8px; font-size: var(--fs-title2); color: var(--heading); }
+.cq-confirm-dialog ul { margin: 0 0 10px; padding-left: 18px; font-size: var(--fs-sm); line-height: 1.7; color: var(--text); }
+.cq-confirm-dialog p { margin: 0 0 10px; font-size: var(--fs-sm); color: var(--muted); }
+.cq-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.cq-inline-authorize {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-sm); color: var(--text);
+}
+/* 收轮前把未决项摆出来：知道才能收，避免把没拍板的题留在旧轮。 */
+.cq-close-pending {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 7px 10px; border: 1px solid #e6b36b; border-radius: 6px;
+  background: #fff4e5; color: #8a5a00; font-size: var(--fs-sm);
+}
+.cq-close-pending label { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .cq-decision-hint {
   padding: 6px 9px; border-radius: 6px; background: #fff4e5;
   border: 1px solid #e6b36b; color: #8a5a00; font-size: 12px;

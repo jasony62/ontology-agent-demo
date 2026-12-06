@@ -299,3 +299,17 @@ export function assertionSummaryText(item: {
   }
   return '已有一条自动检查';
 }
+
+/** #308 / #309 / #310：与 cq/graduation.py 同一组词、同一顺序。 */
+export const MISSING_ORDER = ['未启用', '未锚定', '未分型', '缺断言', '未评估', '未通过', '已归档'];
+
+// #341：内部协议值保持不变，只在渲染时映射成显示名。
+export const MISSING_LABELS: Record<string, string> = {
+  未评估: '未评估',
+  未通过: '回归未通过',
+  未锚定: '未对上本体',
+};
+
+export function missingLabel(key: string): string {
+  return MISSING_LABELS[key] ?? key;
+}

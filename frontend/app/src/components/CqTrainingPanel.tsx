@@ -14,6 +14,7 @@ import {
   conclusionLabel,
   contentFieldLabel,
   eventLabel,
+  missingLabel,
   runStateLabel,
   timelineSummaryText,
 } from '../lib/cqLabels';
@@ -97,14 +98,7 @@ export default function CqTrainingPanel({
   const roundRef = useRef<HTMLElement | null>(null);
   // 授权按轮生效：勾一次，本轮所有决策卡都可提交；换轮重新确认。
   const [roundAuthorized, setRoundAuthorized] = useState(false);
-  const authRef = useRef<HTMLInputElement | null>(null);
-  const [authNudge, setAuthNudge] = useState(false);
-  const requireAuth = useCallback(() => {
-    setAuthNudge(true);
-    authRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    authRef.current?.focus();
-    window.setTimeout(() => setAuthNudge(false), 1600);
-  }, []);
+  const authorizeAll = useCallback(() => setRoundAuthorized(true), []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -463,11 +457,9 @@ export default function CqTrainingPanel({
           className={
             'cq-training-authorize cq-round-authorize'
             + (roundAuthorized ? ' is-authorized' : ' warn')
-            + (authNudge ? ' nudge' : '')
           }
         >
           <input
-            ref={authRef}
             type="checkbox"
             checked={roundAuthorized}
             onChange={(event) => setRoundAuthorized(event.target.checked)}
@@ -514,7 +506,7 @@ export default function CqTrainingPanel({
               busy={busy === decision.decision_id}
               onSubmit={submit}
               authorized={roundAuthorized}
-              onRequireAuth={requireAuth}
+              onAuthorize={authorizeAll}
             />
           ))}
         </section>
@@ -693,7 +685,7 @@ export default function CqTrainingPanel({
                     onHistory={(stage) => void openHistory(focusCase.case_id, stage)}
                     roundPendingIds={round ? roundPendingIds : undefined}
                     authorized={roundAuthorized}
-                    onRequireAuth={requireAuth}
+                    onAuthorize={authorizeAll}
                     focus
                   />
                   {openCaseId === focusCase.case_id && (
@@ -787,7 +779,7 @@ export default function CqTrainingPanel({
                       onHistory={(stage) => void openHistory(item.case_id, stage)}
                       roundPendingIds={round ? roundPendingIds : undefined}
                       authorized={roundAuthorized}
-                      onRequireAuth={requireAuth}
+                      onAuthorize={authorizeAll}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -848,12 +840,12 @@ export default function CqTrainingPanel({
 }
 
 function CaseCard({
-  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onRequireAuth, focus = false,
+  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onAuthorize, focus = false,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
   authorized: boolean;
-  onRequireAuth?: () => void;
+  onAuthorize?: () => void;
   onSubmit: (decision: CqDecision, payload: {
     option?: string;
     feedback_text?: string;
@@ -909,7 +901,9 @@ function CaseCard({
         </div>
       )}
       {!item.graduated && ((item.missing ?? item.blockers)?.length ?? 0) > 0 && (
-        <div className="cq-case-blockers">还差：{(item.missing ?? item.blockers)?.join(' / ')}</div>
+        <div className="cq-case-blockers">
+          还差：{(item.missing ?? item.blockers)?.map(missingLabel).join(' / ')}
+        </div>
       )}
       {(item.pending_actions?.length ?? 0) > 0 && (
         <div className="cq-case-action-pending">
@@ -927,7 +921,7 @@ function CaseCard({
             onSubmit={onSubmit}
             showAnchor={false}
             authorized={authorized}
-            onRequireAuth={onRequireAuth}
+            onAuthorize={onAuthorize}
           />
         ))
       ) : (
@@ -1089,7 +1083,7 @@ type PendingDecision =
   | { kind: 'text' };
 
 function DecisionCard({
-  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onRequireAuth,
+  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onAuthorize,
 }: {
   decision: CqDecision;
   caseId?: string;
@@ -1097,8 +1091,8 @@ function DecisionCard({
   busy: boolean;
   /** 由训练现场统一授权：本轮勾一次，所有卡共享。 */
   authorized: boolean;
-  /** 未授权时点回答：把焦点送到授权勾选，而不是把选项置灰。 */
-  onRequireAuth?: () => void;
+  /** 卡内确认时可选「本轮剩下不再逐题确认」，由现场统一记下。 */
+  onAuthorize?: () => void;
   /** 嵌在题卡里时隐藏重复的 #Qxx 锚点 */
   showAnchor?: boolean;
   onSubmit: (decision: CqDecision, payload: {
@@ -1113,6 +1107,8 @@ function DecisionCard({
   // #256 / #262：任意提交（选项 / 暂缓 / 补充反馈）都先确认；
   // 结论由选项推定，卡上不再有第二个能改同一决策的控件。
   const [pending, setPending] = useState<PendingDecision | null>(null);
+  // 卡内确认时决定是否把「本轮剩下不再逐题确认」一起记下。
+  const [authorizeRest, setAuthorizeRest] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
 
@@ -1128,16 +1124,18 @@ function DecisionCard({
 
   // #330：依据来源只保留一个选填说明，随任意提交路径一起写入 feedback_text；
   // 「谁负责」由授权勾选框承担，不再用 basis / follow_up_with 两个枚举字段。
-  const receipt = () => ({ authorized });
+  const receipt = () => ({ authorized: true });
 
   const clearPending = () => {
     setPending(null);
     setNotice(null);
+    setAuthorizeRest(false);
   };
 
   const confirmPending = () => {
     if (!pending) return;
     const current = pending;
+    if (!authorized && authorizeRest) onAuthorize?.();
     clearPending();
     const note = text.trim() || undefined;
     if (current.kind === 'option') {
@@ -1189,7 +1187,6 @@ function DecisionCard({
     const options = decision.options || [];
     if (index >= 1 && index <= options.length) {
       event.preventDefault();
-      if (!authorized) { onRequireAuth?.(); return; }
       choose(options[index - 1]);
     }
   };
@@ -1223,8 +1220,7 @@ function DecisionCard({
             className={`btn ${decision.recommended === option ? 'primary' : 'secondary'}`}
             disabled={busy}
             aria-keyshortcuts={String(index + 1)}
-            aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
-            onClick={() => { if (!authorized) { onRequireAuth?.(); return; } choose(option); }}
+            onClick={() => choose(option)}
           >
             {plainCopy(option)}
             {decision.recommended === option && <span className="cq-training-rec">推荐</span>}
@@ -1235,8 +1231,7 @@ function DecisionCard({
           type="button"
           className="btn secondary"
           disabled={busy}
-          aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
-          onClick={() => { if (!authorized) { onRequireAuth?.(); return; } chooseOther(); }}
+          onClick={chooseOther}
         >
           其他 / 自定义回答
         </button>
@@ -1256,8 +1251,7 @@ function DecisionCard({
             type="button"
             className="btn link cq-training-note-submit"
             disabled={busy}
-            aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
-            onClick={() => { if (!authorized) { onRequireAuth?.(); return; } submitText(); }}
+            onClick={submitText}
           >
             只提交说明
           </button>
@@ -1266,7 +1260,20 @@ function DecisionCard({
 
       {pending && (
         <div className="cq-decision-confirm" role="alert">
-          <span>{notice}</span>
+          <span>
+            {!authorized && '这一条将记为「你已确认」。'}
+            {notice}
+          </span>
+          {!authorized && (
+            <label className="cq-inline-authorize">
+              <input
+                type="checkbox"
+                checked={authorizeRest}
+                onChange={(event) => setAuthorizeRest(event.target.checked)}
+              />
+              本轮剩下不再逐题确认
+            </label>
+          )}
           <button type="button" className="btn" ref={confirmRef} onClick={confirmPending}>
             确认提交
           </button>

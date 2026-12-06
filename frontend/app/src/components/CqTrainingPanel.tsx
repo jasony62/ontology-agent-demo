@@ -61,11 +61,13 @@ const DISPOSITION_LABELS: Record<string, string> = {
 };
 
 export default function CqTrainingPanel({
-  focusCaseId, onFocusHandled, onGoToCases, round = '',
+  focusCaseId, onFocusHandled, onGoToCases, onDisposeCase, round = '',
 }: {
   focusCaseId?: string | null;
   onFocusHandled?: () => void;
   onGoToCases?: () => void;
+  /** 回答完直接跳到该题的处置区，省掉「切题目页 → 找这题 → 滚到处置」。 */
+  onDisposeCase?: (caseId: string) => void;
   round?: string;
 } = {}) {
   const [resume, setResume] = useState<CqResumeResponse | null>(null);
@@ -75,6 +77,8 @@ export default function CqTrainingPanel({
   // #349：等待条从题库页迁来，催办 / 取消能力一起搬，不能只搬界面。
   const [actionBusy, setActionBusy] = useState(false);
   const [lastResult, setLastResult] = useState<string | null>(null);
+  // 回答完把「去处置」挂出来；轮级决策没有题目可处置，保持为空。
+  const [lastDisposeCaseId, setLastDisposeCaseId] = useState<string | null>(null);
   const [filter, setFilter] = useState('all');
   const [sortMode, setSortMode] = useState<SortMode>('action');
   const [focusMode, setFocusMode] = useState(false);
@@ -189,9 +193,10 @@ export default function CqTrainingPanel({
       // #460：轮级决策不挂题，提交后没有「题目详情 → 处置区」这一步。
       const suffix = decision.case_id
         ? (payload.option
-          ? `请到题目详情 → 处置区决定这题怎么处理。`
+          ? `下一步到处置区决定这题怎么处理。`
           : `这题仍在待裁定，可继续选择回答或到处置区处理。`)
         : '这是轮级决策，不需要再到题目处置区。';
+      setLastDisposeCaseId(payload.option && decision.case_id ? decision.case_id : null);
       setLastResult(
         (payload.option
           ? `回答已记录${anchor ? ` ${anchor}` : ''}；${suffix}`
@@ -563,7 +568,20 @@ export default function CqTrainingPanel({
           </div>
           )}
 
-          {lastResult && <div className="notice-banner cq-training-result">{lastResult}</div>}
+          {lastResult && (
+            <div className="notice-banner cq-training-result">
+              <span>{lastResult}</span>
+              {lastDisposeCaseId && onDisposeCase && (
+                <button
+                  type="button"
+                  className="btn link"
+                  onClick={() => onDisposeCase(lastDisposeCaseId)}
+                >
+                  去处置这道题 →
+                </button>
+              )}
+            </div>
+          )}
 
           {focusMode && (
             <section className="cq-focus-mode" aria-label="逐题处理">

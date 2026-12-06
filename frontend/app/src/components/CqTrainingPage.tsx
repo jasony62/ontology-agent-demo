@@ -15,8 +15,13 @@ import { CQ_TRAINING_CHANGED } from '../lib/cqTrainingEvent';
  * 现场提交反馈后广播一次窗口事件，这里用 key 让时间线重读——提交完往下滚就能看到新事件。
  */
 export default function CqTrainingPage({
-  onGoToCases, cases = [], round = '',
-}: { onGoToCases?: () => void; cases?: CqSetCase[]; round?: string } = {}) {
+  onGoToCases, onDisposeCase, cases = [], round = '',
+}: {
+  onGoToCases?: () => void;
+  onDisposeCase?: (caseId: string) => void;
+  cases?: CqSetCase[];
+  round?: string;
+} = {}) {
   const [logKey, setLogKey] = useState(0);
   const [focusCaseId, setFocusCaseId] = useState<string | null>(null);
   const handleFocus = useCallback((caseId: string) => setFocusCaseId(caseId), []);
@@ -35,6 +40,7 @@ export default function CqTrainingPage({
           focusCaseId={focusCaseId}
           onFocusHandled={clearFocus}
           onGoToCases={onGoToCases}
+          onDisposeCase={onDisposeCase}
           round={round}
         />
       </section>

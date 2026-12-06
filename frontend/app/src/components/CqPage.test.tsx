@@ -739,13 +739,13 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const meta = container!.querySelector('.cq-meta')!;
-    expect(meta.textContent).toContain('demo_cq');
+    expect(meta.querySelector('.cq-id')?.textContent).toBe('demo_cq');
     expect(meta.textContent).not.toContain('默认题集');
     const badge = [...meta.querySelectorAll('.cq-badge')]
       .find((node) => node.textContent === '来源未记录')!;
     expect(badge).toBeTruthy();
     // 名称与徽章不是同一段文本：徽章是独立元素
-    expect(badge.previousElementSibling?.tagName).toBe('B');
+    expect(badge.previousElementSibling?.tagName).toBe('CODE');
   });
 
   it('题目列表显示稳定短号，不再用序号当唯一标识（#289）', async () => {

@@ -90,9 +90,9 @@ function cqHash(tab: CqTabName, query: string): string {
   return trimmed ? `${base}?q=${encodeURIComponent(trimmed)}` : base;
 }
 
-// #466：轮次收口结论的人话；与后端 ROUND_OUTCOMES 一一对应。
+// #466：轮次结束结论的人话；与后端 ROUND_OUTCOMES 一一对应。
 const ROUND_OUTCOME_LABELS: Record<string, string> = {
-  closed: '正常收口',
+  closed: '正常结束',
   abandoned: '放弃',
   carried: '顺延',
 };
@@ -206,6 +206,7 @@ export default function CqPage() {
    * 因此同时取 `cqResume` 的待决、行动项、意图与计数。只读、失败静默。
    */
   const contentProbe = useContentProbe({
+    enabled: Boolean(data),
     probe: async () => {
       const [set, resume] = await Promise.all([api.cqSet(), api.cqResume()]);
       return JSON.stringify([
@@ -240,7 +241,9 @@ export default function CqPage() {
     selectTab('cases');
     window.setTimeout(() => {
       const el = document.getElementById(id);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
       el?.setAttribute('tabindex', '-1');
       (el as HTMLElement | null)?.focus?.();
     }, 60);
@@ -261,28 +264,51 @@ export default function CqPage() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const load = useCallback(async () => {
+  // 同一时刻只允许一轮 load：StrictMode / 探测 / 用户动作可能同时触发，
+  // 后端对题集写入有锁，重复请求会排队成 1.8s → 3.5s → 7s。
+  const probeResetRef = useRef(contentProbe.reset);
+  probeResetRef.current = contentProbe.reset;
+  const loadRunning = useRef(false);
+  const loadQueued = useRef(false);
+  const load = useCallback(async (mustRefresh = false) => {
+    // 已经在读：写操作后的刷新必须补上（mustRefresh），重复的挂载/探测调用则直接丢弃。
+    if (loadRunning.current) {
+      if (mustRefresh) loadQueued.current = true;
+      return;
+    }
+    loadRunning.current = true;
     setLoading(true);
     setError(null);
     setPartialErrors([]);
     try {
-      const next = await api.cqSet();
-      setData(next);
-      setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
       const scopedRound = roundFilterRef.current === '__unassigned__' ? '' : roundFilterRef.current;
+      // 题集先到先渲染；其余并行，不互相阻塞（任意一个慢接口不该拖住首屏）。
+      let setFailure: unknown = null;
+      const setPromise = api.cqSet()
+        .then((next) => {
+          setData(next);
+          setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
+        })
+        .catch((reason) => {
+          setFailure = reason;
+          setData(null);
+          setError(`读取 CQ 集失败：${reason instanceof Error ? reason.message : String(reason)}`);
+        });
       const [
-        healthResult, resumeResult, auditResult, metricsResult, coverageResult, domainsResult, guideResult,
-        roundsResult,
+        healthResult, resumeResult, auditResult, metricsResult, coverageResult,
+        domainsResult, guideResult, roundsResult, runsResult,
       ] = await Promise.allSettled([
         api.health(), api.cqResume('snapshot', scopedRound), api.cqAudit(5),
         api.cqMetrics(scopedRound), api.cqCoverage(scopedRound), api.domains(), api.guide(),
-        api.cqRounds(),
+        api.cqRounds(), api.cqRuns(),
       ]);
+      await setPromise;
       const failed: string[] = [];
+      if (setFailure) failed.push('题集');
       if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
       else failed.push('服务健康');
       if (resumeResult.status === 'fulfilled') setResumePreview(resumeResult.value);
-      else failed.push('待决状态');
+      else failed.push('待裁定状态');
       if (roundsResult.status === 'fulfilled') setRoundList(roundsResult.value);
       else failed.push('轮次');
       if (auditResult.status === 'fulfilled') setRecentAudit(auditResult.value.entries);
@@ -295,13 +321,8 @@ export default function CqPage() {
       else failed.push('领域信息');
       // MCP 配置是知识不是待办：取不到就静默不展示，不占辅助错误条
       setMcp(guideResult.status === 'fulfilled' ? guideResult.value.runtime.mcp : null);
-      try {
-        const history = await api.cqRuns();
-        setRuns(history.runs);
-      } catch {
-        setRuns([]);
-        failed.push('回归历史');
-      }
+      if (runsResult.status === 'fulfilled') setRuns(runsResult.value.runs);
+      else failed.push('回归历史');
       setPartialErrors(failed);
     } catch (e) {
       setError(`读取 CQ 集失败：${e instanceof Error ? e.message : String(e)}`);
@@ -310,9 +331,14 @@ export default function CqPage() {
       setLoading(false);
       // 这一轮重读已包含最新内容；把探测基线清空，下一轮静默重建，
       // 避免用户自己的动作（请求生成 / 裁决）被当成「智能体新提交」。
-      contentProbe.reset();
+      probeResetRef.current();
+      loadRunning.current = false;
+      if (loadQueued.current) {
+        loadQueued.current = false;
+        void load();
+      }
     }
-  }, [contentProbe.reset]);
+  }, []);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -320,7 +346,7 @@ export default function CqPage() {
   const refreshFromProbe = async () => {
     setNewContent(false);
     contentProbe.reset();
-    await load();
+    await load(true);
   };
 
   // #466：当前轮 / 建议轮次 / 开收动作；不改数据模型，只写 round_opened / round_closed。
@@ -349,10 +375,11 @@ export default function CqPage() {
       setRoundPanel(null);
       setRoundDraft('');
       setRoundNote('');
-      setNotice(`已开轮：${id}`);
+      setNotice(`已开轮：${id}（已切到该轮）`);
       setNoticeTone('ok');
-      setRoundMessage(`已开轮：${id}`);
-      await load();
+      setRoundMessage(`已开轮：${id}（已切到该轮）`);
+      await load(true);
+      setRoundFilter(id);
       notifyCqTrainingChanged();
     } catch (e) {
       setError(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
@@ -378,7 +405,7 @@ export default function CqPage() {
       setNotice(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
       setNoticeTone(roundOutcome === 'closed' ? 'ok' : 'warn');
       setRoundMessage(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
-      await load();
+      await load(true);
       notifyCqTrainingChanged();
     } catch (e) {
       setError(`收轮失败：${e instanceof Error ? e.message : String(e)}`);
@@ -392,9 +419,17 @@ export default function CqPage() {
   useEffect(() => {
     roundFilterRef.current = roundFilter;
   }, [roundFilter]);
+  const scopedLoadedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!data) return;
     const scoped = roundFilter === '__unassigned__' ? '' : roundFilter;
+    // 首屏 load() 已经取过同一轮的数据；这里只处理「轮次切换」。
+    if (scopedLoadedFor.current !== scoped) {
+      if (scopedLoadedFor.current === null) { scopedLoadedFor.current = scoped; return; }
+      scopedLoadedFor.current = scoped;
+    } else {
+      return;
+    }
     let cancelled = false;
     api.cqRuns(20, scoped)
       .then((history) => {
@@ -547,7 +582,7 @@ export default function CqPage() {
     setBatchNote('');
     setNoticeTone(failed.length ? 'warn' : 'ok');
     setNotice(`批量处置完成：成功 ${ok} 题${failed.length ? `，失败 ${failed.length} 题（${failed.join('、')}）` : ''}。`);
-    await load();
+    await load(true);
   };
 
   // ↑/↓ 或 j/k 切题；输入框、弹窗、术语浮层里不抢键
@@ -600,7 +635,7 @@ export default function CqPage() {
       const result = await api.cqImport(file);
       setNotice(`已导入「${result.suite || '未命名 CQ 集'}」：${result.cases} 道题。`);
       setSelected(null);
-      await load();
+      await load(true);
     } catch (e) {
       setError(`导入失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -699,21 +734,23 @@ export default function CqPage() {
     const sourceName = sourceId
       ? (data?.sources?.find((item) => item.id === sourceId)?.name || sourceId)
       : '';
+    // #471：选中具体轮次就归该轮；「全部轮次」回落到 resume.current_round；
+    // 「未归属」视图下不静默归到当前轮，按未归属写入。
+    const runRound = roundFilter === '__unassigned__'
+      ? ''
+      : roundFilter || (resumePreview?.current_round || '');
+    const noRound = !runRound;
     const confirmed = window.confirm(
       `跑一轮评估会：\n`
       + `· 跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
       + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : '')
       + '\n'
       + '· 写本轮记录到评估历史\n'
-      + '· 更新每题「回归通过」与回归通过覆盖\n\n'
-      + '不改本体，也不改题干和断言。继续？',
+      + '· 更新每题「回归通过」与回归通过覆盖\n'
+      + (noRound ? '\n⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先开轮。\n' : '')
+      + '\n不改本体，也不改题干和断言。继续？',
     );
     if (!confirmed) return;
-    // #471：选中具体轮次就归该轮；「全部轮次」回落到 resume.current_round；
-    // 「未归属」视图下不静默归到当前轮，按未归属写入。
-    const runRound = roundFilter === '__unassigned__'
-      ? ''
-      : roundFilter || (resumePreview?.current_round || '');
     setBusy('run');
     setError(null);
     setNotice(null);
@@ -723,7 +760,7 @@ export default function CqPage() {
       setNotice(`评估完成：${run.pass}/${run.total} 回归通过（回归通过覆盖 ${Math.round(run.coverage_real * 100)}%）`
         + (run.round_id ? `，归入轮次 ${run.round_id}。` : '，归入未归属。'));
       setRuns((currentRuns) => [run, ...currentRuns].slice(0, 20));
-      await load();
+      await load(true);
     } catch (e) {
       setError(`运行评估失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -909,7 +946,7 @@ export default function CqPage() {
                   <summary className="btn secondary">导出 ▾</summary>
                   <div className="cq-export-list">
                     <a href={api.cqExportUrl('markdown')} download>
-                      评审包（Markdown）<i>给参会的人看：概览 + 逐题 + 风险 + 待决</i>
+                      评审包（Markdown）<i>给参会的人看：概览 + 逐题 + 风险 + 待裁定</i>
                     </a>
                     <a href={api.cqExportUrl('json')} download>
                       导出 JSON<i>给智能体 / 工具做二次处理</i>
@@ -927,6 +964,7 @@ export default function CqPage() {
                 <span className="cq-tool-group-label">写操作</span>
                 <span className="guide-muted">生成候选题用上方判定条旁的按钮</span>
                 <button
+                  id="cq-step-create"
                   type="button"
                   className="btn secondary"
                   disabled={busy != null}
@@ -996,14 +1034,14 @@ export default function CqPage() {
                 <code>{currentRoundId}</code>
                 <span className={`cq-badge ${currentRoundEntry?.closed_count ? 'muted' : 'ok'}`}>
                   {currentRoundEntry?.closed_count
-                    ? `已收口${currentRoundEntry.outcome ? ` · ${ROUND_OUTCOME_LABELS[currentRoundEntry.outcome] ?? currentRoundEntry.outcome}` : ''}`
+                    ? `已收轮${currentRoundEntry.outcome ? ` · ${ROUND_OUTCOME_LABELS[currentRoundEntry.outcome] ?? currentRoundEntry.outcome}` : ''}`
                     : '进行中'}
                 </span>
                 {currentRoundEntry?.opened_at && (
                   <span className="guide-muted">开于 {formatLocalTime(currentRoundEntry.opened_at)}</span>
                 )}
                 {(currentRoundEntry?.post_close_count ?? 0) > 0 && (
-                  <span className="guide-muted">收口后追加 {currentRoundEntry?.post_close_count} 条</span>
+                  <span className="guide-muted">收轮后追加 {currentRoundEntry?.post_close_count} 条</span>
                 )}
               </>
             ) : (
@@ -1050,6 +1088,8 @@ export default function CqPage() {
                 onClick={() => {
                   setRoundMessage(null);
                   setRoundPanel(roundPanel === 'close' ? null : 'close');
+                  // 按本轮真实数据预填结论：全部可交付→正常结束；否则默认带到下一轮
+                  setRoundOutcome(delivery?.ready ? 'closed' : 'carried');
                   setRoundNote('');
                   setNextRound('');
                 }}
@@ -1059,7 +1099,10 @@ export default function CqPage() {
             )}
           </div>
           {roundMessage && (
-            <span className={`cq-round-message${roundMessage.includes('失败') ? ' warn' : ''}`}>
+            <span
+              className={`cq-round-message${roundMessage.includes('失败') ? ' warn' : ''}`}
+              role="status"
+            >
               {roundMessage}
             </span>
           )}
@@ -1078,10 +1121,10 @@ export default function CqPage() {
                 <input
                   value={roundNote}
                   onChange={(event) => setRoundNote(event.target.value)}
-                  placeholder="如：补齐收口依据，只改断言"
+                  placeholder="如：补齐交付依据，只改断言"
                 />
               </label>
-              <span className="guide-muted">建议 R序号-YYYYMMDD；保留值 __unassigned__ 不可用。</span>
+              <span className="guide-muted">建议 R序号-YYYYMMDD；留空会自动生成。</span>
               <button type="button" className="btn" disabled={roundBusy} onClick={() => void openRound()}>
                 确认开轮
               </button>
@@ -1090,17 +1133,22 @@ export default function CqPage() {
           )}
           {roundPanel === 'close' && (
             <div className="cq-round-form">
+              <p className="guide-muted">
+                本轮：现有 {summary?.total ?? 0} 题 · 回归通过 {summary?.answerable ?? 0}
+                {runs[0] ? ` · 最近评估 ${runs[0].pass}/${runs[0].total}` : ' · 尚未评估'}
+                {delivery?.ready ? ' · 已达交付线' : ` · 还差 ${delivery?.missing_questions ?? 0} 题`}
+              </p>
               <label className="field">
-                <span className="field-label">收口结论</span>
+                <span className="field-label">本轮怎么结束</span>
                 <select
                   value={roundOutcome}
                   onChange={(event) => setRoundOutcome(
                     event.target.value as 'closed' | 'abandoned' | 'carried',
                   )}
                 >
-                  <option value="closed">正常收口</option>
-                  <option value="abandoned">放弃</option>
-                  <option value="carried">顺延</option>
+                  <option value="closed">正常结束（本轮已交付）</option>
+                  <option value="carried">带到下一轮（继续修）</option>
+                  <option value="abandoned">放弃本轮（不带走）</option>
                 </select>
               </label>
               {roundOutcome === 'carried' && (
@@ -1114,7 +1162,7 @@ export default function CqPage() {
                 </label>
               )}
               <label className="field">
-                <span className="field-label">收口说明（选填）</span>
+                <span className="field-label">收轮说明（选填）</span>
                 <input
                   value={roundNote}
                   onChange={(event) => setRoundNote(event.target.value)}
@@ -1158,10 +1206,15 @@ export default function CqPage() {
           </p>
           <CqManagementGuide onNavigate={navigateToStep} />
           <CqOverviewView
+            loading={loading && !data}
             delivery={delivery}
-            pending={pendingQuestions ?? 0}
-            unanchored={Math.max(0, (summary?.total ?? 0) - (summary?.located ?? 0))}
-            failed={delivery?.failed_questions ?? 0}
+            pending={pendingQuestions}
+            unanchored={data ? Math.max(0, (summary?.total ?? 0) - (summary?.located ?? 0)) : null}
+            failed={delivery && !String(delivery.verdict || '').startsWith('尚未评估')
+              ? delivery.failed_questions ?? 0
+              : null}
+            partial={partialErrors.length > 0 || Boolean(error)}
+            onRetry={() => void load(true)}
             suite={suiteDisplay}
             domainLabel={domainLabel}
             evaluatedAt={evaluation?.ran_at ? formatLocalTime(evaluation.ran_at) : undefined}
@@ -1170,6 +1223,7 @@ export default function CqPage() {
             provenanceKnown={Boolean(provenance?.known)}
             onGoCases={() => selectTab('cases')}
             onGoTraining={() => selectTab('training')}
+            onGapCases={(gap) => { setGapFilter(gap); selectTab('cases'); }}
           />
           {/* #398：MCP 是知识不是待办，收进概览底部的折叠区，不占首屏 */}
           {mcp && (
@@ -1206,7 +1260,7 @@ export default function CqPage() {
           {partialErrors.length > 0 && (
             <div className="notice-banner warn" role="status">
               <span>部分数据未取到：{partialErrors.join(' / ')}。</span>
-              <button type="button" className="btn link" onClick={() => void load()}>重试</button>
+              <button type="button" className="btn link" onClick={() => void load(true)}>重试</button>
               <button type="button" className="btn link" onClick={() => setPartialErrors([])}>知道了</button>
             </div>
           )}
@@ -1496,7 +1550,7 @@ export default function CqPage() {
               </details>
 
               {/* #437：来源登记 + 按来源统计；点一项只看该来源，并可只评估该来源。 */}
-              {((data?.sources?.length ?? 0) > 0 || (data?.unknown_source_ids?.length ?? 0) > 0) && (
+              {(((data?.sources?.length ?? 0) > 1 || (data?.unknown_source_ids?.length ?? 0) > 0)) && (
                 <section className="cq-gap-stats cq-source-stats" aria-label="按来源统计">
                   <div className="cq-gap-stats-head">
                     <b>来源</b>
@@ -1505,14 +1559,6 @@ export default function CqPage() {
                     </span>
                   </div>
                   <div className="cq-gap-stats-actions">
-                    <button
-                      type="button"
-                      className={`cq-gap-stat${sourceFilter === null ? ' active' : ''}`}
-                      aria-pressed={sourceFilter === null}
-                      onClick={() => setSourceFilter(null)}
-                    >
-                      全部 <b>{summary.total}</b>
-                    </button>
                     {(data?.sources ?? []).map((source) => {
                       const latest = runs[0]?.by_source?.[source.id];
                       const passed = latest ? latest.pass : source.answerable;
@@ -1526,23 +1572,27 @@ export default function CqPage() {
                           title={source.note || source.ref || source.name || source.id}
                           onClick={() => setSourceFilter(sourceFilter === source.id ? null : source.id)}
                         >
-                          <span>{source.name || source.id}</span>
-                          <b>{source.total} 题</b>
+                          <b>{source.name || source.id}</b>
                           <span>
-                            覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
+                            {source.total} 题 · 覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
                           </span>
                         </button>
                       );
                     })}
                     {sourceFilter && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy != null}
-                        onClick={() => void runRegression(sourceFilter)}
-                      >
-                        只评估该来源
-                      </button>
+                      <>
+                        <button type="button" className="btn link" onClick={() => setSourceFilter(null)}>
+                          显示全部
+                        </button>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          disabled={busy != null}
+                          onClick={() => void runRegression(sourceFilter)}
+                        >
+                          只评估该来源
+                        </button>
+                      </>
                     )}
                     {(data?.unknown_source_ids?.length ?? 0) > 0 && (
                       <span className="cq-badge warn" title={(data?.unknown_source_ids ?? []).join('、')}>
@@ -2474,7 +2524,8 @@ function CqDetail({
         <div><span>来自哪个需求</span><b>{item.requirement || '—'}</b></div>
       </div>
 
-      {item.source && (
+      {/* 来源只有在真正登记过时才值得占一块；legacy / unknown 只在有可行动信号时提示。 */}
+      {item.source && item.source.kind !== 'legacy' && item.source.kind !== 'unknown' && (
         <section className="cq-section cq-source-card" aria-label="题目来源">
           <h4>题目来源</h4>
           <div className="cq-kv">
@@ -2488,6 +2539,11 @@ function CqDetail({
           </div>
           {item.source.note && <p className="guide-muted">{item.source.note}</p>}
         </section>
+      )}
+      {item.source?.kind === 'unknown' && (
+        <p className="cq-inline-note">
+          来源 id「{item.source.id}」没有在题集里登记；检查题目导入或来源清单，避免按来源统计时对不上。
+        </p>
       )}
 
       <section id="cq-step-evidence" className="cq-section cq-locate-section">

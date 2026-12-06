@@ -131,7 +131,7 @@ export function auditActionLabel(action?: string | null): string {
 /** #252：事件 / 审计 kind 徽标中文。kind 本身仍按英文码落盘与分支。 */
 export const EVENT_KIND_LABELS: Record<string, string> = {
   decision_asked: '提问',
-  decision_agenda: '待决议程',
+  decision_agenda: '待裁定事项',
   feedback_received: '反馈',
   decision_resolved_by_self: '智能体自行处理',
   intent_pending_marked: '意图待确认',

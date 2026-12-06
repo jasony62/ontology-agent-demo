@@ -55,7 +55,7 @@ describe('首屏深链路由（#344）', () => {
     expect(container!.querySelector('.cq-page')).toBeTruthy();
     expect(container!.querySelector('.cq-tab.active')?.textContent).toBe('概览');
     expect(container!.querySelector('.cq-overview')).toBeTruthy();
-    expect(container!.querySelector('.cq-overview-stats')?.textContent).toContain('待拍板');
+    expect(container!.querySelector('.cq-overview-stats')?.textContent).toContain('待裁定');
   });
 
   it('#cq/cases 冷启动进 CQ 页并选中题目 tab', async () => {

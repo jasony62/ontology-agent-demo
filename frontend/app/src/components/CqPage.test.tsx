@@ -936,14 +936,14 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(container!.textContent).toContain('来源未知');
   });
 
-  it('待决数取不到时训练页显示「待决状态未知」，不冒称「没有待决」（#255 / #349）', async () => {
+  it('待裁定数取不到时训练页显示「待裁定状态未知」，不冒称「没有待裁定」（#255 / #349）', async () => {
     stubFetch(SET, LOCATE, { failResume: true });
     act(() => root!.render(<CqPage />));
     await flush();
 
     // 题库页仍汇总可重试的取数失败。
     expect(container!.textContent).toContain('部分数据未取到');
-    expect(container!.textContent).toContain('待决状态');
+    expect(container!.textContent).toContain('待裁定状态');
 
     const training = [...container!.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
       .find((tab) => tab.textContent === '训练')!;
@@ -951,11 +951,11 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const strip = container!.querySelector('.cq-role.human')!;
-    expect(strip.textContent).toContain('待决状态未知');
-    expect(strip.textContent).not.toContain('没有待决');
+    expect(strip.textContent).toContain('待裁定状态未知');
+    expect(strip.textContent).not.toContain('没有待裁定');
   });
 
-  it('resume 尚未返回时训练页显示「正在读取待决」，不提前下结论（#255 / #349）', async () => {
+  it('resume 尚未返回时训练页显示「正在读取待裁定」，不提前下结论（#255 / #349）', async () => {
     stubFetch(SET, LOCATE, { hangResume: true });
     act(() => root!.render(<CqPage />));
     await flush();
@@ -966,11 +966,11 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const strip = container!.querySelector('.cq-role.human')!;
-    expect(strip.textContent).toContain('正在读取待决');
-    expect(strip.textContent).not.toContain('没有待决');
+    expect(strip.textContent).toContain('正在读取待裁定');
+    expect(strip.textContent).not.toContain('没有待裁定');
   });
 
-  it('明确返回 0 时才允许出现「当前没有待决」（#255 / #349）', async () => {
+  it('明确返回 0 时才允许出现「当前没有待裁定」（#255 / #349）', async () => {
     stubFetch(SET, LOCATE, { pending: 0 });
     act(() => root!.render(<CqPage />));
     await flush();
@@ -981,8 +981,8 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const strip = container!.querySelector('.cq-role.human')!;
-    expect(strip.textContent).toContain('当前没有待决');
-    expect(strip.textContent).not.toContain('待决状态未知');
+    expect(strip.textContent).toContain('当前没有待裁定');
+    expect(strip.textContent).not.toContain('待裁定状态未知');
   });
 
   it('顶部三个标签「概览 / 题目 / 训练」，训练标签挂训练现场与时间线', async () => {
@@ -2116,7 +2116,7 @@ describe('CQ 三视图（#389）', () => {
     expect(overview!.textContent).toContain('未达交付线');
     const stats = [...overview!.querySelectorAll('.cq-overview-stat')];
     expect(stats.map((node) => node.querySelector('span')?.textContent))
-      .toEqual(['待拍板', '未对上本体', '回归未通过']);
+      .toEqual(['待裁定', '未对上本体', '回归未通过']);
     expect(stats[0].querySelector('b')?.textContent).toBe('0');
     expect(stats[1].querySelector('b')?.textContent).toBe('1');
     // 概览不承载漏斗 / 题目列表

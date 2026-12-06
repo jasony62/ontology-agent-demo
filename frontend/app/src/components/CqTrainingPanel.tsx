@@ -277,6 +277,10 @@ export default function CqTrainingPanel({
   const gaps = resume?.context_gaps ?? [];
   const evaluation = resume?.evaluation;
   const evaluationFresh = evaluation?.state === 'fresh';
+  // 没跑过评估时不能把「未验证」显示成 0%
+  const evaluated = Boolean(evaluation?.ran_at)
+    || (evaluation?.state !== undefined && evaluation.state !== 'none')
+    || (summary?.coverage_real ?? resume?.summary?.coverage_real ?? 0) > 0;
   const suggestedAction = String(resume?.next_suggested?.action || '');
   // #291：评估仍有效时不再推荐"跑回归"，改为请求生成更多题。
   const nextAction = suggestedAction === 'run_regression' && evaluationFresh
@@ -341,9 +345,11 @@ export default function CqTrainingPanel({
           刷新
         </button>
       </div>
-      <p className="guide-section-hint">
-        以题为主语：每题一张卡，看它现在走到哪、需要你做什么。待裁定卡直接回答，已裁定会留在这道题的轨迹里。
-      </p>
+      {pendingCases.length === 0 && (
+        <p className="guide-section-hint">
+          以题为主语：每题一张卡，看它现在走到哪、需要你做什么。待裁定卡直接回答，已裁定会留在这道题的轨迹里。
+        </p>
+      )}
       {pendingAgentActions.length > 0 && (
         <div className="cq-waiting" role="status" aria-label="等待智能体">
           <b>⏳ 等待中</b>
@@ -380,19 +386,19 @@ export default function CqTrainingPanel({
         </span>
         <span className="cq-role human">
           <b>🧑 你</b>
-          {resumeState === 'loading' && <span className="guide-muted">正在读取待决…</span>}
+          {resumeState === 'loading' && <span className="guide-muted">正在读取待裁定…</span>}
           {resumeState === 'unknown' && (
             <>
-              <span className="cq-unknown">待决状态未知</span>
+              <span className="cq-unknown">待裁定状态未知</span>
               <button type="button" className="btn link" onClick={() => void load()}>重试</button>
             </>
           )}
           {resumeState === 'ready' && (
             pendingTotal > 0
-              ? `${pendingTotal} 件待决定`
+              ? `${pendingTotal} 件待裁定`
               : round
-                ? '当前轮次没有待决；可确认题目或运行评估'
-                : '当前没有待决；可确认题目或运行评估'
+                ? '当前轮次没有待裁定；可确认题目或运行评估'
+                : '当前没有待裁定；可确认题目或运行评估'
           )}
           {resumeState === 'ready' && pendingTotal > 0 && (
             <span className="guide-muted">
@@ -449,9 +455,23 @@ export default function CqTrainingPanel({
         <>
           <div className="cq-training-stats" role="group" aria-label="训练概览">
             <button type="button" className="cq-training-stat" onClick={() => setFilter('all')}>
-              <b>{Math.round((summary?.coverage_real ?? resume.summary?.coverage_real ?? 0) * 100)}%</b>
-              <span>回归通过率</span>
+              <b>
+                {evaluated
+                  ? `${Math.round((summary?.coverage_real ?? resume.summary?.coverage_real ?? 0) * 100)}%`
+                  : '—'}
+              </b>
+              <span>回归通过率{evaluated ? '' : ' · 未评估'}</span>
             </button>
+            {(summary?.stages?.regression ?? 0) > 0 && (
+              <button
+                type="button"
+                className={`cq-training-stat${filter === 'regression' ? ' active' : ''}`}
+                onClick={() => setFilter('regression')}
+              >
+                <b>{summary?.stages?.regression}</b>
+                <span>待评估题</span>
+              </button>
+            )}
             <button
               type="button"
               className={`cq-training-stat${filter === 'pending' ? ' active' : ''}`}
@@ -498,17 +518,18 @@ export default function CqTrainingPanel({
               </div>
             )}
           </div>
-          {!summary?.circuit_breaker?.open && (
+          {!summary?.circuit_breaker?.open && pendingCases.length === 0 && (
             <p className="guide-muted cq-training-normal">
               流程正常 · 熔断未触发（连续多轮没有进展时才会暂停自动流程）。
             </p>
           )}
 
+          {pendingCases.length === 0 && (
           <details className="cq-training-guide">
             <summary>从这里开始</summary>
             <span>
               {pendingCases.length > 0
-                ? `智能体已经把待决事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
+                ? `智能体已经把待裁定事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
                 : roundDecisions.length > 0
                   ? `有 ${roundDecisions.length} 件轮级待确认：在「轮级待确认」区回答，不挂具体题目。`
                   : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}
@@ -517,6 +538,7 @@ export default function CqTrainingPanel({
               概览看总量 → 题看板看每题 → 点题卡看这道题的记录；全部事件记录在下方。
             </span>
           </details>
+          )}
 
           {!(nextAction === 'answer_decisions' && pendingCases.length > 0) && (
           <div className="cq-training-next">
@@ -599,7 +621,9 @@ export default function CqTrainingPanel({
             <div className="cq-board-head">
               <div>
                 <h4>题看板</h4>
-                <p className="guide-muted">默认按「需要我做什么」排序；答完一题位置不会整屏乱跳。</p>
+                {pendingCases.length === 0 && (
+                  <p className="guide-muted">默认按「需要我做什么」排序；答完一题位置不会整屏乱跳。</p>
+                )}
               </div>
               <div className="cq-board-controls">
                 <select
@@ -919,12 +943,14 @@ type PendingDecision =
   | { kind: 'text' };
 
 function DecisionCard({
-  decision, caseId, caseTitle, busy, onSubmit,
+  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true,
 }: {
   decision: CqDecision;
   caseId?: string;
   caseTitle?: string;
   busy: boolean;
+  /** 嵌在题卡里时隐藏重复的 #Qxx 锚点 */
+  showAnchor?: boolean;
   onSubmit: (decision: CqDecision, payload: {
     option?: string;
     feedback_text?: string;
@@ -1001,7 +1027,7 @@ function DecisionCard({
   return (
     <div className="cq-training-card">
       <div className="cq-training-card-head">
-        {anchorId && <span className="cq-decision-anchor">#{anchorId}</span>}
+        {showAnchor && anchorId && <span className="cq-decision-anchor">#{anchorId}</span>}
         <span className="guide-badge muted">{decisionKindLabel(decision.kind)}</span>
         {shortTitle && <span className="cq-decision-title" title={anchorTitle}>{shortTitle}</span>}
       </div>
@@ -1019,25 +1045,14 @@ function DecisionCard({
       </div>
       <h4>{plainCopy(decision.question) || '未命名问题'}</h4>
 
-      <div className="cq-training-receipt">
-        <label className="field cq-training-basis">
-          <span className="field-label">依据来源与说明（选填）</span>
-          <textarea
-            rows={2}
-            value={text}
-            placeholder="可写查了什么、问了谁、为什么这样判断"
-            onChange={(event) => setText(event.target.value)}
-          />
-        </label>
-        <label className={`cq-training-authorize${authorized ? '' : ' warn'}`}>
-          <input
-            type="checkbox"
-            checked={authorized}
-            onChange={(event) => setAuthorized(event.target.checked)}
-          />
-          我已确认可以按此决策执行
-        </label>
-      </div>
+      <label className={`cq-training-authorize${authorized ? '' : ' warn'}`}>
+        <input
+          type="checkbox"
+          checked={authorized}
+          onChange={(event) => setAuthorized(event.target.checked)}
+        />
+        我已确认可以按此决策执行
+      </label>
 
       {/* #263：未勾选授权时，把「为什么点不动」放在按钮上方，并关联到按钮。 */}
       {!authorized && (
@@ -1046,23 +1061,6 @@ function DecisionCard({
         </div>
       )}
 
-      {pending && (
-        <div className="cq-decision-confirm" role="alert">
-          <span>{notice}</span>
-          <button type="button" className="btn" ref={confirmRef} onClick={confirmPending}>
-            确认提交
-          </button>
-          <button type="button" className="btn secondary" onClick={clearPending}>
-            取消
-          </button>
-        </div>
-      )}
-
-      {(decision.options || []).length === 0 && (
-        <p className="field-hint cq-training-no-options">
-          这道题没有给选项：把回答写进上面的说明框，再点「其他 / 自定义回答」。
-        </p>
-      )}
       <div className="cq-training-options">
         {(decision.options || []).map((option) => (
           <button
@@ -1088,6 +1086,35 @@ function DecisionCard({
           其他 / 自定义回答
         </button>
       </div>
+      <div className="cq-training-receipt">
+        <label className="field cq-training-basis">
+          <span className="field-label">依据来源与说明（选填）</span>
+          <textarea
+            rows={2}
+            value={text}
+            placeholder="可写查了什么、问了谁、为什么这样判断"
+            onChange={(event) => setText(event.target.value)}
+          />
+        </label>
+      </div>
+
+      {pending && (
+        <div className="cq-decision-confirm" role="alert">
+          <span>{notice}</span>
+          <button type="button" className="btn" ref={confirmRef} onClick={confirmPending}>
+            确认提交
+          </button>
+          <button type="button" className="btn secondary" onClick={clearPending}>
+            取消
+          </button>
+        </div>
+      )}
+
+      {(decision.options || []).length === 0 && (
+        <p className="field-hint cq-training-no-options">
+          这道题没有给选项：把回答写进上面的说明框，再点「其他 / 自定义回答」。
+        </p>
+      )}
       {decision.reason && (
         <div className="guide-muted">推荐理由：{plainCopy(decision.reason)}</div>
       )}

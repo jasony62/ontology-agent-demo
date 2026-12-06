@@ -12,6 +12,7 @@
 
 ### Changed
 
+- **本体保存写盘事务边界收紧（#502）**：备份 / 写盘 / 引擎重建 / 审计追加收进同一事务边界。审计追加失败会把本体文件与领域运行态一并回滚并返回 500，不再出现「本体已改、审计缺失」；引擎重建失败从备份恢复并落 `outcome=blocked` 审计，`before_hash` 为写盘前真实哈希、`after_hash` 留空。审计追加后 `flush + fsync`，读侧容忍截断尾行。代价：审计目录不可写或磁盘满时 save 会失败并回滚。
 - **框架契约去领域化，`PLUGIN_API` 升至 `"2"`（#497）**：`capability_match` / `orchestrate` / `assign` 三个「智能体任务编排」动作移出适配器契约，改由领域包经 `QUERY_HANDLERS` / `APPLY_HANDLERS` 注册；框架能力表默认清空，契约只保留 `consistency` 等通用方法。`AboxStore.revoke` 参数改为中性的 `subject` / `target`。删除 `/api/domains/current/ontology/revoke` 与 `/api/domains/current/ontology/import` 两个领域形状端点（批量导入 / 撤回能力由领域按自己的出口承载），REST 端点总数 95 → 93。SDK 版本升至 `2.0.0`；示例领域与内置「导入的本体」同步声明 `PLUGIN_API = "2"`。
 
 ## [0.12.2] - 2026-12-06

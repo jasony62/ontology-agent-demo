@@ -308,6 +308,16 @@ class DomainManager:
         self._commit(handle)
         return handle
 
+    def restore(self, handle: DomainHandle) -> DomainHandle:
+        """故障回滚：把运行态恢复为调用方此前捕获的句柄（#502）。
+
+        只用于「同一次请求里已经完成切换、但后续步骤失败需要整体撤回」的
+        场景（例如写盘成功、审计追加失败）。句柄带着旧引擎与旧适配器，
+        直接提交即可：不重建、不重推理，也不清理模块。
+        """
+        self._commit(handle, purge_old=False)
+        return handle
+
     def reload(self) -> DomainHandle:
         """L2：同包重载——重新执行领域代码并重建引擎（adapter.py 改了用它）。
 

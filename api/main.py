@@ -48,6 +48,7 @@
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -149,6 +150,8 @@ from .response_schemas import (
     SparqlResultsResponse,
     TypesResponse,
 )
+
+logger = logging.getLogger(__name__)
 
 # 领域运行态：唯一真相源（名字、引擎、适配器、加载时刻都在里面）。
 DOMAINS = DomainManager(eager=True)
@@ -4272,6 +4275,70 @@ def edit_model():
     return ENGINE.edit_model()
 
 
+def _record_save_audit(ontology_id: str, *, context: str, **fields) -> bool:
+    """写一条保存审计；失败只记日志，由调用方决定是否回滚（#502）。"""
+    try:
+        ontology_audit.record(ontology_id, **fields)
+        return True
+    except Exception:  # noqa: BLE001 —— 审计不可写时保存整体失败
+        logger.exception(
+            "本体保存审计写入失败（%s）：ontology_id=%s target=%s outcome=%s",
+            context, ontology_id, fields.get("target"), fields.get("outcome"),
+        )
+        return False
+
+
+def _rollback_saved_ontology(
+    *,
+    req: SaveOntologyRequest,
+    result: dict,
+    before_handle,
+    previous_current: dict | None,
+) -> str:
+    """撤回一次已生效的保存：文件 / 工作区 / 当前指针 / 领域运行态（#502）。
+
+    只在写盘与引擎重建都已成功、审计追加失败时调用，目标是让运行态与
+    保存前逐字节一致。任何一步回滚失败都写进返回说明，便于日志追查。
+    """
+    notes: list[str] = []
+    target_text = str(result.get("path") or "")
+    target = Path(target_text) if target_text else None
+    backup_text = str(result.get("backup") or "")
+    backup = Path(backup_text) if backup_text else None
+    workspace_id = str(result.get("workspace_id") or "")
+
+    try:
+        if backup is not None and backup.is_file() and target is not None:
+            shutil.copy2(backup, target)
+            notes.append("已从备份恢复原文件")
+        elif req.mode == "new" and workspace_id:
+            workspaces.remove(workspace_id)
+            notes.append("已删除本次新建的工作区")
+        elif target is not None:
+            target.unlink(missing_ok=True)
+            notes.append("已删除本次新文件")
+    except OSError as exc:
+        notes.append(f"文件回滚失败：{exc}")
+
+    try:
+        if previous_current and previous_current.get("current_id"):
+            workspaces.set_current(
+                str(previous_current["current_id"]),
+                str(previous_current.get("mode") or "imported"),
+            )
+        elif workspace_id:
+            workspaces.clear_current()
+    except Exception as exc:  # noqa: BLE001 —— 回滚说明比异常类型更重要
+        notes.append(f"当前工作区回滚失败：{exc}")
+
+    try:
+        DOMAINS.restore(before_handle)
+        notes.append("运行态已恢复")
+    except Exception as exc:  # noqa: BLE001
+        notes.append(f"运行态回滚失败：{exc}")
+    return "；".join(notes) or "无需回滚"
+
+
 @app.post(
     "/api/ontology/save",
     tags=["本体管理"],
@@ -4285,9 +4352,15 @@ def edit_model():
     },
 )
 def save_ontology(req: SaveOntologyRequest):
-    """保存编辑结果：审计先备好 before 摘要，成功 / 被拦截都落一条（#492）。"""
+    """保存编辑结果：写盘 / 重建 / 审计在同一个事务边界内（#492 / #502）。
+
+    审计追加失败时把文件与运行态一并回滚——宁可保存失败，也不留
+    「本体已改、审计缺失」的不可追溯窗口。
+    """
     ontology_id, _ = _cq_identity()
     domain = str(DOMAINS.current().name)
+    before_handle = DOMAINS.current()
+    previous_current = workspaces.get_current()
     before_path = Path(ENGINE.onto_path) if req.mode == "overwrite" else None
     before_hash = ontology_audit.sha256_file(before_path)
     try:
@@ -4297,8 +4370,8 @@ def save_ontology(req: SaveOntologyRequest):
     try:
         result = _save_ontology_impl(req)
     except HTTPException as exc:
-        ontology_audit.record(
-            ontology_id, domain=domain,
+        _record_save_audit(
+            ontology_id, context="被拦截", domain=domain,
             target=str(before_path or req.filename or ""),
             mode=req.mode, actor_type=req.actor_type, actor=req.actor,
             reason=req.reason, proposal_id=req.proposal_id,
@@ -4308,8 +4381,8 @@ def save_ontology(req: SaveOntologyRequest):
         )
         raise
     except Exception as exc:  # noqa: BLE001 —— 未预期失败同样留痕
-        ontology_audit.record(
-            ontology_id, domain=domain,
+        _record_save_audit(
+            ontology_id, context="异常", domain=domain,
             target=str(before_path or req.filename or ""),
             mode=req.mode, actor_type=req.actor_type, actor=req.actor,
             reason=req.reason, proposal_id=req.proposal_id,
@@ -4319,8 +4392,9 @@ def save_ontology(req: SaveOntologyRequest):
         raise
     target_text = str(result.get("path") or "")
     target = Path(target_text) if target_text else None
-    ontology_audit.record(
-        ontology_id, domain=domain, target=str(target_text or before_path or ""),
+    recorded = _record_save_audit(
+        ontology_id, context="成功", domain=domain,
+        target=str(target_text or before_path or ""),
         mode=str(result.get("mode") or req.mode),
         actor_type=req.actor_type, actor=req.actor,
         reason=req.reason, proposal_id=req.proposal_id,
@@ -4330,6 +4404,19 @@ def save_ontology(req: SaveOntologyRequest):
         after_summary=ontology_audit.model_summary(req.model.model_dump()),
         detail=f"backup={result.get('backup') or ''}",
     )
+    if not recorded:
+        rollback = _rollback_saved_ontology(
+            req=req, result=result,
+            before_handle=before_handle,
+            previous_current=previous_current,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "保存审计写入失败，本次保存已回滚，本体未被改动"
+                f"（{rollback}）。请检查工作区审计目录是否可写、磁盘是否已满。"
+            ),
+        )
     return result
 
 

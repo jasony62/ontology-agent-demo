@@ -37,6 +37,8 @@ const MISSING_ORDER = ['未启用', '未锚定', '未分型', '缺断言', '未�
 const MISSING_LABELS: Record<string, string> = {
   未评估: '未评估',
   未通过: '回归未通过',
+  // 内部键保持「未锚定」，屏上统一用业务说法「未对上本体」。
+  未锚定: '未对上本体',
 };
 
 function missingLabel(key: string): string {
@@ -1296,7 +1298,7 @@ export default function CqPage() {
                   <b>训练现场</b>
                   {pendingActions.length > 0 && <span>{pendingActions.length} 项待响应</span>}
                   {pendingActions.length > 0 && (pendingQuestions ?? 0) > 0 && <i>·</i>}
-                  {(pendingQuestions ?? 0) > 0 && <span>{pendingQuestions} 件待裁决</span>}
+                  {(pendingQuestions ?? 0) > 0 && <span>{pendingQuestions} 题待裁定</span>}
                   <span className="cq-training-entry-go">去处理 →</span>
                 </button>
               )}
@@ -1700,7 +1702,7 @@ export default function CqPage() {
                           setBatchSelected(next);
                         }}
                       />
-                      <span>{gapFilter ? `题目 · 还差「${gapFilter}」` : '题目'}</span>
+                      <span>{gapFilter ? `题目 · 还差「${missingLabel(gapFilter)}」` : '题目'}</span>
                     </label>
                     <div className="cq-list-tools">
                       <input

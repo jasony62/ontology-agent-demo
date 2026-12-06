@@ -55,7 +55,7 @@ type SortMode = 'action' | 'activity' | 'case';
 // #336：阶段条上的裁定 / 处置留痕（叠加在「当前阶段」之上，不是进度）。
 const DISPOSITION_LABELS: Record<string, string> = {
   approve_activate: '审核通过并启用',
-  revise: '修改',
+  revise: '交回改写',
   reject: '拒绝出队',
   defer: '暂缓',
 };
@@ -95,6 +95,8 @@ export default function CqTrainingPanel({
   // #460：轮级决策不挂题，单列一区；默认展开，免得「去处理」点了看不到内容。
   const [roundOpen, setRoundOpen] = useState(true);
   const roundRef = useRef<HTMLElement | null>(null);
+  // 授权按轮生效：勾一次，本轮所有决策卡都可提交；换轮重新确认。
+  const [roundAuthorized, setRoundAuthorized] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -293,6 +295,10 @@ export default function CqTrainingPanel({
   useEffect(() => {
     setVisibleLimit(8);
   }, [filter, sortMode]);
+  const activeRound = resume?.current_round || '';
+  useEffect(() => {
+    setRoundAuthorized(false);
+  }, [round, activeRound]);
   const visibleRows = filtered.slice(0, visibleLimit);
   const focusCase = pendingCases[Math.min(focusIndex, Math.max(0, pendingCases.length - 1))];
   const decisionCounts = summary?.decision_counts ?? {
@@ -428,7 +434,7 @@ export default function CqTrainingPanel({
           )}
           {resumeState === 'ready' && (
             pendingTotal > 0
-              ? `${pendingTotal} 件待裁定`
+              ? `${pendingTotal} 题待裁定`
               : round
                 ? '当前轮次没有待裁定；可确认题目或运行评估'
                 : '当前没有待裁定；可确认题目或运行评估'
@@ -440,6 +446,19 @@ export default function CqTrainingPanel({
           )}
         </span>
       </div>
+      {resumeState === 'ready' && pendingTotal > 0 && (
+        <label className={`cq-training-authorize cq-round-authorize${roundAuthorized ? '' : ' warn'}`}>
+          <input
+            type="checkbox"
+            checked={roundAuthorized}
+            onChange={(event) => setRoundAuthorized(event.target.checked)}
+          />
+          <span>
+            <b>本轮授权</b>
+            ：勾选后可直接选择回答并提交；授权只对本轮有效。
+          </span>
+        </label>
+      )}
       {resumeState === 'ready' && roundItems.length > 0 && (
         <section
           className="cq-round-decisions"
@@ -466,6 +485,7 @@ export default function CqTrainingPanel({
               decision={decision}
               busy={busy === decision.decision_id}
               onSubmit={submit}
+              authorized={roundAuthorized}
             />
           ))}
         </section>
@@ -574,7 +594,7 @@ export default function CqTrainingPanel({
               {pendingCases.length > 0
                 ? `智能体已经把待裁定事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
                 : roundItems.length > 0
-                  ? `有 ${roundItems.length} 件轮级待确认（含待跟进）：在「轮级待确认」区回答，不挂具体题目。`
+                  ? `有 ${roundItems.length} 条轮级待确认（含待跟进）：在「轮级待确认」区回答，不挂具体题目。`
                   : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}
             </span>
             <span className="guide-muted">
@@ -643,6 +663,7 @@ export default function CqTrainingPanel({
                     onSubmit={submit}
                     onHistory={(stage) => void openHistory(focusCase.case_id, stage)}
                     roundPendingIds={round ? roundPendingIds : undefined}
+                    authorized={roundAuthorized}
                     focus
                   />
                   {openCaseId === focusCase.case_id && (
@@ -735,6 +756,7 @@ export default function CqTrainingPanel({
                       onSubmit={submit}
                       onHistory={(stage) => void openHistory(item.case_id, stage)}
                       roundPendingIds={round ? roundPendingIds : undefined}
+                      authorized={roundAuthorized}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -795,10 +817,11 @@ export default function CqTrainingPanel({
 }
 
 function CaseCard({
-  item, busy, onSubmit, onHistory, roundPendingIds, focus = false,
+  item, busy, onSubmit, onHistory, roundPendingIds, authorized, focus = false,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
+  authorized: boolean;
   onSubmit: (decision: CqDecision, payload: {
     option?: string;
     feedback_text?: string;
@@ -871,6 +894,7 @@ function CaseCard({
             busy={busy === decision.decision_id}
             onSubmit={onSubmit}
             showAnchor={false}
+            authorized={authorized}
           />
         ))
       ) : (
@@ -1029,12 +1053,14 @@ type PendingDecision =
   | { kind: 'text' };
 
 function DecisionCard({
-  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true,
+  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized,
 }: {
   decision: CqDecision;
   caseId?: string;
   caseTitle?: string;
   busy: boolean;
+  /** 由训练现场统一授权：本轮勾一次，所有卡共享。 */
+  authorized: boolean;
   /** 嵌在题卡里时隐藏重复的 #Qxx 锚点 */
   showAnchor?: boolean;
   onSubmit: (decision: CqDecision, payload: {
@@ -1047,7 +1073,6 @@ function DecisionCard({
   const [text, setText] = useState('');
   // 同一页会有多张决策卡：提示 id 必须按 decision 唯一，否则 aria-describedby 指到别张卡。
   const hintId = `cq-authorize-hint-${decision.decision_id}`;
-  const [authorized, setAuthorized] = useState(false);
   // #256 / #262：任意提交（选项 / 暂缓 / 补充反馈）都先确认；
   // 结论由选项推定，卡上不再有第二个能改同一决策的控件。
   const [pending, setPending] = useState<PendingDecision | null>(null);
@@ -1133,19 +1158,10 @@ function DecisionCard({
       </div>
       <h4>{plainCopy(decision.question) || '未命名问题'}</h4>
 
-      <label className={`cq-training-authorize${authorized ? '' : ' warn'}`}>
-        <input
-          type="checkbox"
-          checked={authorized}
-          onChange={(event) => setAuthorized(event.target.checked)}
-        />
-        我已确认可以按此决策执行
-      </label>
-
       {/* #263：未勾选授权时，把「为什么点不动」放在按钮上方，并关联到按钮。 */}
       {!authorized && (
         <div className="cq-decision-hint" id={hintId}>
-          先勾选上方「我已确认可以按此决策执行」，下方按钮才可提交。
+          先勾选上方「本轮授权」，下方按钮才可提交。
         </div>
       )}
 

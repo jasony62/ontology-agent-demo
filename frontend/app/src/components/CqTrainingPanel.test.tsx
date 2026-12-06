@@ -515,7 +515,7 @@ describe('训练现场（#198 / #203）', () => {
     expect(focus).not.toBeNull();
     expect(focus.textContent).toContain('逐题处理');
     expect(focus.textContent).toContain('第 1 / 1 题');
-    expect(focus.querySelector('.cq-training-authorize input')).not.toBeNull();
+    expect(container!.querySelector('.cq-training-authorize input')).not.toBeNull();
     expect(focus.querySelectorAll('.cq-case-card')).toHaveLength(1);
   });
 
@@ -574,7 +574,7 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain('1 件待裁定');
+    expect(text).toContain('1 题待裁定');
     expect(text).not.toContain('当前没有待裁定');
     const roundSection = container!.querySelector('.cq-round-decisions')!;
     expect(roundSection).not.toBeNull();
@@ -586,7 +586,7 @@ describe('训练现场（#198 / #203）', () => {
     expect(go.disabled).toBe(false);
 
     // 与题级卡同构：授权勾选 → 选项 → 二次确认 → 提交。
-    const authorize = roundSection.querySelector<HTMLInputElement>(
+    const authorize = container!.querySelector<HTMLInputElement>(
       '.cq-training-authorize input')!;
     await act(async () => { authorize.click(); });
     const option = [...roundSection.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
@@ -848,7 +848,7 @@ describe('训练现场（#198 / #203）', () => {
 
     const secondCard = cards.find((card) =>
       card.textContent?.includes('第二张卡也要能提交？'))!;
-    const authorize = secondCard.querySelector<HTMLInputElement>(
+    const authorize = container!.querySelector<HTMLInputElement>(
       '.cq-training-authorize input')!;
     await act(async () => { authorize.click(); });
     const option = [...secondCard.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
@@ -897,12 +897,12 @@ describe('训练现场（#198 / #203）', () => {
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    expect(container!.textContent).toContain('1 件待裁定');
+    expect(container!.textContent).toContain('1 题待裁定');
     const roundSection = container!.querySelector('.cq-round-decisions')!;
     expect(roundSection).not.toBeNull();
     expect(roundSection.textContent).toContain('整轮暂缓后怎么继续？');
 
-    const authorize = roundSection.querySelector<HTMLInputElement>(
+    const authorize = container!.querySelector<HTMLInputElement>(
       '.cq-training-authorize input')!;
     await act(async () => { authorize.click(); });
     const option = [...roundSection.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
@@ -931,7 +931,7 @@ describe('训练现场（#198 / #203）', () => {
       String(url).includes('/cq/resume'));
     expect(call).toBeTruthy();
     expect(String(call![0])).toContain('round=R02-MVP-20261205');
-    expect(container!.textContent).toContain('1 件待裁定');
+    expect(container!.textContent).toContain('1 题待裁定');
   });
 
   it('决策卡首行给出题号与题干片段，两张同问句也能区分（#257）', async () => {
@@ -946,6 +946,23 @@ describe('训练现场（#198 / #203）', () => {
       .toContain('期望口径是什么？');
     // 题卡头已经有 #Q1，内层决策卡不再重复一遍
     expect(card.querySelector('.cq-decision-anchor')).toBeNull();
+  });
+
+  it('授权按轮生效：全页一个勾选，勾一次所有决策卡可提交', async () => {
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel round="R02-MVP-20261205" />));
+    await flush();
+
+    const boxes = container!.querySelectorAll('.cq-training-authorize input');
+    expect(boxes).toHaveLength(1);
+    expect(container!.textContent).toContain('本轮授权');
+
+    const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    expect(option.disabled).toBe(true);
+    await act(async () => { (boxes[0] as HTMLInputElement).click(); });
+    await flush();
+    expect(option.disabled).toBe(false);
   });
 
   it('未勾选授权时提示在按钮上方并有关联（#263）', async () => {

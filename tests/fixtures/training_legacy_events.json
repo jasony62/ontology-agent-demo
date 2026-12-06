@@ -1,0 +1,320 @@
+[
+  {
+    "ts": "2026-11-20T01:00:00+00:00",
+    "event": "decision_asked",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "decision_id": "d1",
+      "kind": "term",
+      "question": "保留吗",
+      "options": [
+        "保留",
+        "删除"
+      ],
+      "recommended": "保留",
+      "reason": "术语对不上",
+      "background": "题干未命中术语",
+      "case_id": "T1",
+      "round_id": "R11",
+      "event_id": "e-ask-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T01:10:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "d1",
+      "feedback_text": "先放一放",
+      "option": "",
+      "source": "direct",
+      "conclusion": "defer",
+      "basis": "self",
+      "authorized": true,
+      "round_id": "R11",
+      "event_id": "e-fb-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T01:20:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "d1",
+      "feedback_text": "采纳",
+      "option": "保留",
+      "source": "direct",
+      "conclusion": "adopt",
+      "basis": "expert",
+      "authorized": true,
+      "round_id": "R11",
+      "event_id": "e-fb-2",
+      "superseded_by": "e-fb-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T02:00:00+00:00",
+    "event": "decision_asked",
+    "ontology_id": "agent_task",
+    "actor_type": "agent",
+    "actor": "mcp",
+    "content": {
+      "decision_id": "d2",
+      "kind": "expectation",
+      "question": "预期改吗",
+      "reason": "回归不符",
+      "background": "期望值过时",
+      "case_id": "T2",
+      "event_id": "e-ask-2"
+    }
+  },
+  {
+    "ts": "2026-11-20T02:10:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "d2",
+      "feedback_text": "暂不授权",
+      "source": "agent_relay",
+      "conclusion": "defer",
+      "authorized": false,
+      "event_id": "e-fb-3"
+    }
+  },
+  {
+    "ts": "2026-11-20T02:20:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "d2",
+      "feedback_text": "",
+      "option": "改问法",
+      "source": "direct",
+      "authorized": true,
+      "event_id": "e-fb-4"
+    }
+  },
+  {
+    "ts": "2026-11-20T03:00:00+00:00",
+    "event": "decision_asked",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "decision_id": "d3",
+      "kind": "scope",
+      "question": "范围",
+      "reason": "边界",
+      "background": "范围不清",
+      "event_id": "e-ask-3"
+    }
+  },
+  {
+    "ts": "2026-11-20T03:10:00+00:00",
+    "event": "decision_resolved_by_self",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "decision_id": "d3",
+      "method": "条件已消失",
+      "event_id": "e-withdraw"
+    }
+  },
+  {
+    "ts": "2026-11-20T03:20:00+00:00",
+    "event": "decision_asked",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "decision_id": "d4",
+      "kind": "priority",
+      "question": "优先级",
+      "reason": "排期",
+      "background": "冲突",
+      "event_id": "e-ask-4"
+    }
+  },
+  {
+    "ts": "2026-11-20T03:30:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "d4",
+      "feedback_text": "只记一笔",
+      "source": "direct",
+      "event_id": "e-fb-5"
+    }
+  },
+  {
+    "ts": "2026-11-20T04:00:00+00:00",
+    "event": "action_requested",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "action_id": "a1",
+      "action": "revise_case",
+      "decision_id": "d1",
+      "case_id": "T1",
+      "note": "改问法",
+      "conclusion": "adopt",
+      "event_id": "e-act-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T04:10:00+00:00",
+    "event": "action_completed",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "action_id": "a1",
+      "status": "done",
+      "note": "已改",
+      "event_id": "e-act-2"
+    }
+  },
+  {
+    "ts": "2026-11-20T05:00:00+00:00",
+    "event": "iteration_started",
+    "ontology_id": "agent_task",
+    "actor_type": "agent",
+    "actor": "mcp",
+    "content": {
+      "iteration_id": "it1",
+      "translation_ref": "t1",
+      "event_id": "e-it-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T05:10:00+00:00",
+    "event": "iteration_applied",
+    "ontology_id": "agent_task",
+    "actor_type": "agent",
+    "actor": "mcp",
+    "content": {
+      "iteration_id": "it1",
+      "translation_ref": "t1",
+      "event_id": "e-it-2"
+    }
+  },
+  {
+    "ts": "2026-11-20T05:20:00+00:00",
+    "event": "iteration_accepted",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "iteration_id": "it1",
+      "event_id": "e-it-3"
+    }
+  },
+  {
+    "ts": "2026-11-20T06:00:00+00:00",
+    "event": "circuit_breaker",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "reason": "连续失败",
+      "decision_id": "d4",
+      "event_id": "e-cb-1"
+    }
+  },
+  {
+    "ts": "2026-11-20T06:10:00+00:00",
+    "event": "decision_asked",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "decision_id": "d5",
+      "kind": "semantic",
+      "question": "语义",
+      "reason": "歧义",
+      "background": "多义",
+      "event_id": "e-ask-5"
+    }
+  },
+  {
+    "ts": "2026-11-20T06:20:00+00:00",
+    "event": "feedback_received",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "decision_id": "ghost",
+      "feedback_text": "孤儿反馈",
+      "source": "direct",
+      "event_id": "e-fb-ghost"
+    }
+  },
+  {
+    "ts": "2026-11-20T07:00:00+00:00",
+    "event": "intent_pending_marked",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "case_id": "T3",
+      "decision_id": "d5",
+      "event_id": "e-intent"
+    }
+  },
+  {
+    "ts": "2026-11-20T07:10:00+00:00",
+    "event": "case_released",
+    "ontology_id": "agent_task",
+    "actor_type": "system",
+    "actor": "cq",
+    "content": {
+      "case_id": "T3",
+      "event_id": "e-release"
+    }
+  },
+  {
+    "ts": "2026-11-20T07:20:00+00:00",
+    "event": "case_disposed",
+    "ontology_id": "agent_task",
+    "actor_type": "human",
+    "actor": "web",
+    "content": {
+      "case_id": "T4",
+      "action": "approve_activate",
+      "note": "启用",
+      "review_state": "approved",
+      "status": "active",
+      "event_id": "e-dispose"
+    }
+  },
+  {
+    "ts": "2026-11-20T08:00:00+00:00",
+    "event": "regression_run",
+    "ontology_id": "agent_task",
+    "actor_type": "agent",
+    "actor": "mcp",
+    "content": {
+      "run_ref": "runs/r1.json",
+      "total": 10,
+      "pass": 9,
+      "fail": 1,
+      "cannot_tell": 0,
+      "not_tested": 0,
+      "event_id": "e-run"
+    }
+  }
+]

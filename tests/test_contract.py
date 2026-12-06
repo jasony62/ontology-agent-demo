@@ -107,7 +107,9 @@ def test_missing_methods_rejected_at_load(tmp_path, root):
 
     with pytest.raises(DomainContractError) as exc:
         load_domain(_PROBE, object(), settings=_settings(tmp_path, root))
-    assert "capability_match" in str(exc.value)
+    # #497 起契约只剩通用方法（consistency / explain / graph_export / create）；
+    # capability_match 这类领域动作已下沉领域包，不再出现在缺方法清单里。
+    assert "consistency" in str(exc.value)
     assert "CAPABILITIES" in str(exc.value)
 
 

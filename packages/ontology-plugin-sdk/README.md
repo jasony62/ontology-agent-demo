@@ -1,6 +1,8 @@
 # ontology-plugin-sdk
 
 领域插件 SDK：一个领域包要能脱离主框架独立开发、独立单测，需要的东西全在这里。
+本包同时承载**框架与领域包共用的过程内核**（`process`）：事件形状、决策三态
+转移、轮次结论派生与时间线断档检测都是纯函数，零领域词、零 IO。
 
 ## 这条边界是什么
 
@@ -19,6 +21,7 @@
 | `abox` | `AboxStore` | 增删个体、增量落盘、变更计数（事务由框架管） |
 | `context` | `PluginContext` / `ToolRegistrar` | 唯一入口，一次交付引擎与配置 |
 | `engine` | `EngineProtocol` / `local` / `resolve_ns` / `pick_label` / `pick_label_from` | 引擎契约与纯图函数（含多语言 label 优先级） |
+| `process` | 过程内核：事件形状 / 三态转移 / 轮次结论派生 / 时间线断档 | 过程记录与领域无关，框架与领域包共用同一份规则 |
 | `cq` | `gen`（出题指令 + 质检）/ `tbox`（schema 导出 + TBox 草稿 L1–L5）/ `prompts` | 出题与质检共用 `tbox.schema_map` 作锚点事实源，零 LLM 依赖 |
 | `fakes` | `FakeEngine` | 不依赖宿主跑单测 |
 
@@ -27,11 +30,10 @@
 ```python
 from ontology_plugin_sdk import AdapterBase, PluginContext
 
-PLUGIN_API = "1"          # 可选；不写视为 "1"
-
+PLUGIN_API = "2"          # 可选；不写视为按当前主版本
 NAME = "my_domain"
 ONTO_FILE = "my_domain.owl"
-CAPABILITIES = ("capability_match",)     # 声明即承诺
+CAPABILITIES = ("consistency",)     # 声明即承诺
 
 
 class Adapter(AdapterBase):
@@ -39,12 +41,22 @@ class Adapter(AdapterBase):
         self.engine = ctx.engine
         self.c = ctx.load_domain_config("config.json").config
 
-    def capability_match(self, task_iri, with_derivation=True):
+    def consistency(self, with_derivation=True):
         ...
 
 
 def create_adapter_ctx(ctx: PluginContext):
     return Adapter(ctx)
+```
+
+领域自有的动作（例如「能力匹配」这类框架不认识的业务操作）不写进契约，
+而是声明 `CAPABILITIES` 并注册处理器：
+
+```python
+QUERY_HANDLERS = {"my_read_action": lambda adapter, req: adapter.my_read_action(req.params)}
+APPLY_HANDLERS = {"my_write_action": lambda adapter, req: adapter.my_write_action(req.params)}
+Adapter.QUERY_HANDLERS = QUERY_HANDLERS
+Adapter.APPLY_HANDLERS = APPLY_HANDLERS
 ```
 
 ## 单测：不用启宿主
@@ -65,4 +77,9 @@ def test_something():
 
 对外冻结的是 `PLUGIN_API` 这个整数主版本，不是文件结构。
 次版本只加符号（领域不受影响）；主版本才允许改签名或删符号。
-声明了不匹配的主版本，宿主应当拒绝加载并给出明确原因。
+当前是 `PLUGIN_API = "2"`：三个领域动作移出契约、`AboxStore.revoke` 参数
+去任务化、新增 `process` 过程内核。声明了不匹配的主版本，宿主应当拒绝加载
+并给出明确原因；未声明的历史包按当前主版本加载。
+
+版本纪律：本批同时新增 `process` 符号与协议破坏性改动，因此 SDK 版本升到
+`2.0.0`、`PLUGIN_API` 只升一次。

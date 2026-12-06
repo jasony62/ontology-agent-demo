@@ -328,10 +328,13 @@ def test_api_abox_endpoints_return_501_when_domain_lacks_methods(switched_api):
     """A-box 端点补门禁：领域漏实现时返 501，而不是 AttributeError → 500。
 
     用 onto_playground（只声明 graph_export / explain / create 与三条领域
-    自有能力，没有 delete_individual / revoke / import_individuals）代表
-    任意异构领域；minimal 同样没有这三个方法。**不能**复用
-    `_require_capability()`：这三个名字不在契约里，也没有领域在
-    CAPABILITIES 中声明它们，走声明检查会把所有领域判成 400。
+    自有能力，没有 delete_individual）代表任意异构领域；minimal 同样没有
+    这个方法。**不能**复用 `_require_capability()`：这个名字不在契约里，
+    也没有领域在 CAPABILITIES 中声明它，走声明检查会把所有领域判成 400。
+
+    #497 删除了 `ontology/revoke` 与 `ontology/import` 两个端点——它们是
+    某个领域的 CRUD 形状，已由领域自己的 `APPLY_HANDLERS` 承载；这里只
+    保留框架仍提供的通用 A-box 删除。
     """
     from fastapi.testclient import TestClient
 
@@ -339,17 +342,9 @@ def test_api_abox_endpoints_return_501_when_domain_lacks_methods(switched_api):
     client = TestClient(M.app)
     assert client.post("/api/domains/onto_playground/activate").status_code == 200
 
-    calls = [
-        ("delete", "/api/domains/current/ontology/individual/t_feature", None),
-        ("post", "/api/domains/current/ontology/revoke",
-         {"task": "t_feature", "agent": "dev_agent"}),
-        ("post", "/api/domains/current/ontology/import",
-         {"individuals": [{"name": "t_imported"}]}),
-    ]
-    for method, path, payload in calls:
-        r = getattr(client, method)(path, json=payload) if payload else getattr(client, method)(path)
-        assert r.status_code == 501, (method.upper(), path, r.status_code, r.text)
-        assert "A-box" in r.json()["detail"]
+    r = client.delete("/api/domains/current/ontology/individual/t_feature")
+    assert r.status_code == 501, r.text
+    assert "A-box" in r.json()["detail"]
 
 
 def test_domain_current_routes_precede_param_route():

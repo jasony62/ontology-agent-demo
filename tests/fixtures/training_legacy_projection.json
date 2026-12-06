@@ -1,0 +1,265 @@
+{
+  "actions": {
+    "a1": {
+      "action": "revise_case",
+      "action_id": "a1",
+      "case_id": "T1",
+      "completed_at": "2026-11-20T04:10:00+00:00",
+      "completion_note": "已改",
+      "conclusion": "adopt",
+      "decision_id": "d1",
+      "event_id": "e-act-1",
+      "note": "改问法",
+      "requested_at": "2026-11-20T04:00:00+00:00",
+      "status": "done"
+    }
+  },
+  "circuit_breaker": {
+    "decision_id": "d4",
+    "open": false,
+    "reason": "连续失败",
+    "since": "2026-11-20T06:00:00+00:00"
+  },
+  "counts": {
+    "asked": 5,
+    "feedback": 6,
+    "followup": 0,
+    "intent_pending": 0,
+    "iterations": 1,
+    "pending": 2,
+    "pending_actions": 0,
+    "resolved": 2,
+    "structured_feedback": 2,
+    "withdrawn": 1
+  },
+  "decisions": {
+    "d1": {
+      "asked_at": "2026-11-20T01:00:00+00:00",
+      "background": "题干未命中术语",
+      "case_id": "T1",
+      "decision_id": "d1",
+      "event_id": "e-ask-1",
+      "feedback": [
+        {
+          "authorized": true,
+          "basis": "self",
+          "conclusion": "defer",
+          "decision_id": "d1",
+          "event_id": "e-fb-1",
+          "feedback_text": "先放一放",
+          "option": "",
+          "round_id": "R11",
+          "source": "direct",
+          "ts": "2026-11-20T01:10:00+00:00"
+        },
+        {
+          "authorized": true,
+          "basis": "expert",
+          "conclusion": "adopt",
+          "decision_id": "d1",
+          "event_id": "e-fb-2",
+          "feedback_text": "采纳",
+          "option": "保留",
+          "round_id": "R11",
+          "source": "direct",
+          "superseded_by": "e-fb-1",
+          "ts": "2026-11-20T01:20:00+00:00"
+        }
+      ],
+      "kind": "term",
+      "latest_feedback": {
+        "authorized": true,
+        "basis": "expert",
+        "conclusion": "adopt",
+        "decision_id": "d1",
+        "event_id": "e-fb-2",
+        "feedback_text": "采纳",
+        "option": "保留",
+        "round_id": "R11",
+        "source": "direct",
+        "superseded_by": "e-fb-1",
+        "ts": "2026-11-20T01:20:00+00:00"
+      },
+      "options": [
+        "保留",
+        "删除"
+      ],
+      "question": "保留吗",
+      "reason": "术语对不上",
+      "recommended": "保留",
+      "round_id": "R11",
+      "since": "2026-11-20T01:20:00+00:00",
+      "status": "resolved",
+      "withdrawn": false
+    },
+    "d2": {
+      "asked_at": "2026-11-20T02:00:00+00:00",
+      "background": "期望值过时",
+      "case_id": "T2",
+      "decision_id": "d2",
+      "event_id": "e-ask-2",
+      "feedback": [
+        {
+          "authorized": false,
+          "conclusion": "defer",
+          "decision_id": "d2",
+          "event_id": "e-fb-3",
+          "feedback_text": "暂不授权",
+          "source": "agent_relay",
+          "ts": "2026-11-20T02:10:00+00:00"
+        },
+        {
+          "authorized": true,
+          "decision_id": "d2",
+          "event_id": "e-fb-4",
+          "feedback_text": "",
+          "option": "改问法",
+          "source": "direct",
+          "ts": "2026-11-20T02:20:00+00:00"
+        }
+      ],
+      "kind": "expectation",
+      "latest_feedback": {
+        "authorized": true,
+        "decision_id": "d2",
+        "event_id": "e-fb-4",
+        "feedback_text": "",
+        "option": "改问法",
+        "source": "direct",
+        "ts": "2026-11-20T02:20:00+00:00"
+      },
+      "question": "预期改吗",
+      "reason": "回归不符",
+      "since": "2026-11-20T02:20:00+00:00",
+      "status": "resolved",
+      "withdrawn": false
+    },
+    "d3": {
+      "asked_at": "2026-11-20T03:00:00+00:00",
+      "background": "范围不清",
+      "decision_id": "d3",
+      "event_id": "e-ask-3",
+      "feedback": [],
+      "kind": "scope",
+      "question": "范围",
+      "reason": "边界",
+      "since": "2026-11-20T03:10:00+00:00",
+      "status": "withdrawn",
+      "withdrawn": true,
+      "withdrawn_at": "2026-11-20T03:10:00+00:00"
+    },
+    "d4": {
+      "asked_at": "2026-11-20T03:20:00+00:00",
+      "background": "冲突",
+      "decision_id": "d4",
+      "event_id": "e-ask-4",
+      "feedback": [
+        {
+          "decision_id": "d4",
+          "event_id": "e-fb-5",
+          "feedback_text": "只记一笔",
+          "source": "direct",
+          "ts": "2026-11-20T03:30:00+00:00"
+        }
+      ],
+      "kind": "priority",
+      "latest_feedback": {
+        "decision_id": "d4",
+        "event_id": "e-fb-5",
+        "feedback_text": "只记一笔",
+        "source": "direct",
+        "ts": "2026-11-20T03:30:00+00:00"
+      },
+      "question": "优先级",
+      "reason": "排期",
+      "since": "2026-11-20T03:30:00+00:00",
+      "status": "pending",
+      "withdrawn": false
+    },
+    "d5": {
+      "asked_at": "2026-11-20T06:10:00+00:00",
+      "background": "多义",
+      "decision_id": "d5",
+      "event_id": "e-ask-5",
+      "feedback": [],
+      "kind": "semantic",
+      "question": "语义",
+      "reason": "歧义",
+      "since": "2026-11-20T06:10:00+00:00",
+      "status": "pending",
+      "withdrawn": false
+    }
+  },
+  "dispositions": {
+    "T4": {
+      "action": "approve_activate",
+      "case_id": "T4",
+      "event_id": "e-dispose",
+      "note": "启用",
+      "review_state": "approved",
+      "status": "active",
+      "ts": "2026-11-20T07:20:00+00:00"
+    }
+  },
+  "intent_pending": [],
+  "iterations": [
+    {
+      "event_id": "e-it-2",
+      "iteration_id": "it1",
+      "started_at": "2026-11-20T05:00:00+00:00",
+      "status": "accepted",
+      "translation_ref": "t1"
+    }
+  ],
+  "now": "2026-12-06T00:00:00+00:00",
+  "pending_actions": [],
+  "pending_decisions": [
+    {
+      "asked_at": "2026-11-20T03:20:00+00:00",
+      "authorized": null,
+      "background": "冲突",
+      "basis": null,
+      "case_id": null,
+      "conclusion": null,
+      "context": "",
+      "decision_id": "d4",
+      "follow_up_with": null,
+      "kind": "priority",
+      "latest_feedback": {
+        "decision_id": "d4",
+        "event_id": "e-fb-5",
+        "feedback_text": "只记一笔",
+        "source": "direct",
+        "ts": "2026-11-20T03:30:00+00:00"
+      },
+      "options": [],
+      "question": "优先级",
+      "reason": "排期",
+      "recommended": null,
+      "round_id": "",
+      "since": "2026-11-20T03:30:00+00:00",
+      "status": "pending"
+    },
+    {
+      "asked_at": "2026-11-20T06:10:00+00:00",
+      "authorized": null,
+      "background": "多义",
+      "basis": null,
+      "case_id": null,
+      "conclusion": null,
+      "context": "",
+      "decision_id": "d5",
+      "follow_up_with": null,
+      "kind": "semantic",
+      "latest_feedback": null,
+      "options": [],
+      "question": "语义",
+      "reason": "歧义",
+      "recommended": null,
+      "round_id": "",
+      "since": "2026-11-20T06:10:00+00:00",
+      "status": "pending"
+    }
+  ],
+  "pending_followups": []
+}

@@ -1,12 +1,14 @@
 """训练过程事件流（#194）：只追加 `training_log.jsonl`。
 
-设计约束（#194 / #201）：
-  - 每行**恰好六个顶层键**：`ts / event / ontology_id / actor_type / actor / content`；
+设计约束（#194 / #201 / #496）：
+  - 每行保留六个业务顶层键：`ts / event / ontology_id / actor_type / actor / content`；
     `content` 整体收在一个对象里，不展开到顶层——调用方无法覆盖时间与事件名；
+  - #496 起再加两个时间线信封键 `timeline_id` / `seq`：同一时间线内 seq 递增，
+    旧行没有这两个键仍可读（读侧双收，不重写历史）；
   - 时间由服务端 `_now()` 生成（UTC ISO 秒）；身份 / 操作者由通道注入；
   - 事件词表、必填字段、枚举与两族互斥集中在 `cq.constants`；
   - 未知事件 / 缺必填 / 类型错 / 额外字段 / 题目不存在 → `invalid_event`，**不落盘**；
-  - 不做锁、不做跨文件事务；并发靠单行 append。
+  - 不做锁、不做跨文件事务；并发靠单行 append（单写者假设与旧实现一致）。
 
 文件与 `cq_set.json` 同目录：`workspaces/<ontology_id>/training_log.jsonl`。
 """
@@ -20,10 +22,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from api import workspaces
+from ontology_plugin_sdk import process
 from cq.constants import ROUND_RESERVED_IDS, TRAINING_EVENT_SCHEMAS, TRAINING_EVENTS
 
 LOG_FILE = "training_log.jsonl"
-EVENT_KEYS = ("ts", "event", "ontology_id", "actor_type", "actor", "content")
+LEGACY_EVENT_KEYS = ("ts", "event", "ontology_id", "actor_type", "actor", "content")
+EVENT_KEYS = LEGACY_EVENT_KEYS + ("timeline_id", "seq")
 # #442：轮次标识，如 R01-20261205；与 event_id 一样由写侧校验，读侧不改历史行。
 _ROUND_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # #443：判据 slug 跨轮稳定（如 judge-separation），不是当轮序号 C1。
@@ -149,6 +153,8 @@ def append_event(
     case_id = validated.get("case_id")
     if case_id and case_checker is not None and not case_checker(case_id):
         raise _invalid(f"题目不存在：{case_id}")
+    path = log_path(ontology_id)
+    envelope = process.next_envelope(read_events(ontology_id))
     line = {
         "ts": _now(),
         "event": event,
@@ -156,8 +162,9 @@ def append_event(
         "actor_type": actor_type,
         "actor": actor,
         "content": validated,
+        "timeline_id": envelope["timeline_id"],
+        "seq": envelope["seq"],
     }
-    path = log_path(ontology_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -179,7 +186,9 @@ def read_events(ontology_id: str) -> list[dict]:
             continue
         if not isinstance(item, dict) or item.get("event") not in TRAINING_EVENTS:
             continue
-        if set(item) != set(EVENT_KEYS) or not isinstance(item.get("content"), dict):
+        if set(item) not in (set(LEGACY_EVENT_KEYS), set(EVENT_KEYS)):
+            continue
+        if not isinstance(item.get("content"), dict):
             continue
         events.append(item)
     return events
@@ -187,6 +196,7 @@ def read_events(ontology_id: str) -> list[dict]:
 
 __all__ = [
     "EVENT_KEYS",
+    "LEGACY_EVENT_KEYS",
     "LOG_FILE",
     "TrainingEventError",
     "append_event",

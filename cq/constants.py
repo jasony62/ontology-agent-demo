@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from ontology_plugin_sdk import process as _process
+
 EXPECTED_TYPES = ("retrieval", "derived", "counting", "negative")
 EXPECTED_TYPE_UNKNOWN = "unknown"
 # 写入契约允许显式选 unknown（「未分型」是 UI 合法选项）；`set` 等历史值不再接受。
@@ -59,28 +61,29 @@ REVIEW_STATES = ("none", "pending", "approved", "rejected")
 REVIEW_FIELDS = ("required", "state", "by", "at", "comment")
 
 # 反馈结论（#212）：采纳推荐 / 驳回或改选 / 暂缓；缺省时沿用旧口径（有内容即裁决）。
-DECISION_CONCLUSIONS = ("adopt", "reject", "defer")
+# #496 起七组通用枚举以 SDK 过程内核为准，这里只保留训练线的公开名字。
+DECISION_CONCLUSIONS = _process.DECISION_CONCLUSIONS
 # 依据来源：自己判断 / 已问他人确认（人名放 follow_up_with）。
-FEEDBACK_BASES = ("self", "expert")
-FEEDBACK_SOURCES = ("direct", "agent_relay")
+FEEDBACK_BASES = _process.DECISION_BASES
+FEEDBACK_SOURCES = _process.FEEDBACK_SOURCES
 # 决策回写的机器行动（#238）：状态与允许的动作名。
-ACTION_STATUSES = ("done", "failed", "cancelled")
+ACTION_STATUSES = _process.ACTION_STATUSES
 ACTION_NAMES = (
     "update_expectation", "update_ontology", "revise_case", "delete_case",
     "rerun_regression", "lock_graduation", "generate_cases",
 )
 
 # 轮次收口状态（#442）：closed 正常收口 / abandoned 放弃 / carried 顺延。
-ROUND_OUTCOMES = ("closed", "abandoned", "carried")
+ROUND_OUTCOMES = _process.ROUND_OUTCOMES
 # #468：timeline 的保留过滤值；不能反过来被当成真实轮次号，否则数据会静默消失。
 ROUND_UNASSIGNED = "__unassigned__"
 ROUND_RESERVED_IDS = frozenset({ROUND_UNASSIGNED})
 
 # 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
-CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")
+CRITERION_RESULTS = _process.CRITERION_RESULTS
 
 # 未关项类别（#485）：验证 / 已提 issue / 流程改进。
-OPEN_ITEM_KINDS = ("verification", "issue", "improvement")
+OPEN_ITEM_KINDS = _process.OPEN_ITEM_KINDS
 
 # 处置动作（#332）：人对一道题的业务动作，封闭枚举，经专用端点写入。
 # 与 DECISION_KINDS（智能体问什么）正交，不复用、不让调用方自由填。

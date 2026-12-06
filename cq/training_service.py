@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from api import workspaces
+from ontology_plugin_sdk import process
 from cq import agenda, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state
 from cq.constants import (
     DECISION_ACTIONS,
@@ -321,16 +322,13 @@ def _feedback(
         }, actor_type=actor_type, actor=actor)
         intent_marked = True
 
-    # #334：回答与处置分离——只有选了选项（含「其他」）才算已回答；
-    # 只写文字仍保持待裁定，处置统一走处置区。
-    if conclusion == "defer" or authorized is False:
-        status = "followup"
-    elif conclusion in {"adopt", "reject"}:
-        status = "resolved"
-    elif option.strip():
-        status = "resolved"
-    else:
-        status = "pending"
+    # #334 / #496：回答与处置分离——只有选了选项（含「其他」）才算已回答；
+    # 只写文字仍保持待裁定，处置统一走处置区。转移规则只在 SDK 过程内核里。
+    status = process.decision_status({
+        "conclusion": conclusion,
+        "authorized": authorized,
+        "option": option,
+    })
 
     next_action = None
     if status == "resolved":

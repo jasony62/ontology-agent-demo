@@ -56,7 +56,7 @@ def test_sdk_imports_without_touching_host(tmp_path):
         "import sys, ontology_plugin_sdk as s\n"
         "leaked = [m for m in sys.modules if m == 'reasoner' or m.startswith('reasoner.')]\n"
         "assert not leaked, f'SDK 导入泄漏宿主模块: {leaked}'\n"
-        "assert s.PLUGIN_API == '1'\n"
+        "assert s.PLUGIN_API == '2'\n"
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SDK_SRC)
@@ -270,15 +270,15 @@ def test_plugin_api_mismatch_is_rejected(tmp_path):
     from domains import DomainNotFoundError
     from domains.registry import DomainContractError, load_domain
 
-    root = _probe_package(tmp_path, "2")
+    root = _probe_package(tmp_path, "1")
     with pytest.raises(DomainContractError) as ei:
         load_domain("probe", sdk.FakeEngine(), settings=_settings(root))
     msg = str(ei.value)
-    assert "PLUGIN_API" in msg and "'2'" in msg
+    assert "PLUGIN_API" in msg and "'1'" in msg
 
 
-def test_plugin_api_undeclared_is_treated_as_v1(tmp_path):
-    """不声明视为 "1"：P0–P3 的领域包都没写这一行，不能因此加载失败。"""
+def test_plugin_api_undeclared_follows_current_major(tmp_path):
+    """未声明按当前主版本处理：P0–P3 的历史包不能因版本校验启动失败。"""
     from domains.registry import load_domain
 
     root = _probe_package(tmp_path, None)
@@ -286,10 +286,10 @@ def test_plugin_api_undeclared_is_treated_as_v1(tmp_path):
     assert adapter is not None
 
 
-def test_plugin_api_compatible_v1_loads(tmp_path):
+def test_plugin_api_compatible_major_loads(tmp_path):
     from domains.registry import load_domain
 
-    root = _probe_package(tmp_path, "1.3")     # 次版本不参与判断
+    root = _probe_package(tmp_path, "2.3")     # 次版本不参与判断
     assert load_domain("probe", sdk.FakeEngine(), settings=_settings(root)) is not None
 
 

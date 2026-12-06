@@ -24,7 +24,7 @@ P1-1 起契约**强制**：宿主加载器（本仓库里是 `domains.registry.l
 框架提供 vs 领域实现：
     - `explain` / `graph_export` / `create` 只依赖引擎原语与**领域自声明的配置**，
       由 `AdapterBase` 提供默认实现；
-    - 其余 4 个是业务语义，必须由领域实现（或显式排除）。
+    - `consistency` 等业务语义，必须由领域实现（或显式排除）。
 
 `create` 取代了原先的 `classify`。这不是改名，是**换掉了签名里的领域形状**：
 `classify(name, capabilities, constraints, risk_level)` 把「智能体任务编排」这个
@@ -50,7 +50,7 @@ P1-1 起契约**强制**：宿主加载器（本仓库里是 `domains.registry.l
     from ontology_plugin_sdk import missing_methods, supports
 
     missing = missing_methods(adapter)          # [] 表示契约完整
-    supports(adapter, "capability_match")       # 端点门禁用
+    supports(adapter, "diagnose")               # 端点门禁用
 """
 
 from __future__ import annotations
@@ -101,14 +101,11 @@ __all__ = [
 
 # 业务语义方法：必须由领域实现，框架无法代劳
 #
-# `classify` 已从这里移除——它的签名 `(name, capabilities, constraints,
-# risk_level)` 是「智能体任务编排」的形状，留在契约里等于要求每个领域都长成
-# agent_task。它现在是 agent_task 自己的方法（仍在它的 CAPABILITIES 里，
-# 也仍是它 MCP 工具的入口），框架不再认识这个词。
+# 只保留通用的一致性检查。原先的三个「智能体任务编排」动作（能力匹配 /
+# 编排 / 分配）已下沉到对应领域包（经它的 `QUERY_HANDLERS` /
+# `APPLY_HANDLERS` 注册）。框架契约不再认识这些词——换任意异构领域，
+# 契约仍成立。
 BUSINESS_METHODS: tuple[str, ...] = (
-    "capability_match",
-    "orchestrate",
-    "assign",
     "consistency",
 )
 
@@ -171,21 +168,6 @@ class AdapterProtocol(Protocol):
     "声明不提供"，等于框架替一个领域向所有领域立规矩。
     """
 
-    def capability_match(self, task_iri: Any, with_derivation: bool = True) -> dict:
-        """哪些 Agent 可执行该任务（附推导链）。"""
-        ...
-
-    def orchestrate(self, task_iri: Any, with_derivation: bool = True) -> dict:
-        """按依赖顺序拆解执行链并逐环节匹配执行者。"""
-        ...
-
-    def assign(
-        self, task_iri: Any, agent_iri: Any,
-        with_derivation: bool = True, persist: bool = False,
-    ) -> dict:
-        """分配任务给 Agent，含合规冲突检测；persist=True 时落盘。"""
-        ...
-
     def consistency(self, with_derivation: bool = True) -> dict:
         """全量一致性 / 合规冲突检查。"""
         ...
@@ -216,7 +198,7 @@ def undeclared_missing(adapter: Any) -> list[str]:
 
     语义（三态，不要简化成两态）：
       - 无 `CAPABILITIES` 属性 / 为 None → 视为"全量能力"，缺一个都不行；
-      - `CAPABILITIES = ("capability_match", ...)` → 声明即承诺，清单外的
+      - `CAPABILITIES = ("diagnose", ...)` → 声明即承诺，清单外的
         缺失方法算已排除（端点走 400「未声明能力」）；
       - `CAPABILITIES = ()` → 合法的"零能力领域"（只有通用层可用）。
 
@@ -1076,13 +1058,13 @@ class AdapterBase:
 
     用法：
         class MyAdapter(AdapterBase):
-            CAPABILITIES = ("capability_match",)     # 我只实现这一个
+            CAPABILITIES = ("diagnose",)             # 领域自有能力
 
             def __init__(self, engine, config):
                 self.engine = engine
                 self.c = config
 
-            def capability_match(self, task_iri, with_derivation=True): ...
+            def diagnose(self, payload: dict): ...
 
     子类必须自己设置 `self.engine` 与 `self.c`（语义配置）：框架不知道
     领域怎么装配它们，也不该知道。

@@ -117,7 +117,7 @@ from advice import prompts_store as advice_prompts
 from advice import requirements as advice_requirements
 from advice import store as advice_store
 from .schemas import (
-    ApplyRequest, CapabilityQueryRequest, EntityRequest, RevokeRequest, ImportRequest,
+    ApplyRequest, CapabilityQueryRequest, EntityRequest,
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
     DescribeRequest, SaveOntologyRequest, EditModel, SimulationRequest, CqLocateRequest,
     CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqDispositionRequest, CqDecisionRequest,
@@ -513,20 +513,6 @@ def _uri(name: str):
     return ENGINE.NS[name]
 
 
-def _param(req, name: str) -> str:
-    """从能力的 `params` 里取必填参数；缺失时报具体键名，统一转 400。
-
-    `params` 是自由字典，Pydantic 不会替内置能力校验键是否齐全——没有
-    这一步，缺参数会退化成 `_uri("")` 的笼统 400。文案里带能力名与
-    `params.<键名>`，调用方一眼可见填哪里；`ValueError` 由
-    `_run_capability()` 统一转成 400。
-    """
-    value = req.params.get(name, "")
-    if not value:
-        raise ValueError(f"能力 {req.kind} 缺少必填参数：params.{name}")
-    return value
-
-
 def _require_default_ontology():
     """领域推理端点守卫：通用模式下（引擎不属于当前领域）领域端点不可用。
 
@@ -577,10 +563,9 @@ def _require_method(method: str):
     """A-box 操作门禁：领域未实现该方法时返 501，而不是 AttributeError → 500。
 
     为什么**不**复用 `_require_capability()`：后者会查领域 `CAPABILITIES`
-    声明，而 `delete_individual` / `revoke` / `import_individuals` 不是契约
-    方法，现有领域也都没有声明这三个名字——套用会把端点对所有领域变成 400。
-    这里只做方法存在性检查：服务端能力不足（该领域没有实现）→ 501，
-    与契约缺失同一语义，而不是客户端参数错误。
+    声明，而 A-box 方法不都是契约方法，现有领域也未必声明这些名字——套用
+    会把端点对所有领域变成 400。这里只做方法存在性检查：服务端能力不足
+    （该领域没有实现）→ 501，与契约缺失同一语义，而不是客户端参数错误。
     """
     if not callable(getattr(ADAPTER, method, None)):
         raise HTTPException(
@@ -810,18 +795,12 @@ def ontology_graph_groups():
 # 重试策略、缓存、权限、审计全都无从下手。拆成两张之后，"读端点永不改图"
 # 成为可验证的硬约束，而不是靠约定。
 #
-# 表仍然是**框架内置**的部分，不随领域切换而变；领域自有的能力由
-# `QUERY_HANDLERS` / `APPLY_HANDLERS` 声明，运行时分别并入对应表，
-# 见 `_query_kinds()` / `_apply_kinds()`。
-QUERY_KINDS = {
-    "capability_match": lambda a, req: a.capability_match(_uri(_param(req, "task"))),
-    "orchestrate": lambda a, req: a.orchestrate(_uri(_param(req, "task"))),
-}
-APPLY_KINDS = {
-    "assign": lambda a, req: a.assign(
-        _uri(_param(req, "task")), _uri(_param(req, "agent")), persist=req.persist
-    ),
-}
+# #497 起两张表默认**为空**：框架不再内置任何领域动作（能力匹配 / 编排 /
+# 分配已下沉到领域包）。领域通过 `QUERY_HANDLERS` / `APPLY_HANDLERS` 注册
+# 自己的动作，运行时分别并入对应表，见 `_query_kinds()` / `_apply_kinds()`。
+# 框架只保留与本体无关的通用查询端点（SPARQL / 类 / 个体等）。
+QUERY_KINDS: dict = {}
+APPLY_KINDS: dict = {}
 
 QUERY_ENDPOINT = "POST /api/domains/current/capabilities/query"
 APPLY_ENDPOINT = "POST /api/domains/current/capabilities/apply"
@@ -846,11 +825,10 @@ GUIDE_GENERIC_ENDPOINTS = {
 
 
 def _query_kinds(adapter) -> dict:
-    """当前适配器可用的只读能力表：框架内置 ∪ 领域 `QUERY_HANDLERS`。
+    """当前适配器可用的只读能力表：框架内置（默认空）∪ 领域 `QUERY_HANDLERS`。
 
-    领域处理器不能覆盖框架内置键——同名时以内置为准。理由不是"框架优先"，
-    而是内置键的语义（capability_match 等）属于契约：被领域悄悄换成另一种
-    行为，调用方按契约写的代码就会拿到形状不符的返回。
+    领域处理器不能覆盖框架内置键——同名时以内置为准。框架内置表保留给
+    与领域无关的引擎能力；领域动作（能力匹配 / 编排等）全部由领域注册。
     """
     table = dict(QUERY_KINDS)
     for kind, handler in query_handlers(adapter).items():
@@ -859,7 +837,7 @@ def _query_kinds(adapter) -> dict:
 
 
 def _apply_kinds(adapter) -> dict:
-    """当前适配器可用的变更能力表：框架内置 ∪ 领域 `APPLY_HANDLERS`。"""
+    """当前适配器可用的变更能力表：框架内置（默认空）∪ 领域 `APPLY_HANDLERS`。"""
     table = dict(APPLY_KINDS)
     for kind, handler in apply_handlers(adapter).items():
         table.setdefault(kind, handler)
@@ -871,8 +849,8 @@ def _resolve_capability(kind: str, table: dict, endpoint: str,
                         other_label: str):
     """在本端能力表里取处理器；传到另一端的能力名要明确指路。
 
-    跨端点调用只回"不支持"等于让调用方猜。`assign` 传给纯读端点时，
-    真正的问题是"写能力走错了门"，不是"这个名字不认识"。
+    跨端点调用只回"不支持"等于让调用方猜。只读能力传给变更端点时，
+    真正的问题是"读能力走错了门"，不是"这个名字不认识"。
     """
     handler = table.get(kind)
     if handler is not None:
@@ -1839,53 +1817,6 @@ def delete_individual(
     _require_method("delete_individual")
     try:
         return ADAPTER.delete_individual(name, persist=persist, cascade=cascade)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post(
-    "/api/domains/current/ontology/revoke",
-    tags=["领域推理"],
-    summary="撤回分配",
-    responses={
-        200: {
-            "model": OpenEnvelope,
-            "description": "撤回结果：task / agent / revoked / persisted；形状由框架 AboxStore 返回。",
-        },
-        **ERROR_400,
-    },
-)
-def revoke_assignment(req: RevokeRequest):
-    """撤回分配：移除 assigned_to 图边，consistency 不再含该分配。"""
-    _require_default_ontology()
-    _require_method("revoke")
-    try:
-        return ADAPTER.revoke(req.task, req.agent, persist=req.persist)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@app.post(
-    "/api/domains/current/ontology/import",
-    tags=["领域推理"],
-    summary="批量导入个体",
-    responses={
-        200: {
-            "model": OpenEnvelope,
-            "description": "批量导入结果：imported / individuals / persisted；事务失败时整体返回 400。",
-        },
-        **ERROR_400,
-    },
-)
-def import_individuals(req: ImportRequest):
-    """批量导入任务个体（事务）：先全量校验（名称冲突/引用完整），
-    全部通过才应用，部分失败整体回滚——不产生半套数据。
-    """
-    _require_default_ontology()
-    _require_method("import_individuals")
-    try:
-        return ADAPTER.import_individuals(
-            [i.model_dump() for i in req.individuals], persist=req.persist)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

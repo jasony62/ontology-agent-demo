@@ -313,7 +313,7 @@ domains/<name>/
 > ——契约、语义配置加载、推导链展开、ABox 事务、`PluginContext`、引擎原语都在那里，
 > 且该包不依赖宿主。宿主侧的 `reasoner/protocol.py` / `semantic.py` / `derivation.py` /
 > `abox.py` / `plugin.py` 只剩 re-export，是兼容层而非事实源。领域包另需声明
-> `PLUGIN_API = "1"`，加载器比对主版本后决定是否加载。
+> `PLUGIN_API = "2"`，加载器比对主版本后决定是否加载。
 >
 > `guide.json` 是**契约必填**（`GUIDE_FILE` 缺省即该文件）：加载期与安装期都校验，缺槽位 /
 > 未知字段（含包自填 `safe`）/ `guide_version` 不认识都会整包拒绝。字段表与最小样例见

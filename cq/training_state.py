@@ -1,10 +1,9 @@
-"""训练状态读时投影（#194）：纯函数，只吃事件列表。
+"""训练状态读时投影（#194）：事件流 → 现场，纯函数，不读写缓存。
 
-不读 / 不写任何缓存文件；调用方每次读现场都重新投影。
-  - `feedback_received` 有可采纳结论 → 已裁决（resolved）；
-  - 无结论 → 待跟进（followup）；
-  - `decision_resolved_by_self` → 已撤回（withdrawn）；
-  - `decision_answered` / `decision_deferred` 只是投影状态名，不是可写事件。
+#496 起，决策三态转移与决策 / 动作 / 迭代 / 熔断投影由 SDK 过程内核
+（`ontology_plugin_sdk.process`）提供；本模块只保留训练线自己的补充维度：
+「待确认意图」与「题目处置」。这样读路径与写路径（`training_service`）
+调的是同一个转移函数，不会再出现两份规则靠 review 对齐。
 
 答案冲突：同一 decision 的多条 feedback 按事件顺序取最后一条；每条 feedback
 可带 `superseded_by` 指向被替代的事件 id，历史仍保留在 `decisions[...]`。
@@ -14,25 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-
-def _feedback_status(content: dict) -> str:
-    """反馈形成的状态（#212 / #334）：回答与处置分离。
-
-    - 暂缓 / 未授权 → 待跟进（还没形成可执行结论）；
-    - 显式采纳 / 驳回 → 已裁决（历史兼容；新界面不再产生这两个结论）；
-    - 选了选项 → 已裁决（语义问题已回答）；
-    - 只写了文字、没选项 → 仍是待裁决（只留反馈，不改变裁定状态）。
-    """
-    conclusion = str(content.get("conclusion") or "")
-    if conclusion == "defer":
-        return "followup"
-    if content.get("authorized") is False:
-        return "followup"
-    if conclusion in {"adopt", "reject"}:
-        return "resolved"
-    if str(content.get("option") or "").strip():
-        return "resolved"
-    return "pending"
+from ontology_plugin_sdk import process
 
 
 def _now() -> str:
@@ -47,59 +28,23 @@ def project_training_state(events: list[dict], *, now: str | None = None) -> dic
       iterations / intent_pending / decisions（完整轨迹，供时间线 / 调试）。
     """
     now = now or _now()
-    decisions: dict[str, dict] = {}
-    feedback = 0
-    structured_feedback = 0
-    iterations: dict[str, dict] = {}
-    dispositions: dict[str, dict] = {}
-    breaker = None
-    breaker_answered = False
-    intent_pending: set[str] = set()
-    actions: dict[str, dict] = {}
+    base = process.replay(events)
+    decisions: dict[str, dict] = base["decisions"]
+    actions: dict[str, dict] = base["actions"]
+    iterations: dict[str, dict] = base["iterations"]
 
+    # 训练线补充维度：题目级意图与处置。过程内核不认题目，这两类留在宿主。
+    intent_pending: set[str] = set()
+    dispositions: dict[str, dict] = {}
     for item in events:
         if not isinstance(item, dict):
             continue
-        event = item.get("event")
         content = item.get("content")
-        ts = str(item.get("ts") or "")
         if not isinstance(content, dict):
             continue
-        if event == "decision_asked":
-            decision_id = str(content.get("decision_id") or "")
-            if not decision_id:
-                continue
-            decisions[decision_id] = {
-                **content,
-                "asked_at": ts,
-                "feedback": [],
-                "withdrawn": False,
-                "status": "pending",
-                "since": ts,
-            }
-        elif event == "feedback_received":
-            feedback += 1
-            if (
-                content.get("conclusion")
-                and content.get("basis")
-                and content.get("authorized") is not None
-            ):
-                structured_feedback += 1
-            decision_id = str(content.get("decision_id") or "")
-            decision = decisions.get(decision_id)
-            if decision is None:
-                continue
-            decision["feedback"].append({**content, "ts": ts})
-            decision["latest_feedback"] = {**content, "ts": ts}
-            decision["since"] = ts
-            decision["status"] = _feedback_status(content)
-        elif event == "decision_resolved_by_self":
-            decision = decisions.get(str(content.get("decision_id") or ""))
-            if decision is not None:
-                decision["withdrawn"] = True
-                decision["withdrawn_at"] = ts
-                decision["since"] = ts
-        elif event == "intent_pending_marked":
+        event = process.event_kind(item)
+        ts = str(item.get("ts") or "")
+        if event == "intent_pending_marked":
             case_id = str(content.get("case_id") or "")
             if case_id:
                 intent_pending.add(case_id)
@@ -109,57 +54,6 @@ def project_training_state(events: list[dict], *, now: str | None = None) -> dic
             case_id = str(content.get("case_id") or "")
             if case_id:
                 dispositions[case_id] = {**content, "ts": ts}
-        elif event == "circuit_breaker":
-            breaker = {**content, "ts": ts}
-            breaker_answered = False
-        elif event == "iteration_started":
-            iteration = iterations.setdefault(
-                str(content.get("iteration_id") or ""),
-                {"iteration_id": content.get("iteration_id"), "started_at": ts},
-            )
-            iteration.update(content)
-            iteration["status"] = "started"
-        elif event == "iteration_applied":
-            iteration = iterations.setdefault(
-                str(content.get("iteration_id") or ""),
-                {"iteration_id": content.get("iteration_id")},
-            )
-            iteration.update(content)
-            iteration["status"] = "applied"
-        elif event == "iteration_accepted":
-            iteration = iterations.setdefault(
-                str(content.get("iteration_id") or ""),
-                {"iteration_id": content.get("iteration_id")},
-            )
-            iteration["status"] = "accepted"
-        elif event == "action_requested":
-            action_id = str(content.get("action_id") or "")
-            if action_id:
-                actions[action_id] = {
-                    **content,
-                    "status": "pending",
-                    "requested_at": ts,
-                }
-        elif event == "action_completed":
-            action_id = str(content.get("action_id") or "")
-            if action_id and action_id in actions:
-                actions[action_id].update({
-                    "status": str(content.get("status") or "done"),
-                    "completed_at": ts,
-                    "completion_note": content.get("note") or "",
-                })
-        if event == "decision_asked" and breaker is not None:
-            # 熔断后出现了提问事件（G4 清空）
-            breaker_answered = True
-
-    # 状态收敛：撤回优先；否则按最新 feedback
-    for decision in decisions.values():
-        if decision["withdrawn"]:
-            decision["status"] = "withdrawn"
-        elif decision.get("feedback"):
-            decision["status"] = _feedback_status(decision["feedback"][-1])
-        else:
-            decision["status"] = "pending"
 
     pending_decisions = [
         _decision_view(item) for item in decisions.values() if item["status"] == "pending"
@@ -172,10 +66,11 @@ def project_training_state(events: list[dict], *, now: str | None = None) -> dic
         key=lambda item: str(item.get("requested_at") or ""),
     )
 
+    breaker = base["circuit_breaker"]
     counts = {
         "asked": len(decisions),
-        "feedback": feedback,
-        "structured_feedback": structured_feedback,
+        "feedback": base["feedback_count"],
+        "structured_feedback": base["structured_feedback_count"],
         "pending": len(pending_decisions),
         "followup": len(pending_followups),
         "resolved": sum(1 for item in decisions.values() if item["status"] == "resolved"),
@@ -190,7 +85,7 @@ def project_training_state(events: list[dict], *, now: str | None = None) -> dic
         "pending_actions": pending_actions,
         "counts": counts,
         "circuit_breaker": {
-            "open": breaker is not None and not breaker_answered,
+            "open": breaker is not None and not base["breaker_answered"],
             "reason": (breaker or {}).get("reason"),
             "since": (breaker or {}).get("ts"),
             "decision_id": (breaker or {}).get("decision_id"),

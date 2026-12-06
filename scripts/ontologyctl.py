@@ -458,17 +458,6 @@ def cmd_domain(args) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-SUBCOMMANDS = {
-    "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测（--json 输出结构化结果）"),
-    "reload": (cmd_reload, "API reload + MCP kill -HUP 热重载"),
-    "commit": (cmd_commit, "本体变更入 git 并打 tag（需 -m 提交信息）"),
-    "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
-    "rollback": (cmd_rollback, "git checkout 本体文件并 reload（可指定 tag）"),
-    "log": (cmd_log, "git log（本体相关）+ 服务 changelog + tags"),
-    "domain": (cmd_domain, "领域包管理：install --from <path> / ensure --from <path> / list [--scan DIR] / uninstall N / use N"),
-}
-
-
 def _add_domain_actions(parser, common) -> None:
     dsub = parser.add_subparsers(dest="domain_action", required=True)
     inst = dsub.add_parser(
@@ -511,6 +500,91 @@ def _add_domain_actions(parser, common) -> None:
     use.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
 
 
+def _artifact_ontology_id(args) -> str:
+    explicit = str(getattr(args, "ontology_id", "") or "").strip()
+    if explicit:
+        return explicit
+    from domains.registry import get_config
+
+    name = get_config().effective_default()
+    if not name:
+        raise ValueError("未指定 --ontology-id，且当前配置没有默认领域")
+    return name
+
+
+def cmd_artifact(args) -> dict:
+    """独立产物仓（#501）：本地导出 / manifest / 独立重放。"""
+    from cq import artifact_repo
+
+    action = getattr(args, "artifact_action", None)
+    try:
+        ontology_id = _artifact_ontology_id(args)
+        onto = getattr(args, "onto", None)
+        if action == "export":
+            if getattr(args, "all", False) or not str(getattr(args, "round", "") or "").strip():
+                result = artifact_repo.export_all(
+                    ontology_id, onto_path=onto, trigger="cli",
+                )
+            else:
+                result = artifact_repo.export_round(
+                    ontology_id, args.round, onto_path=onto, trigger="cli",
+                )
+            return {"ok": True, **result}
+        if action in {"rebuild", "export-all"}:
+            return {
+                "ok": True,
+                **artifact_repo.export_all(ontology_id, onto_path=onto, trigger="cli"),
+            }
+        if action == "manifest":
+            return {
+                "ok": True,
+                "ontology_id": ontology_id,
+                "manifest": artifact_repo.read_manifest(ontology_id),
+            }
+        if action == "replay":
+            result = artifact_repo.replay_subject(ontology_id, args.subject)
+            if getattr(args, "verify", False):
+                result = {
+                    **result,
+                    "verify": artifact_repo.verify_subject(ontology_id, args.subject),
+                }
+            return {"ok": bool(result.get("found")), **result}
+        return {"ok": False, "error": f"不支持的 artifact 操作：{action}"}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+SUBCOMMANDS = {
+    "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测（--json 输出结构化结果）"),
+    "reload": (cmd_reload, "API reload + MCP kill -HUP 热重载"),
+    "commit": (cmd_commit, "本体变更入 git 并打 tag（需 -m 提交信息）"),
+    "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
+    "rollback": (cmd_rollback, "git checkout 本体文件并 reload（可指定 tag）"),
+    "log": (cmd_log, "git log（本体相关）+ 服务 changelog + tags"),
+    "domain": (cmd_domain, "领域包管理：install --from <path> / ensure --from <path> / list [--scan DIR] / uninstall N / use N"),
+    "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
+}
+
+
+def _add_artifact_actions(parser, common) -> None:
+    asub = parser.add_subparsers(dest="artifact_action", required=True)
+    for name, help_ in (
+        ("export", "导出指定轮次；--all 或省略 --round 时从运行态全量重建"),
+        ("rebuild", "从运行态全量重建产物仓（每轮一个切片）"),
+        ("manifest", "读取产物仓 manifest（只读）"),
+        ("replay", "仅从产物仓按 subject 独立重放"),
+    ):
+        child = asub.add_parser(name, help=help_, parents=[common])
+        child.add_argument("--ontology-id", default="", help="本体身份（缺省取当前默认领域）")
+        child.add_argument("--onto", default=None, help="覆盖本体快照来源文件")
+        if name == "export":
+            child.add_argument("--round", default="", help="要补导的轮次号")
+            child.add_argument("--all", action="store_true", help="全量重建（忽略 --round）")
+        if name == "replay":
+            child.add_argument("--subject", required=True, help="subject 标识（决策 / 行动 / 建议 / 题目 id）")
+            child.add_argument("--verify", action="store_true", help="同时对比运行态投影")
+
+
 def main() -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="纯 JSON 输出")
@@ -524,6 +598,8 @@ def main() -> int:
             p.add_argument("tag", nargs="?", default=None, help="回滚目标 tag（缺省最近本体 tag）")
         if name == "domain":
             _add_domain_actions(p, common)
+        if name == "artifact":
+            _add_artifact_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]

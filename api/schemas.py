@@ -278,6 +278,20 @@ class CqRoundCloseRequest(BaseModel):
     note: str = Field("", description="可选：收口说明")
 
 
+class CqArtifactExportRequest(BaseModel):
+    """导出产物仓（#501）：指定轮次补导；空串表示从运行态全量重建。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    round_id: str = Field(
+        "",
+        description=(
+            "要补导的轮次号；留空则从运行态全量重建（每轮一个切片）。"
+            "轮次号与训练事件使用同一把尺子校验。"
+        ),
+    )
+
+
 class AdviceDispositionRequest(BaseModel):
     """本体改进建议处置（#391）：四动作封闭枚举，枚举外返回 400。"""
 

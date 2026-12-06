@@ -63,3 +63,6 @@ backups/
 docs/_archive/
 
 data/workspaces/
+
+# ---------- 独立产物仓（#501：运行态单向导出的派生副本，不入库） ----------
+data/artifact_repo/

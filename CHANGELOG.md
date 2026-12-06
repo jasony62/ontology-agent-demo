@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-06
+
 ### Added
 
 - **未关项台账投影与查重归位（#504）**：SDK `process` 新增 `project_ledger(events)` 三视图（`open` / `closed` / `ever_registered`）与 `already_registered(events, item_ref)`；写路径在登记 `open_item_recorded` 前按「曾登记全量（含已关闭项）」查重，关闭后再登记同一 `item_ref` 会返回错误且不落盘。`cq_resume` 新增 `open_items` 与 `recommended_outcome`（推荐值只给 closed / carried，`abandoned` 仍由人显式填写）。

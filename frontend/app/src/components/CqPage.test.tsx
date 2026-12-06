@@ -411,6 +411,17 @@ async function flush() {
   });
 }
 
+
+async function settleConfirm(container: HTMLElement, label: '继续' | '取消' = '继续') {
+  const dialog = container.querySelector('.cq-confirm-dialog');
+  if (!dialog) return false;
+  const button = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find((item) => item.textContent === label);
+  await act(async () => { button?.click(); });
+  await flush();
+  return true;
+}
+
 /** #455：当前轮次由 cq_resume.current_round 提供，测试与桩保持一致。 */
 const ROUND = 'R02-MVP-20261205';
 
@@ -519,6 +530,26 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(closeBody.next_round).toBe('R04-MVP-20261207');
   });
 
+  it('收轮前报未决项，未确认时不能收轮（#480 复评）', async () => {
+    stubFetch(SET, LOCATE, { pending: 2 });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const closeButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '收轮')!;
+    act(() => closeButton.click());
+    await flush();
+
+    const warn = container!.querySelector('.cq-close-pending')!;
+    expect(warn.textContent).toContain('2 题待裁定');
+    const confirmClose = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认收轮')!;
+    expect(confirmClose.disabled).toBe(true);
+    const ack = warn.querySelector<HTMLInputElement>('input')!;
+    await act(async () => { ack.click(); });
+    expect(confirmClose.disabled).toBe(false);
+  });
+
   it('选中具体轮次后回归归入该轮（#471）', async () => {
     stubFetch();
     act(() => root!.render(<CqPage />));
@@ -530,18 +561,17 @@ describe('CQ 集页（#151 / #203）', () => {
       setValue.call(select, 'R01-MVP-20261204');
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '跑一轮评估')!;
     await act(async () => { run.click(); });
     await flush();
+    await settleConfirm(container!);
 
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
       String(url).includes('/cq/regression/run') && String(init?.method) === 'POST');
     expect(call).toBeTruthy();
     expect(JSON.parse(String((call![1] as RequestInit).body)).round_id)
       .toBe('R01-MVP-20261204');
-    confirm.mockRestore();
   });
 
   it('没有开轮记录时明确显示「当前未开轮」（#466）', async () => {
@@ -1286,18 +1316,19 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '跑一轮评估')!;
     await act(async () => { run.click(); });
     await flush();
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('跑 2 道题'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('不改本体，也不改题干和断言'));
+    const dialog = container!.querySelector('.cq-confirm-dialog')!;
+    expect(dialog.textContent).toContain('跑 2 道题');
+    expect(dialog.textContent).toContain('不改本体，也不改题干和断言');
+    await settleConfirm(container!);
+
     const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('/cq/regression/run'));
     expect(call).toBeTruthy();
     expect(container!.textContent).toContain('评估完成：1/2 回归通过');
-    confirm.mockRestore();
   });
 
   it('取消确认时不会发起评估（#250 R3）', async () => {
@@ -1305,15 +1336,14 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '跑一轮评估')!;
     await act(async () => { run.click(); });
     await flush();
+    await settleConfirm(container!, '取消');
 
     const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('/cq/regression/run'));
     expect(call).toBeFalsy();
-    confirm.mockRestore();
   });
 
   it('顶部工具栏分成五组，导出收进一个下拉（#250 R1 / #320）', async () => {
@@ -1462,7 +1492,7 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => glossary.click());
     const panel = container!.querySelector('.cq-glossary')!;
     expect(panel.textContent).toContain('能力问题');
-    expect(panel.textContent).toContain('锚点');
+    expect(panel.textContent).toContain('对上术语');
     expect(panel.textContent).toContain('可答');
     expect(panel.textContent).toContain('熔断');
     expect(panel.textContent).toContain('意图待确认');
@@ -1687,18 +1717,18 @@ describe('CQ 集页（#151 / #203）', () => {
     const file = new File(['{}'], 'cq.json', { type: 'application/json' });
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
 
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal('confirm', confirm);
     await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
     await flush();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('导入会替换当前全部题目'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('此操作不可撤销'));
+    const dialog = container!.querySelector('.cq-confirm-dialog')!;
+    expect(dialog.textContent).toContain('导入会替换当前全部题目');
+    expect(dialog.textContent).toContain('将替换现有');
+    await settleConfirm(container!, '取消');
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/cq/import'))).toBe(false);
 
-    confirm.mockReturnValue(true);
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
     await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
     await flush();
+    await settleConfirm(container!);
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/cq/import'))).toBe(true);
   });
 
@@ -1789,7 +1819,6 @@ describe('CQ 集页（#151 / #203）', () => {
   });
 
   it('删除题目时请求带当前轮次（#455）', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     stubFetch();
     act(() => root!.render(<CqPage />));
     await flush();
@@ -1798,13 +1827,13 @@ describe('CQ 集页（#151 / #203）', () => {
       .find((button) => button.textContent === '删除')!;
     await act(async () => { remove.click(); });
     await flush();
+    await settleConfirm(container!);
 
     const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
       String(url).includes('/cq/cases/') && String(init?.method).toUpperCase() === 'DELETE');
     expect(call).toBeTruthy();
     expect(roundOf(call![0])).toBe(ROUND);
     expect(container!.textContent).toContain('已删除题目');
-    confirmSpy.mockRestore();
   });
 
   it('单题回归就地显示结果，且不发全量评估请求（#338）', async () => {
@@ -1925,7 +1954,6 @@ describe('CQ 集页（#151 / #203）', () => {
       { action: 'approve_activate', label: '审核通过并启用', effect: '审核：审核已通过；状态：启用。', available: true },
       { action: 'defer', label: '暂缓', effect: '保持待决。', available: true },
     ];
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     stubFetch({
       ...SET,
       cases: SET.cases.map((item) => ({ ...item, dispositions })) as typeof SET.cases,
@@ -1942,6 +1970,7 @@ describe('CQ 集页（#151 / #203）', () => {
       .find((button) => button.textContent === '执行')!;
     await act(async () => { run.click(); });
     await flush();
+    await settleConfirm(container!);
 
     const posts = vi.mocked(fetch).mock.calls.filter(([url, init]) =>
       String(url).includes('/disposition') && String(init?.method) === 'POST');
@@ -1949,7 +1978,6 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(posts.every(([, init]) =>
       JSON.parse(String((init as RequestInit).body)).round_id === ROUND)).toBe(true);
     expect(container!.textContent).toContain('批量处置完成：成功');
-    confirmSpy.mockRestore();
   });
 
   it('回归通过的题不出现启用警示（#343）', async () => {

@@ -11,6 +11,8 @@ import {
   auditActionLabel,
   expectedTypeLabel,
   lastRunLabel,
+  MISSING_ORDER,
+  missingLabel,
   runStateLabel,
   sourceKindLabel,
   statusLabel,
@@ -28,38 +30,10 @@ import NewContentBanner from './NewContentBanner';
 import CopyBlock, { pretty } from './CopyBlock';
 import useContentProbe from '../hooks/useContentProbe';
 
-// #308 / #309 / #310：与 cq/graduation.py 同一组词、同一顺序。
-// 「未启用」是运营态门槛，不是质量 blocker；「待审核」已从缺口词表移除。
-const MISSING_ORDER = ['未启用', '未锚定', '未分型', '缺断言', '未评估', '未通过', '已归档'];
-
-// #341：'未通过' 同时是后端 `blockers` 值、前端计数键与筛选键，
-// 不能直接改字符串。内部协议值保持不变，只在渲染 chip 时映射成显示名。
-const MISSING_LABELS: Record<string, string> = {
-  未评估: '未评估',
-  未通过: '回归未通过',
-  // 内部键保持「未锚定」，屏上统一用业务说法「未对上本体」。
-  未锚定: '未对上本体',
-};
-
-function missingLabel(key: string): string {
-  return MISSING_LABELS[key] ?? key;
-}
-
 // 处置动作的屏上名；后端 label 仍是「修改」，所有出口统一走这里。
 const DISPOSITION_LABELS: Record<string, string> = { revise: '交回改写' };
 function dispositionLabel(action: string, label: string): string {
   return DISPOSITION_LABELS[action] ?? label;
-}
-
-// 破坏性操作统一确认口径：标题 + 后果清单 + 可选的补充说明 + 继续？
-function confirmAction(title: string, lines: string[], note?: string): boolean {
-  return window.confirm([
-    title,
-    ...lines.map((line) => `· ${line}`),
-    ...(note ? ['', note] : []),
-    '',
-    '继续？',
-  ].join('\n'));
 }
 
 /**
@@ -68,6 +42,48 @@ function confirmAction(title: string, lines: string[], note?: string): boolean {
  */
 function hasRun(item: CqSetCase): boolean {
   return Boolean(item.coverage_cache?.ran_at);
+}
+
+interface ConfirmState {
+  title: string;
+  lines: string[];
+  note?: string;
+  confirmLabel?: string;
+}
+
+function ConfirmDialog({ state, onSettle }: { state: ConfirmState; onSettle: (ok: boolean) => void }) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onSettle(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onSettle]);
+  return (
+    <div className="cq-confirm-backdrop" onClick={() => onSettle(false)}>
+      <div
+        className="cq-confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={state.title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h3>{state.title}</h3>
+        <ul>
+          {state.lines.map((line) => <li key={line}>{line}</li>)}
+        </ul>
+        {state.note && <p>{state.note}</p>}
+        <div className="cq-confirm-actions">
+          <button type="button" className="btn" ref={ref} onClick={() => onSettle(true)}>
+            {state.confirmLabel ?? '继续'}
+          </button>
+          <button type="button" className="btn secondary" onClick={() => onSettle(false)}>取消</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function blockerKeys(item: CqSetCase): string[] {
@@ -181,6 +197,24 @@ export default function CqPage() {
   const [roundOutcome, setRoundOutcome] = useState<'closed' | 'abandoned' | 'carried'>('closed');
   const [nextRound, setNextRound] = useState('');
   const [roundMessage, setRoundMessage] = useState<string | null>(null);
+  // 收轮前按当前轮取一次未决数，避免把没拍板的题留在旧轮。
+  const [closePending, setClosePending] = useState<{ questions: number; decisions: number } | null>(null);
+  const [closeAcknowledge, setCloseAcknowledge] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const confirmResolve = useRef<((value: boolean) => void) | null>(null);
+  const askConfirm = useCallback(
+    (title: string, lines: string[], note?: string, confirmLabel?: string) =>
+      new Promise<boolean>((resolve) => {
+        confirmResolve.current = resolve;
+        setConfirmState({ title, lines, note, confirmLabel });
+      }),
+    [],
+  );
+  const settleConfirm = useCallback((ok: boolean) => {
+    confirmResolve.current?.(ok);
+    confirmResolve.current = null;
+    setConfirmState(null);
+  }, []);
   const [roundCaseIds, setRoundCaseIds] = useState<Set<string> | null>(null);
   const roundFilterRef = useRef(roundFilter);
 
@@ -410,6 +444,19 @@ export default function CqPage() {
     }
   };
 
+  const loadClosePending = async () => {
+    if (!currentRoundId) return;
+    try {
+      const result = await api.cqResume('snapshot', currentRoundId);
+      setClosePending({
+        questions: result.lifecycle?.summary?.pending_questions ?? 0,
+        decisions: result.pending_decisions?.length ?? 0,
+      });
+    } catch {
+      setClosePending(null);
+    }
+  };
+
   const closeRound = async () => {
     if (!currentRoundId) return;
     setRoundBusy(true);
@@ -423,6 +470,8 @@ export default function CqPage() {
       setRoundPanel(null);
       setRoundNote('');
       setNextRound('');
+      setClosePending(null);
+      setCloseAcknowledge(false);
       setNotice(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
       setNoticeTone(roundOutcome === 'closed' ? 'ok' : 'warn');
       setRoundMessage(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
@@ -596,7 +645,7 @@ export default function CqPage() {
     const action = batchCandidates.find((a) => a.action === batchAction);
     if (!action) return;
     const label = dispositionLabel(batchAction, action.label);
-    if (!confirmAction(`将对 ${batchCases.length} 题执行「${label}」`, ['写入审计且不可撤销'])) return;
+    if (!(await askConfirm(`将对 ${batchCases.length} 题执行「${label}」`, ['写入审计且不可撤销', '该动作会立即生效，可在变更记录里查看'], '确认继续？'))) return;
     setBatchBusy(true);
     setError(null);
     let ok = 0;
@@ -664,7 +713,7 @@ export default function CqPage() {
   const importFile = async (file: File | null) => {
     if (!file) return;
     // #302 R4：整集原子覆盖，先确认再执行。
-    if (!confirmAction('导入会替换当前全部题目', ['此操作不可撤销'])) return;
+    if (!(await askConfirm('导入会替换当前全部题目', [`将替换现有 ${summary?.total ?? 0} 题`, '旧审计记录保留，但题集内容不可恢复']))) return;
     setNotice(null);
     setError(null);
     try {
@@ -712,7 +761,7 @@ export default function CqPage() {
   const deleteCurrent = async () => {
     if (!current?.id) return;
     const visibleId = current.short_id ? `#${current.short_id}` : current.id;
-    if (!confirmAction(`删除题目「${visibleId}」`, ['此操作会写入审计日志'])) return;
+    if (!(await askConfirm(`删除题目「${visibleId}」`, ['该题的断言、历史事件与轮次归属会一并消失', '此操作不可恢复，可在变更记录里查看']))) return;
     setBusy('delete');
     setError(null);
     try {
@@ -776,7 +825,7 @@ export default function CqPage() {
       ? ''
       : roundFilter || (resumePreview?.current_round || '');
     const noRound = !runRound;
-    const confirmed = confirmAction(
+    const confirmed = await askConfirm(
       '跑一轮评估会：',
       [
         `跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
@@ -825,6 +874,9 @@ export default function CqPage() {
   };
 
   const summary = data?.summary;
+  const closeHasPending = Boolean(
+    closePending && (closePending.questions > 0 || closePending.decisions > 0),
+  );
   // #255：三态化——null 表示「还没取到」，绝不能用 0 兜底说成「没有待决」。
   const pendingQuestions = roundFilter
     ? (resumePreview?.pending_decisions ?? []).length
@@ -999,7 +1051,6 @@ export default function CqPage() {
               </div>
               <div className="cq-tool-group writes">
                 <span className="cq-tool-group-label">写操作</span>
-                <span className="guide-muted">生成候选题用上方判定条旁的按钮</span>
                 <button
                   id="cq-step-create"
                   type="button"
@@ -1020,7 +1071,7 @@ export default function CqPage() {
                       }}
                     />
                 </label>
-                {!evaluationFresh && (
+                {!evaluationFresh && !delivery?.verdict?.startsWith('尚未评估') && (
                   <>
                     <button
                       id="cq-step-run"
@@ -1129,6 +1180,9 @@ export default function CqPage() {
                   setRoundOutcome(delivery?.ready ? 'closed' : 'carried');
                   setRoundNote('');
                   setNextRound('');
+                  setClosePending(null);
+                  setCloseAcknowledge(false);
+                  void loadClosePending();
                 }}
               >
                 收轮
@@ -1175,6 +1229,22 @@ export default function CqPage() {
                 {runs[0] ? ` · 最近评估 ${runs[0].pass}/${runs[0].total}` : ' · 尚未评估'}
                 {delivery?.ready ? ' · 已达交付线' : ` · 还差 ${delivery?.missing_questions ?? 0} 题`}
               </p>
+              {closeHasPending && closePending && (
+                <div className="cq-close-pending" role="status">
+                  <span>
+                    本轮还有 <b>{closePending.questions} 题待裁定 · {closePending.decisions} 条轮级待确认</b>
+                    ；收轮后它们不会自动解决。
+                  </span>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={closeAcknowledge}
+                      onChange={(event) => setCloseAcknowledge(event.target.checked)}
+                    />
+                    我知道还有未决项
+                  </label>
+                </div>
+              )}
               <label className="field">
                 <span className="field-label">本轮怎么结束</span>
                 <select
@@ -1206,7 +1276,13 @@ export default function CqPage() {
                   placeholder="如：本轮通过，下一轮补边界用例"
                 />
               </label>
-              <button type="button" className="btn" disabled={roundBusy} onClick={() => void closeRound()}>
+              <button
+                type="button"
+                className="btn"
+                disabled={roundBusy || (closeHasPending && !closeAcknowledge)}
+                title={closeHasPending && !closeAcknowledge ? '先确认你知道还有未决项' : ''}
+                onClick={() => void closeRound()}
+              >
                 确认收轮
               </button>
               <button type="button" className="btn link" onClick={() => setRoundPanel(null)}>取消</button>
@@ -1234,6 +1310,8 @@ export default function CqPage() {
           busy={loading}
         />
       )}
+
+      {confirmState && <ConfirmDialog state={confirmState} onSettle={settleConfirm} />}
 
       {tab === 'overview' ? (
         <>
@@ -1340,7 +1418,13 @@ export default function CqPage() {
                   {/* 一条状态条只给一个动作：没评估过就先跑评估，评估过再谈补题 */}
                   {!delivery.ready && (
                     delivery.verdict?.startsWith('尚未评估') ? (
-                      <button type="button" className="btn" onClick={() => void runRegression()} disabled={busy === 'run'}>
+                      <button
+                        id="cq-step-run"
+                        type="button"
+                        className="btn"
+                        onClick={() => void runRegression()}
+                        disabled={busy === 'run'}
+                      >
                         {busy === 'run' ? '评估中…' : '跑一轮评估'}
                       </button>
                     ) : (
@@ -2241,7 +2325,7 @@ function delayOrNA(value?: number | null): string {
 const GLOSSARY: Array<{ term: string; desc: string }> = [
   { term: 'CQ / 能力问题', desc: '把业务问题写成能被本体自动验证的题目；一个 CQ 集就是一组这样的题。' },
   { term: '题干', desc: '题目的业务问题本身，例如「哪些智能体能执行登录模块开发？」。' },
-  { term: '定位 / 锚点', desc: '系统在题干里找到的本体术语；锚点是「对上了哪个词」，定位是「能不能查到证据」。' },
+  { term: '定位 / 对上术语', desc: '系统在题干里找到的本体术语；对上术语是「对上了哪个词」，定位是「能不能查到证据」。' },
   { term: '证据', desc: '本体里承载这道题的条目；有证据说明题目问的概念在本体里存在。' },
   { term: '回归通过（即可答）', desc: '有回归断言，并且上次评估通过；单题验证不改变这个状态。' },
   { term: '回归（总称）', desc: '分两种：单题验证当场看结果；整集评估写评估历史并更新题目状态。' },

@@ -30,7 +30,6 @@ export default function CqTrainingPage({
 
   return (
     <div className="cq-training-page">
-      <CqTryoutPanel cases={cases} />
       <section className="cq-training-live" aria-label="训练现场">
         <CqTrainingPanel
           focusCaseId={focusCaseId}
@@ -39,6 +38,7 @@ export default function CqTrainingPage({
           round={round}
         />
       </section>
+      <CqTryoutPanel cases={cases} />
       <section className="cq-training-log" aria-label="事件记录">
         <CqTimelinePage key={logKey} onOpenCase={handleFocus} round={round} />
       </section>

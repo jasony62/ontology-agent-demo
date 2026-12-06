@@ -341,9 +341,11 @@ export default function CqTrainingPanel({
           刷新
         </button>
       </div>
-      <p className="guide-section-hint">
-        以题为主语：每题一张卡，看它现在走到哪、需要你做什么。待裁定卡直接回答，已裁定会留在这道题的轨迹里。
-      </p>
+      {pendingCases.length === 0 && (
+        <p className="guide-section-hint">
+          以题为主语：每题一张卡，看它现在走到哪、需要你做什么。待裁定卡直接回答，已裁定会留在这道题的轨迹里。
+        </p>
+      )}
       {pendingAgentActions.length > 0 && (
         <div className="cq-waiting" role="status" aria-label="等待智能体">
           <b>⏳ 等待中</b>
@@ -498,12 +500,13 @@ export default function CqTrainingPanel({
               </div>
             )}
           </div>
-          {!summary?.circuit_breaker?.open && (
+          {!summary?.circuit_breaker?.open && pendingCases.length === 0 && (
             <p className="guide-muted cq-training-normal">
               流程正常 · 熔断未触发（连续多轮没有进展时才会暂停自动流程）。
             </p>
           )}
 
+          {pendingCases.length === 0 && (
           <details className="cq-training-guide">
             <summary>从这里开始</summary>
             <span>
@@ -517,6 +520,7 @@ export default function CqTrainingPanel({
               概览看总量 → 题看板看每题 → 点题卡看这道题的记录；全部事件记录在下方。
             </span>
           </details>
+          )}
 
           {!(nextAction === 'answer_decisions' && pendingCases.length > 0) && (
           <div className="cq-training-next">
@@ -599,7 +603,9 @@ export default function CqTrainingPanel({
             <div className="cq-board-head">
               <div>
                 <h4>题看板</h4>
-                <p className="guide-muted">默认按「需要我做什么」排序；答完一题位置不会整屏乱跳。</p>
+                {pendingCases.length === 0 && (
+                  <p className="guide-muted">默认按「需要我做什么」排序；答完一题位置不会整屏乱跳。</p>
+                )}
               </div>
               <div className="cq-board-controls">
                 <select

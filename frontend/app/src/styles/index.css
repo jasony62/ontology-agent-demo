@@ -2949,3 +2949,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-overview-partial {
   margin: 0 0 8px; font-size: var(--fs-sm); color: var(--warning);
 }
+
+/* 训练页首屏：统计从四张卡压成一行胶囊，把第一张待裁定卡提上来 */
+.cq-training-page { gap: 10px; }
+.cq-training-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.cq-training-stat {
+  flex: 0 0 auto; min-width: 0; padding: 4px 10px;
+  border-radius: var(--radius-pill); text-align: left;
+}
+.cq-training-stat b { font-size: var(--fs-md); margin-right: 6px; }
+.cq-training-stat span { font-size: var(--fs-xs); }

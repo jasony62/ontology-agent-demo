@@ -678,7 +678,8 @@ describe('训练现场（#198 / #203）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('智能体待办 1 项');
     expect(text).toContain('生成候选题');
-    expect(text).toContain('流程正常 · 熔断未触发');
+    // 有待裁定时首屏先给活，「流程正常」让位（没有待办时仍然显示）
+    expect(text).not.toContain('流程正常 · 熔断未触发');
     // 0 值统计弱化，不与真实数据同权重
     expect(container!.querySelectorAll('.cq-training-stat.zero').length).toBeGreaterThan(0);
   });

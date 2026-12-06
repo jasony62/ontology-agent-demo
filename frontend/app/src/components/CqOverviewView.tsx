@@ -7,6 +7,8 @@ interface DeliveryView {
 }
 
 interface Props {
+  /** 首次加载：先给骨架，不要把「未知」渲染成 0 */
+  loading?: boolean;
   delivery: DeliveryView | null;
   pending: number;
   unanchored: number;
@@ -26,9 +28,20 @@ interface Props {
  * 漏斗、交付条件、题目列表、详情全部留在「题目」视图，这里不出现。
  */
 export default function CqOverviewView({
-  delivery, pending, unanchored, failed, suite, domainLabel, evaluatedAt,
+  loading = false, delivery, pending, unanchored, failed, suite, domainLabel, evaluatedAt,
   updatedAt, loadedAt, provenanceKnown = true, onGoCases, onGoTraining,
 }: Props) {
+  if (loading) {
+    return (
+      <section className="cq-overview" aria-label="CQ 概览" aria-busy="true">
+        <div className="cq-overview-loading" role="status">
+          <div className="cq-skeleton-line" />
+          <div className="cq-skeleton-line short" />
+          <p className="guide-muted">正在读取 CQ 集…</p>
+        </div>
+      </section>
+    );
+  }
   const verdict = delivery?.verdict
     || '还没有评估结论：去「题目」跑一轮评估，或先处理下面的待办。';
   const primaryLabel = pending > 0

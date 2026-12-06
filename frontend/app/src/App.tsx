@@ -117,6 +117,8 @@ export default function App() {
   const [contentRefreshToken, setContentRefreshToken] = useState(0);
   // 领域包切换器：清单来自 /api/domains（切换不落盘，进程重启回默认领域）
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
+  // 只有「真的切了领域」才重挂 CQ 页；首次从 null 变成已加载不应该重建整页。
+  const [domainEpoch, setDomainEpoch] = useState(0);
   // #277：MCP 实际领域与 API 是否一致（未运行时不显示误导性的「已同步」）
   const [mcpSync, setMcpSync] = useState<McpSyncStatus | null>(null);
   const [mcpWarning, setMcpWarning] = useState<string | null>(null);
@@ -546,6 +548,7 @@ export default function App() {
       editorCloseStore();
       setEditorMounted(false);
       setRightTab(null);
+      setDomainEpoch((value) => value + 1);
       await loadWorkspace();
       setDomainNote(`${label}完成：${res.domain}${typeof res.triples === 'number' ? ` · ${res.triples} 三元组` : ''}`);
       window.setTimeout(() => setDomainNote(null), 4000);
@@ -781,7 +784,7 @@ export default function App() {
           />
         ) : page === 'cq' ? (
           // key 跟着当前领域走：切领域后 CQ 集 / 训练现场 / 时间线一起按新身份重读，不跨领域串数据
-          <CqPage key={domainInfo?.current ?? 'domain'} />
+          <CqPage key={`cq-${domainEpoch}`} />
         ) : (
           <>
             {ontologyMode === 'generic' && (

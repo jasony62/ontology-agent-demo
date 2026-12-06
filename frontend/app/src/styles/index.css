@@ -2928,3 +2928,19 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .about-list dd code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
 .about-note { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
 .about-unknown { color: var(--muted); }
+
+/* 概览首屏骨架：加载中不渲染 0，避免被读成「没有问题」 */
+.cq-overview-loading {
+  display: flex; flex-direction: column; gap: 10px;
+  max-width: 720px; margin: 24px auto; padding: 20px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel);
+}
+.cq-skeleton-line {
+  height: 14px; border-radius: 6px;
+  background: linear-gradient(90deg, #eef2f8, #f7f9fc, #eef2f8);
+  background-size: 200% 100%;
+  animation: cq-skeleton 1.2s ease-in-out infinite;
+}
+.cq-skeleton-line.short { width: 55%; }
+@keyframes cq-skeleton { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .cq-skeleton-line { animation: none; } }

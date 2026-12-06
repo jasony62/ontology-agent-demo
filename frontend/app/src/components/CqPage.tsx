@@ -206,6 +206,7 @@ export default function CqPage() {
    * 因此同时取 `cqResume` 的待决、行动项、意图与计数。只读、失败静默。
    */
   const contentProbe = useContentProbe({
+    enabled: Boolean(data),
     probe: async () => {
       const [set, resume] = await Promise.all([api.cqSet(), api.cqResume()]);
       return JSON.stringify([
@@ -261,24 +262,43 @@ export default function CqPage() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // 同一时刻只允许一轮 load：StrictMode / 探测 / 用户动作可能同时触发，
+  // 后端对题集写入有锁，重复请求会排队成 1.8s → 3.5s → 7s。
+  const probeResetRef = useRef(contentProbe.reset);
+  probeResetRef.current = contentProbe.reset;
+  const loadRunning = useRef(false);
   const load = useCallback(async () => {
+    // 已经在读就丢弃这一次：调用方（StrictMode / 探测 / 手动刷新）会在需要时再触发。
+    if (loadRunning.current) return;
+    loadRunning.current = true;
     setLoading(true);
     setError(null);
     setPartialErrors([]);
     try {
-      const next = await api.cqSet();
-      setData(next);
-      setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
       const scopedRound = roundFilterRef.current === '__unassigned__' ? '' : roundFilterRef.current;
+      // 题集先到先渲染；其余并行，不互相阻塞（任意一个慢接口不该拖住首屏）。
+      let setFailure: unknown = null;
+      const setPromise = api.cqSet()
+        .then((next) => {
+          setData(next);
+          setSelected((current) => current ?? (next.cases[0] ? caseKey(next.cases[0], 0) : null));
+        })
+        .catch((reason) => {
+          setFailure = reason;
+          setData(null);
+          setError(`读取 CQ 集失败：${reason instanceof Error ? reason.message : String(reason)}`);
+        });
       const [
-        healthResult, resumeResult, auditResult, metricsResult, coverageResult, domainsResult, guideResult,
-        roundsResult,
+        healthResult, resumeResult, auditResult, metricsResult, coverageResult,
+        domainsResult, guideResult, roundsResult, runsResult,
       ] = await Promise.allSettled([
         api.health(), api.cqResume('snapshot', scopedRound), api.cqAudit(5),
         api.cqMetrics(scopedRound), api.cqCoverage(scopedRound), api.domains(), api.guide(),
-        api.cqRounds(),
+        api.cqRounds(), api.cqRuns(),
       ]);
+      await setPromise;
       const failed: string[] = [];
+      if (setFailure) failed.push('题集');
       if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
       else failed.push('服务健康');
       if (resumeResult.status === 'fulfilled') setResumePreview(resumeResult.value);
@@ -295,13 +315,8 @@ export default function CqPage() {
       else failed.push('领域信息');
       // MCP 配置是知识不是待办：取不到就静默不展示，不占辅助错误条
       setMcp(guideResult.status === 'fulfilled' ? guideResult.value.runtime.mcp : null);
-      try {
-        const history = await api.cqRuns();
-        setRuns(history.runs);
-      } catch {
-        setRuns([]);
-        failed.push('回归历史');
-      }
+      if (runsResult.status === 'fulfilled') setRuns(runsResult.value.runs);
+      else failed.push('回归历史');
       setPartialErrors(failed);
     } catch (e) {
       setError(`读取 CQ 集失败：${e instanceof Error ? e.message : String(e)}`);
@@ -310,9 +325,10 @@ export default function CqPage() {
       setLoading(false);
       // 这一轮重读已包含最新内容；把探测基线清空，下一轮静默重建，
       // 避免用户自己的动作（请求生成 / 裁决）被当成「智能体新提交」。
-      contentProbe.reset();
+      probeResetRef.current();
+      loadRunning.current = false;
     }
-  }, [contentProbe.reset]);
+  }, []);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -392,9 +408,17 @@ export default function CqPage() {
   useEffect(() => {
     roundFilterRef.current = roundFilter;
   }, [roundFilter]);
+  const scopedLoadedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!data) return;
     const scoped = roundFilter === '__unassigned__' ? '' : roundFilter;
+    // 首屏 load() 已经取过同一轮的数据；这里只处理「轮次切换」。
+    if (scopedLoadedFor.current !== scoped) {
+      if (scopedLoadedFor.current === null) { scopedLoadedFor.current = scoped; return; }
+      scopedLoadedFor.current = scoped;
+    } else {
+      return;
+    }
     let cancelled = false;
     api.cqRuns(20, scoped)
       .then((history) => {
@@ -1158,6 +1182,7 @@ export default function CqPage() {
           </p>
           <CqManagementGuide onNavigate={navigateToStep} />
           <CqOverviewView
+            loading={loading && !data}
             delivery={delivery}
             pending={pendingQuestions ?? 0}
             unanchored={Math.max(0, (summary?.total ?? 0) - (summary?.located ?? 0))}

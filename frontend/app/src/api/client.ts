@@ -901,6 +901,27 @@ export interface AdvicePreflightResponse {
   preflight: AdvicePreflight;
 }
 
+/** #492：本体保存审计（成功 / 拦截都留痕）。 */
+export interface OntologySaveAuditEntry {
+  ts: string;
+  action: string;
+  domain: string;
+  ontology_id: string;
+  path: string;
+  mode: string;
+  actor_type: string;
+  actor: string;
+  actor_self_reported: boolean;
+  reason: string;
+  proposal_id: string;
+  outcome: 'ok' | 'blocked' | string;
+  before_hash: string;
+  after_hash: string;
+  before_summary: Record<string, number>;
+  after_summary: Record<string, number>;
+  detail: string;
+}
+
 export interface CqEvidence {
   item: string;
   label: string;
@@ -1775,6 +1796,21 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, filename, mode }),
     }),
+
+  /** 本体保存审计（#492）：成功 / 被拦截都返回；可按建议编号过滤 */
+  ontologyAudit: (params: {
+    domain?: string; ontology_id?: string; path?: string; proposal_id?: string; limit?: number;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (params.domain) query.set('domain', params.domain);
+    if (params.ontology_id) query.set('ontology_id', params.ontology_id);
+    if (params.path) query.set('path', params.path);
+    if (params.proposal_id) query.set('proposal_id', params.proposal_id);
+    if (params.limit) query.set('limit', String(params.limit));
+    return request<{ ontology_id: string; entries: OntologySaveAuditEntry[] }>(
+      `/api/ontology/audit?${query}`,
+    );
+  },
 
   /** 下载保存的本体文件 */
   downloadUrl: (name: string) => `/api/ontology/download?name=${encodeURIComponent(name)}`,

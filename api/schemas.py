@@ -712,3 +712,19 @@ class SaveOntologyRequest(BaseModel):
         "new",
         description="new=另存到 data/uploads/ 并切换为「导入的本体」只读领域；overwrite=覆盖当前已加载本体。",
     )
+    reason: str = Field(
+        "",
+        description="可选：本次保存的原因 / 变更说明，写进本体审计。",
+    )
+    proposal_id: str = Field(
+        "",
+        description="可选：触发本次保存的建议编号（建议采纳写盘时由系统填入）。",
+    )
+    actor_type: str = Field(
+        "human",
+        description="可选：操作者类型（human / agent），审计用；沿用自报口径，不做身份校验。",
+    )
+    actor: str = Field(
+        "web",
+        description="可选：操作者标识（审计用）；沿用自报口径，不做身份校验。",
+    )

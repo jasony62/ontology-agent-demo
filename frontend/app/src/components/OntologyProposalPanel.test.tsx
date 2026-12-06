@@ -60,7 +60,10 @@ function stubFetch(options: StubOptions = {}) {
       expected: '预期多推出 3 条业务结论。',
       risk: '无已知风险。',
       diff: { objectProps: [{ id: 'executedBy', inverseOf: 'can_execute' }] },
-      source: [{ kind: 'iri', ref: 'Task', note: '体检缺口', verified: true }],
+      source: [
+        { kind: 'iri', ref: 'Task', note: '体检缺口', verified: true },
+        { kind: 'text', ref: '体检结论：业务派生不足', verified: false },
+      ],
       events: review === 'pending' ? [] : [{ action: 'revise', at: '2026-11-22T11:00:00+00:00', note: '父类选错' }],
       preflight: null,
     },
@@ -187,8 +190,11 @@ describe('OntologyProposalPanel', () => {
     await act(async () => { adopt.click(); });
     await flush();
     expect(stub.calls.some((call) => call.url.endsWith('/advice/P1/preflight'))).toBe(true);
-    expect(container.textContent).toContain('预检通过');
+    expect(container.textContent).toContain('预检通过（G1/G2 已验）');
     expect(container.textContent).toContain('第二期接入');
+    // #493：IRI 与 text 证据的核验态必须区分。
+    expect(container.textContent).toContain('已核验 IRI');
+    expect(container.textContent).toContain('未核验');
 
     const confirm = Array.from(container.querySelectorAll('button')).find((button) =>
       (button.textContent ?? '').includes('确认写盘')) as HTMLButtonElement;

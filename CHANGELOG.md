@@ -7,7 +7,13 @@
 
 ### Added
 
+- **改进时间线（#491）**：建议面板右上新增「改进时间线」只读弹层，单页聚合一条建议的「提出 → 预检 → 人决策 → 写盘 → 回归运行」；每节点可展开原始事件，缺失数据保留占位（无预检 / 无决策 / 无审计 / 无回归），轮次筛选只影响回归节点。全部数据来自既有 GET 端点，不新增写路径。
+- **本体保存结构化审计（#492）**：`POST /api/ontology/save` 每次成功或被拦截都写一条 JSONL 审计，含领域 / 工作区 / 文件路径、自报操作者、原因、`proposal_id`、`outcome`、before/after 内容哈希与编辑模型摘要；新增 `GET /api/ontology/audit` 支持按领域 / 工作区 / 路径 / 建议编号过滤。`SaveOntologyRequest` 新增 `reason` / `proposal_id` / `actor_type` / `actor` 可选字段，旧调用方行为与响应不变。
 - **平台总览页与审核工位说明（#490）**：新增 `docs/guide/平台总览.md`，把平台拆成「本体定义 / CQ 集 / 过程产物 / 人决策」四块，每块给出职责、工作台入口、REST / MCP 路由与手册链接，并用一条建议的生命周期串起四块；mkdocs 导航首层加入「平台总览」，用户手册第 11 章标注「建议审核」。新增 `skills/advice-review/SKILL.md`，说明审核人看什么、四种处置如何授权、决策落在哪，并从技能入口与平台总览引用。
+
+### Fixed
+
+- **证据核验与预检门级别如实标注（#493）**：`advice/diff.check_source` 不再把 `kind=text` / `kind=file` 默认标成 `verified=true`——只有 IRI 存在性核验通过才为 true，文本 / 文件证据一律 `false`，前端区分「已核验 IRI」「未核验」「未能核验」。预检的已接入闸门改由 `pipeline/gates.json` 实际开关决定（`gate_switches()`），`deferred_gates` 区分「已启用但未接入」与「已关闭」；界面与提示显示「预检通过（G1/G2 已验）」这类门级别限定。G 门检查逻辑本身未改。
 
 ### Changed
 

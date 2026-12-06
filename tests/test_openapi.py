@@ -86,7 +86,7 @@ def test_domain_endpoints_are_namespaced_under_current():
     assert not MOVED_PATHS & set(paths), (
         f"旧路径仍在 OpenAPI 中：{sorted(MOVED_PATHS & set(paths))}"
     )
-    assert len(paths) == 81
+    assert len(paths) == 82
 
 
 def test_every_operation_is_tagged_and_summarised():

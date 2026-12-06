@@ -107,6 +107,17 @@ def _load_gates() -> dict:
     return {"gates": list(_DEFAULT_GATES)}
 
 
+def gate_switches() -> dict[str, bool]:
+    """#493：读取 pipeline/gates.json 的实际开关（缺省按开启），供展示层联动。"""
+    cfg = _load_gates()
+    switches: dict[str, bool] = {}
+    for key in _DEFAULT_GATES:
+        section = cfg.get(GATE_NAMES[key])
+        enabled = bool(section.get("enabled", True)) if isinstance(section, dict) else True
+        switches[key] = enabled
+    return switches
+
+
 def _load_smoke(domain: str) -> dict:
     """加载领域冒烟断言集 domains/<domain>/gates_smoke.json；缺失返回空。"""
     path = os.path.join(_domains_dir(), domain, "gates_smoke.json")

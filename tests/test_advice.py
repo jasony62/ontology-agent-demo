@@ -389,3 +389,51 @@ def test_mcp_tools_are_read_only_and_reject_system_fields(ws):
     )
     assert duplicate["duplicate"] is True
     assert _engine_sizes() == before
+
+
+def test_text_and_file_source_are_not_marked_verified(ws, client):
+    """#493：只有 IRI 走存在性核验；text/file 必须显式未核验。"""
+    result = advice_diff.check_source(M.ENGINE, [
+        {"kind": "text", "ref": "体检结论：业务派生不足"},
+        {"kind": "file", "ref": "reports/health.md"},
+        {"kind": "iri", "ref": "Task"},
+        {"kind": "iri", "ref": "NotAnEntity"},
+    ])
+    by_ref = {item["ref"]: item for item in result["items"]}
+    assert by_ref["体检结论：业务派生不足"]["verified"] is False
+    assert by_ref["reports/health.md"]["verified"] is False
+    assert by_ref["Task"]["verified"] is True
+    assert by_ref["NotAnEntity"]["verified"] is False
+    assert result["ok"] is False
+
+
+def test_gate_switches_follow_pipeline_config(monkeypatch):
+    """#493：门级别标注读取 pipeline/gates.json 的实际开关，不是死文案。"""
+    from reasoner import pipeline_gate
+
+    monkeypatch.setattr(pipeline_gate, "_load_gates", lambda: {
+        "gates": ["G1", "G2", "G3", "G4"],
+        "G1_dl_format": {"enabled": False},
+        "G2_consistency": {"enabled": True},
+        "G3_materialize_smoke": {"enabled": False},
+        "G4_shacl_tests": {"enabled": True},
+    })
+    switches = pipeline_gate.gate_switches()
+    assert switches == {"G1": False, "G2": True, "G3": False, "G4": True}
+
+
+def test_preflight_gate_scope_reflects_switch(ws, client, monkeypatch):
+    """#493：关掉 G1 后，预检只宣称 G2 已验。"""
+    from advice import preflight as advice_preflight
+
+    monkeypatch.setattr(advice_preflight, "gate_switches", lambda: {
+        "G1": False, "G2": True, "G3": False, "G4": True,
+    })
+    proposal = _create(diff={"classes": [{"id": "GateScopeOnly", "label": "门标注", "parent": "Agent"}]})
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["connected_gates"] == ["G2"]
+    assert result["gates"]["G1"]["status"] == "deferred"
+    assert result["gates"]["G4"]["status"] == "deferred"
+    assert "G2 已验" in result["next"]

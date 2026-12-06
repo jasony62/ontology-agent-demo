@@ -100,7 +100,14 @@ export default function OntologyProposalCard({
               <span className="oa-proposal-chip">{item.kind}</span>
               <code>{item.ref}</code>
               {item.note && <span className="oa-proposal-muted">{item.note}</span>}
-              {item.verified === false && <span className="oa-proposal-bad">未能核验</span>}
+              {/* #493：只有 IRI 会做存在性核验；text/file 从未核验，显式标出。 */}
+              {item.kind === 'iri' ? (
+                item.verified === true
+                  ? <span className="oa-proposal-ok">已核验 IRI</span>
+                  : <span className="oa-proposal-bad">未能核验</span>
+              ) : (
+                <span className="oa-proposal-bad">未核验</span>
+              )}
             </li>
           ))}
         </ul>

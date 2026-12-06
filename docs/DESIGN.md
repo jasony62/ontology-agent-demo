@@ -523,7 +523,7 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
 
 ### 8.3 CQ 端点（框架级，任意本体可用）
 
-CQ 相关 REST 共 24 个路径 / 29 个方法，全部挂在 `/api/domains/current/cq/` 下，按功能五组：
+CQ 相关 REST 共 31 个路径 / 37 个方法，全部挂在 `/api/domains/current/cq/` 下，按功能六组：
 
 | 分组 | 覆盖操作 | 端点前缀 |
 |---|---|---|
@@ -532,6 +532,8 @@ CQ 相关 REST 共 24 个路径 / 29 个方法，全部挂在 `/api/domains/curr
 | 训练与决策 | 训练现场、题干覆盖、指标、工作台遥测、候选题请求、行动完成、单题事件、时间线、决策提交 | `cq/resume`、`cq/coverage`、`cq/metrics`、`cq/telemetry/view`、`cq/cases/request`、`cq/actions/{id}/complete`、`cq/cases/{id}/events`、`cq/timeline`、`cq/decision` |
 | 审核与处置 | 处置动作（审核通过并启用 / 交回改写 / 拒绝出队 / 暂缓） | `cq/cases/{id}/disposition` |
 | 回归与观测 | 整集 / 单题回归、历史、审计 | `cq/regression/run`、`cq/cases/{id}/regression/run`、`cq/runs`、`cq/audit` |
+| 轮次 | 开轮 / 收轮、按轮反查题目 | `cq/rounds`、`cq/rounds/{round_id}/close`、`cq/rounds/{round_id}/cases` |
+| 产物仓 | 手动导出 / manifest / 独立重放 | `cq/artifacts/export`、`cq/artifacts/manifest`、`cq/artifacts/replay` |
 
 全集索引与逐条说明见 [09 CQ 集管理](manual/09-CQ集管理.md) §9.5；状态流转与毕业口径见 [10 CQ 状态与毕业](manual/10-CQ状态与毕业.md)。
 
@@ -546,6 +548,26 @@ CQ 相关 REST 共 24 个路径 / 29 个方法，全部挂在 `/api/domains/curr
 | 请求与处置 | 「＋ 请求提议」登记与撤销、预检、四动作处置 | `advice/requests*`、`advice/{proposal_id}/preflight`、`advice/{proposal_id}/disposition` |
 
 **创建建议没有 REST 端点**：写路径只经 MCP（`ontology_advice_submit`），REST 只读、预检、处置。逐条说明见 [11 本体改进建议](manual/11-本体改进建议.md)。
+
+### 8.5 写盘事务边界与事件溯源程度（#502）
+
+本体保存（`POST /api/ontology/save`）把「备份 → 写盘 → 重建引擎 → 审计追加」收进同一个请求边界：
+
+- **审计追加失败** → 本体文件从备份恢复、运行态还原到保存前的领域句柄，请求返回 500；宁可保存失败，也不留「本体已改、审计缺失」。
+- **引擎重建失败** → 从备份恢复文件，落一条 `outcome=blocked` 的审计；`before_hash` 是写盘前的真实哈希，`after_hash` 留空，不指向不存在的状态。
+- **成功** → 目标文件真实 sha256 等于审计 `after_hash`，`before_hash` 等于写盘前哈希，`outcome=ok`。
+- **持久化** → 审计追加后 `flush + fsync`；读侧按字节宽松解码，坏行 / 截断尾行（含残缺 UTF-8）只跳过，不让审计端点 500。
+
+代价：审计目录不可写或磁盘满时，save 会失败并回滚。这是关闭不可追溯窗口的必要代价。
+
+**事件溯源程度评估。** 本项目**不做全量事件溯源**：
+
+| 类别 | 状态 | 依据 |
+|---|---|---|
+| 派生 | 决策三态、未关项台账、轮次 outcome 推荐值、时间线断档 | SDK `process` 纯函数从事件投影（Q1/Q3/Q5/Q6） |
+| 快照 | 本体文件、CQ 集、回归明细 | 运行态 `data/` 是唯一事实源（Q7）；产物仓是单向导出的派生副本（#501） |
+
+全量 ES 会把运行态降为缓存，反转 Q7 的「运行态唯一事实源」，并与热切换语义（切换即整体替换领域句柄）冲突。因此事件只承载过程轨迹，核心产物保持快照；两者通过产物仓的单向导出与 subject 独立重放连接，而不是让运行态从事件重放出来。
 
 ---
 

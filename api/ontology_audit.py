@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from api import workspaces
@@ -101,6 +102,10 @@ def record(
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        # #502：追加后立刻落盘。进程崩溃 / 断电时不能留下只有半行的审计，
+        # 也不能出现「本体已改、审计还在页缓存里」的窗口。
+        handle.flush()
+        os.fsync(handle.fileno())
     return entry
 
 
@@ -117,7 +122,13 @@ def read(
     if not path.is_file():
         return []
     entries: list[dict] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        # #502：按字节读再宽松解码。进程崩溃可能截断最后一行，甚至截断
+        # 多字节 UTF-8 字符；一条坏行不能让整个审计端点 500。
+        raw = path.read_bytes()
+    except OSError:
+        return []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
         try:

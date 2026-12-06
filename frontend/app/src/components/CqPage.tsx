@@ -1099,7 +1099,10 @@ export default function CqPage() {
             )}
           </div>
           {roundMessage && (
-            <span className={`cq-round-message${roundMessage.includes('失败') ? ' warn' : ''}`}>
+            <span
+              className={`cq-round-message${roundMessage.includes('失败') ? ' warn' : ''}`}
+              role="status"
+            >
               {roundMessage}
             </span>
           )}

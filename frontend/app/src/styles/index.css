@@ -1501,6 +1501,14 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-abbr { margin-left: 8px; font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
 .cq-intro { margin: 2px 0 4px; font-size: 13px; color: var(--text); line-height: 1.65; }
 .cq-meta { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; }
+/* 题集 / 轮次这类标识符用等宽，避免 snake_case 混进正文语气 */
+.cq-id {
+  padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--text);
+  font-family: 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
 .cq-meta-tech { margin-left: 4px; color: var(--muted); }
 .cq-toolbar-actions { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; justify-content: flex-start; }
 .cq-toolbar-actions .btn { text-decoration: none; display: inline-flex; align-items: center; }

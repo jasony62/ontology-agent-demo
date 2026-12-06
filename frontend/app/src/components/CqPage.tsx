@@ -461,6 +461,21 @@ export default function CqPage() {
   }, [data, roundFilter]);
 
   const cases = useMemo(() => data?.cases ?? [], [data]);
+
+  // 训练页回答完直接送到这道题的处置区：选中题 → 切到题目 → 滚到处置。
+  const disposeCase = useCallback((caseId: string) => {
+    const index = cases.findIndex((item) => item.id === caseId);
+    if (index >= 0) setSelected(caseKey(cases[index], index));
+    selectTab('cases');
+    window.setTimeout(() => {
+      const el = document.getElementById('cq-step-dispose');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      el?.setAttribute('tabindex', '-1');
+      (el as HTMLElement | null)?.focus?.();
+    }, 120);
+  }, [cases, selectTab]);
   const current = useMemo(() => {
     if (!selected) return null;
     return cases.find((item, index) => caseKey(item, index) === selected) ?? null;
@@ -1250,6 +1265,7 @@ export default function CqPage() {
       ) : tab === 'training' ? (
         <CqTrainingPage
           onGoToCases={() => selectTab('cases')}
+          onDisposeCase={disposeCase}
           cases={data?.cases ?? []}
           round={roundFilter}
         />
@@ -1327,7 +1343,7 @@ export default function CqPage() {
                   名称为空时不渲染这一行，避免「当前题集：未命名题集」这种无用信息。 */}
               {data?.suite && (
                 <p className="cq-meta guide-muted">
-                  当前题集：<b>{data.suite}</b>
+                  当前题集：<code className="cq-id">{data.suite}</code>
                 </p>
               )}
               <details className="cq-quality-detail">
@@ -2190,6 +2206,8 @@ const GLOSSARY: Array<{ term: string; desc: string }> = [
   { term: '熔断', desc: '连续多轮没有进展时暂停自动流程，等你处理；0 表示未触发。' },
   { term: '意图待确认', desc: '这道题的期望口径需要你确认；确认后会进入后续回归。' },
   { term: '题集', desc: '当前这一组 CQ；同一本体可以有多份题集（当前版本单集）。' },
+  { term: '轮次', desc: '同一批题的推进单位；开轮后本轮的评估、裁定与动作归到该轮，收轮时按本轮数据写结论。' },
+  { term: '来源', desc: '题目从哪来（工作区 / 人工登记 / 评审）；用来按来源看覆盖率与通过率，缺失归入「未登记来源」。' },
 ];
 
 const SWIMLANE_STEPS = ['1 建题', '2 修题', '3 处置', '4 单题验证', '5 整集评估'];

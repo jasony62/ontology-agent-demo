@@ -106,7 +106,7 @@ export default function CqOverviewView({
         </button>
       </div>
       <p className="guide-muted cq-overview-source cq-meta">
-        当前题集：<b>{suite}</b>
+        当前题集：<code className="cq-id">{suite}</code>
         {!provenanceKnown && (
           <span className="cq-badge warn" title="这份题集没有播种来源记录（早于来源校验功能）">来源未记录</span>
         )}

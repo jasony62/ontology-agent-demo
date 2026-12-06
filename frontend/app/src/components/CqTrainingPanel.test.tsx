@@ -236,6 +236,57 @@ describe('训练现场（#198 / #203）', () => {
     expect(resumeCalls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('回答完给「去处置这道题 →」，点击带出该题 case_id', async () => {
+    const onDisposeCase = vi.fn();
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel onDisposeCase={onDisposeCase} />));
+    await flush();
+
+    const authorize = container!.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const submit = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const link = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-result button')]
+      .find((button) => button.textContent?.includes('去处置这道题'))!;
+    expect(link).toBeTruthy();
+    await act(async () => { link.click(); });
+    expect(onDisposeCase).toHaveBeenCalledWith('Q1');
+  });
+
+  it('轮级决策提交后不出现「去处置这道题」', async () => {
+    const onDisposeCase = vi.fn();
+    const roundDecision = { ...DECISION, decision_id: 'd-r', case_id: null };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [roundDecision],
+      lifecycle: { ...RESUME.lifecycle!, cases: [], summary: { ...RESUME.lifecycle!.summary, pending_questions: 0 } },
+    });
+    act(() => root!.render(<CqTrainingPanel onDisposeCase={onDisposeCase} />));
+    await flush();
+
+    const authorize = container!.querySelector<HTMLInputElement>('.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const submit = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    expect([...container!.querySelectorAll('button')]
+      .some((button) => button.textContent?.includes('去处置这道题'))).toBe(false);
+  });
+
   it('无当前轮次时决策仍提交，payload 不带 round_id（#451）', async () => {
     stubFetch({ ...RESUME, current_round: '' });
     act(() => root!.render(<CqTrainingPanel />));
@@ -900,7 +951,7 @@ describe('训练现场（#198 / #203）', () => {
     const body = JSON.parse(String((call![1] as RequestInit).body));
     expect(body.option).toBe('其他');
     expect(body.feedback_text).toBe('叫 has_assignment');
-    expect(container!.textContent).toContain('请到题目详情 → 处置区');
+    expect(container!.textContent).toContain('下一步到处置区');
   });
 
   it('阶段条保留「已裁定 / 已处置」标记，passed 显示「回归通过」（#336）', async () => {

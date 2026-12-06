@@ -25,6 +25,8 @@ interface Props {
   provenanceKnown?: boolean;
   onGoCases: () => void;
   onGoTraining: () => void;
+  /** 点数字直接带着同一个缺口筛选进题目页，而不是只切 tab。 */
+  onGapCases?: (gap: string) => void;
 }
 
 /**
@@ -34,7 +36,7 @@ interface Props {
 export default function CqOverviewView({
   loading = false, delivery, pending, unanchored, failed, partial = false, onRetry,
   suite, domainLabel, evaluatedAt,
-  updatedAt, loadedAt, provenanceKnown = true, onGoCases, onGoTraining,
+  updatedAt, loadedAt, provenanceKnown = true, onGoCases, onGoTraining, onGapCases,
 }: Props) {
   if (loading) {
     return (
@@ -85,16 +87,20 @@ export default function CqOverviewView({
         <button
           type="button"
           className="cq-overview-stat"
-          onClick={onGoCases}
-          title={unanchored == null ? '题集数据未取到' : undefined}
+          onClick={() => (unanchored != null && unanchored > 0 && onGapCases
+            ? onGapCases('未锚定')
+            : onGoCases())}
+          title={unanchored == null ? '题集数据未取到' : '只看没对上本体的题'}
         >
           <b>{stat(unanchored)}</b><span>未对上本体</span>
         </button>
         <button
           type="button"
           className="cq-overview-stat"
-          onClick={onGoCases}
-          title={failed == null ? '还没有可用的评估结论' : undefined}
+          onClick={() => (failed != null && failed > 0 && onGapCases
+            ? onGapCases('未通过')
+            : onGoCases())}
+          title={failed == null ? '还没有可用的评估结论' : '只看回归未通过的题'}
         >
           <b>{stat(failed)}</b><span>回归未通过</span>
         </button>

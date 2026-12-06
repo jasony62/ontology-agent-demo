@@ -156,7 +156,7 @@ describe('训练现场（#198 / #203）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('训练现场');
     expect(text).toContain('50%');
-    expect(text).toContain('待决');
+    expect(text).toContain('待裁定');
     expect(text).toContain('先补齐 1 项缺口');
     expect(text).toContain('补一条归因结论');
     expect(text).toContain('G1');
@@ -462,8 +462,8 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain('1 件待决定');
-    expect(text).not.toContain('当前没有待决');
+    expect(text).toContain('1 件待裁定');
+    expect(text).not.toContain('当前没有待裁定');
     const roundSection = container!.querySelector('.cq-round-decisions')!;
     expect(roundSection).not.toBeNull();
     expect(roundSection.textContent).toContain('是否接受本轮收口依据？');
@@ -712,7 +712,7 @@ describe('训练现场（#198 / #203）', () => {
       String(url).includes('/cq/resume'));
     expect(call).toBeTruthy();
     expect(String(call![0])).toContain('round=R02-MVP-20261205');
-    expect(container!.textContent).toContain('1 件待决定');
+    expect(container!.textContent).toContain('1 件待裁定');
   });
 
   it('决策卡首行给出题号与题干片段，两张同问句也能区分（#257）', async () => {

@@ -386,19 +386,19 @@ export default function CqTrainingPanel({
         </span>
         <span className="cq-role human">
           <b>🧑 你</b>
-          {resumeState === 'loading' && <span className="guide-muted">正在读取待决…</span>}
+          {resumeState === 'loading' && <span className="guide-muted">正在读取待裁定…</span>}
           {resumeState === 'unknown' && (
             <>
-              <span className="cq-unknown">待决状态未知</span>
+              <span className="cq-unknown">待裁定状态未知</span>
               <button type="button" className="btn link" onClick={() => void load()}>重试</button>
             </>
           )}
           {resumeState === 'ready' && (
             pendingTotal > 0
-              ? `${pendingTotal} 件待决定`
+              ? `${pendingTotal} 件待裁定`
               : round
-                ? '当前轮次没有待决；可确认题目或运行评估'
-                : '当前没有待决；可确认题目或运行评估'
+                ? '当前轮次没有待裁定；可确认题目或运行评估'
+                : '当前没有待裁定；可确认题目或运行评估'
           )}
           {resumeState === 'ready' && pendingTotal > 0 && (
             <span className="guide-muted">
@@ -529,7 +529,7 @@ export default function CqTrainingPanel({
             <summary>从这里开始</summary>
             <span>
               {pendingCases.length > 0
-                ? `智能体已经把待决事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
+                ? `智能体已经把待裁定事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
                 : roundDecisions.length > 0
                   ? `有 ${roundDecisions.length} 件轮级待确认：在「轮级待确认」区回答，不挂具体题目。`
                   : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}

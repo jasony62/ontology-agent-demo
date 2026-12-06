@@ -297,6 +297,38 @@ describe('训练现场（#198 / #203）', () => {
     expect(resumeCalls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('决策卡可暂缓作答，提交 conclusion=defer（#488）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const authorize = container!.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+
+    const defer = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent === '暂缓作答')!;
+    await act(async () => { defer.click(); });
+    await flush();
+
+    const confirm = container!.querySelector('.cq-decision-confirm')!;
+    expect(confirm.textContent).toContain('暂缓作答');
+    expect(confirm.textContent).toContain('待跟进');
+    const submit = [...confirm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST');
+    expect(call).toBeTruthy();
+    const body = JSON.parse(String((call![1] as RequestInit).body));
+    expect(body).toMatchObject({
+      action: 'feedback', decision_id: 'd-1', conclusion: 'defer', authorized: true,
+    });
+    expect(body).not.toHaveProperty('option');
+  });
+
   it('回答完给「去处置这道题 →」，点击带出该题 case_id', async () => {
     const onDisposeCase = vi.fn();
     stubFetch();

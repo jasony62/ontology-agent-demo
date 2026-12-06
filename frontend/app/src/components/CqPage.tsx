@@ -269,9 +269,13 @@ export default function CqPage() {
   const probeResetRef = useRef(contentProbe.reset);
   probeResetRef.current = contentProbe.reset;
   const loadRunning = useRef(false);
-  const load = useCallback(async () => {
-    // 已经在读就丢弃这一次：调用方（StrictMode / 探测 / 手动刷新）会在需要时再触发。
-    if (loadRunning.current) return;
+  const loadQueued = useRef(false);
+  const load = useCallback(async (mustRefresh = false) => {
+    // 已经在读：写操作后的刷新必须补上（mustRefresh），重复的挂载/探测调用则直接丢弃。
+    if (loadRunning.current) {
+      if (mustRefresh) loadQueued.current = true;
+      return;
+    }
     loadRunning.current = true;
     setLoading(true);
     setError(null);
@@ -329,6 +333,10 @@ export default function CqPage() {
       // 避免用户自己的动作（请求生成 / 裁决）被当成「智能体新提交」。
       probeResetRef.current();
       loadRunning.current = false;
+      if (loadQueued.current) {
+        loadQueued.current = false;
+        void load();
+      }
     }
   }, []);
 
@@ -338,7 +346,7 @@ export default function CqPage() {
   const refreshFromProbe = async () => {
     setNewContent(false);
     contentProbe.reset();
-    await load();
+    await load(true);
   };
 
   // #466：当前轮 / 建议轮次 / 开收动作；不改数据模型，只写 round_opened / round_closed。
@@ -370,7 +378,7 @@ export default function CqPage() {
       setNotice(`已开轮：${id}（已切到该轮）`);
       setNoticeTone('ok');
       setRoundMessage(`已开轮：${id}（已切到该轮）`);
-      await load();
+      await load(true);
       setRoundFilter(id);
       notifyCqTrainingChanged();
     } catch (e) {
@@ -397,7 +405,7 @@ export default function CqPage() {
       setNotice(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
       setNoticeTone(roundOutcome === 'closed' ? 'ok' : 'warn');
       setRoundMessage(`已收轮：${currentRoundId}（${ROUND_OUTCOME_LABELS[roundOutcome]}）`);
-      await load();
+      await load(true);
       notifyCqTrainingChanged();
     } catch (e) {
       setError(`收轮失败：${e instanceof Error ? e.message : String(e)}`);
@@ -574,7 +582,7 @@ export default function CqPage() {
     setBatchNote('');
     setNoticeTone(failed.length ? 'warn' : 'ok');
     setNotice(`批量处置完成：成功 ${ok} 题${failed.length ? `，失败 ${failed.length} 题（${failed.join('、')}）` : ''}。`);
-    await load();
+    await load(true);
   };
 
   // ↑/↓ 或 j/k 切题；输入框、弹窗、术语浮层里不抢键
@@ -627,7 +635,7 @@ export default function CqPage() {
       const result = await api.cqImport(file);
       setNotice(`已导入「${result.suite || '未命名 CQ 集'}」：${result.cases} 道题。`);
       setSelected(null);
-      await load();
+      await load(true);
     } catch (e) {
       setError(`导入失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -750,7 +758,7 @@ export default function CqPage() {
       setNotice(`评估完成：${run.pass}/${run.total} 回归通过（回归通过覆盖 ${Math.round(run.coverage_real * 100)}%）`
         + (run.round_id ? `，归入轮次 ${run.round_id}。` : '，归入未归属。'));
       setRuns((currentRuns) => [run, ...currentRuns].slice(0, 20));
-      await load();
+      await load(true);
     } catch (e) {
       setError(`运行评估失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -1201,7 +1209,7 @@ export default function CqPage() {
               ? delivery.failed_questions ?? 0
               : null}
             partial={partialErrors.length > 0 || Boolean(error)}
-            onRetry={() => void load()}
+            onRetry={() => void load(true)}
             suite={suiteDisplay}
             domainLabel={domainLabel}
             evaluatedAt={evaluation?.ran_at ? formatLocalTime(evaluation.ran_at) : undefined}
@@ -1246,7 +1254,7 @@ export default function CqPage() {
           {partialErrors.length > 0 && (
             <div className="notice-banner warn" role="status">
               <span>部分数据未取到：{partialErrors.join(' / ')}。</span>
-              <button type="button" className="btn link" onClick={() => void load()}>重试</button>
+              <button type="button" className="btn link" onClick={() => void load(true)}>重试</button>
               <button type="button" className="btn link" onClick={() => setPartialErrors([])}>知道了</button>
             </div>
           )}

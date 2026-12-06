@@ -1184,9 +1184,13 @@ export default function CqPage() {
           <CqOverviewView
             loading={loading && !data}
             delivery={delivery}
-            pending={pendingQuestions ?? 0}
-            unanchored={Math.max(0, (summary?.total ?? 0) - (summary?.located ?? 0))}
-            failed={delivery?.failed_questions ?? 0}
+            pending={pendingQuestions}
+            unanchored={data ? Math.max(0, (summary?.total ?? 0) - (summary?.located ?? 0)) : null}
+            failed={delivery && !String(delivery.verdict || '').startsWith('尚未评估')
+              ? delivery.failed_questions ?? 0
+              : null}
+            partial={partialErrors.length > 0 || Boolean(error)}
+            onRetry={() => void load()}
             suite={suiteDisplay}
             domainLabel={domainLabel}
             evaluatedAt={evaluation?.ran_at ? formatLocalTime(evaluation.ran_at) : undefined}

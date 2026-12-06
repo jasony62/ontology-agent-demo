@@ -2944,3 +2944,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-skeleton-line.short { width: 55%; }
 @keyframes cq-skeleton { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .cq-skeleton-line { animation: none; } }
+
+/* 概览：部分数据未取到的就地提示 */
+.cq-overview-partial {
+  margin: 0 0 8px; font-size: var(--fs-sm); color: var(--warning);
+}

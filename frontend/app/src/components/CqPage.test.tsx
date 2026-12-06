@@ -2116,7 +2116,7 @@ describe('CQ 三视图（#389）', () => {
     expect(overview!.textContent).toContain('未达交付线');
     const stats = [...overview!.querySelectorAll('.cq-overview-stat')];
     expect(stats.map((node) => node.querySelector('span')?.textContent))
-      .toEqual(['待拍板', '未对上本体', '回归未通过']);
+      .toEqual(['待裁定', '未对上本体', '回归未通过']);
     expect(stats[0].querySelector('b')?.textContent).toBe('0');
     expect(stats[1].querySelector('b')?.textContent).toBe('1');
     // 概览不承载漏斗 / 题目列表

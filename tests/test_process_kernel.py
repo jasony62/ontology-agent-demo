@@ -94,6 +94,105 @@ def test_derive_round_outcome_only_closed_or_carried():
     assert process.derive_round_outcome([]) in process.DERIVED_ROUND_OUTCOMES
 
 
+def _item_recorded(item_ref: str, round_id: str, title: str = "未关项") -> dict:
+    return {
+        "ts": "2026-12-06T00:00:00+00:00",
+        "event": "open_item_recorded",
+        "content": {
+            "title": title,
+            "kind": "verification",
+            "item_ref": item_ref,
+            "round_id": round_id,
+        },
+    }
+
+
+def _item_closed(item_ref: str, round_id: str, evidence: str = "证据 §1") -> dict:
+    return {
+        "ts": "2026-12-07T00:00:00+00:00",
+        "event": "open_item_closed",
+        "content": {
+            "item_ref": item_ref,
+            "evidence_ref": evidence,
+            "resolution": "已处理",
+            "round_id": round_id,
+        },
+    }
+
+
+def test_project_ledger_three_views_and_cross_round_pairing():
+    """验收 2：跨轮登记 / 关闭后，open 空、closed 带证据、ever_registered 仍在。"""
+    events = [_item_recorded("#476", "R30"), _item_closed("#476", "R31")]
+    ledger = process.project_ledger(events)
+
+    assert ledger["open"] == {}
+    closed = ledger["closed"]["#476"]
+    assert closed["evidence_ref"] == "证据 §1"
+    assert closed["resolution"] == "已处理"
+    assert closed["round_id"] == "R31"
+    assert list(ledger["ever_registered"]) == ["#476"]
+    assert ledger["ever_registered"]["#476"]["round_id"] == "R30"
+
+    pending = process.project_ledger([_item_recorded("#477", "R32")])
+    assert list(pending["open"]) == ["#477"]
+    assert pending["closed"] == {}
+    assert pending["ever_registered"]["#477"]["round_id"] == "R32"
+
+
+def test_project_ledger_re_registration_reopens_but_keeps_one_registration():
+    """验收 2：关闭后重新登记 → 回到 open，ever_registered 仍只有一条。"""
+    events = [
+        _item_recorded("#476", "R30"),
+        _item_closed("#476", "R31"),
+        _item_recorded("#476", "R32", title="再次登记"),
+    ]
+    ledger = process.project_ledger(events)
+
+    assert list(ledger["open"]) == ["#476"]
+    assert ledger["open"]["#476"]["title"] == "再次登记"
+    assert list(ledger["ever_registered"]) == ["#476"]
+    assert ledger["ever_registered"]["#476"]["round_id"] == "R30"
+    # 历史关闭记录不丢，仍可作为「曾关闭」证据查询。
+    assert ledger["closed"]["#476"]["evidence_ref"] == "证据 §1"
+
+
+def test_already_registered_counts_closed_items():
+    """验收 3：已关闭的同一 item_ref 仍算曾登记（R09 反例）。"""
+    events = [_item_recorded("#476", "R30"), _item_closed("#476", "R31")]
+    assert process.already_registered(events, "#476") is True
+    assert process.already_registered(events, "#999") is False
+    assert process.already_registered(events, "") is False
+
+
+def test_derive_round_outcome_consumes_ledger_open_view():
+    """验收 6：派生入参走台账 open 视图，结果与旧入参逐字段一致。"""
+    carried_events = [
+        _item_recorded("#1", "R30"), _item_closed("#1", "R31"),
+        _item_recorded("#2", "R32"),
+    ]
+    ledger = process.project_ledger(carried_events)
+    legacy_open = [
+        {"item_ref": "#1", "closed": True},
+        {"item_ref": "#2", "status": "verification"},
+    ]
+    assert (
+        process.derive_round_outcome(ledger["open"].values())
+        == process.derive_round_outcome(legacy_open)
+        == "carried"
+    )
+
+    closed_events = [_item_recorded("#1", "R30"), _item_closed("#1", "R31")]
+    ledger = process.project_ledger(closed_events)
+    assert (
+        process.derive_round_outcome(ledger["open"].values())
+        == process.derive_round_outcome([{"item_ref": "#1", "closed": True}])
+        == "closed"
+    )
+    assert process.derive_round_outcome(
+        process.project_ledger(carried_events)["open"].values()
+    ) in process.DERIVED_ROUND_OUTCOMES
+
+
 def test_detect_timeline_gaps_continuous_missing_and_out_of_order():
     """判据 5：seq 连续 / 缺号 / 乱序三种输入。"""
     continuous = process.detect_timeline_gaps([

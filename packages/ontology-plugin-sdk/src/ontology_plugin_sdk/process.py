@@ -12,6 +12,8 @@
     validate_event(kind, content, ...)   按形状与调用方词表校验
     transition_status(current, feedback) 决策三态转移（撤回优先）
     replay(events)                       事件流 → 决策 / 动作 / 迭代 / 熔断投影
+    project_ledger(events)               未关项台账三视图（open / closed / 曾登记）
+    already_registered(events, item_ref) 该 item_ref 是否曾登记（含已关闭）
     derive_round_outcome(open_items)     未关项 → closed / carried（推荐值）
     detect_timeline_gaps(events)         seq 连续 / 缺号 / 乱序
     mint_timeline_id() / next_envelope() 时间线标识与序号
@@ -42,6 +44,7 @@ __all__ = [
     "ROUND_OUTCOMES",
     "ProcessValidationError",
     "Vocabulary",
+    "already_registered",
     "decision_status",
     "derive_round_outcome",
     "detect_timeline_gaps",
@@ -49,6 +52,7 @@ __all__ = [
     "mint_timeline_id",
     "next_envelope",
     "normalize_event",
+    "project_ledger",
     "replay",
     "transition_status",
     "validate_event",
@@ -532,6 +536,83 @@ def replay(events: Iterable[Mapping[str, Any]]) -> dict:
         "circuit_breaker": breaker,
         "breaker_answered": breaker_answered,
     }
+
+
+# ---------------- 未关项台账 ----------------
+
+
+def _ledger_round_id(item: Mapping[str, Any], content: Mapping[str, Any]) -> str:
+    """轮次归属：旧 / 新信封都可能把 round_id 放在 content 或信封上。"""
+    return str(content.get("round_id") or item.get("round_id") or "")
+
+
+def project_ledger(events: Iterable[Mapping[str, Any]]) -> dict:
+    """把 `open_item_recorded` / `open_item_closed` 投影成台账三视图。
+
+    返回三个以 `item_ref` 为键、按首次出现顺序排列的字典：
+
+      - `open`：登记后尚未关闭的当前未关项（关闭后重新登记会回到这里）；
+      - `closed`：已关闭项，带最近一次关闭的 `evidence_ref` / `resolution`；
+      - `ever_registered`：曾登记全量，按 `item_ref` 去重，**含已关闭项**。
+
+    这是 `derive_round_outcome` 的标准上游，也是写侧查重的单一事实源。
+    内核只算视图，不做写门卫：拒绝动作由调用方（宿主）决定。
+    """
+    open_items: dict[str, dict] = {}
+    closed_items: dict[str, dict] = {}
+    ever_registered: dict[str, dict] = {}
+
+    for raw in events:
+        if not isinstance(raw, Mapping):
+            continue
+        item = normalize_event(raw)
+        name = item["kind"]
+        content = item["content"]
+        if not isinstance(content, dict):
+            continue
+        item_ref = str(content.get("item_ref") or "").strip()
+        if not item_ref:
+            continue
+        ts = item["ts"]
+        round_id = _ledger_round_id(item, content)
+        if name == "open_item_recorded":
+            record = {
+                **content,
+                "item_ref": item_ref,
+                "round_id": round_id,
+                "recorded_at": ts,
+            }
+            # 后一次登记覆盖当前视图；曾登记全量保留第一次（同一 item_ref 只有一条）。
+            open_items[item_ref] = record
+            ever_registered.setdefault(item_ref, dict(record))
+        elif name == "open_item_closed":
+            record = {
+                **ever_registered.get(item_ref, {}),
+                **content,
+                "item_ref": item_ref,
+                "round_id": round_id,
+                "closed_at": ts,
+            }
+            closed_items[item_ref] = record
+            open_items.pop(item_ref, None)
+
+    return {
+        "open": open_items,
+        "closed": closed_items,
+        "ever_registered": ever_registered,
+    }
+
+
+def already_registered(events: Iterable[Mapping[str, Any]], item_ref: str) -> bool:
+    """该 `item_ref` 是否曾登记过；口径是 `ever_registered`（含已关闭项）。
+
+    只回答事实，不持有历史、不做写门卫、不抛业务错误。写路径要拒绝重复
+    登记时，由调用方根据返回值自行抛错。
+    """
+    ref = str(item_ref or "").strip()
+    if not ref:
+        return False
+    return ref in project_ledger(events)["ever_registered"]
 
 
 # ---------------- 轮次结论与断档 ----------------

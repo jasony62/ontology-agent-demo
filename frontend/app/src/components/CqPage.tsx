@@ -1536,7 +1536,7 @@ export default function CqPage() {
               </details>
 
               {/* #437：来源登记 + 按来源统计；点一项只看该来源，并可只评估该来源。 */}
-              {((data?.sources?.length ?? 0) > 0 || (data?.unknown_source_ids?.length ?? 0) > 0) && (
+              {(((data?.sources?.length ?? 0) > 1 || (data?.unknown_source_ids?.length ?? 0) > 0)) && (
                 <section className="cq-gap-stats cq-source-stats" aria-label="按来源统计">
                   <div className="cq-gap-stats-head">
                     <b>来源</b>
@@ -1545,14 +1545,6 @@ export default function CqPage() {
                     </span>
                   </div>
                   <div className="cq-gap-stats-actions">
-                    <button
-                      type="button"
-                      className={`cq-gap-stat${sourceFilter === null ? ' active' : ''}`}
-                      aria-pressed={sourceFilter === null}
-                      onClick={() => setSourceFilter(null)}
-                    >
-                      全部 <b>{summary.total}</b>
-                    </button>
                     {(data?.sources ?? []).map((source) => {
                       const latest = runs[0]?.by_source?.[source.id];
                       const passed = latest ? latest.pass : source.answerable;
@@ -1566,23 +1558,27 @@ export default function CqPage() {
                           title={source.note || source.ref || source.name || source.id}
                           onClick={() => setSourceFilter(sourceFilter === source.id ? null : source.id)}
                         >
-                          <span>{source.name || source.id}</span>
-                          <b>{source.total} 题</b>
+                          <b>{source.name || source.id}</b>
                           <span>
-                            覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
+                            {source.total} 题 · 覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
                           </span>
                         </button>
                       );
                     })}
                     {sourceFilter && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy != null}
-                        onClick={() => void runRegression(sourceFilter)}
-                      >
-                        只评估该来源
-                      </button>
+                      <>
+                        <button type="button" className="btn link" onClick={() => setSourceFilter(null)}>
+                          显示全部
+                        </button>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          disabled={busy != null}
+                          onClick={() => void runRegression(sourceFilter)}
+                        >
+                          只评估该来源
+                        </button>
+                      </>
                     )}
                     {(data?.unknown_source_ids?.length ?? 0) > 0 && (
                       <span className="cq-badge warn" title={(data?.unknown_source_ids ?? []).join('、')}>

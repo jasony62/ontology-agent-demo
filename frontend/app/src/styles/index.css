@@ -1645,8 +1645,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-gap-stat.active b { color: #fff; }
 /* #437：来源统计卡：名称 / 题数 / 覆盖率三行，点击筛题。 */
 .cq-source-stat {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
-  border-radius: 8px; padding: 5px 10px; text-align: left;
+  display: inline-flex; align-items: baseline; gap: 6px;
+  border-radius: var(--radius-pill); padding: 4px 10px; text-align: left;
 }
 .cq-source-stat span { font-size: 11px; opacity: 0.85; }
 .cq-source-stat b { font-size: 12px; }

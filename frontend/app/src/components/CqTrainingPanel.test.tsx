@@ -754,6 +754,113 @@ describe('训练现场（#198 / #203）', () => {
     expect(after).toBeGreaterThan(before);
   });
 
+  it('同题两条 pending 决策都渲染且都能提交（#475）', async () => {
+    const second = {
+      ...DECISION, decision_id: 'd-second', question: '第二张卡也要能提交？',
+      options: ['C', 'D'], recommended: 'C',
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [DECISION, second],
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          decision_counts: { pending: 2, followup: 0, resolved: 1 },
+        },
+        cases: RESUME.lifecycle!.cases.map((item, index) => (index === 0
+          ? {
+            ...item,
+            decisions: [DECISION, second],
+            pending_decision: DECISION,
+            latest_decision: second,
+          }
+          : item)),
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const cards = [...container!.querySelectorAll<HTMLElement>('.cq-training-card')];
+    expect(cards.some((card) => card.textContent?.includes('期望口径是什么？'))).toBe(true);
+    expect(cards.some((card) => card.textContent?.includes('第二张卡也要能提交？'))).toBe(true);
+
+    const secondCard = cards.find((card) =>
+      card.textContent?.includes('第二张卡也要能提交？'))!;
+    const authorize = secondCard.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...secondCard.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('C'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const confirm = secondCard.querySelector('.cq-decision-confirm')!;
+    const submit = [...confirm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST');
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body))).toMatchObject({
+      decision_id: 'd-second', option: 'C',
+    });
+  });
+
+  it('轮级 followup 决策回到轮级区并可继续表态（#476）', async () => {
+    const followup = {
+      ...DECISION, decision_id: 'd-round-followup', case_id: '',
+      question: '整轮暂缓后怎么继续？', status: 'followup',
+      latest_feedback: { conclusion: 'defer', authorized: true },
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [],
+      pending_followups: [followup],
+      counts: { followup: 1, pending: 0, resolved: 0 },
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          pending_questions: 0,
+          decision_counts: { pending: 0, followup: 1, resolved: 1 },
+        },
+        cases: RESUME.lifecycle!.cases.map((item) => ({
+          ...item, pending_decision: null,
+          stage: item.stage === 'pending' ? 'resolved' : item.stage,
+          stage_label: item.stage === 'pending' ? '已裁定' : item.stage_label,
+        })),
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    expect(container!.textContent).toContain('1 件待裁定');
+    const roundSection = container!.querySelector('.cq-round-decisions')!;
+    expect(roundSection).not.toBeNull();
+    expect(roundSection.textContent).toContain('整轮暂缓后怎么继续？');
+
+    const authorize = roundSection.querySelector<HTMLInputElement>(
+      '.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const option = [...roundSection.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
+      .find((button) => button.textContent?.startsWith('A'))!;
+    await act(async () => { option.click(); });
+    await flush();
+    const confirm = roundSection.querySelector('.cq-decision-confirm')!;
+    const submit = [...confirm.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+
+    const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST');
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body)).decision_id)
+      .toBe('d-round-followup');
+  });
+
   it('按轮读取训练现场并只把该轮待决计入待裁定（#470）', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel round="R02-MVP-20261205" />));

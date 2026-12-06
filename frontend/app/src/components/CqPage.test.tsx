@@ -816,7 +816,7 @@ describe('CQ 集页（#151 / #203）', () => {
 
     await type('');
     const gapChip = [...container!.querySelectorAll<HTMLButtonElement>('.cq-gap-stats-actions button')]
-      .find((btn) => btn.textContent?.includes('未锚定'))!;
+      .find((btn) => btn.textContent?.includes('未对上本体'))!;
     await act(async () => { gapChip.click(); });
     await flush();
     expect(container!.querySelectorAll('.cq-row')).toHaveLength(1);
@@ -1369,15 +1369,15 @@ describe('CQ 集页（#151 / #203）', () => {
     const labels = [...stats.querySelectorAll('.cq-gap-stat')]
       .map((node) => node.textContent?.replace(/\s+/g, ' ').trim());
     // #296 / #297：0 值不占位，只显示真实缺口
-    expect(labels).toEqual(['未锚定 1', '缺断言 1']);
+    expect(labels).toEqual(['未对上本体 1', '缺断言 1']);
 
     const unattached = [...stats.querySelectorAll<HTMLButtonElement>('.cq-gap-stat')]
-      .find((node) => node.textContent?.startsWith('未锚定'))!;
+      .find((node) => node.textContent?.startsWith('未对上本体'))!;
     act(() => unattached.click());
     const rows = [...container!.querySelectorAll('.cq-list .cq-row')];
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain('这条结论凭什么成立');
-    expect(container!.querySelector('.cq-list-head')!.textContent).toContain('还差「未锚定」');
+    expect(container!.querySelector('.cq-list-head')!.textContent).toContain('还差「未对上本体」');
 
     const reset = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((node) => node.textContent === '显示全部')!;
@@ -2144,12 +2144,12 @@ describe('CQ 三视图（#389）', () => {
     await flush();
 
     expect(window.location.hash).toBe('#cq/cases');
-    expect(container!.querySelector('.cq-list-head')?.textContent).toContain('还差「未锚定」');
+    expect(container!.querySelector('.cq-list-head')?.textContent).toContain('还差「未对上本体」');
     const clear = container!.querySelector<HTMLButtonElement>('.cq-filter-clear')!;
     expect(clear).toBeTruthy();
     await act(async () => { clear.click(); });
     await flush();
-    expect(container!.querySelector('.cq-list-head')?.textContent).not.toContain('还差「未锚定」');
+    expect(container!.querySelector('.cq-list-head')?.textContent).not.toContain('还差「未对上本体」');
   });
 
   it('「怎么管这批题」与「术语说明」只在概览出现；点步骤先切到题目', async () => {

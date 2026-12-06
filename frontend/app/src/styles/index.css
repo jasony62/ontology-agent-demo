@@ -1921,13 +1921,14 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-training-gaps-folded[open] summary { margin-bottom: 6px; }
 .cq-training-stat {
   display: flex; flex-direction: column; gap: 2px; align-items: flex-start;
-  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  flex: 0 0 auto; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 4px 10px;
   background: var(--panel); cursor: pointer; text-align: left; color: var(--text);
 }
 .cq-training-stat:hover { border-color: var(--border-strong); }
 .cq-training-stat.active { border-color: var(--link); box-shadow: 0 0 0 1px var(--link) inset; }
-.cq-training-stat b { font-size: 18px; color: var(--heading); }
-.cq-training-stat span { font-size: 11px; color: var(--muted); }
+.cq-training-stat b { font-size: var(--fs-md); color: var(--heading); margin-right: 6px; }
+.cq-training-stat span { font-size: var(--fs-xs); color: var(--muted); }
 .cq-training-stat.danger b { color: var(--warning); }
 .cq-board { margin-top: 12px; }
 .cq-board-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -2176,8 +2177,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-tech-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); cursor: pointer; }
 .cq-tech-section { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--border-strong); border-radius: 8px; background: var(--panel-2); }
 .cq-tech-section > summary { cursor: pointer; color: var(--link); font-size: 12.5px; }
-.cq-tab { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; }
-.cq-tab.active { border-bottom-color: var(--primary); color: var(--heading); font-weight: 600; background: transparent; }
 .cq-stale-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #fff4e5; border: 1px solid #e6b36b; color: #8a5a00; }
 .cq-funnel { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .cq-funnel-steps { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
@@ -2966,9 +2965,3 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* 训练页首屏：统计从四张卡压成一行胶囊，把第一张待裁定卡提上来 */
 .cq-training-page { gap: 10px; }
 .cq-training-stats { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.cq-training-stat {
-  flex: 0 0 auto; min-width: 0; padding: 4px 10px;
-  border-radius: var(--radius-pill); text-align: left;
-}
-.cq-training-stat b { font-size: var(--fs-md); margin-right: 6px; }
-.cq-training-stat span { font-size: var(--fs-xs); }

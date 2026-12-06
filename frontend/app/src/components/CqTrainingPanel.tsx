@@ -206,7 +206,7 @@ export default function CqTrainingPanel({
           ? `下一步到处置区决定这题怎么处理。`
           : `这题仍在待裁定，可继续选择回答或到处置区处理。`)
         : '这是轮级决策，不需要再到题目处置区。';
-      setLastDisposeCaseId(payload.option && decision.case_id ? decision.case_id : null);
+      setLastDisposeCaseId(decision.case_id ? decision.case_id : null);
       setLastResult(
         (payload.option
           ? `回答已记录${anchor ? ` ${anchor}` : ''}；${suffix}`
@@ -472,7 +472,7 @@ export default function CqTrainingPanel({
             checked={roundAuthorized}
             onChange={(event) => setRoundAuthorized(event.target.checked)}
           />
-          <span>
+          <span id={AUTHORIZE_HINT_ID}>
             {roundAuthorized ? (
               <>
                 <b>已授权{authorizeRound ? `本轮（${authorizeRound}）` : '本页'}</b>
@@ -1080,6 +1080,9 @@ function CaseHistory({
   );
 }
 
+// 未授权提示只保留在顶部授权条一处，卡内不再重复；所有可提交控件都指向它。
+const AUTHORIZE_HINT_ID = 'cq-round-authorize-hint';
+
 type PendingDecision =
   | { kind: 'option'; option: string }
   | { kind: 'other' }
@@ -1107,7 +1110,6 @@ function DecisionCard({
 }) {
   const [text, setText] = useState('');
   // 同一页会有多张决策卡：提示 id 必须按 decision 唯一，否则 aria-describedby 指到别张卡。
-  const hintId = `cq-authorize-hint-${decision.decision_id}`;
   // #256 / #262：任意提交（选项 / 暂缓 / 补充反馈）都先确认；
   // 结论由选项推定，卡上不再有第二个能改同一决策的控件。
   const [pending, setPending] = useState<PendingDecision | null>(null);
@@ -1172,8 +1174,28 @@ function DecisionCard({
     setNotice('将记录这段说明；如果还没选回答，这题仍停在待裁定。');
   };
 
+  // 键盘路径：1-4 选答案，Enter 确认；输入框里不抢键。
+  const onCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, select')) return;
+    if (event.key === 'Enter') {
+      if (pending && !target.closest('button')) {
+        event.preventDefault();
+        confirmPending();
+      }
+      return;
+    }
+    const index = Number(event.key);
+    const options = decision.options || [];
+    if (index >= 1 && index <= options.length) {
+      event.preventDefault();
+      if (!authorized) { onRequireAuth?.(); return; }
+      choose(options[index - 1]);
+    }
+  };
+
   return (
-    <div className="cq-training-card">
+    <div className="cq-training-card" onKeyDown={onCardKeyDown}>
       <div className="cq-training-card-head">
         {showAnchor && anchorId && <span className="cq-decision-anchor">#{anchorId}</span>}
         <span className="guide-badge muted">{decisionKindLabel(decision.kind)}</span>
@@ -1193,21 +1215,15 @@ function DecisionCard({
       </div>
       <h4>{plainCopy(decision.question) || '未命名问题'}</h4>
 
-      {/* #263：未勾选授权时，把「为什么点不动」放在按钮上方，并关联到按钮。 */}
-      {!authorized && (
-        <div className="cq-decision-hint" id={hintId}>
-          点击回答前，先勾选上方「本轮授权」。
-        </div>
-      )}
-
       <div className="cq-training-options">
-        {(decision.options || []).map((option) => (
+        {(decision.options || []).map((option, index) => (
           <button
             key={option}
             type="button"
             className={`btn ${decision.recommended === option ? 'primary' : 'secondary'}`}
             disabled={busy}
-            aria-describedby={authorized ? undefined : hintId}
+            aria-keyshortcuts={String(index + 1)}
+            aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
             onClick={() => { if (!authorized) { onRequireAuth?.(); return; } choose(option); }}
           >
             {plainCopy(option)}
@@ -1219,7 +1235,7 @@ function DecisionCard({
           type="button"
           className="btn secondary"
           disabled={busy}
-          aria-describedby={authorized ? undefined : hintId}
+          aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
           onClick={() => { if (!authorized) { onRequireAuth?.(); return; } chooseOther(); }}
         >
           其他 / 自定义回答
@@ -1235,6 +1251,17 @@ function DecisionCard({
             onChange={(event) => setText(event.target.value)}
           />
         </label>
+        {text.trim() && (
+          <button
+            type="button"
+            className="btn link cq-training-note-submit"
+            disabled={busy}
+            aria-describedby={authorized ? undefined : AUTHORIZE_HINT_ID}
+            onClick={() => { if (!authorized) { onRequireAuth?.(); return; } submitText(); }}
+          >
+            只提交说明
+          </button>
+        )}
       </div>
 
       {pending && (
@@ -1257,17 +1284,6 @@ function DecisionCard({
       {decision.reason && (
         <div className="guide-muted">推荐理由：{plainCopy(decision.reason)}</div>
       )}
-
-      {/* #330：说明可以单独提交（不选选项也算一次反馈），仍受授权闸门约束。 */}
-      <button
-        type="button"
-        className="btn secondary cq-training-note-submit"
-        disabled={busy || !authorized || !text.trim()}
-        aria-describedby={authorized ? undefined : hintId}
-        onClick={submitText}
-      >
-        只提交说明
-      </button>
 
       <TechDetails
         items={[{

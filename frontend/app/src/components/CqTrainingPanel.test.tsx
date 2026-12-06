@@ -446,16 +446,25 @@ describe('训练现场（#198 / #203）', () => {
     expect(body.authorized).toBe(true);
   });
 
-  it('说明留空时仍可只提交说明或提交选项（#330）', async () => {
+  it('说明为空时不出现「只提交说明」，输入后才出现（#330）', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
     const authorize = container!.querySelector<HTMLInputElement>('.cq-training-authorize input')!;
     await act(async () => { authorize.click(); });
+    expect([...container!.querySelectorAll('button')]
+      .some((button) => button.textContent === '只提交说明')).toBe(false);
+
+    const textarea = container!.querySelector<HTMLTextAreaElement>('.cq-training-basis textarea')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => {
+      setValue.call(textarea, '补充一句说明');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     const note = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '只提交说明')!;
-    expect(note.disabled).toBe(true);
+    expect(note.disabled).toBe(false);
   });
 
   it('暂缓后的决策进入待跟进区，仍可继续提交结论（#212）', async () => {
@@ -982,19 +991,68 @@ describe('训练现场（#198 / #203）', () => {
     expect(container!.querySelector('.cq-decision-confirm')).toBeTruthy();
   });
 
-  it('未勾选授权时提示在按钮上方并有关联（#263）', async () => {
+  it('决策卡支持 1-4 选答案、Enter 确认', async () => {
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+    const authorize = container!.querySelector<HTMLInputElement>('.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+
+    const card = container!.querySelector('.cq-training-card')!;
+    await act(async () => {
+      card.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    await flush();
+    expect(container!.querySelector('.cq-decision-confirm')).toBeTruthy();
+    await act(async () => {
+      card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await flush();
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).includes('/cq/decision') && String(init?.method) === 'POST')).toBe(true);
+  });
+
+  it('只提交说明后也出现「去处置这道题 →」', async () => {
+    const onDisposeCase = vi.fn();
+    stubFetch();
+    act(() => root!.render(<CqTrainingPanel onDisposeCase={onDisposeCase} />));
+    await flush();
+    const authorize = container!.querySelector<HTMLInputElement>('.cq-training-authorize input')!;
+    await act(async () => { authorize.click(); });
+    const textarea = container!.querySelector<HTMLTextAreaElement>('.cq-training-basis textarea')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => {
+      setValue.call(textarea, '补充一句说明');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const note = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '只提交说明')!;
+    await act(async () => { note.click(); });
+    await flush();
+    const submit = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((button) => button.textContent === '确认提交')!;
+    await act(async () => { submit.click(); });
+    await flush();
+    const link = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-result button')]
+      .find((button) => button.textContent?.includes('去处置这道题'))!;
+    expect(link).toBeTruthy();
+    await act(async () => { link.click(); });
+    expect(onDisposeCase).toHaveBeenCalledWith('Q1');
+  });
+
+  it('未授权提示集中在顶部授权条，卡内不重复（#263）', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
     const card = container!.querySelector('.cq-training-card')!;
-    const hint = card.querySelector('[id^="cq-authorize-hint-"]')!;
+    expect(card.querySelector('.cq-decision-hint')).toBeNull();
+    const hint = container!.querySelector('#cq-round-authorize-hint')!;
+    expect(hint).not.toBeNull();
+    expect(hint.textContent).toContain('勾选');
     const options = card.querySelector('.cq-training-options')!;
-    expect(hint.textContent).toContain('先勾选');
-    expect(hint.id).toBe('cq-authorize-hint-d-1');
-    expect(hint.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(options.querySelector('button')!.getAttribute('aria-describedby'))
-      .toBe(hint.id);
+      .toBe('cq-round-authorize-hint');
   });
 
   it('事件技术细节用中文标签并标明技术视图（#230）', async () => {

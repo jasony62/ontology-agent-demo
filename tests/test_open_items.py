@@ -121,3 +121,54 @@ def test_open_item_rejects_extra_fields(ws):
             },
         )
     assert len(read_events(ws)) == before
+
+
+def test_re_recording_closed_item_is_rejected(ws):
+    """验收 4：关闭后再登记同一 item_ref 被拒；查重是「曾登记全量」。"""
+    training_service.training_write(
+        ws, "open_item_recorded", {
+            "title": "跨轮未关项", "kind": "verification",
+            "item_ref": ITEM_REF, "round_id": "R30",
+        },
+    )
+    training_service.training_write(
+        ws, "open_item_closed", {
+            "item_ref": ITEM_REF, "evidence_ref": "R31 实测",
+            "round_id": "R31",
+        },
+    )
+    before = len(read_events(ws))
+    with pytest.raises(training_service.TrainingError, match="曾登记"):
+        training_service.training_write(
+            ws, "open_item_recorded", {
+                "title": "关闭后重新登记", "kind": "issue",
+                "item_ref": ITEM_REF, "round_id": "R32",
+            },
+        )
+    assert len(read_events(ws)) == before
+
+
+def test_resume_exposes_ledger_open_items_and_recommendation(ws):
+    """验收 6：收口推荐值经台账 open 视图派生；全关 closed / 有未关 carried。"""
+    from reasoner.engine import ONTO_PATH, OntologyEngine
+
+    engine = OntologyEngine(ONTO_PATH, extensions_dir=None)
+    training_service.training_write(
+        ws, "open_item_recorded", {
+            "title": "未关项", "kind": "verification",
+            "item_ref": ITEM_REF, "round_id": "R30",
+        },
+    )
+    resume = training_service.resume(engine, ws)
+    assert [item["item_ref"] for item in resume["open_items"]] == [ITEM_REF]
+    assert resume["recommended_outcome"] == "carried"
+
+    training_service.training_write(
+        ws, "open_item_closed", {
+            "item_ref": ITEM_REF, "evidence_ref": "R31 实测",
+            "round_id": "R31",
+        },
+    )
+    resume = training_service.resume(engine, ws)
+    assert resume["open_items"] == []
+    assert resume["recommended_outcome"] == "closed"

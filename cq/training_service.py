@@ -675,6 +675,8 @@ def resume(
     view = cq_store.build_view(engine, data)
     events = _events(ontology_id)
     state = _project(ontology_id, events)
+    # #504：未关项视图与收口推荐值走同一个内核投影；推荐值只给 closed / carried。
+    ledger = process.project_ledger(events)
     if round_filter or unassigned:
         runs = cq_store.list_runs(ontology_id, limit=1000)
         if unassigned:
@@ -733,6 +735,12 @@ def resume(
         "iterations": state["iterations"],
         "recent_iteration": (state["iterations"] or [None])[-1],
         "intent_pending": state["intent_pending"],
+        # #504：台账视图跨轮，按全量事件投影；推荐值只作收口默认值，人不被
+        # 强迫接受（abandoned 永远由人显式填写）。
+        "open_items": list(ledger["open"].values()),
+        "recommended_outcome": process.derive_round_outcome(
+            ledger["open"].values()
+        ),
         "agenda": [] if round_filter or unassigned else items,
         "lifecycle": board,
         "context_gaps": gaps,
@@ -1292,6 +1300,19 @@ def training_write(
             "决策生命周期事件只能经 cq_decision 提交，不能走通用写工具",
         )
     payload = dict(content or {})
+    if event == "open_item_recorded":
+        # #504：写侧查重只认「曾登记全量」，含已关闭项。只查当前未关项会漏掉
+        # 「关闭后再登记」——这正是 R09 验证过的反例。
+        item_ref = str(payload.get("item_ref") or "").strip()
+        if item_ref and process.already_registered(
+            _events(ontology_id), item_ref,
+        ):
+            raise TrainingError(
+                "duplicate_item_ref",
+                f"未关项已登记过：{item_ref}。查重口径是「曾登记全量」"
+                "（含已关闭项），不是只查当前未关项；已关闭的 item_ref "
+                "也不能重新登记。",
+            )
     if evidence is not None:
         event_id = uuid.uuid4().hex
         path = evidence_dir(ontology_id) / f"{event_id}.json"

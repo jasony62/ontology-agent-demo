@@ -7,6 +7,7 @@
 
 ### Added
 
+- **未关项台账投影与查重归位（#504）**：SDK `process` 新增 `project_ledger(events)` 三视图（`open` / `closed` / `ever_registered`）与 `already_registered(events, item_ref)`；写路径在登记 `open_item_recorded` 前按「曾登记全量（含已关闭项）」查重，关闭后再登记同一 `item_ref` 会返回错误且不落盘。`cq_resume` 新增 `open_items` 与 `recommended_outcome`（推荐值只给 closed / carried，`abandoned` 仍由人显式填写）。
 - **独立产物仓导出与独立重放（#501）**：收轮后异步导出本轮切片（事件 / 本体定义快照 / CQ 集快照 / 该轮最新一次回归明细），导出失败不影响收口；新增 `POST /cq/artifacts/export`（补导一轮或全量重建）、`GET /cq/artifacts/manifest` 与 `GET /cq/artifacts/replay`（按 `subject_ref` 仅从产物仓重放，并可对比运行态），CLI 另有 `artifact export / rebuild / manifest / replay`。`manifest.json` 按 `timeline_id` / `subject_ref` 建索引，记录内容 sha256、`last_seq` 水位与缺号 / 乱序 / 运行态被清等显式标记；产物仓只读导出、不写回运行态，无 git 环境同样可用。复制运行态到新工作区身份时铸造新 `timeline_id` 并从 seq 1 起算，旧事件不混入新时间线。REST 端点总数 93 → 96。
 - **SDK 过程内核 `process`（#496）**：新增零领域词、零 IO 的纯函数模块，集中事件形状（17 类：决策 / 轮次 / 未关项 / 判据 / 证据 / 闸门 / 动作 / 迭代 / 熔断 / 零建议声明）、决策三态转移（`pending / followup / resolved`，撤回优先）、轮次结论派生（只给 `closed / carried`，`abandoned` 必须由人显式填写）、时间线断档检测与 `timeline_id` / `seq` 信封。训练线的读时投影与写路径改为共用 `process.decision_status`，删除两份独立转移实现；`training_log.jsonl` 追加两个信件封键，旧行仍可读。存量事件重放投影与改造前逐字节一致（`tests/fixtures/` 留档）。
 

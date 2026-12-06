@@ -2158,6 +2158,14 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-training-stat.review b { color: #8a5a00; }
 .cq-breadcrumb { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 8px; }
 .cq-list-tools { display: flex; align-items: center; gap: 10px; }
+/* 带筛进来时给一行可见的清筛出口，不藏在折叠里 */
+.cq-filter-clear-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 12px; border-bottom: 1px solid var(--border);
+  background: var(--primary-soft); font-size: var(--fs-sm); color: var(--text);
+}
+.cq-filter-clear-row .cq-filter-clear { white-space: nowrap; }
+
 .cq-search {
   height: var(--control-h-sm); min-width: 190px; padding: 0 9px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);

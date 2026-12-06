@@ -179,6 +179,67 @@ describe('训练现场（#198 / #203）', () => {
     expect([...container!.querySelectorAll('button')].filter((btn) => btn.textContent === '刷新')).toHaveLength(1);
   });
 
+  it('已评估失败的题显示「回归未通过」，不再冒充「待评估」', async () => {
+    const failed = {
+      ...RESUME.lifecycle!.cases[0],
+      case_id: 'Q3', short_id: 'Q3', cq: '失败的题',
+      stage: 'regression', stage_label: '回归未通过', failure_triggered: true,
+      pending_decision: null, latest_decision: null, decisions: [], last_run: { state: 'fail' },
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [], resolved_decisions: [],
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: [failed],
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          stages: { ...RESUME.lifecycle!.summary.stages, pending: 0, resolved: 0, regression: 1 },
+          pending_questions: 0, resolved_questions: 0,
+          decision_counts: { pending: 0, followup: 0, resolved: 0 },
+        },
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain('回归未通过');
+    expect(text).not.toContain('待评估题');
+    const pill = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.includes('回归未通过'))!;
+    expect(pill.textContent).toContain('1');
+  });
+
+  it('没跑过评估的题仍叫「未评估 / 待评估」，不冒充「回归未通过」', async () => {
+    const unverified = {
+      ...RESUME.lifecycle!.cases[0],
+      case_id: 'Q4', short_id: 'Q4', cq: '还没跑的题',
+      stage: 'regression', stage_label: '未评估', failure_triggered: false,
+      pending_decision: null, latest_decision: null, decisions: [], last_run: null,
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [], resolved_decisions: [],
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: [unverified],
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          stages: { ...RESUME.lifecycle!.summary.stages, pending: 0, resolved: 0, regression: 1 },
+          pending_questions: 0, resolved_questions: 0,
+          decision_counts: { pending: 0, followup: 0, resolved: 0 },
+        },
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain('待评估题');
+    expect(text).not.toContain('回归未通过');
+  });
+
   it('题卡排在缺口之前：打开即可回答', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel />));
@@ -878,11 +939,13 @@ describe('训练现场（#198 / #203）', () => {
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    const card = container!.querySelector('.cq-training-card')!;
-    expect(card.querySelector('.cq-decision-anchor')!.textContent).toBe('#Q1');
+    const card = container!.querySelector('.cq-case-card')!;
+    expect(card.querySelector('.cq-case-id')!.textContent).toBe('#Q1');
     expect(card.querySelector('.cq-decision-title')!.textContent).toContain('期望口径是什么？');
     expect(card.querySelector('.cq-decision-title')!.getAttribute('title'))
       .toContain('期望口径是什么？');
+    // 题卡头已经有 #Q1，内层决策卡不再重复一遍
+    expect(card.querySelector('.cq-decision-anchor')).toBeNull();
   });
 
   it('未勾选授权时提示在按钮上方并有关联（#263）', async () => {
@@ -891,12 +954,13 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const card = container!.querySelector('.cq-training-card')!;
-    const hint = card.querySelector('#cq-authorize-hint')!;
+    const hint = card.querySelector('[id^="cq-authorize-hint-"]')!;
     const options = card.querySelector('.cq-training-options')!;
     expect(hint.textContent).toContain('先勾选');
+    expect(hint.id).toBe('cq-authorize-hint-d-1');
     expect(hint.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(options.querySelector('button')!.getAttribute('aria-describedby'))
-      .toBe('cq-authorize-hint');
+      .toBe(hint.id);
   });
 
   it('事件技术细节用中文标签并标明技术视图（#230）', async () => {
@@ -952,7 +1016,7 @@ describe('训练现场（#198 / #203）', () => {
       expect(bar.querySelectorAll('.cq-stage-step.visited')).toHaveLength(0);
     }
     const regression = [...bars[0].querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '待评估')!;
+      .find((button) => button.textContent === '回归')!;
     expect(regression.className).not.toContain('active');
   });
 

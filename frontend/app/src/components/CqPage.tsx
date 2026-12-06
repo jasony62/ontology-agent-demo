@@ -193,6 +193,8 @@ export default function CqPage() {
   const [noticeTone, setNoticeTone] = useState<'ok' | 'warn'>('ok');
   // #250 R6：点击整体缺口统计，把下方题目列表筛到对应题
   const [gapFilter, setGapFilter] = useState<string | null>(null);
+  // 从训练页「去处置」过来时，题目页给一个回训练队列的出口，避免成为单向门。
+  const [disposeReturn, setDisposeReturn] = useState(false);
   // #437：按来源筛题 / 只评估某一来源。
   const [sourceFilter, setSourceFilter] = useState<string | null>(null);
   // #395：智能体异步提交（加题 / 请求 / 裁决）的提示；只提示，点了才重读
@@ -466,6 +468,7 @@ export default function CqPage() {
   const disposeCase = useCallback((caseId: string) => {
     const index = cases.findIndex((item) => item.id === caseId);
     if (index >= 0) setSelected(caseKey(cases[index], index));
+    setDisposeReturn(true);
     selectTab('cases');
     window.setTimeout(() => {
       const el = document.getElementById('cq-step-dispose');
@@ -1711,6 +1714,21 @@ export default function CqPage() {
                       <span>{visibleCases.length} 道</span>
                     </div>
                   </div>
+                  {(gapFilter || sourceFilter) && (
+                    <div className="cq-filter-clear-row">
+                      <span>
+                        {gapFilter ? `当前只看「${missingLabel(gapFilter)}」` : '当前只看所选来源'}
+                        {' · '}共 {visibleCases.length} 题
+                      </span>
+                      <button
+                        type="button"
+                        className="btn link cq-filter-clear"
+                        onClick={() => { setGapFilter(null); setSourceFilter(null); }}
+                      >
+                        × 清除筛选
+                      </button>
+                    </div>
+                  )}
                   {roundFilter && roundFilter !== '__unassigned__' && roundCaseIds !== null && (
                     <p className="guide-muted cq-round-list-hint">
                       题目保持全量显示；标「本轮有动作」的是按轮反查命中的题。
@@ -1834,6 +1852,16 @@ export default function CqPage() {
                   ) : (
                     <div className="cq-detail-body">
                       <div className="cq-detail-actions">
+                        {disposeReturn && (
+                          <button
+                            type="button"
+                            className="btn ghost cq-dispose-return"
+                            onClick={() => selectTab('training')}
+                            title="回到训练现场继续处理待裁定题"
+                          >
+                            ← 回到训练队列
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn ghost"
@@ -2202,7 +2230,7 @@ const GLOSSARY: Array<{ term: string; desc: string }> = [
   { term: '评估', desc: '把全部题跑一遍，写评估历史、更新「回归通过」覆盖与题目状态。' },
   { term: '回归断言', desc: '这道题的自动检查：查什么、期望什么；天生归单题，由智能体生成。' },
   { term: '题型', desc: '检索 / 推导 / 计数 / 反例四类，描述题目主要考什么。' },
-  { term: '阶段', desc: '这道题当前走到生命周期哪一段：已建题 / 回归中 / 待裁定 / 已裁定 / 修复中 / 回归通过 / 待跟进。' },
+  { term: '阶段', desc: '这道题当前走到生命周期哪一段：已建题 / 回归（未评估或未通过）/ 待裁定 / 已裁定 / 修复中 / 回归通过 / 待跟进。' },
   { term: '熔断', desc: '连续多轮没有进展时暂停自动流程，等你处理；0 表示未触发。' },
   { term: '意图待确认', desc: '这道题的期望口径需要你确认；确认后会进入后续回归。' },
   { term: '题集', desc: '当前这一组 CQ；同一本体可以有多份题集（当前版本单集）。' },

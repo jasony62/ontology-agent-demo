@@ -91,6 +91,7 @@ def test_stage_priority_and_board_rollup():
     assert cases["Q4"]["stage"] == "pending"
     assert cases["Q4"]["priority"] == 1
     assert cases["Q2"]["failure_triggered"] is True
+    assert cases["Q2"]["stage_label"] == "回归未通过"
     # 失败但还没提问 → 第 3 层；已建题 / 已通过 → 第 4 层
     assert cases["Q2"]["priority"] == 3
     assert cases["Q3"]["priority"] == 4
@@ -99,6 +100,28 @@ def test_stage_priority_and_board_rollup():
     assert board["summary"]["pending_questions"] == 1
     assert board["summary"]["failed_questions"] == 2
     assert board["summary"]["decision_counts"]["pending"] == 1
+
+
+def test_regression_label_splits_unverified_and_failed():
+    """没跑过的题叫「未评估」，跑过且没通过才叫「回归未通过」。"""
+    view = _view([_case("Q1"), _case("Q2")])
+    run = {
+        "ran_at": "2026-11-15T10:00:00+00:00",
+        "cases": [{"id": "Q2", "state": "fail"}],
+    }
+    board = lifecycle.build_lifecycle(
+        view=view,
+        state={"decisions": {}, "pending_decisions": [], "pending_followups": [],
+               "counts": {"resolved": 0}, "circuit_breaker": {"open": False},
+               "intent_pending": []},
+        last_regression=run,
+        agenda_items=[],
+    )
+    cases = {item["case_id"]: item for item in board["cases"]}
+    assert cases["Q1"]["stage"] == "regression"
+    assert cases["Q1"]["stage_label"] == "未评估"
+    assert cases["Q2"]["stage"] == "regression"
+    assert cases["Q2"]["stage_label"] == "回归未通过"
 
 
 def test_resolved_and_fixing_stages():

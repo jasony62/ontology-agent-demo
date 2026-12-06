@@ -4,7 +4,7 @@
 只做读时聚合，不落盘、不迁移老数据。
 
 阶段不是单向流水线，而是「当前最需要被看见的状态」：
-  authored（已建题）→ regression（回归中）→ pending（待裁定）
+  authored（已建题）→ regression（未评估 / 未通过）→ pending（待裁定）
   → resolved（已裁定）→ fixing（修复中）→ passed（通过）；
   followup（待跟进）单独成段。回归可能反复，阶段随数据重算。
 """
@@ -23,7 +23,7 @@ STAGE_BAR = ("authored", "regression", "pending", "resolved", "fixing", "passed"
 STAGES = STAGE_BAR + ("followup",)
 STAGE_LABELS = {
     "authored": "已建题",
-    "regression": "回归中",
+    "regression": "未评估",
     "pending": "待裁定",
     "resolved": "已裁定",
     "fixing": "修复中",
@@ -293,7 +293,11 @@ def build_lifecycle(
             "blockers": blockers,
             "missing": display_blockers(case),
             "stage": stage,
-            "stage_label": STAGE_LABELS[stage],
+            "stage_label": (
+                "回归未通过"
+                if stage == "regression" and run_state in _FAILED
+                else STAGE_LABELS[stage]
+            ),
             "priority": priority,
             "failure_triggered": failure_triggered,
             "activity_at": activity,

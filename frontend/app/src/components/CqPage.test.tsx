@@ -2132,6 +2132,26 @@ describe('CQ 三视图（#389）', () => {
     expect(container!.querySelector('.cq-funnel')).not.toBeNull();
   });
 
+  it('从概览带缺口筛选进题目页后，列表头有可见的清筛出口', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const unanchored = [...container!.querySelectorAll<HTMLButtonElement>('.cq-overview-stat')]
+      .find((button) => button.textContent?.includes('未对上本体'))!;
+    await act(async () => { unanchored.click(); });
+    await flush();
+
+    expect(window.location.hash).toBe('#cq/cases');
+    expect(container!.querySelector('.cq-list-head')?.textContent).toContain('还差「未锚定」');
+    const clear = container!.querySelector<HTMLButtonElement>('.cq-filter-clear')!;
+    expect(clear).toBeTruthy();
+    await act(async () => { clear.click(); });
+    await flush();
+    expect(container!.querySelector('.cq-list-head')?.textContent).not.toContain('还差「未锚定」');
+  });
+
   it('「怎么管这批题」与「术语说明」只在概览出现；点步骤先切到题目', async () => {
     window.history.replaceState(null, '', '#cq/overview');
     stubFetch();

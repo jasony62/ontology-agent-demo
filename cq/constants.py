@@ -111,6 +111,8 @@ TRAINING_OBSERVATION_EVENTS = (
     "round_opened",
     "round_closed",
     "criterion_result",
+    # #481：建模官零建议轮的自写声明；与建议提交互斥，用于区分「没有」和「漏了」。
+    "advice_skipped",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -238,6 +240,12 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "result": (str, True, CRITERION_RESULTS),
         "evidence_ref": (str, False, None),
         "note": (str, False, None),
+    },
+    # #481：显式必填 round_id / reason；不走末尾 setdefault 的可选轮次横切。
+    "advice_skipped": {
+        "round_id": (str, True, None),
+        "reason": (str, True, None),
+        "evidence_ref": (str, False, None),
     },
 }
 

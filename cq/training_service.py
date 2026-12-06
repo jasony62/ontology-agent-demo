@@ -784,6 +784,7 @@ _EVENT_LABELS = {
     "round_opened": "开轮",
     "round_closed": "收轮",
     "criterion_result": "判据核对",
+    "advice_skipped": "零建议声明",
 }
 
 # 用户可见的中文动作名（#252）；码本身仍原样落盘，只翻译展示。

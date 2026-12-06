@@ -221,17 +221,31 @@ export default function CqTrainingPanel({
     () => new Set((resume?.pending_decisions ?? []).map((item) => item.decision_id)),
     [resume],
   );
-  const pendingCases = cases.filter(
-    (item) => item.stage === 'pending'
-      && item.pending_decision
-      && (!round || roundPendingIds.has(item.pending_decision.decision_id)),
-  );
+  const pendingCases = cases.filter((item) => {
+    if (item.stage !== 'pending') return false;
+    // #475：同一题可能挂多条 pending；任意一条属于当前轮就算待裁定，不能只看第一条。
+    const decisions = (item.decisions?.length ? item.decisions : [item.pending_decision])
+      .filter((decision): decision is CqDecision => Boolean(decision))
+      .filter((decision) => decision.status === 'pending');
+    return decisions.some(
+      (decision) => !round || roundPendingIds.has(decision.decision_id),
+    );
+  });
   // #460：轮级决策没有 case_id，题卡是唯一渲染单元时会被漏掉；单列一区。
   const roundDecisions = useMemo(
     () => (resume?.pending_decisions ?? []).filter((item) => !String(item.case_id || '')),
     [resume],
   );
-  const pendingTotal = pendingCases.length + roundDecisions.length;
+  // #476：轮级 followup（defer / 未授权）不挂题，也要回到轮级区，避免永久悬置。
+  const roundFollowups = useMemo(
+    () => (resume?.pending_followups ?? []).filter((item) => !String(item.case_id || '')),
+    [resume],
+  );
+  const roundItems = useMemo(
+    () => [...roundDecisions, ...roundFollowups],
+    [roundDecisions, roundFollowups],
+  );
+  const pendingTotal = pendingCases.length + roundItems.length;
   // #280：审核是另一条队列——与「待决」同页但含义不同，统一叫「待审核」。
   const reviewPending = cases.filter(
     (item) => item.review?.required
@@ -304,7 +318,7 @@ export default function CqTrainingPanel({
         return;
       }
       // 只有轮级决策时，题卡区没有可聚焦的行，直接定位到轮级待确认区。
-      if (roundDecisions.length > 0) {
+      if (roundItems.length > 0) {
         setRoundOpen(true);
         roundRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       }
@@ -412,7 +426,7 @@ export default function CqTrainingPanel({
           )}
         </span>
       </div>
-      {resumeState === 'ready' && roundDecisions.length > 0 && (
+      {resumeState === 'ready' && roundItems.length > 0 && (
         <section
           className="cq-round-decisions"
           aria-label="轮级待确认"
@@ -429,10 +443,10 @@ export default function CqTrainingPanel({
               aria-expanded={roundOpen}
               onClick={() => setRoundOpen((open) => !open)}
             >
-              {roundOpen ? '收起' : `展开（${roundDecisions.length}）`}
+              {roundOpen ? '收起' : `展开（${roundItems.length}）`}
             </button>
           </div>
-          {roundOpen && roundDecisions.map((decision) => (
+          {roundOpen && roundItems.map((decision) => (
             <DecisionCard
               key={decision.decision_id}
               decision={decision}
@@ -535,8 +549,8 @@ export default function CqTrainingPanel({
             <span>
               {pendingCases.length > 0
                 ? `智能体已经把待裁定事项准备好了：先处理「待裁定」的 ${pendingCases.length} 题。`
-                : roundDecisions.length > 0
-                  ? `有 ${roundDecisions.length} 件轮级待确认：在「轮级待确认」区回答，不挂具体题目。`
+                : roundItems.length > 0
+                  ? `有 ${roundItems.length} 件轮级待确认（含待跟进）：在「轮级待确认」区回答，不挂具体题目。`
                   : '当前没有待裁定；可以逐题看阶段与依据，或到下方全部事件记录看历史。'}
             </span>
             <span className="guide-muted">
@@ -604,6 +618,7 @@ export default function CqTrainingPanel({
                     busy={busy}
                     onSubmit={submit}
                     onHistory={(stage) => void openHistory(focusCase.case_id, stage)}
+                    roundPendingIds={round ? roundPendingIds : undefined}
                     focus
                   />
                   {openCaseId === focusCase.case_id && (
@@ -695,6 +710,7 @@ export default function CqTrainingPanel({
                       busy={busy}
                       onSubmit={submit}
                       onHistory={(stage) => void openHistory(item.case_id, stage)}
+                      roundPendingIds={round ? roundPendingIds : undefined}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -755,7 +771,7 @@ export default function CqTrainingPanel({
 }
 
 function CaseCard({
-  item, busy, onSubmit, onHistory, focus = false,
+  item, busy, onSubmit, onHistory, roundPendingIds, focus = false,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
@@ -766,10 +782,30 @@ function CaseCard({
     authorized?: boolean;
   }) => Promise<void>;
   onHistory: (stage?: string) => void;
+  /** #475 / #470：按轮时只渲染本轮可见的待决；不传表示全部。 */
+  roundPendingIds?: Set<string>;
   focus?: boolean;
 }) {
-  const decision = item.pending_decision
-    ?? (item.stage === 'followup' ? item.latest_decision : null);
+  // #475：同题多条 pending 时全部渲染，不能只画排序后的第一条。
+  const allDecisions = item.decisions ?? [];
+  const candidates = allDecisions.filter(
+    (decision) => decision.status === 'pending' || decision.status === 'followup',
+  );
+  const visible = candidates.filter(
+    (decision) => decision.status === 'followup'
+      || !roundPendingIds
+      || roundPendingIds.has(decision.decision_id),
+  );
+  const fallback = item.stage === 'followup' ? item.latest_decision : item.pending_decision;
+  const decisionsToShow = allDecisions.length
+    ? visible
+    : fallback && (
+      fallback.status === 'followup'
+      || !roundPendingIds
+      || roundPendingIds.has(fallback.decision_id)
+    )
+      ? [fallback]
+      : [];
   return (
     <article className={`cq-case-card stage-${item.stage}${focus ? ' focus' : ''}`}>
       <div className="cq-case-card-head">
@@ -801,14 +837,17 @@ function CaseCard({
           智能体下一步：{item.pending_actions?.map((action) => actionLabel(action.action)).join('、')}
         </div>
       )}
-      {decision ? (
-        <DecisionCard
-          decision={decision}
-          caseId={item.short_id || item.case_id}
-          caseTitle={item.cq}
-          busy={busy === decision.decision_id}
-          onSubmit={onSubmit}
-        />
+      {decisionsToShow.length > 0 ? (
+        decisionsToShow.map((decision) => (
+          <DecisionCard
+            key={decision.decision_id}
+            decision={decision}
+            caseId={item.short_id || item.case_id}
+            caseTitle={item.cq}
+            busy={busy === decision.decision_id}
+            onSubmit={onSubmit}
+          />
+        ))
       ) : (
         <div className="cq-case-action">
           <p>{STAGE_ACTIONS[item.stage] ?? '—'}</p>

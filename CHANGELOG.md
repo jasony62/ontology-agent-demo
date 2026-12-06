@@ -41,6 +41,8 @@
 
 ### Fixed
 
+- **同题多条待决决策不再被遮蔽（#475）**：题卡原来只渲染排序后的第一条 pending 决策，另一条在 Web 没有提交入口。现在题卡渲染该题全部 pending（及 followup）决策，先提交哪条不影响其余决策的可见性；按轮筛选时也按「任意一条属于本轮」判定待裁定，不再只看第一条。
+- **轮级 followup 决策回到可见区（#476）**：无 `case_id` 的决策被 defer / 未授权进入 `followup` 后，原来在轮级区、题卡与页面级待决列表里都消失。训练页「轮级待确认」区现在并入同轮的轮级 `pending_followups`，可继续授权 / 选择 / 提交，不再永久悬置。
 - **界面发起的回归归入当前轮次（#471）**：`cqRun` 请求补可选 `round_id`；发起回归时优先用轮次筛选值，选「全部轮次」时回落到 `cq_resume.current_round`，选「未归属」时显式按未归属写入。新 run 与 `coverage_cache` 不再落进「未归属」桶，按轮回归查询能立即看到刚跑的结果。
 - **并发写题集不再静默丢写（#462）**：`cq_store` 按工作区加进程内可重入锁，把 `save_set` / 单题增删改 / 导入 / 覆盖缓存写回的「读-改-写」整段串行化；MCP `cq_case_upsert` 的 exists 判断与写入也纳入同一把锁。临时文件名改为 `uuid` 唯一，避免并发写同一个 `.json.tmp` 互相截断；`requirements` 的落盘同步处理。单进程部署下并行 upsert 不再出现「返回 ok 但断言被覆盖」，串行行为与返回结构不变；多进程部署仍需文件锁或单写队列。
 - **未归属统计不再混算体验埋点（#458）**：`timeline` 的 `unassigned_count` / `unassigned_by_source` 原来把所有无 `round_id` 的事件都算作漏轮，导致真人一打开训练页（`workbench_viewed`）`training` 未归属必然非零，判据 2 出现假阳性。现在按 `ROUND_AGNOSTIC_EVENTS` 分层：轮次无关的体验 / 埋点事件单列到 `round_agnostic_by_source`，`unassigned_count` 只统计真正漏轮的业务事件；`timeline(round_id=…)` 的 `items` 过滤不变，`__unassigned__` 仍可回读这些事件。

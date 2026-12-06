@@ -34,7 +34,7 @@ const STAGE_BAR = ['authored', 'regression', 'pending', 'resolved', 'fixing', 'p
 const STAGES = [...STAGE_BAR, 'followup'] as const;
 const STAGE_LABELS: Record<string, string> = {
   authored: '已建题',
-  regression: '待评估',
+  regression: '回归',
   pending: '待裁定',
   resolved: '已裁定',
   fixing: '修复中',
@@ -43,7 +43,7 @@ const STAGE_LABELS: Record<string, string> = {
 };
 const STAGE_ACTIONS: Record<string, string> = {
   authored: '还没有可自动验收的检查；等智能体补断言，或到题目页核对。',
-  regression: '尚未评估或回归未通过；先跑一轮评估，或等智能体归因。',
+  regression: '还没评估或上次没通过；先跑一轮评估，或等智能体归因。',
   resolved: '已经拍板，等智能体按结论行动。',
   fixing: '智能体正在修复这轮改动。',
   passed: '上次回归通过，可以收口。',
@@ -261,8 +261,22 @@ export default function CqTrainingPanel({
     if (Number.isNaN(started)) return max;
     return Math.max(max, Math.floor((Date.now() - started) / 3_600_000));
   }, 0);
+  // 失败题与未评估题共用 stage=regression；用 failure_triggered 在界面上拆开，
+  // 免得 0/20 之后把「已经跑过且没通过」说成「待评估」。
+  const failedCases = useMemo(
+    () => cases.filter((item) => item.stage === 'regression' && item.failure_triggered),
+    [cases],
+  );
+  const regressionTotal = summary?.stages?.regression ?? 0;
+  const unverifiedCount = Math.max(0, regressionTotal - failedCases.length);
   const filtered = useMemo(() => {
-    const rows = filter === 'all' ? [...cases] : cases.filter((item) => item.stage === filter);
+    const rows = filter === 'all'
+      ? [...cases]
+      : filter === 'failed'
+        ? cases.filter((item) => item.stage === 'regression' && item.failure_triggered)
+        : filter === 'unverified'
+          ? cases.filter((item) => item.stage === 'regression' && !item.failure_triggered)
+          : cases.filter((item) => item.stage === filter);
     if (sortMode === 'activity') {
       rows.sort((a, b) => String(b.activity_at || '').localeCompare(String(a.activity_at || '')));
     } else if (sortMode === 'case') {
@@ -481,14 +495,24 @@ export default function CqTrainingPanel({
               </b>
               <span>回归通过率{evaluated ? '' : ' · 未评估'}</span>
             </button>
-            {(summary?.stages?.regression ?? 0) > 0 && (
+            {unverifiedCount > 0 && (
               <button
                 type="button"
-                className={`cq-training-stat${filter === 'regression' ? ' active' : ''}`}
-                onClick={() => setFilter('regression')}
+                className={`cq-training-stat${filter === 'unverified' ? ' active' : ''}`}
+                onClick={() => setFilter('unverified')}
               >
-                <b>{summary?.stages?.regression}</b>
+                <b>{unverifiedCount}</b>
                 <span>待评估题</span>
+              </button>
+            )}
+            {failedCases.length > 0 && (
+              <button
+                type="button"
+                className={`cq-training-stat${filter === 'failed' ? ' active' : ''}`}
+                onClick={() => setFilter('failed')}
+              >
+                <b>{failedCases.length}</b>
+                <span>回归未通过</span>
               </button>
             )}
             <button
@@ -583,7 +607,7 @@ export default function CqTrainingPanel({
           )}
 
           {lastResult && (
-            <div className="notice-banner cq-training-result">
+            <div className="notice-banner cq-training-result" role="status">
               <span>{lastResult}</span>
               {lastDisposeCaseId && onDisposeCase && (
                 <button
@@ -846,11 +870,16 @@ function CaseCard({
             caseTitle={item.cq}
             busy={busy === decision.decision_id}
             onSubmit={onSubmit}
+            showAnchor={false}
           />
         ))
       ) : (
         <div className="cq-case-action">
-          <p>{STAGE_ACTIONS[item.stage] ?? '—'}</p>
+          <p>
+            {item.stage === 'regression' && item.failure_triggered
+              ? '上次评估没通过；看缺口与依据，或等智能体归因。'
+              : STAGE_ACTIONS[item.stage] ?? '—'}
+          </p>
           {item.latest_decision && <DecisionSummary decision={item.latest_decision} />}
         </div>
       )}
@@ -1016,6 +1045,8 @@ function DecisionCard({
   }) => Promise<void>;
 }) {
   const [text, setText] = useState('');
+  // 同一页会有多张决策卡：提示 id 必须按 decision 唯一，否则 aria-describedby 指到别张卡。
+  const hintId = `cq-authorize-hint-${decision.decision_id}`;
   const [authorized, setAuthorized] = useState(false);
   // #256 / #262：任意提交（选项 / 暂缓 / 补充反馈）都先确认；
   // 结论由选项推定，卡上不再有第二个能改同一决策的控件。
@@ -1113,7 +1144,7 @@ function DecisionCard({
 
       {/* #263：未勾选授权时，把「为什么点不动」放在按钮上方，并关联到按钮。 */}
       {!authorized && (
-        <div className="cq-decision-hint" id="cq-authorize-hint">
+        <div className="cq-decision-hint" id={hintId}>
           先勾选上方「我已确认可以按此决策执行」，下方按钮才可提交。
         </div>
       )}
@@ -1125,7 +1156,7 @@ function DecisionCard({
             type="button"
             className={`btn ${decision.recommended === option ? 'primary' : 'secondary'}`}
             disabled={busy || !authorized}
-            aria-describedby={authorized ? undefined : 'cq-authorize-hint'}
+            aria-describedby={authorized ? undefined : hintId}
             onClick={() => choose(option)}
           >
             {plainCopy(option)}
@@ -1137,7 +1168,7 @@ function DecisionCard({
           type="button"
           className="btn secondary"
           disabled={busy || !authorized}
-          aria-describedby={authorized ? undefined : 'cq-authorize-hint'}
+          aria-describedby={authorized ? undefined : hintId}
           onClick={chooseOther}
         >
           其他 / 自定义回答
@@ -1181,7 +1212,7 @@ function DecisionCard({
         type="button"
         className="btn secondary cq-training-note-submit"
         disabled={busy || !authorized || !text.trim()}
-        aria-describedby={authorized ? undefined : 'cq-authorize-hint'}
+        aria-describedby={authorized ? undefined : hintId}
         onClick={submitText}
       >
         只提交说明

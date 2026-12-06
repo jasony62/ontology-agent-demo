@@ -1,16 +1,18 @@
-# 本体 × 智能体协作 Demo
+# 本体 × 智能体协作平台
 
-演示**本体（Ontology）如何与智能体（Agent）配合**：用户用自然语言提问，智能体负责理解与编排（把问题翻译成对推理 API 的调用），本体负责给出确定性、可解释的推理结论，智能体再把结论组织成回答。全程可视化展示「事实 → 规则 → 结论」的推导链。
+围绕**本体（Ontology）**组织业务知识，让智能体负责执行产出、人负责业务决策：智能体把问题翻译成对推理 / CQ / 建议接口的调用，本体给出确定性、可解释的结论，过程与决策落进可积累、可观测、可审计的事件流。
 
-一句话定位：**把本体推理能力打包成一个开箱即用的工具**——一条命令起服务，MCP 接入智能体，配套 9 篇《本体上手指南》边学边跑。
+一句话定位：**智能体执行产出，人做业务决策，过程可积累、可观测、可审计**——一条命令起服务，MCP 接入智能体，配套 9 篇《本体上手指南》边学边跑。
 
-![Demo 页面](assets/demo.png)
+> **先看全景**：[平台总览](docs/guide/平台总览.md)——本体定义 / CQ 集 / 过程产物 / 人决策四块工作面，以及一条建议从提交到落盘的生命周期。
+
+![工作台页面](assets/demo.png)
 
 > **第一次用**：点右上角「当前领域」→ 第 02 问「能问它什么」→ **T2-15**，一次看完从任务拆解到执行者、约束与复核候选的完整编排。
 >
 > 两条路径别混淆：**示例题**是 `guide.json` 里的契约预置题（固定参数、可复现、页内只读试跑）；**自然语言**是智能体经 MCP 调用推理 API 的路径（本仓库不带对话输入框）。两者最终调用同一套领域能力。
 
-## 演示场景
+## 典型场景
 
 | # | 问法               | 智能体做什么 | 本体推理做什么         |
 | - | ---------------- | ------ | --------------- |
@@ -74,7 +76,7 @@ python3 -m venv .venv
 # 3. 构建本体（可选，装好的领域包里已带 agent_task_ontology.owl）
 .venv/bin/python scripts/build_ontology.py
 
-# 4. 启动推理 API + Demo 页面
+# 4. 启动推理 API + 工作台
 .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -183,7 +185,7 @@ npm run build               # 产物 frontend/app/dist
           本体 .owl + adapter.py + config.json + shapes/*.ttl + mcp.py
 ```
 
-> 推理器说明：HermiT（owlready2 内置）需要 Java Runtime。本 Demo 为保证 **零依赖随处可跑**，推理层改用纯 Python 的 OWL 2 RL（owlrl）+ 业务规则引擎；本体仍为标准 OWL 2 文件，可在 Protege（配 Java）中直接打开并跑 HermiT 校验。
+> 推理器说明：HermiT（owlready2 内置）需要 Java Runtime。本仓库为保证 **零依赖随处可跑**，推理层改用纯 Python 的 OWL 2 RL（owlrl）+ 业务规则引擎；本体仍为标准 OWL 2 文件，可在 Protege（配 Java）中直接打开并跑 HermiT 校验。
 
 ## 推理 API
 
@@ -191,7 +193,7 @@ npm run build               # 产物 frontend/app/dist
 
 | 方法   | 路径                 | 功能                                                           |
 | ---- | ------------------ | ------------------------------------------------------------ |
-| GET  | `/`                | Demo 页面（图谱展示）                                             |
+| GET  | `/`                | 工作台页面（图谱展示）                                             |
 | GET  | `/api/health`      | 健康检查                                                         |
 | GET  | `/api/domains/current/ontology`    | 本体结构（图谱渲染数据）                                                 |
 | GET  | `/api/domains/current/ontology/graph-groups` | 领域声明的图谱分组 `{groups: [{name, class, label, members}]}`；前端据此上色与出图例，未声明时为空数组 |

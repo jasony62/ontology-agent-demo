@@ -2917,6 +2917,33 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .oa-modal-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .oa-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .oa-advice-config { width: min(820px, 94vw); }
+.oa-timeline-modal { width: min(860px, 94vw); }
+.oa-timeline-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.oa-timeline-head h2 { font-size: var(--fs-page); color: var(--heading); }
+.oa-timeline-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.oa-timeline-controls .field { min-width: 180px; flex: 1 1 220px; }
+.oa-timeline-controls select {
+  width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 5px 8px; background: var(--panel); color: var(--text); font: inherit;
+}
+.oa-timeline-scope { margin: 0; font-size: var(--fs-xs); }
+.oa-timeline-list {
+  list-style: none; margin: 4px 0 0; padding: 0 0 0 18px;
+  border-left: 2px solid var(--border);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.oa-timeline-node { position: relative; }
+.oa-timeline-dot {
+  position: absolute; left: -24px; top: 5px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--primary); border: 2px solid #fff;
+}
+.oa-timeline-node.is-placeholder .oa-timeline-dot { background: var(--border-strong); }
+.oa-timeline-body { display: flex; flex-direction: column; gap: 4px; }
+.oa-timeline-node-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.oa-timeline-node-head strong { color: var(--heading); }
+.oa-timeline-node-head time { font-size: var(--fs-xs); color: var(--muted); }
+.oa-timeline-body p { margin: 0; color: var(--text); font-size: var(--fs-sm); line-height: 1.55; }
+.oa-timeline-node.is-placeholder .oa-timeline-body p { color: var(--muted); }
 .oa-advice-config-body { display: flex; flex-direction: column; gap: 12px; }
 .oa-advice-config-section { display: flex; flex-direction: column; gap: 6px; }
 .oa-advice-config-section h3 {

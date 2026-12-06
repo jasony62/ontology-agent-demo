@@ -22,7 +22,7 @@ from rdflib import Graph
 
 from advice import diff as diff_mod
 from reasoner import merge_check
-from reasoner.pipeline_gate import run_gates
+from reasoner.pipeline_gate import gate_switches, run_gates
 
 # 第一期接通的闸门；其余在返回里如实标「第二期接入」。
 CONNECTED_GATES = ("G1", "G2")
@@ -63,13 +63,30 @@ def content(engine, model: dict) -> str:
 
 def check(engine, diff: dict, *, domain: str = "", source=None) -> dict:
     """对一条建议的 diff 跑完整预检；返回可写回建议的实测结果。"""
+    switches = gate_switches()
+    connected = [key for key in CONNECTED_GATES if switches.get(key, True)]
+    deferred = [
+        {"gate": key, "reason": "已在 pipeline/gates.json 关闭"}
+        for key in CONNECTED_GATES if not switches.get(key, True)
+    ]
+    deferred += [
+        {
+            "gate": key,
+            "reason": (
+                "已启用，但预检尚未接入（本期不冒充通过）"
+                if switches.get(key, True)
+                else "已在 pipeline/gates.json 关闭"
+            ),
+        }
+        for key in DEFERRED_GATES
+    ]
     result: dict = {
         "ok": False,
         "checked_at": _now(),
         "failed_at": None,
         "next": "",
-        "connected_gates": list(CONNECTED_GATES),
-        "deferred_gates": [{"gate": key, "reason": text} for key, text in DEFERRED_GATES.items()],
+        "connected_gates": connected,
+        "deferred_gates": deferred,
         "diff_check": None,
         "source_check": None,
         "gates": {},
@@ -108,13 +125,15 @@ def check(engine, diff: dict, *, domain: str = "", source=None) -> dict:
         return result
     turtle = incoming.serialize(format="turtle")
 
-    gate_report = run_gates(turtle, gates=list(CONNECTED_GATES), domain=domain or "")
+    gate_report = run_gates(turtle, gates=list(connected), domain=domain or "")
     trace = {item.get("gate", "")[:2]: item for item in gate_report.get("gate_trace", [])}
-    for key in CONNECTED_GATES:
+    for key in connected:
         item = trace.get(key)
         result["gates"][key] = item or {"gate": key, "status": "error", "reason": "闸门未返回结果"}
-    for key, reason in DEFERRED_GATES.items():
-        result["gates"][key] = {"gate": key, "status": "deferred", "reason": reason}
+    for item in deferred:
+        result["gates"][item["gate"]] = {
+            "gate": item["gate"], "status": "deferred", "reason": item["reason"],
+        }
 
     conflict = merge_check.run_merge_check(engine.raw, turtle, format="turtle")
     result["conflict"] = conflict
@@ -147,7 +166,8 @@ def check(engine, diff: dict, *, domain: str = "", source=None) -> dict:
         return result
 
     result["ok"] = True
-    result["next"] = "预检通过（G1/G2 + 冲突扫描 + 预演）；可确认写盘。"
+    scope = "/".join(connected) + " 已验" if connected else "无已接入闸门"
+    result["next"] = f"预检通过（{scope} + 冲突扫描 + 预演）；可确认写盘。"
     return result
 
 

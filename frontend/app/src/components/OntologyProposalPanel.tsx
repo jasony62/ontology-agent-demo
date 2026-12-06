@@ -7,6 +7,7 @@ import type {
   AdviceProposal,
 } from '../api/client';
 import OntologyAdviceConfigModal from './OntologyAdviceConfigModal';
+import OntologyAdviceTimeline from './OntologyAdviceTimeline';
 import OntologyProposalCard from './OntologyProposalCard';
 
 /**
@@ -72,6 +73,7 @@ export default function OntologyProposalPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showConfig, setShowConfig] = useState(false);
+  const [showTimeline, setShowTimeline] = useState(false);
   const [showRequest, setShowRequest] = useState(false);
   const [requestNote, setRequestNote] = useState('');
 
@@ -162,7 +164,12 @@ export default function OntologyProposalPanel({
       setPreflight(data.preflight);
       // 预检结果会写回建议资产（updated_at 变化），别让它变成「智能体新提交」
       onBaselineReset?.();
-      setNotice(data.preflight.ok ? '预检通过；确认后可写盘。' : '预检未通过：可查看原因后退回。');
+      const scope = data.preflight.connected_gates?.length
+        ? `${data.preflight.connected_gates.join('/')} 已验`
+        : '无已接入闸门';
+      setNotice(data.preflight.ok
+        ? `预检通过（${scope}）；确认后可写盘。`
+        : '预检未通过：可查看原因后退回。');
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -264,6 +271,14 @@ export default function OntologyProposalPanel({
             title="查看与修改智能体生成建议用的提示词和改进要求"
           >
             ⚙ 建议配置
+          </button>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setShowTimeline(true)}
+            title="只读查看一条建议从提出到回归的完整时间线"
+          >
+            改进时间线
           </button>
         </div>
       </header>
@@ -370,6 +385,7 @@ export default function OntologyProposalPanel({
       )}
 
       {showConfig && <OntologyAdviceConfigModal onClose={() => setShowConfig(false)} />}
+      {showTimeline && <OntologyAdviceTimeline onClose={() => setShowTimeline(false)} />}
     </div>
   );
 }

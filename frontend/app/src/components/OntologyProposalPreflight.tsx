@@ -11,7 +11,7 @@ const STATUS_LABELS: Record<string, string> = {
   pass: '通过',
   fail: '未通过',
   skipped: '跳过',
-  deferred: '第二期接入',
+  deferred: '未验',
   error: '未返回结果',
 };
 
@@ -22,10 +22,12 @@ function pct(delta: number | undefined): string {
 
 export default function OntologyProposalPreflight({ result }: { result: AdvicePreflight }) {
   const conflict = result.conflict?.summary;
+  const connected = result.connected_gates ?? [];
+  const scope = connected.length ? `${connected.join('/')} 已验` : '无已接入闸门';
   return (
     <section className={`oa-proposal-preflight${result.ok ? ' is-ok' : ' is-bad'}`} aria-label="预检实测">
       <header className="oa-proposal-preflight-head">
-        <strong>{result.ok ? '预检通过' : '预检未通过'}</strong>
+        <strong>{result.ok ? `预检通过（${scope}）` : '预检未通过'}</strong>
         <span className="oa-proposal-muted">{result.checked_at}</span>
       </header>
       <p className="oa-proposal-preflight-next">{result.next}</p>

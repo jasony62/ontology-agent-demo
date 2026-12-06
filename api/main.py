@@ -103,6 +103,7 @@ from domains.imported import display_filename
 from . import workspaces
 from . import session_graph
 from . import judgement
+from . import ontology_audit
 from cq import cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import disposition
 from cq import agenda as cq_agenda
@@ -3896,6 +3897,10 @@ def _advice_apply(item: dict):
                 model=model,
                 mode="new" if imported else "overwrite",
                 filename=filename,
+                reason=f"采纳本体改进建议 {item.get('id') or ''}",
+                proposal_id=str(item.get("id") or ""),
+                actor_type="human",
+                actor="web",
             ))
         except HTTPException as exc:
             raise advice_disposition.ApplyBlocked(str(exc.detail), result) from exc
@@ -4285,6 +4290,55 @@ def edit_model():
     },
 )
 def save_ontology(req: SaveOntologyRequest):
+    """保存编辑结果：审计先备好 before 摘要，成功 / 被拦截都落一条（#492）。"""
+    ontology_id, _ = _cq_identity()
+    domain = str(DOMAINS.current().name)
+    before_path = Path(ENGINE.onto_path) if req.mode == "overwrite" else None
+    before_hash = ontology_audit.sha256_file(before_path)
+    try:
+        before_summary = ontology_audit.model_summary(ENGINE.edit_model())
+    except Exception:  # noqa: BLE001 —— 摘要失败不阻断保存
+        before_summary = {}
+    try:
+        result = _save_ontology_impl(req)
+    except HTTPException as exc:
+        ontology_audit.record(
+            ontology_id, domain=domain,
+            target=str(before_path or req.filename or ""),
+            mode=req.mode, actor_type=req.actor_type, actor=req.actor,
+            reason=req.reason, proposal_id=req.proposal_id,
+            outcome="blocked", before_hash=before_hash,
+            before_summary=before_summary,
+            detail=str(getattr(exc, "detail", exc)),
+        )
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 未预期失败同样留痕
+        ontology_audit.record(
+            ontology_id, domain=domain,
+            target=str(before_path or req.filename or ""),
+            mode=req.mode, actor_type=req.actor_type, actor=req.actor,
+            reason=req.reason, proposal_id=req.proposal_id,
+            outcome="blocked", before_hash=before_hash,
+            before_summary=before_summary, detail=str(exc),
+        )
+        raise
+    target_text = str(result.get("path") or "")
+    target = Path(target_text) if target_text else None
+    ontology_audit.record(
+        ontology_id, domain=domain, target=str(target_text or before_path or ""),
+        mode=str(result.get("mode") or req.mode),
+        actor_type=req.actor_type, actor=req.actor,
+        reason=req.reason, proposal_id=req.proposal_id,
+        outcome="ok", before_hash=before_hash,
+        after_hash=ontology_audit.sha256_file(target),
+        before_summary=before_summary,
+        after_summary=ontology_audit.model_summary(req.model.model_dump()),
+        detail=f"backup={result.get('backup') or ''}",
+    )
+    return result
+
+
+def _save_ontology_impl(req: SaveOntologyRequest):
     """保存编辑结果：编辑模型 → RDF/XML 写盘 → 重建引擎 + 重推理。
 
     mode=new    另存到 data/uploads/（切换为「导入的本体」只读领域）；
@@ -4394,6 +4448,33 @@ def save_ontology(req: SaveOntologyRequest):
             "individuals": new_engine.individual_count(),
         },
         "materialized": materialized,
+    }
+
+
+@app.get(
+    "/api/ontology/audit",
+    tags=["本体管理"],
+    summary="本体保存审计",
+    responses={
+        200: {"model": OpenEnvelope, "description": "按时间倒序的本体保存历史；失败 / 被拦截也记录。"},
+    },
+)
+def ontology_save_audit(
+    domain: str = Query("", description="可选：按领域名过滤"),
+    ontology_id: str = Query("", description="可选：按工作区 id 过滤；空 = 当前身份"),
+    path: str = Query("", description="可选：按本体文件路径精确过滤"),
+    proposal_id: str = Query("", description="可选：按触发保存的建议编号过滤"),
+    limit: int = Query(50, ge=1, le=500, description="最多返回多少条（新到旧）"),
+):
+    """本体保存审计（#492）：成功与拦截都留痕，before/after 用内容哈希。"""
+    current_id, _ = _cq_identity()
+    target_id = str(ontology_id or current_id)
+    return {
+        "ontology_id": target_id,
+        "entries": ontology_audit.read(
+            target_id, limit=limit, domain=domain, target=path,
+            proposal_id=proposal_id,
+        ),
     }
 
 

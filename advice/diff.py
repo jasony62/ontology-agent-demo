@@ -262,7 +262,8 @@ def check_source(engine, source: Any) -> dict:
         if not ref:
             errors.append(_error(f"{path}.ref", "必填：写清依据来自哪条 IRI / 哪段文字 / 哪个文件"))
             continue
-        verified = kind != "iri"
+        # #493：只有 IRI 走存在性核验；text/file 从未自动核验，不能默认 verified。
+        verified = False
         if kind == "iri":
             try:
                 node = engine.resolve(ref)

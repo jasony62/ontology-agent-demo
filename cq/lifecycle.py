@@ -79,7 +79,7 @@ def delivery_verdict(view: dict) -> dict:
         )
         if unanchored:
             verdict += (
-                "；其中 " + str(len(unanchored)) + " 题未锚定（"
+                "；其中 " + str(len(unanchored)) + " 题未对上本体（"
                 + "、".join(f"#{case_id}" for case_id in unanchored[:10]) + "）"
             )
     elif graduated >= target and not failed:
@@ -88,7 +88,7 @@ def delivery_verdict(view: dict) -> dict:
         parts = [f"未达交付线：差 {missing} 题达到交付线"]
         if unanchored:
             parts.append(
-                "其中 " + str(len(unanchored)) + " 题未锚定（"
+                "其中 " + str(len(unanchored)) + " 题未对上本体（"
                 + "、".join(f"#{case_id}" for case_id in unanchored[:10])
                 + "），建议改问法或补术语后重跑"
             )

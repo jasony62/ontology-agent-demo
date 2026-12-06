@@ -374,23 +374,36 @@ describe('训练现场（#198 / #203）', () => {
     expect(container!.textContent).toContain('回答已记录 #Q1');
   });
 
-  it('未授权时选项与「其他」都不可提交（#212 / #334）', async () => {
+  it('没有进行中的轮次时，授权条写明「当前未开轮」', async () => {
+    stubFetch({ ...RESUME, current_round: '' });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const bar = container!.querySelector('.cq-round-authorize')!;
+    expect(bar.textContent).toContain('本次授权（当前未开轮）');
+    expect(bar.textContent).not.toContain('本轮授权');
+  });
+
+  it('未授权时点回答不提交，把焦点送到授权勾选（#212 / #334）', async () => {
     stubFetch();
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
     const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
       .find((button) => button.textContent?.startsWith('A'))!;
-    expect(option.disabled).toBe(true);
-    const other = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
-      .find((button) => button.textContent === '其他 / 自定义回答')!;
-    expect(other.disabled).toBe(true);
-
+    // 选项保持可读：不因未授权而置灰
+    expect(option.disabled).toBe(false);
+    await act(async () => { option.click(); });
+    await flush();
+    expect(container!.querySelector('.cq-decision-confirm')).toBeNull();
     const authorize = container!.querySelector<HTMLInputElement>(
       '.cq-training-authorize input')!;
+    expect(document.activeElement).toBe(authorize);
+
     await act(async () => { authorize.click(); });
-    expect(option.disabled).toBe(false);
-    expect(other.disabled).toBe(false);
+    await act(async () => { option.click(); });
+    await flush();
+    expect(container!.querySelector('.cq-decision-confirm')).toBeTruthy();
   });
 
   it('依据来源改为选填说明：无下拉、文字进 feedback_text（#330）', async () => {
@@ -574,7 +587,7 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain('1 题待裁定');
+    expect(text).toContain('1 条轮级待确认');
     expect(text).not.toContain('当前没有待裁定');
     const roundSection = container!.querySelector('.cq-round-decisions')!;
     expect(roundSection).not.toBeNull();
@@ -897,7 +910,7 @@ describe('训练现场（#198 / #203）', () => {
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    expect(container!.textContent).toContain('1 题待裁定');
+    expect(container!.textContent).toContain('1 条轮级待确认');
     const roundSection = container!.querySelector('.cq-round-decisions')!;
     expect(roundSection).not.toBeNull();
     expect(roundSection.textContent).toContain('整轮暂缓后怎么继续？');
@@ -959,10 +972,14 @@ describe('训练现场（#198 / #203）', () => {
 
     const option = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-options button')]
       .find((button) => button.textContent?.startsWith('A'))!;
-    expect(option.disabled).toBe(true);
     await act(async () => { (boxes[0] as HTMLInputElement).click(); });
     await flush();
-    expect(option.disabled).toBe(false);
+    const bar = container!.querySelector('.cq-round-authorize')!;
+    expect(bar.className).toContain('is-authorized');
+    expect(bar.textContent).toContain('已授权');
+    await act(async () => { option.click(); });
+    await flush();
+    expect(container!.querySelector('.cq-decision-confirm')).toBeTruthy();
   });
 
   it('未勾选授权时提示在按钮上方并有关联（#263）', async () => {

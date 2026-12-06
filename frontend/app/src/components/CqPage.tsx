@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
-import type { CqAuditEntry, CqAxiomItem, CqAxiomsResult, CqCaseRunResult, CqCoverageResponse, CqDispositionResult, CqEvidence, CqLocateResult, CqMetricsResponse, CqResumeResponse, CqRoundListResponse, CqRun, CqSetCase, CqSetResponse, DomainInfo, GuideRuntime } from '../api/client';
+import type { CqAuditEntry, CqAxiomItem, CqAxiomsResult, CqCaseRunResult, CqCoverageResponse, CqDispositionAction, CqDispositionResult, CqEvidence, CqLocateResult, CqMetricsResponse, CqResumeResponse, CqRoundListResponse, CqRun, CqSetCase, CqSetResponse, DomainInfo, GuideRuntime } from '../api/client';
 import {
   EXPECTED_TYPE_OPTIONS,
   STATUS_OPTIONS,
@@ -43,6 +43,12 @@ const MISSING_LABELS: Record<string, string> = {
 
 function missingLabel(key: string): string {
   return MISSING_LABELS[key] ?? key;
+}
+
+// 处置动作的屏上名；后端 label 仍是「修改」，所有出口统一走这里。
+const DISPOSITION_LABELS: Record<string, string> = { revise: '交回改写' };
+function dispositionLabel(action: string, label: string): string {
+  return DISPOSITION_LABELS[action] ?? label;
 }
 
 /**
@@ -563,7 +569,6 @@ export default function CqPage() {
       && batchCases.every(({ item }) => (item.dispositions ?? []).some((a) => a.action === action.action && a.available)));
   }, [batchCases]);
   useEffect(() => { setBatchAction(batchCandidates[0]?.action ?? ''); }, [batchCandidates]);
-  const batchLabel = (action: string, label: string) => (action === 'revise' ? '交回改写' : label);
 
   const toggleBatch = (key: string, on: boolean) => {
     setBatchSelected((prev) => {
@@ -579,7 +584,7 @@ export default function CqPage() {
     if (batchCases.length === 0 || !batchAction) return;
     const action = batchCandidates.find((a) => a.action === batchAction);
     if (!action) return;
-    const label = batchLabel(batchAction, action.label);
+    const label = dispositionLabel(batchAction, action.label);
     if (!window.confirm(`将对 ${batchCases.length} 题执行「${label}」，写入审计且不可撤销。继续？`)) return;
     setBatchBusy(true);
     setError(null);
@@ -737,7 +742,7 @@ export default function CqPage() {
         String(current.id), action, note, resumePreview?.current_round || '',
       );
       setDispositionResult(result.disposition);
-      setNotice(`已处置：${result.disposition.label}。`);
+      setNotice(`已处置：${dispositionLabel(result.disposition.action, result.disposition.label)}。`);
       setData(result);
     } catch (e) {
       setError(`处置失败：${e instanceof Error ? e.message : String(e)}`);
@@ -1381,7 +1386,7 @@ export default function CqPage() {
                         ? '已达交付线：全部题都已可交付。'
                         : `当前还差 ${delivery.missing_questions} 题达到交付线`}
                       {delivery.unanchored_questions > 0 && !delivery.ready
-                        ? `；把未锚定的 ${delivery.unanchored_questions} 题补齐到可交付 → ${Math.round(delivery.cqm_if_unanchored_fixed * 100)}%`
+                        ? `；把未对上本体的 ${delivery.unanchored_questions} 题补齐到可交付 → ${Math.round(delivery.cqm_if_unanchored_fixed * 100)}%`
                         : ''}
                     </p>
                   )}
@@ -1751,7 +1756,7 @@ export default function CqPage() {
                           >
                             {batchCandidates.map((action) => (
                               <option key={action.action} value={action.action}>
-                                {batchLabel(action.action, action.label)}
+                                {dispositionLabel(action.action, action.label)}
                               </option>
                             ))}
                           </select>
@@ -2247,7 +2252,7 @@ const SWIMLANE_ROWS: Array<{ lane: string; cells: string[][] }> = [
     cells: [
       ['[请求智能体生成候选题]', '另 [新增题目] [导入 JSON]'],
       ['[编辑] → [保存]', '改完自动退回待审核'],
-      ['[审核通过并启用]', '另 [修改] [拒绝出队] [暂缓]'],
+      ['[审核通过并启用]', '另 [交回改写] [拒绝出队] [暂缓]'],
       ['[测这一题]', '单题验证，不改题目状态'],
       ['[跑一轮评估]', '先看清预检提示'],
     ],
@@ -2541,12 +2546,13 @@ function CqDetail({
   const regression = item.regression || {};
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseNote, setReviseNote] = useState('');
+  // 处置不可撤销：启用 / 拒绝先就地确认；暂缓与交回改写本身有表单或可逆。
+  const [confirmAction, setConfirmAction] = useState<CqDispositionAction | null>(null);
+  useEffect(() => { setConfirmAction(null); }, [item.id]);
   // 「交回改写」只在题还没过关时才是主色；已可交付的题，主色应该回到「启用」。
   const needsRewrite = !hasRun(item) || (item.missing ?? item.blockers ?? []).includes('未通过');
   const canRevise = (item.dispositions ?? []).some((a) => a.action === 'revise');
   const primaryDisposition = needsRewrite && canRevise ? 'revise' : 'approve_activate';
-  const dispositionLabel = (action: string, label: string) =>
-    action === 'revise' ? '交回改写' : label;
   const expectText = regression.expect === undefined
     ? '—'
     : JSON.stringify(regression.expect, null, 2);
@@ -2655,13 +2661,33 @@ function CqDetail({
               title={action.effect}
               onClick={() => {
                 if (action.action === 'revise') { setReviseOpen(true); return; }
-                onDispose(action.action);
+                if (action.action === 'defer') { onDispose(action.action); return; }
+                setConfirmAction(action);
               }}
             >
               {dispositionBusy ? '处理中…' : dispositionLabel(action.action, action.label)}
             </button>
           ))}
         </div>
+        {confirmAction && (
+          <div className="cq-decision-confirm" role="alert">
+            <span>
+              确认「{dispositionLabel(confirmAction.action, confirmAction.label)}」？
+              {confirmAction.effect}写入后可在变更记录里审计。
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={dispositionBusy}
+              onClick={() => { const action = confirmAction; setConfirmAction(null); onDispose(action.action); }}
+            >
+              确认处置
+            </button>
+            <button type="button" className="btn secondary" onClick={() => setConfirmAction(null)}>
+              取消
+            </button>
+          </div>
+        )}
         {reviseOpen && (
           <div className="cq-revise-form" role="group" aria-label="交回改写">
             <label className="field">
@@ -2693,7 +2719,7 @@ function CqDetail({
           <ul>
             {(item.dispositions ?? []).map((action) => (
               <li key={action.action}>
-                <b>{action.label}</b>
+                <b>{dispositionLabel(action.action, action.label)}</b>
                 <span>{action.effect}</span>
                 {!action.available && <i>当前状态不可用</i>}
               </li>
@@ -2702,7 +2728,7 @@ function CqDetail({
         </details>
         {dispositionResult && (
           <div className="notice-banner cq-disposition-result" role="status">
-            <b>处置结果：{dispositionResult.label}</b>
+            <b>处置结果：{dispositionLabel(dispositionResult.action, dispositionResult.label)}</b>
             <span>
               审核：{dispositionReviewLabel(dispositionResult.review?.state)}
               {dispositionResult.review?.by ? `（${dispositionResult.review.by}` : ''}

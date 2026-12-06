@@ -1691,7 +1691,8 @@ describe('CQ 集页（#151 / #203）', () => {
     vi.stubGlobal('confirm', confirm);
     await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
     await flush();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('会替换当前全部题目，此操作不可撤销'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('导入会替换当前全部题目'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('此操作不可撤销'));
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/cq/import'))).toBe(false);
 
     confirm.mockReturnValue(true);

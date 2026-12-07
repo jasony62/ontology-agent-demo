@@ -1097,13 +1097,13 @@ def _run_read_capability(engine, adapter, capability: str, params: dict) -> dict
 
 
 # 能力槽位的五态（#139）。状态由框架按运行态判定，领域包不得自填：
-#   runnable        当前可页内试跑（只读能力或框架通用只读端点）
+#   runnable        当前可页内试跑（只读能力或系统自带只读端点）
 #   no_example      能力可用，但当前本体内容造不出示例题
 #   blocked_generic 通用模式下领域能力整组不可用
 #   write_only      变更能力：会改本体，不提供页内试跑
-#   mcp_only        不在只读 / 变更清单中，可能只经 MCP 暴露
+#   not_wired       已声明，但没有注册只读 / 变更处理器（#526：不再猜「仅 MCP」）
 CAPABILITY_SLOT_STATES = (
-    "runnable", "no_example", "blocked_generic", "write_only", "mcp_only",
+    "runnable", "no_example", "blocked_generic", "write_only", "not_wired",
 )
 
 
@@ -1190,9 +1190,15 @@ def _capability_slots(
                 _slot_step("open_endpoint", "看请求参数与示例（第 05 问）"),
             ]
         else:
-            state = "mcp_only"
-            reason = "该能力不在只读 / 变更能力清单中，可能只经 MCP 暴露"
-            steps = [_slot_step("open_endpoint", "看 MCP 接入与工具说明（第 05 问）")]
+            # #526：这里能确定的只是「没有注册处理器」，MCP 有没有同名工具
+            # 无法靠能力名比对（工具名与能力名不同源）。按事实说「未接入
+            # 调用通道」，不猜「仅 MCP」，也不把用户引到查不到答案的 05 问。
+            state = "not_wired"
+            reason = (
+                "该能力已声明，但没有注册只读 / 变更处理器："
+                "页内没有可调用的通用端点"
+            )
+            steps = [_slot_step("open_declaration", "看声明清单（第 03 问）")]
 
         slots.append({
             "capability": capability,
@@ -1246,7 +1252,7 @@ def _guide_examples(
             endpoint = None
         else:
             safe = False
-            reason = "该能力当前不可用（不在只读 / 变更能力清单中，可能只经 MCP 暴露）"
+            reason = "该能力当前不可用（已声明，但没有注册只读 / 变更处理器）"
             endpoint = None
         out.append({
             "id": item["id"],

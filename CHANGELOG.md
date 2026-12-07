@@ -10,10 +10,12 @@
 - **图谱改进轮边界（#512）**：建议与处置事件新增 `round_id`，轮号 `IR-YYYYMMDD-NN` 与 CQ 训练轮 `R13-...` 各自隔离；新增 `POST /api/domains/current/advice/round/open|close` 与 MCP `advice_round_open` / `advice_round_close`，开 / 收轮复用 `round_opened` / `round_closed` 事件形状并走同一写入路径。建议创建时自动归属当前打开的改进轮，无开轮写空串；跨轮处置只给事件加轮号，不覆盖建议归属轮。零建议轮允许直接收口。
 - **建议事件并入按轮时间线（#513）**：`cq_timeline` 新增第五源 `advice`，读时合并建议资产里的处置事件（不写 `training_log`、不双写）。条目与既有四源同构，补中文摘要（提交 / 采纳 / 退回 / 拒绝 / 暂缓 / 预检未过），按轮、动作、时间过滤与 `case_id` 排除语义与其余源一致。
 - **图谱改进验收判据（#514）**：新增 `cq/improvement_criteria.py` 四条纯函数判据——建议事件覆盖、采纳操作者为人、写盘审计完整、回归不退化；收口时逐条写 `criterion_result`，有 `fail` 推荐 `carried` 并在 `round_closed.note` 带失败判据，否则推荐 `closed`（可显式覆盖）。零写盘 / 基线缺失分别记 `not_applicable` / `unverified`。
-- **当前领域页区分能力来源（#521）**：`capability_slots[]` 每项新增 `origin`（`domain` / `framework`），按能力名归属判定，不由「包有没有写说明」决定；`runtime.generic_capabilities` 全量给出框架自带的 7 项通用只读能力（含当前题库零引用的 `classes` / `infer` / `proof`），不再从槽位反推。「能让它做什么」新增第四组「框架通用能力（系统自带）」，通用模式下领域三组置灰而这一组仍可用；02 区槽位头标「框架通用」徽标（题条目不标），框架能力的说明改为「系统自带能力，不需要领域包声明用途」，对账框不再把框架能力算进「包没写说明」。
+- **当前领域页区分能力来源（#521）**：`capability_slots[]` 每项新增 `origin`（`domain` / `framework`），按能力名归属判定，不由「包有没有写说明」决定；`runtime.generic_capabilities` 全量给出系统自带的 7 项通用只读能力（含当前题库零引用的 `classes` / `infer` / `proof`），不再从槽位反推。02 区与「能让它做什么」都改成「本包能力」/「系统自带能力」两层分组：来源由组标题表达，槽位与题条目只留状态徽标（不再只给框架侧打标，导致「无标 = 本包」被反读）。系统自带能力的说明改为「系统自带能力，不需要领域包声明用途」，对账框不再把系统能力算进「包没写说明」。
 
 ### Fixed
 
+- **建议预检与提交归一化互斥，采纳写盘永久失败（#527）**：`ontology_advice_submit` 把 `check_source` 归一化后的依据原样落进提案（每项带系统写入的 `verified`），采纳前预检拿同一份 source 复检时按 `{kind, ref, note}` 白名单判非法，`failed_at=source`，`approve_apply` 恒被拒——MCP 是唯一提交入口，整条「智能体提议 → 人采纳」断在最后一跳，提交方却拿到 `ok=true`。现允许 `verified` 回灌，但其值一律不采信、以复算覆盖，其余多余字段照旧拒绝；新增 `submit → 回灌 → preflight` 端到端用例，并断言伪造 `verified: true` 的假 IRI 仍判否。
+- **「可能仅 MCP 暴露」改为如实的「未接入调用通道」（#526）**：能力槽位状态 `mcp_only` 改名 `not_wired`；`agent_task` 中 5 项已声明但未注册处理器的能力（`classify` / `consistency` / `explain` / `graph_export` / `create`）不再被猜成「仅 MCP」。原因改为「已声明，但没有注册只读 / 变更处理器：页内没有可调用的通用端点」，下一步从指向查不到答案的 05 问改为 03 问的声明清单；示例题的不可用原因与 03 区「其他已声明能力」的提示同步去掉猜测口径。
 - **改进轮 C4 判据改按写盘时间窗取基线（#522）**：`check_regression_not_degraded` 新增可选 `write_ts`，`evaluate()` 从本轮成功写盘审计的 `ts` 派生 `(首次, 末次)`。基线取首次写盘前最近的回归 run、after 取末次写盘后最近的 run，不再依赖 `list_runs` 的返回顺序；写盘前 / 后缺 run 分别给可区分的说明。题集规模不同（`total` 不等）改判 `unverified`（原文误判退化），写盘与回归落在同一秒也判 `unverified` 而不猜先后；不传 `write_ts` 时保留「按上一轮对比」的旧语义并在 note 注明。C3 在「有写盘尝试但全被拦截」时改说「本轮写盘全部被拦截（N 条），无成功写盘」，不再与「本轮无写盘」混同。
 - **时间线条目字段集守护（#522）**：新增用例逐条比对 `advice` 与训练条目的 key 集合，训练条目单独加键而建议源漏加时直接变红。
 

@@ -1112,6 +1112,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   line-height: 1; cursor: pointer; padding: 0 4px;
 }
 /* #139：能力槽位（固定全显，原因与下一步在卡头） */
+.guide-slot-groups { display: flex; flex-direction: column; gap: 18px; }
+.guide-slot-group-title { font-size: var(--fs-md); color: var(--heading); }
+.guide-slot-group-hint { font-size: var(--fs-xs); color: var(--muted); margin: 4px 0 8px; }
 .guide-slot-list { display: flex; flex-direction: column; gap: 10px; }
 .guide-slot {
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -1330,6 +1333,11 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-plan-review-empty { font-size: var(--fs-xs); color: var(--warning); line-height: 1.6; }
 
 .guide-cap-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+/* #521 评论：来源是组的属性——本包能力 / 系统自带能力分两层表达 */
+.guide-cap-layers { display: flex; flex-direction: column; gap: 18px; }
+.guide-cap-layer-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.guide-cap-layer-head h3 { font-size: var(--fs-md); color: var(--heading); }
+.guide-cap-layer-hint { font-size: var(--fs-xs); color: var(--muted); margin: 4px 0 8px; }
 .guide-cap-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--panel-2); }
 .guide-cap-group.is-disabled { opacity: .55; }
 .guide-cap-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

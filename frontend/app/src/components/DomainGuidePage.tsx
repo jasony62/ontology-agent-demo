@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
 import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideRuntime, McpSyncStatus } from '../api/client';
 import { formatLocalTime } from '../lib/time';
@@ -56,7 +56,8 @@ const SLOT_STATE_LABEL: Record<string, string> = {
   no_example: '当前不可试跑',
   blocked_generic: '通用模式不可用',
   write_only: '仅预览请求',
-  mcp_only: '可能仅 MCP 暴露',
+  // #526：不再猜「仅 MCP」——框架只能确定「没注册处理器」。
+  not_wired: '未接入调用通道',
 };
 
 /**
@@ -264,7 +265,7 @@ function PlanCard({ plan }: { plan: Record<string, unknown> }) {
   );
 }
 
-/** 能力清单分组：只读 / 变更 / 其他已声明（专用端点或仅 MCP） */
+/** 能力清单分组：只读 / 变更 / 其他已声明（未接入调用通道） */
 function CapabilityGroup({
   title,
   hint,
@@ -280,7 +281,7 @@ function CapabilityGroup({
   kinds: string[];
   guide: DomainGuide;
   disabled: boolean;
-  /** true=变更能力（会写盘）；false=只读能力；undefined=专用端点 / 仅 MCP */
+  /** true=变更能力（会写盘）；false=只读能力；undefined=未接入调用通道 */
   write?: boolean;
   endpoint?: string;
   /** #521：框架自带能力集合；判 fallback 文案用，防止把框架能力读成「包没写说明」 */
@@ -345,7 +346,31 @@ function CapabilityGroup({
   );
 }
 
-/** 框架通用能力组（#521）：系统自带，换领域仍在；不随通用模式置灰。 */
+/** 能力来源分层（#521 评论）：来源是组的属性，用分组表达，不靠单个徽标。 */
+function CapabilityLayer({
+  title,
+  hint,
+  meta,
+  children,
+}: {
+  title: string;
+  hint: string;
+  meta: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="guide-cap-layer">
+      <div className="guide-cap-layer-head">
+        <h3>{title}</h3>
+        <span className="guide-cap-count">{meta}</span>
+      </div>
+      <p className="guide-cap-layer-hint">{hint}</p>
+      <div className="guide-cap-grid">{children}</div>
+    </section>
+  );
+}
+
+/** 系统自带能力组（#521）：换领域仍在；标题由外层分组给，不再重复。 */
 function FrameworkCapabilityGroup({
   items,
   guide,
@@ -353,45 +378,37 @@ function FrameworkCapabilityGroup({
   items: NonNullable<DomainGuide['runtime']['generic_capabilities']>;
   guide: DomainGuide;
 }) {
+  if (items.length === 0) {
+    return <div className="guide-empty-inline">当前后端没有上报系统自带能力</div>;
+  }
   return (
     <div className="guide-cap-group guide-cap-group-framework">
-      <div className="guide-cap-head">
-        <h4>框架通用能力（系统自带）</h4>
-        <span className="guide-cap-count">{items.length} 项</span>
-      </div>
-      <p className="guide-cap-hint">
-        不依赖领域包声明：换任意领域都可用；通用模式下领域能力置灰时这一组仍可用。
-      </p>
-      {items.length === 0 ? (
-        <div className="guide-empty-inline">当前后端没有上报框架通用能力</div>
-      ) : (
-        <ul className="guide-cap-list">
-          {items.map((item) => {
-            const note = capabilityNote(guide, item.capability);
-            return (
-              <li key={item.capability}>
-                <div className="guide-cap-line">
-                  <code>{item.capability}</code>
-                  <span className="guide-badge muted">系统自带</span>
-                </div>
-                <span className="guide-cap-note">
-                  {note
-                    ? <TermText text={note} scope="capabilities" site={`note-${item.capability}`} />
-                    : '系统自带能力，不需要领域包声明用途'}
+      <ul className="guide-cap-list">
+        {items.map((item) => {
+          const note = capabilityNote(guide, item.capability);
+          return (
+            <li key={item.capability}>
+              <div className="guide-cap-line">
+                <code>{item.capability}</code>
+                <span className="guide-badge muted">系统自带</span>
+              </div>
+              <span className="guide-cap-note">
+                {note
+                  ? <TermText text={note} scope="capabilities" site={`note-${item.capability}`} />
+                  : '系统自带能力，不需要领域包声明用途'}
+              </span>
+              <div className="guide-cap-framework-meta">
+                <code>{item.endpoint}</code>
+                <span>
+                  {item.example_count > 0
+                    ? `${item.example_count} 道示例题`
+                    : '当前题库没有引用这道能力'}
                 </span>
-                <div className="guide-cap-framework-meta">
-                  <code>{item.endpoint}</code>
-                  <span>
-                    {item.example_count > 0
-                      ? `${item.example_count} 道示例题`
-                      : '当前题库没有引用这道能力'}
-                  </span>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -841,6 +858,10 @@ export default function DomainGuidePage({
       case 'open_write_flow':
         scrollToSection('capabilities');
         break;
+      // #526：已声明但未接通道时指到 03 的声明清单，而不是 05 的 MCP 接入。
+      case 'open_declaration':
+        scrollToSection('capabilities');
+        break;
       case 'reload_domain':
         if (onReloadDomain) onReloadDomain();
         else scrollToSection('runtime');
@@ -893,6 +914,9 @@ export default function DomainGuidePage({
   const imported = guide.imported === true;
   const otherCapabilities = runtime.other_capabilities;
   const slots = guide.capability_slots ?? [];
+  // #521 评论：来源是组的属性。02 区按本包 / 系统自带分区，槽位只留状态徽标。
+  const domainSlots = slots.filter((slot) => slot.origin !== 'framework');
+  const frameworkSlots = slots.filter((slot) => slot.origin === 'framework');
   // #521：来源判定只看能力名归属。旧后端不发 `generic_capabilities` 时集合为空，
   // 页面回到「包声明」的原语义，不猜测。
   const genericCapabilities = runtime.generic_capabilities ?? [];
@@ -954,6 +978,63 @@ export default function DomainGuidePage({
       </article>
     );
   };
+
+  const renderSlot = (slot: GuideCapabilitySlot) => (
+    <article className="guide-slot" key={slot.capability}>
+      <div className="guide-slot-head">
+        <div className="guide-slot-title">
+          <code>{slot.capability}</code>
+          <span className={`guide-badge slot-${slot.state}`}>
+            {SLOT_STATE_LABEL[slot.state] ?? slot.state}
+          </span>
+        </div>
+        <p className="guide-slot-note">
+          {slot.note
+            ? <TermText text={slot.note} scope="examples" site={`note-${slot.capability}`} />
+            : slot.origin === 'framework'
+              ? '系统自带能力，不需要领域包声明用途'
+              : '该包暂未提供用途说明'}
+        </p>
+        {slot.state !== 'runnable' && (
+          <div className="guide-slot-blocked">
+            <div className="guide-slot-reason">
+              <b>为什么：</b>
+              <TermText
+                text={slot.reason ?? '当前不可试跑'}
+                scope="examples"
+                site={`reason-${slot.capability}`}
+              />
+            </div>
+            {slot.next_steps.length > 0 && (
+              <div className="guide-slot-steps">
+                <b>怎么才能用：</b>
+                {slot.next_steps.map((step) => (
+                  <button
+                    type="button"
+                    key={`${step.action}-${step.label}`}
+                    className="guide-step"
+                    onClick={() => handleSlotStep(step)}
+                  >
+                    {step.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {slot.examples.length > 0 ? (
+        <details className="guide-slot-examples">
+          <summary>{slot.examples.length} 道示例题</summary>
+          <div className="guide-example-list">
+            {slot.examples.map(renderExample)}
+          </div>
+        </details>
+      ) : (
+        <div className="guide-slot-empty">本槽位当前没有可出题的内容。</div>
+      )}
+    </article>
+  );
 
 
   return (
@@ -1178,7 +1259,7 @@ export default function DomainGuidePage({
             <div className="guide-section-head"><span>02</span><h2>能问它什么</h2></div>
             <p className="guide-section-hint">
               <TermText
-                text="示例题随领域包预置，是「固定参数 + 只读请求」，不是自然语言问答；点开就能看到请求与真实返回。槽位来自本包声明的能力与框架通用只读能力，题目只是挂在槽位下的示例。"
+                text="示例题随领域包预置，是「固定参数 + 只读请求」，不是自然语言问答；点开就能看到请求与真实返回。槽位分「本包能力」与「系统自带能力」两层，题目只是挂在槽位下的示例。"
                 scope="examples"
                 site="hint"
               />
@@ -1209,68 +1290,29 @@ export default function DomainGuidePage({
             {slots.length === 0 ? (
               <div className="guide-empty">该包未声明任何能力槽位。</div>
             ) : (
-              <div className="guide-slot-list">
-                {slots.map((slot) => (
-                  <article className="guide-slot" key={slot.capability}>
-                    <div className="guide-slot-head">
-                      <div className="guide-slot-title">
-                        <code>{slot.capability}</code>
-                        {/* #521：来源是槽位（组）属性，只在槽位头标一次；
-                            题条目永远由领域包写入，不随能力来源变化。 */}
-                        {slot.origin === 'framework' && (
-                          <span className="guide-badge muted">框架通用</span>
-                        )}
-                        <span className={`guide-badge slot-${slot.state}`}>
-                          {SLOT_STATE_LABEL[slot.state] ?? slot.state}
-                        </span>
-                      </div>
-                      <p className="guide-slot-note">
-                        {slot.note
-                          ? <TermText text={slot.note} scope="examples" site={`note-${slot.capability}`} />
-                          : slot.origin === 'framework'
-                            ? '系统自带能力，不需要领域包声明用途'
-                            : '该包暂未提供用途说明'}
-                      </p>
-                      {slot.state !== 'runnable' && (
-                        <div className="guide-slot-blocked">
-                          <div className="guide-slot-reason">
-                            <b>为什么：</b>
-                            <TermText
-                              text={slot.reason ?? '当前不可试跑'}
-                              scope="examples"
-                              site={`reason-${slot.capability}`}
-                            />
-                          </div>
-                          {slot.next_steps.length > 0 && (
-                            <div className="guide-slot-steps">
-                              <b>怎么才能用：</b>
-                              {slot.next_steps.map((step) => (
-                                <button
-                                  type="button"
-                                  key={`${step.action}-${step.label}`}
-                                  className="guide-step"
-                                  onClick={() => handleSlotStep(step)}
-                                >
-                                  {step.label}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
+              <div className="guide-slot-groups">
+                {domainSlots.length > 0 && (
+                  <section className="guide-slot-group">
+                    <h3 className="guide-slot-group-title">本包能力</h3>
+                    <p className="guide-slot-group-hint">
+                      随当前领域包变化：换包后这一组按新包的声明与处理器重算。
+                    </p>
+                    <div className="guide-slot-list">
+                      {domainSlots.map(renderSlot)}
                     </div>
-                    {slot.examples.length > 0 ? (
-                      <details className="guide-slot-examples">
-                        <summary>{slot.examples.length} 道示例题</summary>
-                        <div className="guide-example-list">
-                          {slot.examples.map(renderExample)}
-                        </div>
-                      </details>
-                    ) : (
-                      <div className="guide-slot-empty">本槽位当前没有可出题的内容。</div>
-                    )}
-                  </article>
-                ))}
+                  </section>
+                )}
+                {frameworkSlots.length > 0 && (
+                  <section className="guide-slot-group">
+                    <h3 className="guide-slot-group-title">系统自带能力</h3>
+                    <p className="guide-slot-group-hint">
+                      平台提供，换任意领域都在；通用模式下本包能力不可用时这一组仍可查。
+                    </p>
+                    <div className="guide-slot-list">
+                      {frameworkSlots.map(renderSlot)}
+                    </div>
+                  </section>
+                )}
               </div>
             )}
           </section>
@@ -1293,38 +1335,50 @@ export default function DomainGuidePage({
                 />
               </div>
             )}
-            <div className="guide-cap-grid">
-              <CapabilityGroup
-                title="只读能力"
-                hint="POST /api/domains/current/capabilities/query · 不改图、不落盘"
-                kinds={runtime.query_kinds}
-                guide={guide}
-                disabled={generic}
-                write={false}
-                endpoint="/api/domains/current/capabilities/query"
-                frameworkCaps={frameworkCaps}
-              />
-              <CapabilityGroup
-                title="变更能力（会写盘 / 改图）"
-                hint="POST /api/domains/current/capabilities/apply · 不保证幂等"
-                kinds={runtime.apply_kinds}
-                guide={guide}
-                disabled={generic}
-                write
-                endpoint="/api/domains/current/capabilities/apply"
-                frameworkCaps={frameworkCaps}
-              />
-              <CapabilityGroup
-                title="其他已声明能力"
-                hint="走专用端点或仅经 MCP 暴露，不提供页内试跑"
-                kinds={otherCapabilities}
-                guide={guide}
-                disabled={generic}
-                frameworkCaps={frameworkCaps}
-              />
-              {/* #521：第四组常驻可用——通用模式下领域三组置灰，这一组仍能证明
-                  系统自带能力没有跟着包一起消失。 */}
-              <FrameworkCapabilityGroup items={genericCapabilities} guide={guide} />
+            <div className="guide-cap-layers">
+              <CapabilityLayer
+                title="本包能力"
+                hint="只读 / 变更 / 其他已声明三组都来自当前领域包：换包时随包变化，包不注册就没有。"
+                meta={`${runtime.query_kinds.length + runtime.apply_kinds.length + otherCapabilities.length} 项`}
+              >
+                <CapabilityGroup
+                  title="只读能力"
+                  hint="POST /api/domains/current/capabilities/query · 不改图、不落盘"
+                  kinds={runtime.query_kinds}
+                  guide={guide}
+                  disabled={generic}
+                  write={false}
+                  endpoint="/api/domains/current/capabilities/query"
+                  frameworkCaps={frameworkCaps}
+                />
+                <CapabilityGroup
+                  title="变更能力（会写盘 / 改图）"
+                  hint="POST /api/domains/current/capabilities/apply · 不保证幂等"
+                  kinds={runtime.apply_kinds}
+                  guide={guide}
+                  disabled={generic}
+                  write
+                  endpoint="/api/domains/current/capabilities/apply"
+                  frameworkCaps={frameworkCaps}
+                />
+                <CapabilityGroup
+                  title="其他已声明能力"
+                  hint="已声明但没有注册只读 / 变更处理器，页内不提供试跑"
+                  kinds={otherCapabilities}
+                  guide={guide}
+                  disabled={generic}
+                  frameworkCaps={frameworkCaps}
+                />
+              </CapabilityLayer>
+              {/* #521：系统自带能力单独成层——通用模式下本包三组置灰，这一层
+                  仍可用，正好说明能力没有跟着包一起消失。 */}
+              <CapabilityLayer
+                title="系统自带能力"
+                hint="不依赖领域包声明：换任意领域都在；通用模式下上面三层置灰时这一层仍可用。"
+                meta={`${genericCapabilities.length} 项`}
+              >
+                <FrameworkCapabilityGroup items={genericCapabilities} guide={guide} />
+              </CapabilityLayer>
             </div>
             {reconcile.capabilities_without_note.filter((cap) => !frameworkCaps.has(cap)).length > 0 && (
               <div className="guide-note-box">

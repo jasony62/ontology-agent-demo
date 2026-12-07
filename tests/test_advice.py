@@ -409,6 +409,39 @@ def test_text_and_file_source_are_not_marked_verified(ws, client):
     assert result["ok"] is False
 
 
+def test_source_items_survive_being_fed_back_into_check(ws, client):
+    """check_source 的输出必须能原样回灌。
+
+    MCP 提交把归一化后的 items（含系统写入的 verified）落进提案，采纳前的预检
+    又拿同一份 source 复检。若回灌被判非法，提交成功的建议永远过不了预检。
+    """
+    tools = _tools()
+    submitted = tools["ontology_advice_submit"](
+        title="补一条 inverseOf", category="axiom",
+        diff={"objectProps": [{"id": "executedBy", "inverseOf": "can_execute"}]},
+        source=[{"kind": "iri", "ref": "Agent"}, {"kind": "text", "ref": "体检：业务派生不足"}],
+    )
+    assert submitted["ok"] is True, submitted
+    proposal = submitted["proposal"]
+    assert proposal["source"][0]["verified"] is True
+
+    again = advice_diff.check_source(M.ENGINE, proposal["source"])
+    assert again["ok"] is True, again["errors"]
+
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["failed_at"] != "source", result["source_check"]
+    assert result["source_check"]["ok"] is True
+
+    # 传入的 verified 不被采信：复算说了算
+    forged = advice_diff.check_source(
+        M.ENGINE, [{"kind": "iri", "ref": "NotAnEntity", "verified": True}]
+    )
+    assert forged["ok"] is False
+    assert forged["items"][0]["verified"] is False
+
+
 def test_gate_switches_follow_pipeline_config(monkeypatch):
     """#493：门级别标注读取 pipeline/gates.json 的实际开关，不是死文案。"""
     from reasoner import pipeline_gate

@@ -252,7 +252,10 @@ def check_source(engine, source: Any) -> dict:
         if not isinstance(entry, dict):
             errors.append(_error(path, "必须是对象 {kind, ref, note} 或非空字符串"))
             continue
-        extra = [name for name in entry if name not in {"kind", "ref", "note"}]
+        # `verified` 是本函数的输出字段（#493）。它必须能原样回灌：MCP 提交把归一化后的
+        # items 落进提案，采纳前的预检又用同一份 source 复检；若在此判非法，提交成功的
+        # 建议永远过不了预检。传入值不被采信，下面一律按复算结果覆盖。
+        extra = [name for name in entry if name not in {"kind", "ref", "note", "verified"}]
         for name in extra:
             errors.append(_error(f"{path}.{name}", "不是依据的合法字段（kind / ref / note）"))
         kind = str(entry.get("kind") or "text")

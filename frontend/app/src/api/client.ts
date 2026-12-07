@@ -319,11 +319,23 @@ export interface GuideCapabilityNextStep {
 /** 能力槽位（#139）：来自领域声明，固定全显；题目挂在槽位下，可为空 */
 export interface GuideCapabilitySlot {
   capability: string;
+  /** #521：能力来源——framework=系统自带（换领域仍在），domain=当前包声明 */
+  origin?: 'domain' | 'framework' | string;
   note: string | null;
   state: 'runnable' | 'no_example' | 'blocked_generic' | 'write_only' | 'mcp_only' | string;
   reason: string | null;
   next_steps: GuideCapabilityNextStep[];
   examples: GuideExample[];
+}
+
+/** 框架自带的通用只读能力（#521）：全量给出，不依赖题库是否引用。 */
+export interface GuideGenericCapability {
+  capability: string;
+  /** 端点写法与示例题一致，可为 "GET /path"；前端原样展示 */
+  endpoint: string;
+  state: string;
+  /** 当前领域题库里引用该能力的示例题数量（可为 0） */
+  example_count: number;
 }
 
 export interface GuideEntityField {
@@ -373,6 +385,8 @@ export interface GuideRuntime {
   apply_kinds: string[];
   /** 领域 CAPABILITIES 声明的全部能力（含专用端点 / 仅 MCP） */
   declared_capabilities: string[];
+  /** #521：框架自带通用只读能力全量清单（旧后端不发时前端不渲染框架组） */
+  generic_capabilities?: GuideGenericCapability[];
   /** 声明了但没有注册进读表 / 写表的能力（专用端点或仅 MCP） */
   other_capabilities: string[];
   entity_schema: GuideEntitySchema | null;

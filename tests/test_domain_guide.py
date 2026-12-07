@@ -428,6 +428,43 @@ def test_capability_slots_cover_declared_capabilities():
             assert slot["examples"] == []
 
 
+def test_slots_carry_origin_and_framework_capabilities_are_complete():
+    """#521：槽位带来源；框架通用能力全量给出，不依赖题库是否引用。"""
+    from fastapi.testclient import TestClient
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    slots = {slot["capability"]: slot for slot in body["capability_slots"]}
+
+    # 来源按能力名归属：合并后的只读表里有 orchestrate（领域处理器），
+    # 它必须是 domain；只认框架表才不会把领域动作读成系统自带。
+    assert M._origin("query_sparql") == "framework"
+    assert M._origin("orchestrate") == "domain"
+    assert M._origin("capability_match") == "domain"
+
+    assert slots["query_sparql"]["origin"] == "framework"
+    assert slots["property_values"]["origin"] == "framework"
+    assert slots["individuals"]["origin"] == "framework"
+    assert slots["types_of"]["origin"] == "framework"
+    assert slots["capability_match"]["origin"] == "domain"
+    assert slots["orchestrate"]["origin"] == "domain"
+
+    # 02 区槽位成员集合不变（框架能力经示例题进槽位的老路径仍成立）。
+    assert len(body["capability_slots"]) == 12
+
+    # 框架能力清单由框架直接给出：7 项一个不少，含 0 题引用的 classes / infer / proof。
+    generic = body["runtime"]["generic_capabilities"]
+    assert [item["capability"] for item in generic] == list(M.GUIDE_GENERIC_ENDPOINTS)
+    assert {item["capability"] for item in generic} == set(M.GUIDE_GENERIC_ENDPOINTS)
+    for item in generic:
+        assert item["state"] == "available"
+        assert item["endpoint"] == M.GUIDE_GENERIC_ENDPOINTS[item["capability"]]
+        assert isinstance(item["example_count"], int)
+    zero = {
+        item["capability"] for item in generic if item["example_count"] == 0
+    }
+    assert {"classes", "infer", "proof"} <= zero
+
+
 def test_generic_mode_slots_are_blocked_with_a_real_next_step():
     """通用模式：槽位不是静默消失，而是给出原因与一条可走通的动作。"""
     slots = M._capability_slots(

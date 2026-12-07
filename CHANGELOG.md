@@ -10,6 +10,7 @@
 - **图谱改进轮边界（#512）**：建议与处置事件新增 `round_id`，轮号 `IR-YYYYMMDD-NN` 与 CQ 训练轮 `R13-...` 各自隔离；新增 `POST /api/domains/current/advice/round/open|close` 与 MCP `advice_round_open` / `advice_round_close`，开 / 收轮复用 `round_opened` / `round_closed` 事件形状并走同一写入路径。建议创建时自动归属当前打开的改进轮，无开轮写空串；跨轮处置只给事件加轮号，不覆盖建议归属轮。零建议轮允许直接收口。
 - **建议事件并入按轮时间线（#513）**：`cq_timeline` 新增第五源 `advice`，读时合并建议资产里的处置事件（不写 `training_log`、不双写）。条目与既有四源同构，补中文摘要（提交 / 采纳 / 退回 / 拒绝 / 暂缓 / 预检未过），按轮、动作、时间过滤与 `case_id` 排除语义与其余源一致。
 - **图谱改进验收判据（#514）**：新增 `cq/improvement_criteria.py` 四条纯函数判据——建议事件覆盖、采纳操作者为人、写盘审计完整、回归不退化；收口时逐条写 `criterion_result`，有 `fail` 推荐 `carried` 并在 `round_closed.note` 带失败判据，否则推荐 `closed`（可显式覆盖）。零写盘 / 基线缺失分别记 `not_applicable` / `unverified`。
+- **当前领域页区分能力来源（#521）**：`capability_slots[]` 每项新增 `origin`（`domain` / `framework`），按能力名归属判定，不由「包有没有写说明」决定；`runtime.generic_capabilities` 全量给出框架自带的 7 项通用只读能力（含当前题库零引用的 `classes` / `infer` / `proof`），不再从槽位反推。「能让它做什么」新增第四组「框架通用能力（系统自带）」，通用模式下领域三组置灰而这一组仍可用；02 区槽位头标「框架通用」徽标（题条目不标），框架能力的说明改为「系统自带能力，不需要领域包声明用途」，对账框不再把框架能力算进「包没写说明」。
 
 ## [0.12.4] - 2026-12-07
 

@@ -1384,6 +1384,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-cap-request summary { font-size: var(--fs-xs); color: var(--link); cursor: pointer; }
 .guide-cap-request .code-block { margin-top: 4px; }
 .guide-cap-no-rest { font-size: var(--fs-xs); color: var(--muted); }
+/* #521：框架通用能力组——系统自带，不跟领域一起置灰 */
+.guide-cap-group-framework { border-style: dashed; }
+.guide-cap-framework-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
+.guide-cap-framework-meta code { color: var(--muted); font-size: var(--fs-xs); }
 .guide-mcp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
 .guide-mcp-grid .guide-card { display: flex; flex-direction: column; gap: 8px; }
 

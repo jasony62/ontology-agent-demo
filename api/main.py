@@ -829,6 +829,25 @@ GUIDE_GENERIC_ENDPOINTS = {
 }
 
 
+def _origin(capability: str) -> str:
+    """能力来源：`framework`（系统自带）/ `domain`（当前领域包声明，#521）。
+
+    只认框架自己的表——`GUIDE_GENERIC_ENDPOINTS` ∪ 框架内置 `QUERY_KINDS` /
+    `APPLY_KINDS`；不看合并后的 `_query_kinds()` / `_apply_kinds()`，那两张表含
+    领域处理器注册的动作（如 `orchestrate`），按表判定会把领域能力误读成框架。
+
+    判据是能力名归属，不由「包有没有写 note」决定：包给 `query_sparql` 补了
+    说明也仍是框架能力。
+    """
+    if (
+        capability in GUIDE_GENERIC_ENDPOINTS
+        or capability in QUERY_KINDS
+        or capability in APPLY_KINDS
+    ):
+        return "framework"
+    return "domain"
+
+
 def _query_kinds(adapter) -> dict:
     """当前适配器可用的只读能力表：框架内置（默认空）∪ 领域 `QUERY_HANDLERS`。
 
@@ -1119,9 +1138,11 @@ def _capability_slots(
 ) -> list[dict]:
     """把「领域声明的能力」补成固定槽位视图（#139 R1/R2）。
 
-    槽位全集 = `capability_notes` 的键 ∪ `runtime.declared_capabilities`，
-    与示例题解耦：题目按本体内容生成，可以是 0 道；槽位始终在。状态、原因与
-    下一步同样由框架按运行态算，换任意领域 / 本体都成立。
+    槽位全集 = `capability_notes` 的键 ∪ `runtime.declared_capabilities`
+    ∪ 示例题引用到的能力名：前两者与题目解耦，题目可按本体内容为 0 道，
+    槽位始终在；第三路只为「有题就必须有落点」，否则题目会从 02 区消失。
+    状态、原因与下一步同样由框架按运行态算，换任意领域 / 本体都成立。
+    #521：每个槽位带 `origin`（framework / domain），前端据此分流说明文案。
     """
     query = set(query_kinds)
     apply = set(apply_kinds)
@@ -1175,6 +1196,8 @@ def _capability_slots(
 
         slots.append({
             "capability": capability,
+            # #521：来源是能力名归属，不由「有没有 note」决定；前端据此分流文案。
+            "origin": _origin(capability),
             "note": notes.get(capability),
             "state": state,
             "reason": reason,
@@ -1364,6 +1387,20 @@ def domain_guide():
             "query_kinds": query_kinds,
             "apply_kinds": apply_kinds,
             "declared_capabilities": declared,
+            # #521：框架自带的通用只读能力全量清单，直接由框架给出，不从槽位
+            # 反推——否则 `classes` / `infer` / `proof` 这类当前题库没引用的能力
+            # 会从页面上消失，用户看不出系统具备它们。
+            "generic_capabilities": [
+                {
+                    "capability": cap,
+                    "endpoint": endpoint,
+                    "state": "available",
+                    "example_count": sum(
+                        1 for ex in examples if ex["capability"] == cap
+                    ),
+                }
+                for cap, endpoint in GUIDE_GENERIC_ENDPOINTS.items()
+            ],
             "other_capabilities": [
                 cap for cap in declared
                 if cap not in query_kinds and cap not in apply_kinds

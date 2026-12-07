@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DomainGuidePage from './DomainGuidePage';
 
 const callUrl = (call: unknown) => String((call as unknown as [string])[0]);
-import type { DomainGuide } from '../api/client';
+import type { DomainGuide, GuideExample } from '../api/client';
 
 /** React 19 的 act 环境标记 */
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -398,6 +398,87 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('领域能力整组不可用');
     expect(container!.querySelectorAll('.guide-cap-grid .guide-cap-group.is-disabled')).toHaveLength(3);
+  });
+
+  it('#521 按来源分流：框架通用能力常驻、槽位标「框架通用」且不说「包没写说明」', () => {
+    const frameworkExample: GuideExample = {
+      id: 'T2-05',
+      question: '本体里有哪些类？',
+      capability: 'query_sparql',
+      params: {},
+      answer_hint: 'Agent、Task',
+      via: '通用端点',
+      endpoint: 'POST /api/query',
+      safe: true,
+      reason: null,
+    };
+    const genericCapabilities = [
+      { capability: 'query_sparql', endpoint: '/api/query', state: 'available', example_count: 1 },
+      { capability: 'individuals', endpoint: '/api/individuals', state: 'available', example_count: 0 },
+      { capability: 'types_of', endpoint: '/api/types', state: 'available', example_count: 0 },
+      { capability: 'property_values', endpoint: '/api/property', state: 'available', example_count: 0 },
+      { capability: 'classes', endpoint: '/api/classes', state: 'available', example_count: 0 },
+      { capability: 'infer', endpoint: '/api/infer', state: 'available', example_count: 0 },
+      { capability: 'proof', endpoint: 'GET /api/ontology/proof', state: 'available', example_count: 0 },
+    ];
+    const frameworkGuide: DomainGuide = {
+      ...GUIDE,
+      // 所有领域能力都写了说明：这样页面里不该再出现「包没写说明」那句话。
+      profile: {
+        ...GUIDE.profile,
+        capability_notes: {
+          ...GUIDE.profile.capability_notes,
+          orchestrate: '把任务拆成可执行步骤',
+          graph_export: '导出当前图谱',
+        },
+      },
+      reconcile: {
+        notes_without_capability: [],
+        capabilities_without_note: [],
+        unavailable_examples: [],
+      },
+      runtime: { ...GUIDE.runtime, generic_capabilities: genericCapabilities },
+      examples: [frameworkExample],
+      capability_slots: [{
+        capability: 'query_sparql',
+        origin: 'framework',
+        note: null,
+        state: 'runnable',
+        reason: null,
+        next_steps: [],
+        examples: [frameworkExample],
+      }],
+    };
+
+    render(<DomainGuidePage guide={frameworkGuide} error={null} loading={false} onRetry={() => {}} />);
+
+    const text = container!.textContent ?? '';
+    // 03 问第四组：7 项全量，含 0 题的 classes / infer / proof，并显示端点。
+    expect(text).toContain('框架通用能力（系统自带）');
+    expect(text).toContain('/api/classes');
+    expect(text).toContain('/api/infer');
+    expect(text).toContain('GET /api/ontology/proof');
+    expect(text).toContain('当前题库没有引用这道能力');
+    expect(text).toContain('1 道示例题');
+    // 框架能力的空说明不再是「包没写」。
+    expect(text).toContain('系统自带能力，不需要领域包声明用途');
+    expect(text).not.toContain('该包暂未提供用途说明');
+
+    // 02 区：来源徽标只在槽位头出现一次，题条目 0 次。
+    const examplesSection = container!.querySelector('#guide-examples')!;
+    const headBadges = [...examplesSection.querySelectorAll('.guide-slot-head .guide-badge')]
+      .filter((badge) => badge.textContent === '框架通用');
+    expect(headBadges).toHaveLength(1);
+    const exampleBadges = [...examplesSection.querySelectorAll('.guide-example .guide-badge')]
+      .filter((badge) => badge.textContent === '框架通用');
+    expect(exampleBadges).toHaveLength(0);
+
+    // 通用模式：领域三组置灰，框架组仍可用——这正是两者的边界。
+    render(<DomainGuidePage guide={{ ...frameworkGuide, mode: 'generic' }} error={null} loading={false} onRetry={() => {}} />);
+    expect(container!.querySelectorAll('.guide-cap-grid .guide-cap-group.is-disabled')).toHaveLength(3);
+    const frameworkGroup = container!.querySelector('.guide-cap-group-framework')!;
+    expect(frameworkGroup.classList.contains('is-disabled')).toBe(false);
+    expect(frameworkGroup.textContent).toContain('系统自带');
   });
 
   it('导入的本体：页头 / 运行态显示展示名，横幅讲清只读边界（#119）', () => {

@@ -109,12 +109,6 @@ body {
   flex: 1 1 auto; min-width: 0; max-width: 340px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d8e8f4;
 }
-.domain-switch .domain-reload {
-  background: #2c4d66; color: #fff; border: 1px solid #3f6280; border-radius: 6px;
-  padding: 4px 10px; font-size: 12px; cursor: pointer; flex: 0 0 auto; white-space: nowrap;
-}
-.domain-switch .domain-reload:hover:not(:disabled) { background: #3a6280; }
-.domain-switch .domain-reload:disabled { opacity: .55; cursor: not-allowed; }
 /* 结果提示做成浮层：它只存在 4 秒，若占流内空间会把右侧工具条整排推开、
    连带把"后端已连接"挤到第二行——短暂的状态提示不该引发布局跳动。 */
 .domain-switch .domain-note {
@@ -128,6 +122,12 @@ body {
   font-size: 12px; background: var(--panel-2); color: var(--heading);
   border: 1px solid var(--border-strong); padding: 2px 10px;
   border-radius: var(--radius-pill); flex: 0 0 auto; white-space: nowrap;
+}
+/* #517：长徽章在 1280 领域区放不下，降级为状态点；语义不丢，完整说明在 title */
+.domain-switch .mode-dot {
+  flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%;
+  background: #e8b145; box-shadow: 0 0 0 2px rgba(232, 177, 69, .22);
+  cursor: help;
 }
 .mode-banner { background: #fdf1e9; border: 1px solid #f0c7a8; color: #7a3b12; padding: 10px 14px; border-radius: 8px; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
 /* #55：推理提示横幅——文案两行且左对齐占满，关闭按钮 flex 右置；
@@ -148,7 +148,9 @@ body {
 /* #23：图谱工具栏 */
 .graph-shell { display: flex; flex-direction: column; gap: 8px; }
 /* #134 R3：恒定单行，不再让缩放组随机掉到第二行；窄屏收进「更多」 */
-.graph-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
+.graph-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+/* #516：容器查询只在「画布列」上算宽度；子项允许收缩，任何宽度下都不越过列右边界 */
+.graph-toolbar > * { min-width: 0; }
 .graph-search { flex: 1 1 180px; min-width: 90px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
 .graph-hit { font-size: 12px; color: #0b57a0; background: #eef3f8; padding: 2px 8px; border-radius: 10px; flex: 0 0 auto; }
 .graph-toolbar-create { display: inline-flex; flex: 0 0 auto; }
@@ -248,6 +250,9 @@ body {
 /* ---- 右侧「图谱概览」：统计 + 图例，替代原来横铺在图谱上方的信息条 ---- */
 .graph-overview { display: flex; flex-direction: column; gap: 12px; }
 .graph-overview h2 { margin-bottom: 0; }
+/* #516：侧栏内容装不下靠滚动，标题吸顶保证滚动时仍知道自己在哪一块。
+   背景必须与 .panel 一致，否则滚过的文字会从标题下透出。 */
+.graph-overview h2 { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .graph-overview h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #44566b; }
 .overview-stats { display: flex; flex-direction: column; gap: 6px; }
 .overview-stat {
@@ -1383,15 +1388,19 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-mcp-grid .guide-card { display: flex; flex-direction: column; gap: 8px; }
 
 /* ============================================================
-   #134 R6：窄屏收口——一行放不下时按优先级收进「更多」，
+   #134 R6 / #517：窄屏收口——一行放不下时按优先级收进「更多」，
    而不是任由元素随机换行。视图切换与搜索常驻。
-   1200px：页头动作 / 首次引导 / 缩放组
-   1024px：页面入口 / 新建入口
+   1366px：页头动作（含重载）收进「更多」——1280 双栏下领域区只剩
+           172px，动作组却要 362px，不收必叠字。副标题同档隐藏。
+   1200px：图谱缩放组 / 新建入口（图内还有按画布列宽触发的容器查询）
+   900px：页面入口
    ============================================================ */
-@media (max-width: 1200px) {
+@media (max-width: 1366px) {
   .app-sub { display: none; }
   .header-actions { display: none; }
   .header-more { display: block; }
+}
+@media (max-width: 1200px) {
   .graph-zoom-btns { display: none; }
   .graph-more { display: block; }
   .graph-toolbar-create { display: none; }
@@ -2413,10 +2422,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
    窄屏收口（P1 adapt）
    优先级：先收运维动作，再收主导航；页头允许折行，不横向溢出。
    ============================================================ */
-@media (max-width: 1024px) {
-  /* 重载已收进「更多」：主导航比运维动作更该留在原处 */
-  .domain-reload { display: none; }
-}
 @media (max-width: 900px) {
   /* 六章目录改成横向 chips，不再被压成一根根竖排单字 */
   .guide-toc { flex-direction: row; overflow-x: auto; gap: 6px; }
@@ -2480,8 +2485,19 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
    图谱左栏容器查询（P0 编辑落点）
    左栏被编辑区挤窄时（打开在线编辑、拖宽右栏），详情改为上下堆叠，
    工具栏把次要控件收进「更多」——不再出现 17px 竖排按钮与压盖。
+
+   #516：两类决策必须用两个容器，各判各的——
+   - 上下堆叠依据「整块工作区」宽度，留在 graph-pane（含侧栏与 gap）；
+   - 工具栏收纳依据「画布列」宽度，必须挂在 graph-canvas。
+   工具条只占画布列，拿工作区总宽判断会漏掉侧栏 320 + gap 10，
+   1280 双栏折叠态（总宽 1202 > 900）下永不触发，按钮越界盖住侧栏标题。
    ============================================================ */
 .workspace-graph { container-type: inline-size; container-name: graph-pane; }
+/* container-type 会让内在尺寸塌为 0；这一列靠 flex-basis 撑开，
+   不要改成 flex: 0 0 auto，否则画布会缩成 0 宽。 */
+.workspace-graph .graph-col {
+  container-type: inline-size; container-name: graph-canvas;
+}
 
 .workspace-graph .graph-toolbar { padding-right: 28px; }
 
@@ -2492,6 +2508,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .graph-label-toggle { white-space: nowrap; flex: 0 0 auto; }
 .graph-search { white-space: nowrap; }
 
+/* 整块宽度不足以并排：画布与侧栏上下堆叠（与工具栏收纳无关） */
 @container graph-pane (max-width: 900px) {
   .workspace-graph .graph-row { flex-direction: column; gap: 8px; }
   .workspace-graph .graph-col { flex: 1 1 auto; min-height: 260px; }
@@ -2499,6 +2516,11 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
     flex: 0 0 auto; width: 100%; min-width: 0; max-height: 46%;
     border-top: 1px solid var(--border); padding-top: 8px;
   }
+}
+
+/* 画布列放不下工具栏自然宽度（实测 901）：次要开关与重复入口收进「更多」。
+   阈值 920 给出 20px 余量，避免卡在 901 的临界错配。 */
+@container graph-canvas (max-width: 920px) {
   /* 次要开关与重复入口收进「更多」：它们在菜单里仍可点 */
   .graph-index-toggle,
   .graph-label-toggle,

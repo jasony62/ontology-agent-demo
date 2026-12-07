@@ -647,25 +647,19 @@ export default function App() {
               <option value="">—</option>
             )}
           </select>
-          {/* #137 R1 / #227：本体只读范围要说清；CQ 题集是独立可编辑面 */}
+          {/* #517：页头领域区在 1280 只有 172px，长徽章一条都放不下。
+              只读 / 通用模式降级为一枚状态点，完整说明留在 title；
+              「重载」并入宽屏动作组与「更多」（#134 R6），不再常驻领域区。 */}
           {(ontologyMode === 'generic' || ontologyMode === 'imported') && (
             <span
-              className="mode-badge"
+              className="mode-dot"
+              role="img"
+              aria-label={ontologyMode === 'imported' ? '本体只读' : '通用模式'}
               title={ontologyMode === 'imported'
                 ? '本体是导入的只读副本：本体结构不可改；CQ 题集仍可编辑、评估与导出'
                 : '通用模式：领域专属推理不可用；CQ 题集仍可编辑'}
-            >
-              {ontologyMode === 'imported' ? '本体只读' : '通用模式'}
-            </span>
+            />
           )}
-          <button
-            className="secondary domain-reload"
-            disabled={domainBusy || !domainInfo}
-            onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
-            title="L2 重载：重读领域代码（adapter.py）并重建引擎；改了领域 Python 代码后用它（L1 重载本体不会重跑包代码）"
-          >
-            重载
-          </button>
           {/* #277 R11：MCP 实际领域；未运行时不渲染，避免误导 */}
           {mcpSync?.degraded && (
             <span
@@ -688,10 +682,10 @@ export default function App() {
                 type="button"
                 className="mode-badge mcp-warn"
                 disabled={domainBusy}
-                title={mcpSync.reason || 'MCP 仍是旧领域'}
+                title={`${mcpSync.reason || 'MCP 仍是旧领域'}；点击立即同步`}
                 onClick={() => void syncMcpNow()}
               >
-                MCP 未同步 · 立即同步
+                MCP 未同步
               </button>
             )
           )}
@@ -716,6 +710,14 @@ export default function App() {
               </button>
             )}
             <button onClick={() => setExportOpen(true)}>导出</button>
+            {/* #517：重载从领域区移到动作组：宽屏可用，≤1366 由「更多」接住 */}
+            <button
+              onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
+              disabled={domainBusy || !domainInfo}
+              title="L2 重载：重读领域代码（adapter.py）并重建引擎；改了领域 Python 代码后用它（L1 重载本体不会重跑包代码）"
+            >
+              重载
+            </button>
             <button onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
             {/* 编辑入口只在工作区：右侧面板 Tab 条 / 40px 图标条 / 窄屏标签页，页头不再重复一份 */}
             <a className="toolbar-link secondary" href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>

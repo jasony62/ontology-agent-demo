@@ -284,6 +284,42 @@ def test_rounds_endpoint_and_open_close(ws):
     assert entry["note"] == "顺延到下一轮"
 
 
+def test_rounds_endpoint_filters_kinds(ws):
+    """#531：缺省只回 CQ 轮；显式 kind 才取得到 IR- 改进轮。
+
+    同一份 `training_log` 投影被 CQ 页与改进页共用——前缀已能无歧义区分，
+    读侧按视图过滤，CQ 页的轮次下拉与建议轮号计数不再被改进轮挤占。
+    """
+    client = TestClient(M.app)
+    _write("round_opened", {"round_id": "R13-MVP-20261207"})
+    _write("round_opened", {"round_id": "IR-20261207-01"})
+
+    default = client.get("/api/domains/current/cq/rounds")
+    assert default.status_code == 200, default.text
+    body = default.json()
+    assert [item["round_id"] for item in body["rounds"]] == ["R13-MVP-20261207"]
+    assert body["current_round"] == "R13-MVP-20261207"
+    assert len(body["rounds"]) == 1
+
+    improvement = client.get("/api/domains/current/cq/rounds?kind=improvement")
+    assert improvement.status_code == 200, improvement.text
+    assert [item["round_id"] for item in improvement.json()["rounds"]] == [
+        "IR-20261207-01",
+    ]
+    assert improvement.json()["current_round"] == "IR-20261207-01"
+
+    all_rounds = client.get("/api/domains/current/cq/rounds?kind=all")
+    assert all_rounds.status_code == 200, all_rounds.text
+    assert {item["round_id"] for item in all_rounds.json()["rounds"]} == {
+        "R13-MVP-20261207", "IR-20261207-01",
+    }
+    assert all_rounds.json()["current_round"] == "IR-20261207-01"
+
+    bad = client.get("/api/domains/current/cq/rounds?kind=oops")
+    assert bad.status_code == 400
+    assert "kind" in bad.json()["detail"]
+
+
 def test_round_scoped_runs_cache_coverage_metrics_and_cases(ws):
     """#467：回归缓存 / runs / coverage / metrics / 按轮反查都有轮次口径。"""
     run_round = {

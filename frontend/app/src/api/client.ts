@@ -1528,8 +1528,9 @@ export const api = {
     return request<CqMetricsResponse>(`/api/domains/current/cq/metrics${query}`);
   },
 
-  /** 轮次清单（#466）：当前轮 + 全部轮次 */
-  cqRounds: () => request<CqRoundListResponse>('/api/domains/current/cq/rounds'),
+  /** 轮次清单（#466）：当前轮 + 全部轮次。#531 缺省只回 CQ 轮，改进轮走 improvement */
+  cqRounds: (kind: 'cq' | 'improvement' | 'all' = 'cq') =>
+    request<CqRoundListResponse>(`/api/domains/current/cq/rounds?kind=${kind}`),
 
   /** 开轮（#466）：写 round_opened */
   cqOpenRound: (payload: { round_id: string; snapshot_ref?: string; baseline?: string; note?: string }) =>

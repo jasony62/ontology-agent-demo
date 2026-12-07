@@ -409,6 +409,7 @@ export default function CqPage() {
   const currentRoundEntry = roundList?.rounds.find(
     (item) => item.round_id === currentRoundId,
   );
+  // #531：轮列表缺省只回 CQ 轮，建议轮号计数不再被 IR- 改进轮挤占。
   const suggestedRoundId = `R${(roundList?.rounds.length ?? 0) + 1}-${new Date()
     .toISOString().slice(0, 10).replace(/-/g, '')}`;
   // #470：把「现在这组数字是什么口径」写清楚；未归属视图下指标只能回落到全量。

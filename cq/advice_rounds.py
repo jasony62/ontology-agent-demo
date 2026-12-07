@@ -50,7 +50,8 @@ def open_round(
     return {
         "round_id": rid,
         "event": written["event"],
-        **training_service.list_rounds(ontology_id),
+        # #531：改进轮 endpoint 只回改进轮视图（缺省是 CQ 视图）。
+        **training_service.list_rounds(ontology_id, kind="improvement"),
     }
 
 
@@ -159,7 +160,8 @@ def close_round(
         "outcome": final,
         "criteria": results,
         "event": written["event"],
-        **training_service.list_rounds(ontology_id),
+        # #531：改进轮 endpoint 只回改进轮视图（缺省是 CQ 视图）。
+        **training_service.list_rounds(ontology_id, kind="improvement"),
     }
 
 

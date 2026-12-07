@@ -47,9 +47,12 @@ def _breakdown(g: Graph) -> dict:
         owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(copy)
     except Exception as exc:  # noqa: BLE001 —— 预演异常不阻断，如实回报
         return {"error": str(exc), "total": 0, "business": 0, "meta": 0, "reflexive": 0}
-    # 复用引擎同一份分层口径，避免预演与真实推理各算一套
+    # 复用引擎同一份分层口径，避免预演与真实推理各算一套。
+    # `asserted` 是 `inference_breakdown()` 的输入（`added = 物化图 − 断言图`，
+    # 见 reasoner/engine.py）。探针绕过了 `__init__`，必须显式补上；漏掉它
+    # 会让分层统计抛异常、被下面的 except 吞成 0，预检却照常判通过（#530）。
     probe = OntologyEngine.__new__(OntologyEngine)
-    probe.g, probe.raw = copy, g
+    probe.g, probe.raw, probe.asserted = copy, g, g
     try:
         return probe.inference_breakdown()
     except Exception as exc:  # noqa: BLE001
@@ -151,18 +154,34 @@ def check(engine, diff: dict, *, domain: str = "", source=None) -> dict:
         "note": "预演在引擎副本上物化，主引擎的三元组 / 个体 / 物化图均未被改动。",
     }
 
+    # #530：预演内部异常不能被吞成「0 增量」再放行。G3/G4 的立场是「没跑就
+    # 如实标 deferred，不冒充通过」，预演同理：任一侧带 error 就算预检未完成。
+    simulation_errors = [
+        side for side in ("current", "proposed")
+        if isinstance(result["simulation"].get(side), dict)
+        and result["simulation"][side].get("error")
+    ]
+
     failures: list[str] = []
     if gate_report.get("overall") != "pass":
         failures.append(str(gate_report.get("failed_at") or "G1/G2"))
     conflicts = (conflict.get("summary") or {}).get("conflicts", 0)
     if conflicts:
         failures.append(f"冲突扫描 {conflicts} 条")
+    if simulation_errors:
+        failures.append(f"预演未完成（{' / '.join(simulation_errors)}）")
     if failures:
         result["failed_at"] = ",".join(failures)
-        result["next"] = (
-            f"预检未通过（{result['failed_at']}）："
-            f"{gate_report.get('next') or '见冲突清单'}；建议保持待审，未写盘。"
-        )
+        if simulation_errors:
+            result["next"] = (
+                f"预检未通过（{result['failed_at']}）：预演在引擎副本上物化失败，"
+                "不能据此宣布通过；修复预演异常后重跑，建议保持待审，未写盘。"
+            )
+        else:
+            result["next"] = (
+                f"预检未通过（{result['failed_at']}）："
+                f"{gate_report.get('next') or '见冲突清单'}；建议保持待审，未写盘。"
+            )
         return result
 
     result["ok"] = True

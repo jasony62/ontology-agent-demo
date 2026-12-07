@@ -46,6 +46,10 @@ const ROUNDS = {
     round_id: 'R01-20261206', opened_at: '2026-12-06T09:00:00+00:00', closed_at: '',
     opened_count: 1, closed_count: 0, event_count: 4, post_close_count: 0,
     outcome: '', next_round: '', note: '', is_current: true,
+  }, {
+    round_id: 'IR-20261207-01', opened_at: '2026-12-07T10:00:00+00:00', closed_at: '',
+    opened_count: 1, closed_count: 0, event_count: 2, post_close_count: 0,
+    outcome: '', next_round: '', note: '', is_current: false,
   }],
 };
 
@@ -140,5 +144,23 @@ describe('改进时间线（#491 / #492）', () => {
     const runCalls = vi.mocked(fetch).mock.calls.filter(([url]) =>
       String(url).includes('/cq/runs'));
     expect(runCalls.some(([url]) => String(url).includes('round=R01-20261206'))).toBe(true);
+  });
+
+  it('#531 回归轮次下拉取 all 视图，IR- 改进轮也在选项里', async () => {
+    stubFetch();
+    act(() => root!.render(<OntologyAdviceTimeline onClose={() => undefined} />));
+    await flush();
+
+    // 缺省 cq 视图会丢掉 IR- 轮；这条时间线必须显式取 all。
+    const roundCalls = vi.mocked(fetch).mock.calls.filter(([url]) =>
+      String(url).includes('/cq/rounds'));
+    expect(roundCalls.length).toBeGreaterThan(0);
+    expect(roundCalls.every(([url]) => String(url).includes('kind=all'))).toBe(true);
+
+    const select = [...container!.querySelectorAll<HTMLSelectElement>('select')]
+      .find((node) => node.parentElement?.textContent?.includes('回归轮次'))!;
+    const options = [...select.options].map((option) => option.value);
+    expect(options).toContain('R01-20261206');
+    expect(options).toContain('IR-20261207-01');
   });
 });

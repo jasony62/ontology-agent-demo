@@ -311,7 +311,7 @@ export interface GuideExample extends GuideExampleDeclaration {
 
 /** 槽位的下一步：框架给结构化动作，前端按 action 渲染，不硬编码端点路径 */
 export interface GuideCapabilityNextStep {
-  action: 'open_endpoint' | 'switch_domain' | 'reload_domain' | 'import_ontology' | 'open_write_flow' | string;
+  action: 'open_endpoint' | 'switch_domain' | 'reload_domain' | 'import_ontology' | 'open_write_flow' | 'open_declaration' | string;
   label: string;
   target?: string;
 }
@@ -322,7 +322,7 @@ export interface GuideCapabilitySlot {
   /** #521：能力来源——framework=系统自带（换领域仍在），domain=当前包声明 */
   origin?: 'domain' | 'framework' | string;
   note: string | null;
-  state: 'runnable' | 'no_example' | 'blocked_generic' | 'write_only' | 'mcp_only' | string;
+  state: 'runnable' | 'no_example' | 'blocked_generic' | 'write_only' | 'not_wired' | string;
   reason: string | null;
   next_steps: GuideCapabilityNextStep[];
   examples: GuideExample[];
@@ -383,11 +383,11 @@ export interface GuideRuntime {
   query_kinds: string[];
   /** 当前实际可调用的变更能力名（POST capabilities/apply） */
   apply_kinds: string[];
-  /** 领域 CAPABILITIES 声明的全部能力（含专用端点 / 仅 MCP） */
+  /** 领域 CAPABILITIES 声明的全部能力（含专用端点 / 未接入调用通道） */
   declared_capabilities: string[];
   /** #521：框架自带通用只读能力全量清单（旧后端不发时前端不渲染框架组） */
   generic_capabilities?: GuideGenericCapability[];
-  /** 声明了但没有注册进读表 / 写表的能力（专用端点或仅 MCP） */
+  /** 声明了但没有注册进读表 / 写表的能力（未接入页内调用通道） */
   other_capabilities: string[];
   entity_schema: GuideEntitySchema | null;
   /** 当前对外服务的本体文件名（通用模式下是上传 / 保存的那一份） */

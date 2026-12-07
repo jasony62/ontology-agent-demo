@@ -429,7 +429,7 @@ def test_capability_slots_cover_declared_capabilities():
 
 
 def test_slots_carry_origin_and_framework_capabilities_are_complete():
-    """#521：槽位带来源；框架通用能力全量给出，不依赖题库是否引用。"""
+    """#521：槽位带来源；系统自带能力全量给出，不依赖题库是否引用。"""
     from fastapi.testclient import TestClient
 
     body = TestClient(M.app).get("/api/domains/current/guide").json()
@@ -463,6 +463,52 @@ def test_slots_carry_origin_and_framework_capabilities_are_complete():
         item["capability"] for item in generic if item["example_count"] == 0
     }
     assert {"classes", "infer", "proof"} <= zero
+
+
+def test_declared_but_unwired_capabilities_are_not_guessed_as_mcp():
+    """#526：已声明但没注册处理器的能力，如实标「未接入调用通道」。
+
+    旧文案猜「可能仅 MCP 暴露」，把用户引到 05 问却查不到任何工具名。现在
+    只陈述框架能确定的事实（没有注册处理器），下一步指向 03 的声明清单。
+    """
+    from fastapi.testclient import TestClient
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    slots = {slot["capability"]: slot for slot in body["capability_slots"]}
+    runtime = body["runtime"]
+    unwired = (
+        set(runtime["declared_capabilities"])
+        - set(runtime["query_kinds"])
+        - set(runtime["apply_kinds"])
+    )
+    assert unwired == set(runtime["other_capabilities"])
+    assert unwired, "agent_task 应当仍有未注册处理器的声明能力（回归样本）"
+
+    for capability in unwired:
+        slot = slots[capability]
+        assert slot["state"] == "not_wired"
+        assert "MCP" not in (slot["reason"] or "")
+        assert "没有注册只读 / 变更处理器" in slot["reason"]
+        # 下一步不再指向 05 问的 MCP 接入：那里没有这 5 项的答案。
+        assert [step["action"] for step in slot["next_steps"]] == ["open_declaration"]
+
+    assert "mcp_only" not in M.CAPABILITY_SLOT_STATES
+    assert "not_wired" in M.CAPABILITY_SLOT_STATES
+    assert "可能仅 MCP 暴露" not in json.dumps(body, ensure_ascii=False)
+
+
+def test_unwired_example_reason_states_fact_not_mcp_guess():
+    """#526：示例题侧同句文案也改成事实描述，不猜「仅 MCP」。"""
+    out = M._guide_examples(
+        {"examples": [{
+            "id": "E-01", "question": "q", "capability": "graph_export",
+            "params": {}, "answer_hint": "a", "via": "R",
+        }]},
+        [], [], domain_mode=True,
+    )
+    assert out[0]["safe"] is False
+    assert "没有注册只读 / 变更处理器" in out[0]["reason"]
+    assert "MCP" not in out[0]["reason"]
 
 
 def test_generic_mode_slots_are_blocked_with_a_real_next_step():

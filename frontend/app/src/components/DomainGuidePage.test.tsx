@@ -400,7 +400,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(container!.querySelectorAll('.guide-cap-grid .guide-cap-group.is-disabled')).toHaveLength(3);
   });
 
-  it('#521 按来源分流：框架通用能力常驻、槽位标「框架通用」且不说「包没写说明」', () => {
+  it('#521 按来源分组：本包 / 系统自带两层，槽位不再只标一侧', () => {
     const frameworkExample: GuideExample = {
       id: 'T2-05',
       question: '本体里有哪些类？',
@@ -439,46 +439,85 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
       },
       runtime: { ...GUIDE.runtime, generic_capabilities: genericCapabilities },
       examples: [frameworkExample],
-      capability_slots: [{
-        capability: 'query_sparql',
-        origin: 'framework',
-        note: null,
-        state: 'runnable',
-        reason: null,
-        next_steps: [],
-        examples: [frameworkExample],
-      }],
+      capability_slots: [
+        {
+          capability: 'capability_match',
+          origin: 'domain',
+          note: '谁能做这个任务',
+          state: 'no_example',
+          reason: '当前本体缺少能出题的内容',
+          next_steps: [{ action: 'open_endpoint', label: '直接调用通用只读端点（第 05 问）' }],
+          examples: [],
+        },
+        {
+          capability: 'query_sparql',
+          origin: 'framework',
+          note: null,
+          state: 'runnable',
+          reason: null,
+          next_steps: [],
+          examples: [frameworkExample],
+        },
+      ],
     };
 
     render(<DomainGuidePage guide={frameworkGuide} error={null} loading={false} onRetry={() => {}} />);
 
     const text = container!.textContent ?? '';
-    // 03 问第四组：7 项全量，含 0 题的 classes / infer / proof，并显示端点。
-    expect(text).toContain('框架通用能力（系统自带）');
+    // 03 问：两层分组 + 系统自带 7 项全量，含 0 题的 classes / infer / proof。
+    expect(text).toContain('本包能力');
+    expect(text).toContain('系统自带能力');
     expect(text).toContain('/api/classes');
     expect(text).toContain('/api/infer');
     expect(text).toContain('GET /api/ontology/proof');
     expect(text).toContain('当前题库没有引用这道能力');
     expect(text).toContain('1 道示例题');
-    // 框架能力的空说明不再是「包没写」。
+    // 系统自带能力的空说明不再是「包没写」。
     expect(text).toContain('系统自带能力，不需要领域包声明用途');
     expect(text).not.toContain('该包暂未提供用途说明');
 
-    // 02 区：来源徽标只在槽位头出现一次，题条目 0 次。
+    // 02 区：来源用组标题表达，槽位里不再出现「框架通用」徽标。
     const examplesSection = container!.querySelector('#guide-examples')!;
-    const headBadges = [...examplesSection.querySelectorAll('.guide-slot-head .guide-badge')]
-      .filter((badge) => badge.textContent === '框架通用');
-    expect(headBadges).toHaveLength(1);
-    const exampleBadges = [...examplesSection.querySelectorAll('.guide-example .guide-badge')]
-      .filter((badge) => badge.textContent === '框架通用');
-    expect(exampleBadges).toHaveLength(0);
+    const groups = [...examplesSection.querySelectorAll('.guide-slot-group')];
+    expect(groups).toHaveLength(2);
+    expect(groups[0].querySelector('.guide-slot-group-title')?.textContent).toBe('本包能力');
+    expect(groups[1].querySelector('.guide-slot-group-title')?.textContent).toBe('系统自带能力');
+    expect(groups[0].textContent).toContain('capability_match');
+    expect(groups[1].textContent).toContain('query_sparql');
+    expect(text).not.toContain('框架通用');
 
-    // 通用模式：领域三组置灰，框架组仍可用——这正是两者的边界。
+    // 通用模式：本包三组置灰，系统自带层仍可用——这正是两者的边界。
     render(<DomainGuidePage guide={{ ...frameworkGuide, mode: 'generic' }} error={null} loading={false} onRetry={() => {}} />);
     expect(container!.querySelectorAll('.guide-cap-grid .guide-cap-group.is-disabled')).toHaveLength(3);
     const frameworkGroup = container!.querySelector('.guide-cap-group-framework')!;
     expect(frameworkGroup.classList.contains('is-disabled')).toBe(false);
     expect(frameworkGroup.textContent).toContain('系统自带');
+  });
+
+  it('#526 已声明但未接通道：说事实、不再猜「仅 MCP」，下一步不指向 05 问', () => {
+    const notWired: DomainGuide = {
+      ...GUIDE,
+      capability_slots: [{
+        capability: 'graph_export',
+        origin: 'domain',
+        note: '导出当前图谱',
+        state: 'not_wired',
+        reason: '该能力已声明，但没有注册只读 / 变更处理器：页内没有可调用的通用端点',
+        next_steps: [{ action: 'open_declaration', label: '看声明清单（第 03 问）' }],
+        examples: [],
+      }],
+      runtime: { ...GUIDE.runtime, generic_capabilities: [] },
+    };
+
+    render(<DomainGuidePage guide={notWired} error={null} loading={false} onRetry={() => {}} />);
+    const text = container!.textContent ?? '';
+
+    expect(text).toContain('未接入调用通道');
+    expect(text).toContain('没有注册只读 / 变更处理器');
+    expect(text).toContain('看声明清单（第 03 问）');
+    expect(text).not.toContain('可能仅 MCP 暴露');
+    expect(text).not.toContain('仅经 MCP 暴露');
+    expect(text).not.toContain('MCP 接入与工具说明');
   });
 
   it('导入的本体：页头 / 运行态显示展示名，横幅讲清只读边界（#119）', () => {

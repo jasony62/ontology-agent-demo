@@ -83,6 +83,11 @@ def _normalize(data: Any) -> dict:
         item.setdefault("events", [])
         item.setdefault("preflight", None)
         item.setdefault("revision", 0)
+        # #512：轮归属是建议资产的正式字段；旧资产读回补空串，不裁掉。
+        item.setdefault("round_id", "")
+        for event in item["events"]:
+            if isinstance(event, dict):
+                event.setdefault("round_id", "")
     return {
         "version": VERSION,
         "ontology_id": str(data.get("ontology_id") or ""),
@@ -146,17 +151,33 @@ def _signature(payload: dict) -> str:
     )
 
 
+def _current_round(ontology_id: str) -> str:
+    """当前打开的改进轮（#512）；无则空串。
+
+    延迟 import：`cq.training_service` 的时间线要反向读建议资产，模块级
+    互相 import 会成环。调用期两者都已就绪，函数内导入即可。
+    """
+    try:
+        from cq import training_service
+
+        return training_service.current_advice_round(ontology_id)
+    except Exception:  # noqa: BLE001 —— 轮归属是增强信息，读不到就留空
+        return ""
+
+
 def create(
     ontology_id: str,
     payload: dict,
     *,
     actor_type: str = "agent",
     actor: str = "mcp",
+    round_id: str | None = None,
 ) -> dict:
     """写入一条待审草稿；返回 `{proposal, duplicate}`。
 
     调用方（REST / MCP）必须先跑 `advice.diff.check_diff` / `check_source`，
-    这里只负责落资产与编号。
+    这里只负责落资产与编号。`round_id` 缺省取当前打开的改进轮；无开轮时
+    写空串，不报错（#512 验收 4）。
     """
     data = read(ontology_id)
     signature = _signature(payload)
@@ -167,6 +188,7 @@ def create(
     seq = int(data.get("next_seq") or 1)
     proposal_id = f"P{seq}"
     now = _now()
+    attributed_round = _current_round(ontology_id) if round_id is None else str(round_id or "")
     proposal = {
         "id": proposal_id,
         "title": _clip(payload.get("title")),
@@ -185,6 +207,7 @@ def create(
         },
         "created_at": now,
         "updated_at": now,
+        "round_id": attributed_round,
         "preflight": None,
         "events": [{
             "action": "submit",
@@ -194,6 +217,7 @@ def create(
             "note": _clip(payload.get("note")),
             "before": {"review": "none", "status": "draft"},
             "after": {"review": "pending", "status": "draft"},
+            "round_id": attributed_round,
         }],
     }
     data["next_seq"] = seq + 1
@@ -255,6 +279,7 @@ def _summary(item: dict) -> dict:
         "created_by": item.get("created_by"),
         "created_at": item.get("created_at"),
         "updated_at": item.get("updated_at"),
+        "round_id": item.get("round_id") or "",
         "why": item.get("why"),
         "expected": item.get("expected"),
         "risk": item.get("risk"),

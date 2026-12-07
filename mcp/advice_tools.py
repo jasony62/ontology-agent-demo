@@ -24,6 +24,7 @@ from advice import context as advice_context
 from advice import diff as advice_diff
 from advice import requirements as advice_requirements
 from advice import store as advice_store
+from cq import advice_rounds
 from ontology_plugin_sdk.cq import gen
 
 # #440：与 cq_tools 同一口径——actor 只校验格式、不做白名单，空值回落 mcp。
@@ -257,6 +258,49 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         except Exception as exc:  # noqa: BLE001
             return _error("list_failed", str(exc))
         return {"ok": True, **data}
+
+    @server.tool(description=(
+        "开一轮图谱改进（写 round_opened）：轮号 `IR-YYYYMMDD-NN`，留空按当日"
+        "序号自动分配；不自动开轮由人决定。"))
+    def advice_round_open(
+        note: str = "",
+        baseline: str = "",
+        snapshot_ref: str = "",
+        round_id: str = "",
+    ) -> dict:
+        try:
+            ontology_id, _domain, _examples = resolve()
+            data = advice_rounds.open_round(
+                ontology_id,
+                round_id=round_id,
+                note=note,
+                baseline=baseline,
+                snapshot_ref=snapshot_ref,
+            )
+        except ValueError as exc:
+            return _error("round_open_failed", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            return _error("round_open_failed", str(exc))
+        return {"ok": True, "ontology_id": ontology_id, **data}
+
+    @server.tool(description=(
+        "收一轮图谱改进（先落四条判据，再写 round_closed）：有 fail 推荐 carried，"
+        "否则 closed；outcome 留空采用推荐值，显式覆盖需在 note 写明理由。"))
+    def advice_round_close(
+        round_id: str,
+        outcome: str = "",
+        note: str = "",
+    ) -> dict:
+        try:
+            ontology_id, _domain, _examples = resolve()
+            data = advice_rounds.close_round(
+                ontology_id, round_id, outcome=outcome, note=note,
+            )
+        except ValueError as exc:
+            return _error("round_close_failed", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            return _error("round_close_failed", str(exc))
+        return {"ok": True, "ontology_id": ontology_id, **data}
 
 
 __all__ = ["register_tools"]

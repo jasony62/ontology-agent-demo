@@ -339,6 +339,7 @@ def test_reregister_tools_keeps_advice_tools(monkeypatch):
     advice = {
         "ontology_advice_context", "ontology_advice_shape", "ontology_advice_validate",
         "ontology_advice_submit", "ontology_advice_resume", "ontology_advice_list",
+        "advice_round_open", "advice_round_close",
     }
     assert advice <= first
     assert runtime["extra_tools"] == advice

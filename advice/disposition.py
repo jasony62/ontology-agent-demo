@@ -99,6 +99,7 @@ def _event(
     actor: str,
     before: dict,
     after: dict,
+    round_id: str = "",
     extra: dict | None = None,
 ) -> dict:
     event = {
@@ -109,6 +110,7 @@ def _event(
         "note": note,
         "before": before,
         "after": after,
+        "round_id": str(round_id or ""),
     }
     if extra:
         event.update(extra)
@@ -118,6 +120,16 @@ def _event(
 def _last_event(item: dict) -> dict | None:
     events = item.get("events")
     return events[-1] if isinstance(events, list) and events else None
+
+
+def _current_round(ontology_id: str) -> str:
+    """处置发生时的改进轮（#512）；延迟 import 避免与时间线互相 import。"""
+    try:
+        from cq import training_service
+
+        return training_service.current_advice_round(ontology_id)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def dispose(
@@ -142,6 +154,7 @@ def dispose(
     item = dict(found)
     before = {"review": str(item.get("review") or "none"), "status": str(item.get("status") or "draft")}
     note = str(note or "").strip()[:store.MAX_TEXT]
+    event_round = _current_round(ontology_id)
 
     # 幂等：已是 applied 再采纳一次，不重复写盘、不重复记事件
     if action == "approve_apply" and before == {"review": "approved", "status": "applied"}:
@@ -179,7 +192,7 @@ def dispose(
             failed["status"] = "draft"
             store.append_event(failed, _event(
                 action="approve_blocked", note=str(exc), actor_type=actor_type, actor=actor,
-                before=before, after=before,
+                before=before, after=before, round_id=event_round,
                 extra={"blocked_at": (exc.preflight or {}).get("blocked_at")},
             ))
             data["proposals"][index] = failed
@@ -192,7 +205,8 @@ def dispose(
     extra = {"write": write_result} if write_result else None
     store.append_event(item, _event(
         action=action, note=note, actor_type=actor_type, actor=actor,
-        before=before, after={"review": after[0], "status": after[1]}, extra=extra,
+        before=before, after={"review": after[0], "status": after[1]},
+        round_id=event_round, extra=extra,
     ))
     data["proposals"][index] = item
     store.write(ontology_id, data)

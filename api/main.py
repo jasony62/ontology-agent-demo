@@ -106,6 +106,7 @@ from . import session_graph
 from . import judgement
 from . import ontology_audit
 from cq import artifact_repo, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
+from cq import advice_rounds
 from cq import disposition
 from cq import agenda as cq_agenda
 from cq import coverage as cq_coverage
@@ -124,6 +125,7 @@ from .schemas import (
     CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqRequirementsMergeRequest, CqDispositionRequest, CqDecisionRequest,
     CqRoundOpenRequest, CqRoundCloseRequest, CqArtifactExportRequest,
     AdviceDispositionRequest, AdviceRequestCreate,
+    AdviceRoundOpenRequest, AdviceRoundCloseRequest,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest, AdviceRequirementsMergeRequest,
     QueryVisualRequest,
 )
@@ -4354,6 +4356,57 @@ def advice_dispose(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {**result, "proposal": _advice_detail_view(ontology_id, proposal_id)["proposal"]}
+
+
+@app.post(
+    "/api/domains/current/advice/round/open",
+    tags=["通用查询"],
+    summary="开一轮图谱改进",
+    responses={
+        200: {"model": OpenEnvelope, "description": "写入 round_opened 后的轮次清单与事件。"},
+        **ERROR_400,
+    },
+)
+def advice_round_open(req: AdviceRoundOpenRequest, request: Request):
+    """开一轮（#512）：只写 `round_opened`；轮号留空时按当日序号自动分配。"""
+    _require_loopback(request)
+    ontology_id = _advice_identity()
+    try:
+        return advice_rounds.open_round(
+            ontology_id,
+            round_id=req.round_id,
+            note=req.note,
+            baseline=req.baseline,
+            snapshot_ref=req.snapshot_ref,
+        )
+    except (training_service.TrainingError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post(
+    "/api/domains/current/advice/round/close",
+    tags=["通用查询"],
+    summary="收一轮图谱改进（先落判据）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "四条判据结果、推荐 / 实际收口结论、写入的 round_closed 事件与轮次清单。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def advice_round_close(req: AdviceRoundCloseRequest, request: Request):
+    """收一轮（#512 / #514）：先逐条写 criterion_result，再按结果推荐收口结论。"""
+    _require_loopback(request)
+    ontology_id = _advice_identity()
+    try:
+        return advice_rounds.close_round(
+            ontology_id, req.round_id, outcome=req.outcome, note=req.note,
+        )
+    except (training_service.TrainingError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # ---------------- 在线编辑（v1.4.0：编辑模型 / 保存写回 / 下载） ----------------

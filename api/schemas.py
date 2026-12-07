@@ -328,6 +328,39 @@ class AdviceRequestCreate(BaseModel):
     note: str = Field("", max_length=200, description="可选的请求说明（不超过 200 字）。")
 
 
+class AdviceRoundOpenRequest(BaseModel):
+    """开一轮图谱改进（#512）：只写 `round_opened`，不引入轮次状态机。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    round_id: str = Field(
+        "",
+        description=(
+            "轮次号 `IR-YYYYMMDD-NN`；留空则按当日序号自动分配（首次 `-01`）。"
+            "与 CQ 训练轮共用同一形状校验。"
+        ),
+    )
+    baseline: str = Field("", description="可选：本轮基线（如上一版本体）。")
+    snapshot_ref: str = Field("", description="可选：本轮现场快照引用。")
+    note: str = Field("", description="可选：本轮目标与范围。")
+
+
+class AdviceRoundCloseRequest(BaseModel):
+    """收一轮图谱改进（#512 / #514）：先落判据，再写 `round_closed`。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    round_id: str = Field(..., description="要收口的改进轮号，如 `IR-20261207-01`。")
+    outcome: Literal["", "closed", "abandoned", "carried"] = Field(
+        "",
+        description=(
+            "收口结论：closed / abandoned / carried。留空采用判据推荐值"
+            "（有 fail 推荐 carried，否则 closed）；显式覆盖需在 note 写明理由。"
+        ),
+    )
+    note: str = Field("", description="可选：收口说明。")
+
+
 class AdvicePromptsRequest(BaseModel):
     """建议生成提示词保存（#392）：整份配置写回当前工作区。"""
 

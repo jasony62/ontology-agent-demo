@@ -338,6 +338,8 @@ def test_mcp_tools_are_read_only_and_reject_system_fields(ws):
         "ontology_advice_submit",
         "ontology_advice_resume",
         "ontology_advice_list",
+        "advice_round_open",
+        "advice_round_close",
     }
     before = _engine_sizes()
     context = tools["ontology_advice_context"]()

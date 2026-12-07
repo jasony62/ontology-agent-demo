@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from api import workspaces
+from advice import store as advice_store
 from ontology_plugin_sdk import process
 from cq import agenda, artifact_repo, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state
 from cq.constants import (
@@ -28,7 +29,10 @@ G3_ROUNDS = 3
 # #442 / #446：timeline(round_id=...) 的保留值——查「没有轮次归属」的条目。
 UNASSIGNED_ROUND = ROUND_UNASSIGNED
 # #446：四源按轮过滤时统一的来源顺序（响应里按源拆分未归属条数也用它）。
-TIMELINE_SOURCES = ("training", "audit", "regression", "iteration")
+# #513：建议事件读时并入时间线，作为第五源 `advice`，不写 training_log。
+TIMELINE_SOURCES = ("training", "audit", "regression", "iteration", "advice")
+# #512：图谱改进轮号前缀，与 CQ 训练轮 `R13-...` 天然隔离。
+ADVICE_ROUND_PREFIX = "IR-"
 
 
 class TrainingError(ValueError):
@@ -642,6 +646,42 @@ def _current_round(events: list[dict]) -> str:
     return ""
 
 
+def current_advice_round(ontology_id: str) -> str:
+    """当前**仍打开**的图谱改进轮（#512）；无则空串。
+
+    只看 `IR-` 前缀，与 CQ 训练轮互不干扰；按事件追加顺序维护开关状态，
+    最后一条开轮即当前，遇到同轮收口则清空。
+    """
+    current = ""
+    for event in _events(ontology_id):
+        content = event.get("content") or {}
+        rid = str(content.get("round_id") or "")
+        if not rid.startswith(ADVICE_ROUND_PREFIX):
+            continue
+        if event.get("event") == "round_opened":
+            current = rid
+        elif event.get("event") == "round_closed" and rid == current:
+            current = ""
+    return current
+
+
+def next_advice_round_id(ontology_id: str) -> str:
+    """当日下一个改进轮号 `IR-YYYYMMDD-NN`（#512）：跨日归零重排。"""
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    prefix = f"{ADVICE_ROUND_PREFIX}{day}-"
+    used: list[int] = []
+    for event in _events(ontology_id):
+        if event.get("event") != "round_opened":
+            continue
+        rid = str((event.get("content") or {}).get("round_id") or "")
+        if not rid.startswith(prefix):
+            continue
+        suffix = rid[len(prefix):]
+        if suffix.isdigit():
+            used.append(int(suffix))
+    return f"{prefix}{max(used, default=0) + 1:02d}"
+
+
 def resume(
     engine,
     ontology_id: str,
@@ -767,6 +807,8 @@ def _category(event: str) -> str:
         return "decisions"
     if event in {"iteration_started", "iteration_applied", "iteration_accepted"}:
         return "iterations"
+    if event in _ADVICE_ACTION_LABELS:
+        return "advice"
     return "observations"
 
 
@@ -793,6 +835,16 @@ _EVENT_LABELS = {
     "advice_skipped": "零建议声明",
     "open_item_recorded": "未关项登记",
     "open_item_closed": "未关项关闭",
+}
+
+# #513：建议动作的中文名；`kind` 原样保留动作码，只翻译展示与分类。
+_ADVICE_ACTION_LABELS = {
+    "submit": "提交建议",
+    "approve_apply": "采纳并写入本体",
+    "revise": "退回修改",
+    "reject": "拒绝",
+    "defer": "暂缓",
+    "approve_blocked": "预检未过",
 }
 
 # 用户可见的中文动作名（#252）；码本身仍原样落盘，只翻译展示。
@@ -949,6 +1001,15 @@ def _audit_summary(entry: dict) -> str:
     label = _AUDIT_ACTION_LABELS.get(str(entry.get("action") or ""), "题集变更")
     case_id = str(entry.get("case_id") or "").strip()
     return f"{label} {case_id}".strip()
+
+
+def _advice_summary(proposal: dict, event: dict) -> str:
+    """建议事件 → 一句人话（#513）：动作 + 标题，有备注再接备注。"""
+    label = _ADVICE_ACTION_LABELS.get(str(event.get("action") or ""), "建议更新")
+    title = str(proposal.get("title") or "").strip()
+    note = str(event.get("note") or "").strip()
+    text = f"{label}：{title}" if title else label
+    return f"{text}：{note}" if note else text
 
 
 def _after(ts: str, since: str) -> bool:
@@ -1115,13 +1176,41 @@ def timeline(
             "content": archive,
         })
 
+    for proposal in advice_store.read(ontology_id).get("proposals") or []:
+        # 建议不挂题：按题过滤时整类排除，不报错也不误留。
+        if wanted_case:
+            continue
+        pid = str(proposal.get("id") or "")
+        if not pid:
+            continue
+        for event in proposal.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            rid = str(event.get("round_id") or proposal.get("round_id") or "")
+            content = {**event, "round_id": rid, "proposal_id": pid}
+            items.append({
+                "source": "advice",
+                "category": "advice",
+                "kind": str(event.get("action") or ""),
+                "ts": event.get("at"),
+                "ref": pid,
+                "case_id": "",
+                "short_id": "",
+                "summary": _advice_summary(proposal, event),
+                "actor_type": event.get("actor_type"),
+                "actor": event.get("actor"),
+                "round_id": rid,
+                "content": content,
+            })
+
     items = [item for item in items if _after(str(item.get("ts") or ""), since)]
     if wanted:
         items = [
             item for item in items
             if item["category"] in wanted or item["kind"] in wanted
         ]
-    # #446：四源都贴轮次，过滤与「未归属」统计不再只作用于训练事件。
+    # #446：各源都贴轮次，过滤与「未归属」统计不再只作用于训练事件。
+    # #513：`advice` 为第五源（读时合并），未归属建议事件同样进统计。
     # #458：体验 / 埋点事件本就不属于任何一轮，单独计数，不污染判据 2。
     unassigned_by_source = {source: 0 for source in TIMELINE_SOURCES}
     round_agnostic_by_source = {source: 0 for source in TIMELINE_SOURCES}

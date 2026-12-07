@@ -132,7 +132,11 @@ def check_write_audit(
     audit_entries: Sequence[Mapping[str, Any]],
     proposal_ids: Iterable[str],
 ) -> dict:
-    """C3：本轮写盘必须有结构化审计，且改前 / 改后 / 原因 / 建议号齐全。"""
+    """C3：本轮写盘必须有结构化审计，且改前 / 改后 / 原因 / 建议号齐全。
+
+    #522 缺口 C：有写盘尝试但全被 G1/G2 拦截时，与「根本没改」分开说——
+    审计里有 blocked 条目，不能让 note 写成「本轮无写盘」。
+    """
     ids = {str(pid) for pid in proposal_ids}
     relevant = [
         entry for entry in audit_entries
@@ -140,6 +144,17 @@ def check_write_audit(
         and str(entry.get("outcome") or "ok") == "ok"
     ]
     if not relevant:
+        blocked = [
+            entry for entry in audit_entries
+            if str(entry.get("proposal_id") or "") in ids
+            and str(entry.get("outcome") or "") == "blocked"
+        ]
+        if blocked:
+            return _result(
+                "write_audit_complete", "not_applicable",
+                note=f"本轮写盘全部被拦截（{len(blocked)} 条），无成功写盘",
+                evidence_ref=f"timeline:{round_id}",
+            )
         return _result(
             "write_audit_complete", "not_applicable",
             note="本轮无写盘", evidence_ref=f"timeline:{round_id}",
@@ -169,6 +184,17 @@ def _pass_count(run: Mapping[str, Any]) -> int:
         return 0
 
 
+def _total(run: Mapping[str, Any]) -> int:
+    try:
+        return int(run.get("total") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ran_at(run: Mapping[str, Any]) -> str:
+    return str(run.get("ran_at") or "")
+
+
 def _failed_ids(run: Mapping[str, Any], baseline_states: Mapping[str, str]) -> list[str]:
     failed = []
     for case in run.get("cases") or []:
@@ -183,45 +209,32 @@ def _failed_ids(run: Mapping[str, Any], baseline_states: Mapping[str, str]) -> l
     return failed
 
 
-def check_regression_not_degraded(
-    round_id: str,
-    round_runs: Sequence[Mapping[str, Any]],
-    history_runs: Sequence[Mapping[str, Any]],
+def _compare(
+    current: Mapping[str, Any],
+    baseline: Mapping[str, Any],
     *,
-    has_write: bool,
+    suffix: str = "",
 ) -> dict:
-    """C4：写盘后回归通过数不低于最近一次历史基线。
-
-    零写盘 → not_applicable；无历史基线 / 无本轮 run → unverified；
-    通过数下降 → fail 并列出退化题。
-    """
-    if not has_write:
-        return _result(
-            "regression_not_degraded", "not_applicable",
-            note="本轮无写盘", evidence_ref=f"timeline:{round_id}",
-        )
-    if not round_runs:
+    """两次 run 的通过数比较；题集规模不同时判「不可比」而不是退化（#522）。"""
+    run_ref = f"runs:{current.get('run_id') or _ran_at(current)}"
+    current_total = _total(current)
+    baseline_total = _total(baseline)
+    if current_total != baseline_total:
         return _result(
             "regression_not_degraded", "unverified",
-            note="本轮写盘后没有回归 run", evidence_ref=f"timeline:{round_id}",
+            note=(
+                f"题集规模不同（本轮 {current_total} / 基线 {baseline_total}），"
+                f"通过数不可比{suffix}"
+            ),
+            evidence_ref=run_ref,
         )
-    baseline = next(
-        (run for run in history_runs if str(run.get("round_id") or "") != round_id),
-        None,
-    )
-    if baseline is None:
-        return _result(
-            "regression_not_degraded", "unverified",
-            note="基线缺失：没有历史回归 run", evidence_ref=f"timeline:{round_id}",
-        )
-    current = round_runs[0]
     current_pass = _pass_count(current)
     baseline_pass = _pass_count(baseline)
-    run_ref = f"runs:{current.get('run_id') or current.get('ran_at')}"
     if current_pass >= baseline_pass:
         return _result(
             "regression_not_degraded", "pass",
-            note=f"通过 {current_pass}（基线 {baseline_pass}）", evidence_ref=run_ref,
+            note=f"通过 {current_pass}（基线 {baseline_pass}）{suffix}",
+            evidence_ref=run_ref,
         )
     baseline_states = {
         str(case.get("id")): str(case.get("state") or "")
@@ -232,9 +245,121 @@ def check_regression_not_degraded(
     detail = f"：{'、'.join(failed)}" if failed else ""
     return _result(
         "regression_not_degraded", "fail",
-        note=f"通过数 {current_pass} < 基线 {baseline_pass}{detail}",
+        note=f"通过数 {current_pass} < 基线 {baseline_pass}{detail}{suffix}",
         evidence_ref=run_ref,
     )
+
+
+def check_regression_not_degraded(
+    round_id: str,
+    round_runs: Sequence[Mapping[str, Any]],
+    history_runs: Sequence[Mapping[str, Any]],
+    *,
+    has_write: bool,
+    write_ts: tuple[str, str] | None = None,
+) -> dict:
+    """C4：写盘后回归通过数不低于写盘前（#514 / #522）。
+
+    `write_ts` 是本轮成功写盘的时间窗 `(首次, 末次)`。给了就按时间取基线
+    （首次写盘前最近一条）与 after（末次写盘后最近一条），不再依赖
+    `list_runs` 的返回位置；没给则保持原行为：按上一轮历史 run 对比。
+
+    零写盘 → not_applicable；写盘前 / 后缺 run、题集规模不可比、写盘与
+    回归落在同一秒无法分辨先后 → unverified；通过数下降 → fail。
+    """
+    if not has_write:
+        return _result(
+            "regression_not_degraded", "not_applicable",
+            note="本轮无写盘", evidence_ref=f"timeline:{round_id}",
+        )
+
+    if write_ts is None:
+        # 退化路径：老调用方没有写盘时间，按「上一轮」对比（#514 原语义）。
+        if not round_runs:
+            return _result(
+                "regression_not_degraded", "unverified",
+                note="本轮写盘后没有回归 run", evidence_ref=f"timeline:{round_id}",
+            )
+        baseline = next(
+            (run for run in history_runs if str(run.get("round_id") or "") != round_id),
+            None,
+        )
+        if baseline is None:
+            return _result(
+                "regression_not_degraded", "unverified",
+                note="基线缺失：没有历史回归 run", evidence_ref=f"timeline:{round_id}",
+            )
+        return _compare(
+            round_runs[0], baseline,
+            suffix="；未提供写盘时间，按上一轮对比",
+        )
+
+    first_ts, last_ts = (str(write_ts[0]), str(write_ts[1]))
+
+    # 时间窗内的 run 必须带 ran_at；没有时间戳的 run 无法参与前后判定。
+    timed = [run for run in list(round_runs) + list(history_runs) if _ran_at(run)]
+
+    baseline_pool = [run for run in timed if _ran_at(run) < first_ts]
+    baseline = max(baseline_pool, key=_ran_at) if baseline_pool else None
+
+    after_pool = [
+        run for run in round_runs if _ran_at(run) and _ran_at(run) > last_ts
+    ]
+    if not after_pool:
+        # 本轮没跑：写盘后别的轮次跑过的回归也能当 after（时间上确实在写盘后）。
+        after_pool = [
+            run for run in history_runs if _ran_at(run) and _ran_at(run) > last_ts
+        ]
+    current = min(after_pool, key=_ran_at) if after_pool else None
+
+    same_second = any(
+        _ran_at(run) in {first_ts, last_ts} for run in timed
+    )
+    ambiguous = (
+        "写盘与回归记录在同一秒（时间精度到秒），无法判断先后"
+        if same_second else ""
+    )
+
+    if current is None and baseline is None:
+        return _result(
+            "regression_not_degraded", "unverified",
+            note=ambiguous or "写盘前后都没有回归 run",
+            evidence_ref=f"timeline:{round_id}",
+        )
+    if current is None:
+        return _result(
+            "regression_not_degraded", "unverified",
+            note=ambiguous or "本轮写盘后没有回归 run（末次写盘后无 run）",
+            evidence_ref=f"timeline:{round_id}",
+        )
+    if baseline is None:
+        return _result(
+            "regression_not_degraded", "unverified",
+            note=ambiguous or "基线缺失：写盘前没有回归 run",
+            evidence_ref=f"timeline:{round_id}",
+        )
+    return _compare(current, baseline)
+
+
+def _write_window(
+    round_ids: Iterable[str],
+    audit_entries: Sequence[Mapping[str, Any]],
+) -> tuple[str, str] | None:
+    """本轮成功写盘的时间窗 `(首次, 末次)`（#522）；没有成功写盘时 None。
+
+    只取 `outcome == "ok"` 的条目：被拦截的写盘没有改变本体，不能当分界。
+    """
+    ids = {str(pid) for pid in round_ids}
+    stamps = sorted({
+        str(entry.get("ts") or "")
+        for entry in audit_entries
+        if str(entry.get("proposal_id") or "") in ids
+        and str(entry.get("outcome") or "ok") == "ok"
+        and str(entry.get("ts") or "")
+    })
+    if not stamps:
+        return None
+    return stamps[0], stamps[-1]
 
 
 def evaluate(
@@ -268,7 +393,9 @@ def evaluate(
         check_human_adoption(round_id, timeline_items, tool_names),
         check_write_audit(round_id, audit_entries, round_ids),
         check_regression_not_degraded(
-            round_id, round_runs, history_runs, has_write=has_write,
+            round_id, round_runs, history_runs,
+            has_write=has_write,
+            write_ts=_write_window(round_ids, audit_entries),
         ),
     ]
 

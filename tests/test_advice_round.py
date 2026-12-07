@@ -237,6 +237,169 @@ def test_regression_boundaries():
     )["result"] == "unverified"
 
 
+def _timed(
+    run_id: str,
+    ran_at: str,
+    passed: int,
+    total: int = 8,
+    *,
+    round_id: str = "IR-x",
+) -> dict:
+    """带写盘时间的回归 run（#522）；`total` 与通过数可分开指定以测规模校验。"""
+    states = {
+        f"Q{i}": ("pass" if i <= passed else "fail")
+        for i in range(1, total + 1)
+    }
+    return {
+        "run_id": run_id, "round_id": round_id, "pass": passed, "total": total,
+        "ran_at": ran_at,
+        "cases": [
+            {"id": cid, "short_id": cid, "state": state}
+            for cid, state in states.items()
+        ],
+    }
+
+
+# #522：写盘时间窗为 (首次, 末次) 两次成功写盘的 ts。
+WRITE_TS = ("2026-12-07T10:00:00+00:00", "2026-12-07T10:05:00+00:00")
+
+
+def test_regression_uses_write_window_not_history_position():
+    """验收 1 / 2：基线按写盘时间取，而非历史列表第一条。
+
+    历史第一条是更晚（写盘后）的 8/8；旧实现会拿它当基线判 fail。
+    按时间窗应取写盘前最近的 6/8，判 pass；颠倒历史顺序结论不变。
+    """
+    before = _timed("r-before", "2026-12-07T09:00:00+00:00", 6, 8, round_id="IR-old")
+    late = _timed("r-late", "2026-12-07T11:00:00+00:00", 8, 8, round_id="IR-late")
+    after = _timed("r-after", "2026-12-07T12:00:00+00:00", 7, 8)
+
+    def result(history):
+        return ic.check_regression_not_degraded(
+            "IR-x", [after], history, has_write=True, write_ts=WRITE_TS,
+        )
+
+    first = result([late, before])
+    assert first["result"] == "pass"
+    assert "基线 6" in first["note"]
+
+    reversed_order = result([before, late])
+    assert reversed_order["result"] == "pass"
+    assert reversed_order["note"] == first["note"]
+
+
+def test_regression_baseline_after_first_write_is_missing():
+    """验收 3：写盘后跑过回归（写在历史里）不能当基线，判 unverified。"""
+    late = _timed("r-late", "2026-12-07T11:00:00+00:00", 8, 8, round_id="IR-late")
+    after = _timed("r-after", "2026-12-07T12:00:00+00:00", 7, 8)
+
+    result = ic.check_regression_not_degraded(
+        "IR-x", [after], [late], has_write=True, write_ts=WRITE_TS,
+    )
+    assert result["result"] == "unverified"
+    assert "基线缺失" in result["note"]
+
+
+def test_regression_after_last_write_missing_is_distinguishable():
+    """验收 4：末次写盘后没有 run → unverified，note 与「基线缺失」可区分。"""
+    before = _timed("r-before", "2026-12-07T09:00:00+00:00", 6, 8, round_id="IR-old")
+
+    result = ic.check_regression_not_degraded(
+        "IR-x", [], [before], has_write=True, write_ts=WRITE_TS,
+    )
+    assert result["result"] == "unverified"
+    assert "写盘后没有回归 run" in result["note"]
+    assert "基线缺失" not in result["note"]
+
+
+def test_regression_incomparable_totals_is_unverified_with_both_numbers():
+    """验收 5：题集规模不同 → unverified，note 含两个规模数字，不判退化。"""
+    before = _timed("r-before", "2026-12-07T09:00:00+00:00", 8, 8, round_id="IR-old")
+    subset = _timed("r-subset", "2026-12-07T12:00:00+00:00", 2, 2)
+
+    result = ic.check_regression_not_degraded(
+        "IR-x", [subset], [before], has_write=True, write_ts=WRITE_TS,
+    )
+    assert result["result"] == "unverified"
+    assert "本轮 2" in result["note"] and "基线 8" in result["note"]
+    assert "不可比" in result["note"]
+
+
+def test_regression_zero_write_stays_not_applicable():
+    """验收 6：零写盘仍 not_applicable，与时间窗无关。"""
+    result = ic.check_regression_not_degraded(
+        "IR-x", [], [], has_write=False, write_ts=WRITE_TS,
+    )
+    assert result["result"] == "not_applicable"
+
+
+def test_write_audit_blocked_only_is_not_no_write():
+    """验收 7：有 blocked 无 ok → not_applicable，note 说「被拦截」。"""
+    blocked = [{"proposal_id": "P1", "outcome": "blocked"}]
+    result = ic.check_write_audit("IR-x", blocked, ["P1"])
+    assert result["result"] == "not_applicable"
+    assert "被拦截" in result["note"]
+    assert "本轮无写盘" != result["note"]
+
+
+def test_regression_without_write_ts_keeps_previous_round_semantics():
+    """验收 8：不传 write_ts → 按上一轮对比，note 注明退化口径。"""
+    before = _run("IR-old", 6, {"Q1": "pass", "Q2": "pass", "Q3": "pass"}, "r0")
+    after = _run("IR-x", 7, {"Q1": "pass", "Q2": "pass", "Q3": "pass"}, "r1")
+
+    result = ic.check_regression_not_degraded(
+        "IR-x", [after], [before], has_write=True,
+    )
+    assert result["result"] == "pass"
+    assert "按上一轮对比" in result["note"]
+
+
+def test_regression_same_second_is_ambiguous_not_guessed():
+    """验收 9：写盘与回归同一秒 → unverified，说明无法分辨先后，不猜。"""
+    same = _timed("r-same", WRITE_TS[0], 7, 8)
+
+    result = ic.check_regression_not_degraded(
+        "IR-x", [same], [], has_write=True, write_ts=WRITE_TS,
+    )
+    assert result["result"] == "unverified"
+    assert "同一秒" in result["note"]
+
+
+def test_evaluate_derives_write_window_from_ok_audit():
+    """验收 1 的编排侧：evaluate 从成功写盘 ts 派生时间窗并据此判 C4。"""
+    rid = "IR-20261207-01"
+    proposal = {
+        "id": "P1", "round_id": rid,
+        "events": [{"action": "submit", "at": "2026-12-07T09:00:00+00:00"}],
+    }
+    timeline = [{
+        "source": "advice", "kind": "submit", "ref": "P1", "round_id": rid,
+        "ts": "2026-12-07T09:00:00+00:00",
+        "content": {"at": "2026-12-07T09:00:00+00:00"},
+    }]
+    audit = [{
+        "proposal_id": "P1", "outcome": "ok",
+        "ts": "2026-12-07T10:00:00+00:00",
+        "before_hash": "a", "after_hash": "b", "reason": "采纳",
+    }]
+    results = ic.evaluate(
+        rid,
+        timeline_items=timeline,
+        proposals=[proposal],
+        audit_entries=audit,
+        round_runs=[_timed("r-after", "2026-12-07T12:00:00+00:00", 7, 8, round_id=rid)],
+        history_runs=[
+            _timed("r-late", "2026-12-07T11:00:00+00:00", 8, 8, round_id="IR-late"),
+            _timed("r-before", "2026-12-07T09:00:00+00:00", 6, 8, round_id="IR-old"),
+        ],
+        has_write=True,
+    )
+    c4 = next(r for r in results if r["criterion"] == "regression_not_degraded")
+    assert c4["result"] == "pass"
+    assert "基线 6" in c4["note"]
+    assert "未提供写盘时间" not in c4["note"]
+
+
 def test_failed_criterion_recommends_carried_and_writes_note(client, ws, monkeypatch):
     """验收 7：存在 fail → 推荐 carried，round_closed.note 带失败判据。"""
     rid = _open(client)

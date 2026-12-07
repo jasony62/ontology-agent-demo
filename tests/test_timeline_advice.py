@@ -115,3 +115,43 @@ def test_advice_events_do_not_enter_training_log(ws):
     assert process.detect_timeline_gaps(events)["missing"] == []
     # 建议事件只出现在时间线视图里
     assert all(item["source"] == "advice" for item in _items())
+
+
+# ---------------------------------------------------------------- #522 字段守护
+
+
+def test_advice_item_shape_matches_training_item(ws):
+    """#522 验收 11：advice 条目与训练条目字段集逐个一致，拦得住后续漂移。
+
+    比的是「逐条对逐条」的 key 集合，不是两源的并集——并集会掩盖「某一条少
+    字段」。训练条目加键而建议条目没加时，这里直接变红。
+    """
+    training_service.training_write(WS, "round_opened", {"round_id": "IR-20261207-01"})
+    _create("补公理", round_id="IR-20261207-01")
+
+    items = _items()
+    training = [item for item in items if item["source"] == "training"]
+    advice = [item for item in items if item["source"] == "advice"]
+    assert training and advice
+
+    for adv in advice:
+        for item in training:
+            assert set(adv) == set(item), (
+                f"字段漂移：advice {sorted(adv)} vs training {sorted(item)}"
+            )
+
+
+def test_advice_shape_guard_rejects_any_missing_key(ws):
+    """守护用例本身有效：从 advice 条目删掉任一键，字段集比对必须失败。"""
+    training_service.training_write(WS, "round_opened", {"round_id": "IR-20261207-01"})
+    _create("补公理", round_id="IR-20261207-01")
+
+    items = _items()
+    training = next(item for item in items if item["source"] == "training")
+    advice = next(item for item in items if item["source"] == "advice")
+    assert set(advice) == set(training)
+
+    for key in sorted(training):
+        drifted = {k: v for k, v in advice.items() if k != key}
+        assert set(drifted) != set(training), f"删掉 {key} 后仍被判同构"
+

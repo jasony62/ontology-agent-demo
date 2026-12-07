@@ -137,6 +137,18 @@
 .workspace-graph .graph-row { display: flex; gap: 10px; min-height: 0; }
 .workspace-graph .graph-col { flex: 1 1 480px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .workspace-graph .graph-side { flex: 0 1 320px; min-width: 220px; min-height: 0; overflow-y: auto; container-type: inline-size; }
+/* #516：内容常高于可视区（1280 下实测 1027 / 476），滚动本就可达；
+   缺的是可发现性——overlay 滚动条默认不可见，观感像「没有滚动容器」。
+   常驻留槽 + 8px 滚动条让「还能往下看」一眼可见。 */
+.workspace-graph .graph-side {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.workspace-graph .graph-side::-webkit-scrollbar { width: 8px; }
+.workspace-graph .graph-side::-webkit-scrollbar-thumb {
+  background: var(--border-strong); border-radius: 4px;
+}
+.workspace-graph .graph-side::-webkit-scrollbar-track { background: transparent; }
 .workspace-graph .graph-shell { flex: 1 1 auto; min-height: 0; }
 .workspace-graph .graph-wrap { flex: 1 1 auto; height: auto; min-height: 0; }
 .workspace-graph .graph-fallback { height: 100%; min-height: 180px; }

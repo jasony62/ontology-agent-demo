@@ -654,6 +654,28 @@ python scripts/query.py capability_match --task t_login_dev          # HTTP
 python scripts/query.py capability_match --task t_login_dev --local  # 内嵌引擎
 ```
 
+### 10.5 前端布局基线（#516 / #517）
+
+工作台是桌面端工具，不是响应式营销页，支持范围写死在这里：
+
+- **最低支持逻辑宽度 1280px**；视口窄于 1280 时 `WorkspaceSplit` 回退为左侧竖直标签页，
+  不再强行并排。
+- **推荐 ≥ 1440px**；1280×672（1920×1080 @150%）是企业最常见的下限档位，必须可用。
+- **1280 是「双栏最窄态」**：编辑器折叠时画布 / 侧栏左右排（row），打开编辑器时上下堆叠
+  （column）。这是有意设计，不是缺陷；两种形态都要满足「工具栏不溢出、页头不叠字」。
+
+两处关键断点各自依据真实可用宽度，不要互相挪用：
+
+| 断点 | 依据 | 行为 |
+|---|---|---|
+| `@container graph-canvas (max-width: 920px)` | **画布列**宽度（不含侧栏与 gap） | 工具栏次要控件收进「更多」 |
+| `@container graph-pane (max-width: 900px)` | 整块工作区宽度 | 画布与侧栏上下堆叠 |
+| `@media (max-width: 1366px)` | 视口宽度 | 页头动作组收进「更多」 |
+
+几何验收不能只看截图。仓库没有引入 Playwright，量测口径固化在
+`frontend/app/scripts/check-layout-1280.js`：`npm run dev` 后在 1280×672 的
+DevTools Console 粘贴执行，按 PASS / FAIL 逐项核对；1440×900 与三种领域模式各跑一次。
+
 ---
 
 ## 11. 测试

@@ -11,7 +11,9 @@
 按 `(source, source_id)` 去重：同一建议只保留最新一条；人改过的条目不
 再被自动覆盖；人删掉自动条目时记抑制键，下次不再被收回来。
 
-第 1 期只做「沉淀 + 注入 + 人可见」，不做违反检测。
+边界：负责「沉淀 + 注入 + 人可见」，并给每条要求一个**可选**机检描述（#509，
+只收确定性形态）；扫描在建议校验时输出「疑似违反（请复核）」，不保证 LLM 遵守、
+不拦截入库。归纳候选（#510）只出候选，合并必须由人确认。
 """
 
 from __future__ import annotations
@@ -25,7 +27,17 @@ from pathlib import Path
 
 from api import workspaces
 from cq import prompts_store
-from cq.requirements import rule_from_comment
+from cq.requirements import (
+    COMMON_ID,
+    COMMON_SCOPE,
+    DOMAIN_SCOPE,
+    LOAD_LIMIT,
+    SCOPES,
+    candidate_groups,
+    derive_check,
+    normalize_check,
+    rule_from_comment,
+)
 
 FILE_NAME = "ontology_improvement_requirements.json"
 VERSION = 1
@@ -52,6 +64,17 @@ def path(ontology_id: str) -> Path:
     return target
 
 
+def common_path() -> Path:
+    """通用改进要求的落点：与出题要求同级，独立于任何领域。"""
+    root = workspaces.root().resolve()
+    target = (workspaces.workspace_dir(COMMON_ID) / FILE_NAME).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"通用改进要求路径越界：{target} 不在 {root} 之内") from exc
+    return target
+
+
 def _empty() -> dict:
     return {"version": VERSION, "updated_at": None, "items": [], "suppressed": []}
 
@@ -72,7 +95,10 @@ def _read(target: Path) -> dict:
 
 
 def _write(ontology_id: str, data: dict) -> None:
-    target = path(ontology_id)
+    _write_path(path(ontology_id), data)
+
+
+def _write_path(target: Path, data: dict) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     data = {**data, "version": VERSION, "updated_at": _now()}
     tmp = target.with_suffix(".json.tmp")
@@ -82,6 +108,24 @@ def _write(ontology_id: str, data: dict) -> None:
 
 def _key(source: str, source_id: str | None) -> str:
     return f"{source}:{source_id or ''}"
+
+
+def _effective_check(item: dict) -> dict | None:
+    raw = item.get("check")
+    if raw is not None:
+        try:
+            return normalize_check(raw)
+        except ValueError:
+            return None
+    return derive_check(str(item.get("text") or ""), str(item.get("rule") or ""))
+
+
+def _decorate(item: dict) -> dict:
+    scope = str(item.get("scope") or DOMAIN_SCOPE)
+    if scope not in SCOPES:
+        scope = DOMAIN_SCOPE
+    check = _effective_check(item)
+    return {**item, "scope": scope, "check": check, "machine_checkable": check is not None}
 
 
 def _clean_text(value) -> str:
@@ -109,14 +153,72 @@ def rules(ontology_id: str) -> list[str]:
     return [str(item.get("rule") or item.get("text") or "") for item in items(ontology_id)]
 
 
+def load_common() -> dict:
+    try:
+        return _read(common_path())
+    except ValueError:
+        return _empty()
+
+
+def merged_items(ontology_id: str) -> list[dict]:
+    """两级合并：领域级在前，通用级补足；同 id 时领域级覆盖通用级。"""
+    domain = [
+        _decorate({**item, "scope": DOMAIN_SCOPE})
+        for item in load(ontology_id)["items"]
+    ]
+    domain_ids = {str(item.get("id") or "") for item in domain}
+    common = [
+        _decorate({**item, "scope": COMMON_SCOPE})
+        for item in load_common()["items"]
+        if str(item.get("id") or "") not in domain_ids
+    ]
+    return domain + common
+
+
 def view(ontology_id: str) -> dict:
     data = load(ontology_id)
+    values = merged_items(ontology_id)
+    common_count = sum(1 for item in values if item.get("scope") == COMMON_SCOPE)
     return {
         "ontology_id": ontology_id,
         "source": "workspace" if path(ontology_id).is_file() else "empty",
         "updated_at": data["updated_at"],
-        "count": len(data["items"]),
-        "items": data["items"],
+        "count": len(values),
+        "common_count": common_count,
+        "domain_count": len(values) - common_count,
+        "items": values,
+    }
+
+
+def guidance(ontology_id: str, *, limit: int = LOAD_LIMIT) -> dict:
+    values = merged_items(ontology_id)
+    try:
+        limit = max(0, int(limit))
+    except (TypeError, ValueError):
+        limit = LOAD_LIMIT
+    loaded = values[:limit] if limit else []
+    return {
+        "items": loaded,
+        "total": len(values),
+        "loaded": len(loaded),
+        "limit": limit,
+        "truncated": len(values) > len(loaded),
+        "notice": (
+            f"本次只加载前 {len(loaded)} 条要求，其余 {len(values) - len(loaded)} 条未加载"
+            f"（上限 {limit} 条）；请先归纳合并。"
+            if len(values) > len(loaded) else ""
+        ),
+    }
+
+
+def induction_candidates(ontology_id: str, *, threshold: float = 0.45) -> dict:
+    values = merged_items(ontology_id)
+    groups = candidate_groups(values, threshold=threshold)
+    return {
+        "ontology_id": ontology_id,
+        "threshold": threshold,
+        "groups": groups,
+        "total_candidates": sum(group["count"] for group in groups),
     }
 
 
@@ -161,6 +263,9 @@ def upsert(
         "rule": _clean_rule(raw.get("rule"), text),
         "source": source,
         "source_id": source_id,
+        "scope": DOMAIN_SCOPE,
+        "check": normalize_check(raw.get("check")),
+        "merged_from": [],
         "created_at": _now(),
         "updated_at": _now(),
         "created_by": by,
@@ -213,11 +318,13 @@ def remove(ontology_id: str, item_id: str) -> dict:
 
 
 def replace(ontology_id: str, raw_items: list, *, by: str = "human/web") -> list[dict]:
-    """整份保存（前端配置面板）；保留已有 id 的创建时间与人工编辑标记。"""
-    existing = {str(item.get("id")): item for item in items(ontology_id)}
-    cleaned: list[dict] = []
+    """整份保存（前端配置面板）；按 scope 拆分写入通用 / 领域两份资产。"""
+    if not isinstance(raw_items, list):
+        raise ValueError("要求条目必须是数组")
+    existing = {str(item.get("id")): item for item in merged_items(ontology_id)}
+    buckets: dict[str, list[dict]] = {DOMAIN_SCOPE: [], COMMON_SCOPE: []}
     seen: set[str] = set()
-    for raw in raw_items[:MAX_ITEMS]:
+    for raw in raw_items:
         if not isinstance(raw, dict):
             raise ValueError("要求条目必须是对象")
         text = _clean_text(raw.get("text"))
@@ -232,25 +339,106 @@ def replace(ontology_id: str, raw_items: list, *, by: str = "human/web") -> list
             continue
         seen.add(key)
         previous = existing.get(str(raw.get("id") or ""))
+        scope = str(raw.get("scope") or (previous or {}).get("scope") or DOMAIN_SCOPE)
+        if scope not in SCOPES:
+            raise ValueError(f"未知适用范围：{scope!r}；允许：{' / '.join(SCOPES)}")
         base = previous or {
             "id": uuid.uuid4().hex[:12],
             "created_at": _now(),
             "created_by": by,
         }
-        cleaned.append({
+        buckets[scope].append({
             **base,
             "text": text,
             "rule": _clean_rule(raw.get("rule"), text),
             "source": source,
             "source_id": source_id,
+            "scope": scope,
+            "check": normalize_check(raw.get("check", (previous or {}).get("check"))),
+            "merged_from": raw.get("merged_from", (previous or {}).get("merged_from")) or [],
             "edited": True if previous is None else bool(previous.get("edited")) or True,
             "updated_at": _now(),
             "updated_by": by,
         })
-    data = load(ontology_id)
-    data["items"] = cleaned
-    _write(ontology_id, data)
-    return cleaned
+    for scope, values in buckets.items():
+        if len(values) > MAX_ITEMS:
+            raise ValueError(f"改进要求最多 {MAX_ITEMS} 条，请先归纳合并")
+        data = load_common() if scope == COMMON_SCOPE else load(ontology_id)
+        data["items"] = values
+        target = common_path() if scope == COMMON_SCOPE else path(ontology_id)
+        _write_path(target, data)
+    return merged_items(ontology_id)
+
+
+def merge(
+    ontology_id: str,
+    item_ids: list[str],
+    *,
+    text: str,
+    rule: str | None = None,
+    by: str = "human/web",
+) -> dict:
+    """人确认后把多条改进要求合并成一条，并保留 `merged_from` 溯源。"""
+    ids = [str(value) for value in item_ids or [] if str(value)]
+    if len(ids) < 2:
+        raise ValueError("合并至少需要两条要求")
+    domain = load(ontology_id)
+    common = load_common()
+    hits = [
+        item for item in domain["items"] + common["items"]
+        if str(item.get("id")) in ids
+    ]
+    if len(hits) != len(ids):
+        raise ValueError("有要求不存在或已删除，请刷新后重试")
+    scopes = {str(item.get("scope") or DOMAIN_SCOPE) for item in hits}
+    if len(scopes) != 1:
+        raise ValueError("只能合并同一适用范围的要求")
+    scope = next(iter(scopes))
+    merged_text = _clean_text(text)
+    merged = {
+        "id": uuid.uuid4().hex[:12],
+        "text": merged_text,
+        "rule": _clean_rule(rule, merged_text),
+        "source": "manual",
+        "source_id": None,
+        "scope": scope,
+        "check": normalize_check(_merge_check(hits)),
+        "merged_from": [
+            {
+                "id": item.get("id"),
+                "text": item.get("text"),
+                "rule": item.get("rule"),
+                "source": item.get("source"),
+                "source_id": item.get("source_id"),
+            }
+            for item in hits
+        ],
+        "created_at": _now(),
+        "updated_at": _now(),
+        "created_by": by,
+        "edited": True,
+    }
+    target = common if scope == COMMON_SCOPE else domain
+    target["items"] = [item for item in target["items"] if str(item.get("id")) not in ids]
+    for item in hits:
+        key = _key(str(item.get("source")), item.get("source_id"))
+        if key not in target["suppressed"]:
+            target["suppressed"].append(key)
+    target["items"].append(merged)
+    _write_path(common_path() if scope == COMMON_SCOPE else path(ontology_id), target)
+    return _decorate(merged)
+
+
+def _merge_check(hits: list[dict]) -> dict | None:
+    checks = [_effective_check(item) for item in hits]
+    if not checks or any(check is None for check in checks):
+        return None
+    if {check["kind"] for check in checks} == {"forbid_terms"}:
+        terms: list[str] = []
+        for check in checks:
+            terms.extend(check.get("terms") or [])
+        return {"kind": "forbid_terms", "terms": list(dict.fromkeys(terms))}
+    return None
 
 
 def collect_review(
@@ -271,11 +459,20 @@ def collect_review(
 
 
 __all__ = [
+    "COMMON_SCOPE",
+    "DOMAIN_SCOPE",
+    "LOAD_LIMIT",
     "SOURCES",
     "collect_review",
+    "common_path",
     "count",
+    "guidance",
+    "induction_candidates",
     "items",
     "load",
+    "load_common",
+    "merge",
+    "merged_items",
     "path",
     "remove",
     "replace",

@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
-import type { CqPromptsConfig, CqPromptsPreviewResponse, CqPromptsResponse, CqRequirement } from '../api/client';
+import type {
+  CqPromptsConfig,
+  CqPromptsPreviewResponse,
+  CqPromptsResponse,
+  CqRequirement,
+  RequirementCandidateGroup,
+  RequirementCheck,
+} from '../api/client';
 import { expectedTypeLabel } from '../lib/cqLabels';
 
 const MIX_KEYS = ['retrieval', 'derived', 'counting', 'negative'] as const;
@@ -11,6 +18,21 @@ const SOURCE_LABELS: Record<string, string> = {
   manual: '手写',
 };
 
+const SCOPE_LABELS: Record<string, string> = {
+  domain: '领域级',
+  common: '通用级',
+};
+
+function checkTerms(item: CqRequirement | undefined): string {
+  const check = item?.check;
+  return check?.kind === 'forbid_terms' ? (check.terms ?? []).join('，') : '';
+}
+
+function buildCheck(terms: string): RequirementCheck | null {
+  const values = terms.split(/[，,]/).map((value) => value.trim()).filter(Boolean);
+  return values.length ? { kind: 'forbid_terms', terms: values } : null;
+}
+
 /**
  * 出题配置面板（#320 / #306）：只编辑当前工作区的出题口味项与出题要求。
  *
@@ -19,7 +41,8 @@ const SOURCE_LABELS: Record<string, string> = {
  *  - 不暴露锚点手写表——锚点来自运行时本体，手写表会让出题与质检口径打架；
  *  - 题型定义只读展示，配比 / 措辞规则 / 描述可改；
  *  - 出题要求来自审核意见、裁决反馈与手写，原文与规则并列，可改可删；
- *    第 1 期只保证「下次出题加载」，不保证智能体遵守。
+ *    注入不保证 LLM 遵守：能机检的条目会在质检时给出「疑似违反」告警，
+ *    其余条目如实标注「不可机检」，仍需人复核。
  */
 export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<CqPromptsResponse | null>(null);
@@ -40,9 +63,21 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
   const [adding, setAdding] = useState(false);
   const [newText, setNewText] = useState('');
   const [newRule, setNewRule] = useState('');
+  const [newTerms, setNewTerms] = useState('');
+  const [newScope, setNewScope] = useState<'domain' | 'common'>('domain');
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [editRule, setEditRule] = useState('');
+  const [editTerms, setEditTerms] = useState('');
+  const [editScope, setEditScope] = useState<'domain' | 'common'>('domain');
+
+  // #510：归纳候选（只读；人确认后才合并，确认前资产零变化）。
+  const [candidates, setCandidates] = useState<RequirementCandidateGroup[]>([]);
+  const [candidateBusy, setCandidateBusy] = useState(false);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
+  const [candidateNotice, setCandidateNotice] = useState<string | null>(null);
+  const [candidatePicks, setCandidatePicks] = useState<Record<string, boolean>>({});
+  const [candidateText, setCandidateText] = useState<Record<number, string>>({});
 
   // #320 补充：指令预览（只读、默认折叠）
   const [preview, setPreview] = useState<CqPromptsPreviewResponse | null>(null);
@@ -178,6 +213,62 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const loadCandidates = async () => {
+    setCandidateBusy(true);
+    setCandidateError(null);
+    setCandidateNotice(null);
+    try {
+      const next = await api.cqRequirementCandidates();
+      const groups = next.groups ?? [];
+      setCandidates(groups);
+      const picks: Record<string, boolean> = {};
+      const texts: Record<number, string> = {};
+      groups.forEach((group, index) => {
+        group.items.forEach((item) => {
+          if (item.id) picks[String(item.id)] = true;
+        });
+        texts[index] = group.suggested_text;
+      });
+      setCandidatePicks(picks);
+      setCandidateText(texts);
+      setCandidateNotice(
+        groups.length ? `发现 ${next.total_candidates} 条可归纳要求；确认前资产不会变化。` : '暂无归纳候选。',
+      );
+    } catch (e) {
+      setCandidateError(`读取归纳候选失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCandidateBusy(false);
+    }
+  };
+
+  const mergeCandidate = async (group: RequirementCandidateGroup, index: number) => {
+    const ids = group.items
+      .map((item) => String(item.id ?? ''))
+      .filter((id) => id && candidatePicks[id]);
+    if (ids.length < 2) {
+      setCandidateError('同一组至少勾选两条要求再合并');
+      return;
+    }
+    const text = String(candidateText[index] ?? group.suggested_text).trim();
+    if (!text) {
+      setCandidateError('合并后的原文不能为空');
+      return;
+    }
+    setCandidateBusy(true);
+    setCandidateError(null);
+    try {
+      await api.cqMergeRequirements(ids, text, group.suggested_rule);
+      const next = await api.cqRequirements();
+      setRequirements(next.items ?? []);
+      await loadCandidates();
+      setCandidateNotice('已合并；被合并条目记录在 merged_from 中，可核对溯源。');
+    } catch (e) {
+      setCandidateError(`合并失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCandidateBusy(false);
+    }
+  };
+
   const addRequirement = () => {
     const text = newText.trim();
     if (!text) {
@@ -186,10 +277,19 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
     }
     setRequirements((current) => ([
       ...current,
-      { id: `local-${Date.now()}`, text, rule: newRule.trim(), source: 'manual' },
+      {
+        id: `local-${Date.now()}`,
+        text,
+        rule: newRule.trim(),
+        source: 'manual',
+        scope: newScope,
+        check: buildCheck(newTerms),
+      },
     ]));
     setNewText('');
     setNewRule('');
+    setNewTerms('');
+    setNewScope('domain');
     setAdding(false);
     setReqError(null);
     setReqNotice('已加入清单，点「保存要求」后生效。');
@@ -199,6 +299,8 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
     setEditing(String(item.id ?? ''));
     setEditText(item.text);
     setEditRule(item.rule ?? '');
+    setEditTerms(checkTerms(item));
+    setEditScope(item.scope === 'common' ? 'common' : 'domain');
   };
 
   const commitEdit = (item: CqRequirement) => {
@@ -208,7 +310,13 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
     }
     setRequirements((current) => current.map((entry) => (
       entry === item
-        ? { ...entry, text: editText.trim(), rule: editRule.trim() }
+        ? {
+          ...entry,
+          text: editText.trim(),
+          rule: editRule.trim(),
+          scope: editScope,
+          check: buildCheck(editTerms),
+        }
         : entry
     )));
     setEditing(null);
@@ -312,7 +420,8 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
           <h4>出题要求</h4>
           <p className="guide-muted">
             审核意见与裁决反馈会自动收进这里；原文与规则并列，人可改可删。
-            下一次出题会加载 <b>{requirements.length}</b> 条规则——第 1 期只保证加载，不保证智能体遵守，请抽查新题。
+            下一次出题会加载 <b>{requirements.length}</b> 条规则。注入不保证 LLM 遵守：
+            可机检条目会在质检时给出「疑似违反（请复核）」，不可机检条目仍需人工复核。
           </p>
           {reqLoading && <div className="guide-empty">正在读取出题要求…</div>}
           {reqError && <div className="field-error" role="alert">{reqError}</div>}
@@ -325,6 +434,7 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
           <ul className="cq-req-list">
             {requirements.map((item) => {
               const key = String(item.id ?? `${item.source}-${item.source_id}-${item.text}`);
+              const scope = item.scope === 'common' ? 'common' : 'domain';
               return (
                 <li className="cq-req-item" key={key}>
                   {editing === key ? (
@@ -337,6 +447,17 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
                         <span className="field-label">注入出题指引的规则</span>
                         <input value={editRule} onChange={(event) => setEditRule(event.target.value)} placeholder="留空则按原文自动转换" />
                       </label>
+                      <label className="field">
+                        <span className="field-label">适用范围</span>
+                        <select value={editScope} onChange={(event) => setEditScope(event.target.value as 'domain' | 'common')}>
+                          <option value="domain">领域级（只作用于当前领域）</option>
+                          <option value="common">通用级（跨领域生效）</option>
+                        </select>
+                      </label>
+                      <label className="field">
+                        <span className="field-label">机检禁用词（逗号分隔，留空则按原文派生或标注不可机检）</span>
+                        <input value={editTerms} onChange={(event) => setEditTerms(event.target.value)} placeholder="例如：系统，大概" />
+                      </label>
                       <div className="cq-req-actions">
                         <button type="button" className="btn" onClick={() => commitEdit(item)}>确定</button>
                         <button type="button" className="btn secondary" onClick={() => setEditing(null)}>取消</button>
@@ -348,8 +469,16 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
                       <div className="cq-req-rule">规则：{item.rule || '（保存时按原文转换）'}</div>
                       <div className="cq-req-meta">
                         <span className={`cq-badge muted`}>{SOURCE_LABELS[String(item.source)] ?? '来源未记录'}</span>
+                        <span className="cq-badge">{SCOPE_LABELS[scope]}</span>
+                        {item.machine_checkable
+                          ? <span className="cq-badge">可机检</span>
+                          : <span className="cq-badge muted">不可机检</span>}
+                        {item.check?.kind === 'forbid_terms' && (
+                          <span>机检禁用词：{(item.check.terms ?? []).join('、')}</span>
+                        )}
                         {item.source_id && <span>来源：{item.source_id}</span>}
                         {item.edited && <span>人已改过</span>}
+                        {Boolean(item.merged_from?.length) && <span>由 {item.merged_from?.length} 条合并</span>}
                       </div>
                       <div className="cq-req-actions">
                         <button type="button" className="btn link" onClick={() => startEdit(item)}>编辑</button>
@@ -372,6 +501,17 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
                 <span className="field-label">规则（可留空，按原文自动转换）</span>
                 <input value={newRule} onChange={(event) => setNewRule(event.target.value)} placeholder="问法避免绕口" />
               </label>
+              <label className="field">
+                <span className="field-label">适用范围</span>
+                <select value={newScope} onChange={(event) => setNewScope(event.target.value as 'domain' | 'common')}>
+                  <option value="domain">领域级（只作用于当前领域）</option>
+                  <option value="common">通用级（跨领域生效）</option>
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">机检禁用词（逗号分隔，可留空）</span>
+                <input value={newTerms} onChange={(event) => setNewTerms(event.target.value)} placeholder="例如：系统，大概" />
+              </label>
               <div className="cq-req-actions">
                 <button type="button" className="btn" onClick={addRequirement}>加入清单</button>
                 <button type="button" className="btn secondary" onClick={() => setAdding(false)}>取消</button>
@@ -385,6 +525,60 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
             <button type="button" className="btn" onClick={() => void saveRequirements()} disabled={reqBusy || reqLoading}>
               {reqBusy ? '保存中…' : '保存要求'}
             </button>
+          </div>
+
+          <div className="cq-req-candidates">
+            <h5>归纳候选（只读）</h5>
+            <p className="guide-muted">
+              系统只把疑似同类要求聚成候选；未勾选确认前资产不会变化。合并后保留 merged_from 溯源。
+            </p>
+            <button type="button" className="btn secondary" onClick={() => void loadCandidates()} disabled={candidateBusy}>
+              {candidateBusy ? '读取中…' : '查看归纳候选'}
+            </button>
+            {candidateError && <div className="field-error" role="alert">{candidateError}</div>}
+            {candidateNotice && <div className="notice-banner" role="status">{candidateNotice}</div>}
+            {candidates.map((group, index) => (
+              <div className="cq-req-candidate" key={`candidate-${index}`}>
+                <div className="cq-req-meta">
+                  <span className="cq-badge muted">
+                    {SCOPE_LABELS[String(group.scope)] ?? '领域级'} · {group.count} 条
+                  </span>
+                </div>
+                <ul>
+                  {group.items.map((item) => {
+                    const id = String(item.id ?? '');
+                    return (
+                      <li key={id || item.text}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={candidatePicks[id] ?? true}
+                            onChange={(event) => setCandidatePicks((current) => ({
+                              ...current,
+                              [id]: event.target.checked,
+                            }))}
+                          />
+                          {item.text}
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <label className="field">
+                  <span className="field-label">合并后的原文</span>
+                  <input
+                    value={candidateText[index] ?? group.suggested_text}
+                    onChange={(event) => setCandidateText((current) => ({
+                      ...current,
+                      [index]: event.target.value,
+                    }))}
+                  />
+                </label>
+                <button type="button" className="btn" onClick={() => void mergeCandidate(group, index)} disabled={candidateBusy}>
+                  合并勾选条目
+                </button>
+              </div>
+            ))}
           </div>
         </section>
 
@@ -406,11 +600,19 @@ export default function CqPromptsPanel({ onClose }: { onClose: () => void }) {
                       ? '未保存的编辑'
                       : preview.source === 'workspace' ? '工作区自定义' : '出厂默认'}
                   </span>
-                  <span className="guide-muted">本次加载 {preview.requirements_count} 条出题要求</span>
+                  <span className="guide-muted">
+                    本次加载 {preview.requirements_count} 条出题要求
+                    {typeof preview.requirements_total === 'number'
+                      ? ` / 共 ${preview.requirements_total} 条`
+                      : ''}
+                  </span>
                   <button type="button" className="btn secondary" onClick={() => void copyPrompt()}>复制</button>
                 </>
               )}
             </div>
+            {preview?.requirements_notice && (
+              <div className="notice-banner warn" role="status">{preview.requirements_notice}</div>
+            )}
             {previewError && <div className="field-error" role="alert">{previewError}</div>}
             {previewStale && (
               <div className="notice-banner warn" role="status">配置已改动，请重新生成预览。</div>

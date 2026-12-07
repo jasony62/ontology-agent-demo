@@ -264,3 +264,117 @@ def test_authoring_without_requirements_keeps_legacy_shape(ws_root):
     assert result["requirements_count"] == 0
     assert result["requirements_loaded"] == []
     assert "措辞规则：" in result["prompt"]
+
+
+# ---------------- #509：机检描述 ----------------
+
+def test_derive_check_only_keeps_deterministic_hints(ws_root):
+    """验收 1/2：引号禁用词可机检；纯语义不出机检描述。"""
+    check = requirements.derive_check("题干不得出现『系统』")
+    assert check == {"kind": "forbid_terms", "terms": ["系统"]}
+    assert requirements.derive_check("问法避免绕口") is None
+    assert requirements.derive_check("问法太绕") is None
+
+    item = requirements.decorate({"text": "问法避免绕口", "rule": "问法避免绕口"})
+    assert item["machine_checkable"] is False
+    assert item["check"] is None
+
+
+def test_explicit_check_survives_roundtrip(ws_root):
+    saved = requirements.replace("agent_task", [{
+        "text": "题干不得出现『系统』",
+        "check": {"kind": "forbid_terms", "terms": ["系统"]},
+    }])
+    assert saved[0]["check"] == {"kind": "forbid_terms", "terms": ["系统"]}
+    assert saved[0]["machine_checkable"] is True
+
+
+# ---------------- #510：归纳候选、加载上限、两级适用范围 ----------------
+
+def test_induction_candidates_do_not_mutate_and_merge_keeps_trace(ws_root):
+    """验收 1：未确认前资产零变化；确认后合并并保留 merged_from。"""
+    for index, text in enumerate((
+        "问法太绕，一句话问一件事",
+        "问法太绕，尽量一句话",
+        "问法太绕，不要两句",
+    )):
+        requirements.upsert(
+            "agent_task", text=text, source="manual", source_id=f"m{index}",
+        )
+
+    before = requirements.items("agent_task")
+    candidates = requirements.induction_candidates("agent_task", threshold=0.3)
+    assert candidates["groups"], "三条同类意见应聚成候选"
+    group = candidates["groups"][0]
+    assert group["count"] >= 2
+    # 只出候选，资产未被改动。
+    assert requirements.items("agent_task") == before
+
+    merged = requirements.merge(
+        "agent_task",
+        [item["id"] for item in group["items"]],
+        text="问法保持一句话，一次只问一件事",
+        rule="问法避免绕口，一句一问",
+    )
+    assert len(merged["merged_from"]) == group["count"]
+    assert {entry["id"] for entry in merged["merged_from"]} == {
+        item["id"] for item in group["items"]
+    }
+    after = requirements.items("agent_task")
+    assert len(after) == len(before) - group["count"] + 1
+    assert merged["id"] in {item["id"] for item in after}
+
+
+def test_guidance_reports_load_limit_instead_of_silent_truncation(ws_root):
+    """验收 2：超限时明示本次加载 N / 共 M。"""
+    for index in range(5):
+        requirements.upsert(
+            "agent_task", text=f"要求编号 {index}：一句话", source="manual",
+            source_id=f"m{index}",
+        )
+    guidance = requirements.guidance("agent_task", limit=3)
+    assert guidance["loaded"] == 3
+    assert guidance["total"] == 5
+    assert guidance["truncated"] is True
+    assert "未加载" in guidance["notice"]
+
+
+def test_common_scope_merges_before_domain_and_domain_wins(ws_root):
+    """验收 3：两级并列加载；同 id 领域级覆盖通用级。"""
+    requirements.replace("agent_task", [
+        {"id": "same-id", "text": "通用版要求", "scope": "common"},
+        {"id": "same-id", "text": "领域版要求", "scope": "domain"},
+        {"text": "另一条通用要求", "scope": "common"},
+    ])
+    merged = requirements.merged_items("agent_task")
+    same = [item for item in merged if item["id"] == "same-id"]
+    assert len(same) == 1
+    assert same[0]["text"] == "领域版要求"
+    assert same[0]["scope"] == "domain"
+    # 领域级在前、通用级补足。
+    assert merged[0]["scope"] == "domain"
+    assert any(item["scope"] == "common" for item in merged)
+    # 通用要求落在独立的 _common 文件，不污染领域文件的 items()。
+    assert requirements.items("agent_task")[0]["text"] == "领域版要求"
+    assert requirements.load_common()["items"]
+
+
+def test_legacy_requirement_file_without_scope_reads_unchanged(ws_root):
+    """验收 4：存量文件（无 scope / check）读取与出题行为不变。"""
+    target = requirements.path("agent_task")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({
+        "version": 1, "updated_at": None,
+        "items": [{
+            "id": "legacy-1", "text": "问法避免绕口", "rule": "问法避免绕口",
+            "source": "manual", "source_id": None, "edited": False,
+        }],
+        "suppressed": [],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    raw = requirements.items("agent_task")
+    assert raw[0]["text"] == "问法避免绕口"
+    assert "scope" not in raw[0]
+    decorated = requirements.merged_items("agent_task")
+    assert decorated[0]["scope"] == "domain"
+    assert decorated[0]["machine_checkable"] is False

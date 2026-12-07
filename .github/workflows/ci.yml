@@ -28,6 +28,21 @@ jobs:
         continue-on-error: true
         run: python scripts/check_cq_guardrails.py
 
+  windows:
+    # #511：Windows 上保存写盘 / 审计哈希 / 产物仓路径键曾各自失准。
+    # 全量跑 tests/，用 --deselect 的数量作为后续回归的收敛指标。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt "pytest>=8.0"
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

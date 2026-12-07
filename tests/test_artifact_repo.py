@@ -374,3 +374,21 @@ def test_process_replay_shape_is_used(ws, onto):
             artifact_repo._load_repo_events(ws), "d-1"
         )
     )
+
+
+def test_manifest_path_keys_never_use_backslash(ws, onto):
+    """#511 守卫：manifest 的全部路径键与 slice 字段必须是正斜杠口径。
+
+    Windows 上 `str(relative_to)` 会产出反斜杠并持久化进 manifest，跨平台复制
+    后按正斜杠取键直接 KeyError。这里把「全部键」作为断言，新增路径时复发即红。
+    """
+    _write_round(ws)
+    artifact_repo.export_round(ws, "R01", onto_path=onto)
+
+    manifest = artifact_repo.read_manifest(ws)
+    assert manifest["artifacts"], "manifest 应记录产物哈希"
+    assert all("\\" not in key for key in manifest["artifacts"])
+    for round_id, entry in manifest["rounds"].items():
+        assert "\\" not in str(entry.get("slice") or ""), round_id
+        for key in entry.get("hashes") or {}:
+            assert "\\" not in str(key)

@@ -147,7 +147,9 @@ def _default_prompts() -> dict:
 
 
 def guide_cq_generation(prompts: dict | None = None, engine=None, focus: str | None = None,
-                        schema_map=None, requirements: list | None = None) -> dict:
+                        schema_map=None, requirements: list | None = None,
+                        requirements_total: int | None = None,
+                        requirements_limit: int | None = None) -> dict:
     """生成宿主 LLM 出题指令（含 schema 对照、题型、建议配比、措辞规则、输出格式）。
 
     focus 可选：提供全新领域描述时降级为 from_description 模式（无既有 schema 对照，
@@ -158,8 +160,9 @@ def guide_cq_generation(prompts: dict | None = None, engine=None, focus: str | N
     缺省用同包 tbox.schema_map。
 
     requirements（#306）：人沉淀的出题要求，每条取 `rule` 注入「措辞规则」段，
-    并把原文 / 规则一并回传，供工作台显示「本次加载了哪些要求」。第 1 期不保证
-    LLM 遵守，也不做违反检测。
+    并把原文 / 规则一并回传，供工作台显示「本次加载了哪些要求」。注入不保证
+    LLM 遵守：可机检条目由 validate_cqs 给出「疑似违反（请复核）」，不可机检
+    条目如实标注，仍需人复核；告警不拦截入库。
     """
     prompts = prompts or _default_prompts()
     gen = prompts.get("cq_generation", {})
@@ -232,6 +235,21 @@ def guide_cq_generation(prompts: dict | None = None, engine=None, focus: str | N
         # #306：加载了哪些出题要求（原文 + 规则），工作台据此显示可见提示。
         "requirements_loaded": loaded,
         "requirements_count": len(loaded),
+        # #510：超限时如实说明「本次加载 N / 共 M」，不静默截断。
+        "requirements_total": (requirements_total if requirements_total is not None
+                               else len(loaded)),
+        "requirements_limit": requirements_limit,
+        "requirements_truncated": bool(
+            requirements_total is not None and len(loaded) < requirements_total
+        ),
+        "requirements_notice": (
+            f"本次只加载前 {len(loaded)} 条要求，其余 "
+            f"{max(0, (requirements_total or 0) - len(loaded))} 条未加载"
+            + (f"（上限 {requirements_limit} 条）" if requirements_limit else "")
+            + "；请先归纳合并。"
+            if requirements_total is not None and len(loaded) < requirements_total
+            else ""
+        ),
         "next_step": "将 LLM 输出的问题数组交给 validate_cqs 质检后再入题库",
     }
 
@@ -291,9 +309,60 @@ def dedup_against_items(items: list, bank_path: str | None = None) -> dict:
     return {"against": against, "skipped": False, "duplicates": dup}
 
 
+def check_requirements(cq: str, requirements: list | None) -> list[dict]:
+    """按可机检描述扫描一条题干，返回「疑似违反」列表（可能为空）。
+
+    只做确定性判定；没有 `check` 的条目直接跳过（不可机检，不参与也不会误报）。
+    调用方负责把结果渲染成「疑似违反第 N 条（请复核）」，不得据此拦截入库。
+    """
+    text = str(cq or "")
+    findings: list[dict] = []
+    for index, item in enumerate(requirements or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        check = item.get("check")
+        if not isinstance(check, dict):
+            continue
+        kind = str(check.get("kind") or "")
+        reason = ""
+        if kind in {"forbid_terms", "require_terms"}:
+            terms = [str(term) for term in (check.get("terms") or []) if str(term)]
+            if kind == "forbid_terms":
+                hit = [term for term in terms if term in text]
+                if hit:
+                    reason = f"出现禁用词：{'、'.join(hit)}"
+            else:
+                missing = [term for term in terms if term not in text]
+                if missing:
+                    reason = f"缺少必需词：{'、'.join(missing)}"
+        elif kind == "max_chars":
+            try:
+                limit = int(check.get("value"))
+            except (TypeError, ValueError):
+                limit = 0
+            if limit and len(text) > limit:
+                reason = f"题干 {len(text)} 字，超过上限 {limit} 字"
+        elif kind == "must_end_with":
+            ending = str(check.get("value") or "")
+            if ending and not text.endswith(ending):
+                reason = f"未以「{ending}」结尾"
+        if not reason:
+            continue
+        findings.append({
+            "index": index,
+            "item_id": item.get("id"),
+            "text": str(item.get("text") or "").strip(),
+            "rule": str(item.get("rule") or "").strip(),
+            "reason": reason,
+            "message": f"疑似违反第 {index} 条要求（请复核）：{reason}",
+        })
+    return findings
+
+
 def validate_cqs(cqs: list, prompts: dict | None = None,
                  bank_path: str | None = None, extra_terms=None,
-                 allow_declared_anchors: bool = False) -> dict:
+                 allow_declared_anchors: bool = False,
+                 requirements: list | None = None) -> dict:
     """服务端确定性质检：格式 / 查重 / 类型预标 / 覆盖度报告。
 
     返回三档标注（usable / revise / duplicate）与覆盖度统计。predicted_type 为
@@ -305,6 +374,10 @@ def validate_cqs(cqs: list, prompts: dict | None = None,
     allow_declared_anchors：为 True 时采信 dict 条目里的 `anchor_terms` 声明
     （`focus` 模式的出题产物）。声明项受题干匹配 / 元词黑名单 / 领域停用词表 /
     本卷词表规模（6-8）四重约束，且只影响「过宽题」判定。
+
+    requirements（#509）：人沉淀的出题要求。只消费条目里可选的 `check` 机检
+    描述，逐题把「疑似违反」放进 `warnings`；不改变 `status` / `usable` 判定，
+    也不拦截入库。不传时返回结构与改造前逐字节一致。
     """
     if prompts is None:
         prompts = _default_prompts()
@@ -368,6 +441,14 @@ def validate_cqs(cqs: list, prompts: dict | None = None,
     usable = [r for r in results if r["status"] == "usable"]
     revise = [r for r in results if r["status"] == "revise"]
     dup_list = [r for r in results if r["status"] == "duplicate"]
+
+    # #509：只在调用方传了 requirements 时补 warnings，旧调用方响应逐字节不变。
+    if requirements is not None:
+        for record in results:
+            findings = check_requirements(str(record.get("cq") or ""), requirements)
+            record["warnings"] = [finding["message"] for finding in findings]
+            if findings:
+                record["requirement_warnings"] = findings
 
     # 覆盖度：按 usable 题目的 predicted_type 统计 + 缺口提醒
     coverage = {}

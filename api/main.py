@@ -121,10 +121,10 @@ from .schemas import (
     ApplyRequest, CapabilityQueryRequest, EntityRequest,
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
     DescribeRequest, SaveOntologyRequest, EditModel, SimulationRequest, CqLocateRequest,
-    CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqDispositionRequest, CqDecisionRequest,
+    CqPromptsRequest, CqPromptsPreviewRequest, CqRequirementsRequest, CqRequirementsMergeRequest, CqDispositionRequest, CqDecisionRequest,
     CqRoundOpenRequest, CqRoundCloseRequest, CqArtifactExportRequest,
     AdviceDispositionRequest, AdviceRequestCreate,
-    AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest,
+    AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest, AdviceRequirementsMergeRequest,
     QueryVisualRequest,
 )
 from .response_schemas import (
@@ -377,7 +377,7 @@ def _write_ontology_file(target: Path, content: str) -> None:
     """同目录临时文件 + os.replace 原子落盘：写一半崩了不会留下半个本体。"""
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        tmp.write_text(content, encoding="utf-8")
+        tmp.write_bytes(content.encode("utf-8"))
         os.replace(tmp, target)
     except OSError:
         tmp.unlink(missing_ok=True)
@@ -2196,8 +2196,19 @@ def cq_prompts_reset(request: Request):
 
 
 def _cq_requirements_view(ontology_id: str, items: list[dict] | None = None) -> dict:
-    values = items if items is not None else requirements_store.items(ontology_id)
-    return {"ontology_id": ontology_id, "count": len(values), "items": values}
+    if items is not None:
+        return {
+            "ontology_id": ontology_id,
+            "count": len(items),
+            "common_count": sum(
+                1 for item in items if item.get("scope") == requirements_store.COMMON_SCOPE
+            ),
+            "domain_count": sum(
+                1 for item in items if item.get("scope") != requirements_store.COMMON_SCOPE
+            ),
+            "items": items,
+        }
+    return requirements_store.view(ontology_id)
 
 
 @app.post(
@@ -2298,10 +2309,59 @@ def cq_requirements_save(req: CqRequirementsRequest, request: Request):
     _require_loopback(request)
     ontology_id, _ = _cq_identity()
     try:
-        items = requirements_store.replace(ontology_id, req.items)
+        requirements_store.replace(ontology_id, req.items)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"出题要求无法保存：{exc}")
-    return _cq_requirements_view(ontology_id, items)
+    return _cq_requirements_view(ontology_id)
+
+
+@app.get(
+    "/api/domains/current/cq/requirements/candidates",
+    tags=["通用查询"],
+    summary="出题要求归纳候选（只读）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "疑似同类要求分组。只出候选，不写盘；确认前资产内容零变化，"
+                "确认后走合并端点，合并条目保留 `merged_from` 溯源。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def cq_requirements_candidates():
+    """只读：返回疑似同类要求分组，不改任何资产。"""
+    ontology_id, _ = _cq_identity()
+    try:
+        return requirements_store.induction_candidates(ontology_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"归纳候选无法生成：{exc}")
+
+
+@app.post(
+    "/api/domains/current/cq/requirements/merge",
+    tags=["通用查询"],
+    summary="合并出题要求（人确认后）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "合并后的条目；`merged_from` 指回被合并的原始条目。",
+        },
+        **ERROR_400,
+    },
+)
+def cq_requirements_merge(req: CqRequirementsMergeRequest, request: Request):
+    """人确认后把多条要求合并成一条；只接受本地回环来源。"""
+    _require_loopback(request)
+    ontology_id, _ = _cq_identity()
+    try:
+        item = requirements_store.merge(
+            ontology_id, req.item_ids, text=req.text, rule=req.rule,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"出题要求无法合并：{exc}")
+    return {"ontology_id": ontology_id, "item": item}
 
 
 @app.get(
@@ -3974,6 +4034,51 @@ def advice_requirements_save(req: AdviceRequirementsRequest, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"改进要求无法保存：{exc}")
     return advice_requirements.view(ontology_id)
+
+
+@app.get(
+    "/api/domains/current/advice/requirements/candidates",
+    tags=["通用查询"],
+    summary="改进要求归纳候选（只读）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "疑似同类改进要求分组；只出候选，不写盘。",
+        },
+        **ERROR_400,
+    },
+)
+def advice_requirements_candidates():
+    """只读：返回疑似同类改进要求分组，不改任何资产。"""
+    try:
+        return advice_requirements.induction_candidates(_advice_identity())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"归纳候选无法生成：{exc}")
+
+
+@app.post(
+    "/api/domains/current/advice/requirements/merge",
+    tags=["通用查询"],
+    summary="合并改进要求（人确认后）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "合并后的条目；`merged_from` 指回被合并的原始条目。",
+        },
+        **ERROR_400,
+    },
+)
+def advice_requirements_merge(req: AdviceRequirementsMergeRequest, request: Request):
+    """人确认后把多条改进要求合并成一条；只接受本地回环来源。"""
+    _require_loopback(request)
+    ontology_id = _advice_identity()
+    try:
+        item = advice_requirements.merge(
+            ontology_id, req.item_ids, text=req.text, rule=req.rule,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"改进要求无法合并：{exc}")
+    return {"ontology_id": ontology_id, "item": item}
 
 
 @app.get(

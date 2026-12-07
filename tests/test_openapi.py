@@ -48,9 +48,9 @@ MOVED_PATHS = {
 
 
 def test_domain_endpoints_are_namespaced_under_current():
-    """领域端点统一前缀：53 个挂在 /api/domains/current/，旧路径一个不留。
+    """领域端点统一前缀：57 个挂在 /api/domains/current/，旧路径一个不留。
 
-    路径总数 53 域内 + 30 其余 = 83（#501 新增 cq/artifacts 的 export /
+    路径总数 57 域内 + 30 其余 = 87（#501 新增 cq/artifacts 的 export /
     manifest / replay 三个路径；#55 新增 /api/ontology/proof，
     #103 新增 /api/domains/current/guide，#115 新增 simulate，
     #124 新增 /api/domains/current/cq/locate，
@@ -75,7 +75,8 @@ def test_domain_endpoints_are_namespaced_under_current():
     # disposition / requests / requirements / prompts / prompts preview）。
     #405 不改路径；#406/#407 新增 ontology/session-graph（含 audit）与
     # ontology/judgements；#466 新增 cq/rounds、cq/rounds/{round_id}/close 与
-    # cq/rounds/{round_id}/cases。
+    # cq/rounds/{round_id}/cases；#510 新增 cq / advice 的 requirements
+    # candidates 与 merge（两套共 4 个路径）。
     旧路径必须从 `spec["paths"]` 里彻底消失——不做别名、deprecated 或重定向。
     """
     spec = client.get("/openapi.json").json()
@@ -83,11 +84,11 @@ def test_domain_endpoints_are_namespaced_under_current():
     prefixed = {
         path for path in paths if path.startswith("/api/domains/current/")
     }
-    assert len(prefixed) == 53
+    assert len(prefixed) == 57
     assert not MOVED_PATHS & set(paths), (
         f"旧路径仍在 OpenAPI 中：{sorted(MOVED_PATHS & set(paths))}"
     )
-    assert len(paths) == 83
+    assert len(paths) == 87
 
 
 def test_every_operation_is_tagged_and_summarised():

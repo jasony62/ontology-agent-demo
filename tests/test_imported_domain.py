@@ -157,6 +157,9 @@ def test_load_activates_imported_domain_and_guide_uses_real_data(restore_engine)
     assert all(slot["state"] in {"runnable", "no_example"} for slot in slots)
     assert all(bool(slot["examples"]) == (slot["state"] == "runnable") for slot in slots)
     assert any(slot["state"] == "runnable" for slot in slots)
+    # #521：导入的本体把 7 项通用只读能力写进了声明，但来源只按能力名归属判定，
+    # 全都是框架能力——包声明了也改不了来源。
+    assert {slot["origin"] for slot in slots} == {"framework"}
 
     by_capability = {e["capability"]: e for e in guide["examples"]}
     assert "classes" in by_capability

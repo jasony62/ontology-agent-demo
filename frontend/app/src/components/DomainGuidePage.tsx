@@ -273,6 +273,7 @@ function CapabilityGroup({
   disabled,
   write,
   endpoint,
+  frameworkCaps,
 }: {
   title: string;
   hint: string;
@@ -282,6 +283,8 @@ function CapabilityGroup({
   /** true=变更能力（会写盘）；false=只读能力；undefined=专用端点 / 仅 MCP */
   write?: boolean;
   endpoint?: string;
+  /** #521：框架自带能力集合；判 fallback 文案用，防止把框架能力读成「包没写说明」 */
+  frameworkCaps?: Set<string>;
 }) {
   const mismatched = new Set(
     guide.reconcile.notes_without_capability.map((item) => item.capability),
@@ -318,7 +321,9 @@ function CapabilityGroup({
                 <span className="guide-cap-note">
                   {note
                     ? <TermText text={note} scope="capabilities" site={`note-${kind}`} />
-                    : '该包暂未提供用途说明'}
+                    : frameworkCaps?.has(kind)
+                      ? '系统自带能力，不需要领域包声明用途'
+                      : '该包暂未提供用途说明'}
                 </span>
                 {endpoint ? (
                   <details className="guide-cap-request">
@@ -331,6 +336,57 @@ function CapabilityGroup({
                 ) : (
                   <span className="guide-cap-no-rest">无通用 REST 请求模板（见专用端点或 MCP）</span>
                 )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** 框架通用能力组（#521）：系统自带，换领域仍在；不随通用模式置灰。 */
+function FrameworkCapabilityGroup({
+  items,
+  guide,
+}: {
+  items: NonNullable<DomainGuide['runtime']['generic_capabilities']>;
+  guide: DomainGuide;
+}) {
+  return (
+    <div className="guide-cap-group guide-cap-group-framework">
+      <div className="guide-cap-head">
+        <h4>框架通用能力（系统自带）</h4>
+        <span className="guide-cap-count">{items.length} 项</span>
+      </div>
+      <p className="guide-cap-hint">
+        不依赖领域包声明：换任意领域都可用；通用模式下领域能力置灰时这一组仍可用。
+      </p>
+      {items.length === 0 ? (
+        <div className="guide-empty-inline">当前后端没有上报框架通用能力</div>
+      ) : (
+        <ul className="guide-cap-list">
+          {items.map((item) => {
+            const note = capabilityNote(guide, item.capability);
+            return (
+              <li key={item.capability}>
+                <div className="guide-cap-line">
+                  <code>{item.capability}</code>
+                  <span className="guide-badge muted">系统自带</span>
+                </div>
+                <span className="guide-cap-note">
+                  {note
+                    ? <TermText text={note} scope="capabilities" site={`note-${item.capability}`} />
+                    : '系统自带能力，不需要领域包声明用途'}
+                </span>
+                <div className="guide-cap-framework-meta">
+                  <code>{item.endpoint}</code>
+                  <span>
+                    {item.example_count > 0
+                      ? `${item.example_count} 道示例题`
+                      : '当前题库没有引用这道能力'}
+                  </span>
+                </div>
               </li>
             );
           })}
@@ -837,6 +893,10 @@ export default function DomainGuidePage({
   const imported = guide.imported === true;
   const otherCapabilities = runtime.other_capabilities;
   const slots = guide.capability_slots ?? [];
+  // #521：来源判定只看能力名归属。旧后端不发 `generic_capabilities` 时集合为空，
+  // 页面回到「包声明」的原语义，不猜测。
+  const genericCapabilities = runtime.generic_capabilities ?? [];
+  const frameworkCaps = new Set(genericCapabilities.map((item) => item.capability));
   const businessClasses = runtime.counts.business_classes ?? runtime.counts.classes;
 
   const renderExample = (example: GuideExample) => {
@@ -1118,7 +1178,7 @@ export default function DomainGuidePage({
             <div className="guide-section-head"><span>02</span><h2>能问它什么</h2></div>
             <p className="guide-section-hint">
               <TermText
-                text="示例题随领域包预置，是「固定参数 + 只读请求」，不是自然语言问答；点开就能看到请求与真实返回。槽位来自领域声明的全部能力，题目只是挂在槽位下的示例。"
+                text="示例题随领域包预置，是「固定参数 + 只读请求」，不是自然语言问答；点开就能看到请求与真实返回。槽位来自本包声明的能力与框架通用只读能力，题目只是挂在槽位下的示例。"
                 scope="examples"
                 site="hint"
               />
@@ -1155,6 +1215,11 @@ export default function DomainGuidePage({
                     <div className="guide-slot-head">
                       <div className="guide-slot-title">
                         <code>{slot.capability}</code>
+                        {/* #521：来源是槽位（组）属性，只在槽位头标一次；
+                            题条目永远由领域包写入，不随能力来源变化。 */}
+                        {slot.origin === 'framework' && (
+                          <span className="guide-badge muted">框架通用</span>
+                        )}
                         <span className={`guide-badge slot-${slot.state}`}>
                           {SLOT_STATE_LABEL[slot.state] ?? slot.state}
                         </span>
@@ -1162,7 +1227,9 @@ export default function DomainGuidePage({
                       <p className="guide-slot-note">
                         {slot.note
                           ? <TermText text={slot.note} scope="examples" site={`note-${slot.capability}`} />
-                          : '该包暂未提供用途说明'}
+                          : slot.origin === 'framework'
+                            ? '系统自带能力，不需要领域包声明用途'
+                            : '该包暂未提供用途说明'}
                       </p>
                       {slot.state !== 'runnable' && (
                         <div className="guide-slot-blocked">
@@ -1235,6 +1302,7 @@ export default function DomainGuidePage({
                 disabled={generic}
                 write={false}
                 endpoint="/api/domains/current/capabilities/query"
+                frameworkCaps={frameworkCaps}
               />
               <CapabilityGroup
                 title="变更能力（会写盘 / 改图）"
@@ -1244,6 +1312,7 @@ export default function DomainGuidePage({
                 disabled={generic}
                 write
                 endpoint="/api/domains/current/capabilities/apply"
+                frameworkCaps={frameworkCaps}
               />
               <CapabilityGroup
                 title="其他已声明能力"
@@ -1251,12 +1320,18 @@ export default function DomainGuidePage({
                 kinds={otherCapabilities}
                 guide={guide}
                 disabled={generic}
+                frameworkCaps={frameworkCaps}
               />
+              {/* #521：第四组常驻可用——通用模式下领域三组置灰，这一组仍能证明
+                  系统自带能力没有跟着包一起消失。 */}
+              <FrameworkCapabilityGroup items={genericCapabilities} guide={guide} />
             </div>
-            {reconcile.capabilities_without_note.length > 0 && (
+            {reconcile.capabilities_without_note.filter((cap) => !frameworkCaps.has(cap)).length > 0 && (
               <div className="guide-note-box">
                 以下能力实测存在、但该包暂未提供用途说明：
-                {reconcile.capabilities_without_note.map((cap) => <code key={cap}>{cap}</code>)}
+                {reconcile.capabilities_without_note
+                  .filter((cap) => !frameworkCaps.has(cap))
+                  .map((cap) => <code key={cap}>{cap}</code>)}
               </div>
             )}
             {reconcile.notes_without_capability.length > 0 && (

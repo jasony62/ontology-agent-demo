@@ -1,9 +1,19 @@
 name: CI
 
+# PR 只做快速确认（3.12 + frontend + smoke + docker）；合并进 main 或手动触发
+# 才是全量（3.10 / 3.11 / 3.12 + Windows）。攒一批改动时反复 push 不会堆积
+# 整套旧跑：同一 ref 只保留最新一次。
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# 连续 push 时取消同 ref 上尚未完成的旧跑，省排队时间（CI 反馈提速）。
+# main 上的跑不取消：那是对已合并提交的唯一验证。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -11,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        # PR 只验证一个解释器；main push 与手动触发仍跑完整矩阵。
+        python-version: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["3.10", "3.11", "3.12"]') || fromJSON('["3.12"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}
@@ -31,6 +42,8 @@ jobs:
   windows:
     # #511：Windows 上保存写盘 / 审计哈希 / 产物仓路径键曾各自失准。
     # 全量跑 tests/，用 --deselect 的数量作为后续回归的收敛指标。
+    # 只在 main push / 手动触发时跑；PR 需要时给 PR 打 `ci-windows` 标签。
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-windows')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

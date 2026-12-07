@@ -48,7 +48,7 @@ bash scripts/start.sh      # venv + deps + API + open browser
 - Frontend (from `frontend/app/`): `npm ci`, `npm run typecheck`, `npm run test`, `npm run build` (build includes typecheck). Single vitest file: `npx vitest run src/store/editorStore.test.ts`.
 - Test suites: ~450+ backend (`pytest`), 75 frontend (`vitest`). Don't hardcode the count in docs; trust the actual `pytest`/`vitest` output.
 - Graph display is data-driven: the domain declares `graph_groups` (group name → class key) in `config.json`; `graph_group_members()` in the SDK is the single source for both `graph_export` and `GET /api/domains/current/ontology/graph-groups`, which the frontend uses for node colours and the legend. Never hardcode group names (`Agent`/`Task`) in the adapter or the UI — a domain that declares a new group must get a coloured column for free.
-- No backend linter/formatter/typechecker is configured; do not invent one. CI is pytest on Python 3.10–3.12 plus a Node 20 frontend job. The local `.venv` is Python 3.14; `make docs` cannot install mkdocs there (no watchdog wheel), so doc builds are verified in CI on 3.12.
+- No backend linter/formatter/typechecker is configured; do not invent one. CI runs pytest on Python 3.12 for PRs (the full 3.10–3.12 matrix and the Windows job run on pushes to `main` or manual dispatch; add the `ci-windows` label to a PR to run Windows there) plus a Node 20 frontend job. The local `.venv` is Python 3.14; `make docs` cannot install mkdocs there (no watchdog wheel), so doc builds are verified in CI on 3.12.
 - `scripts/query.py` is HTTP-first with `--local` fallback; `scripts/query.py` and `scripts/ontologyctl.py` read `DOUBAO_API_BASE` (default `http://127.0.0.1:8000`).
 
 ## Gotchas

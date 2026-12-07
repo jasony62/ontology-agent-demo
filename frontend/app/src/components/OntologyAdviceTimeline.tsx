@@ -29,7 +29,10 @@ export default function OntologyAdviceTimeline({ onClose }: { onClose: () => voi
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([api.adviceList(), api.cqRounds()])
+    // #531 评论：这条时间线对照的 run 不限于 CQ 轮——写盘后的回归挂在 IR- 轮上。
+    // `cqRounds()` 的缺省已改成 cq 视图，这里显式取 all，避免「回归轮次」下拉
+    // 丢掉 IR- 轮，也保留早期挂在 CQ 轮下的历史 run。
+    void Promise.all([api.adviceList(), api.cqRounds('all')])
       .then(([list, roundList]) => {
         if (cancelled) return;
         setProposals(list.proposals ?? []);

@@ -168,6 +168,65 @@ def test_preflight_is_read_only_and_marks_deferred_gates(ws, client):
     assert stored["review"] == "pending" and stored["status"] == "draft"
 
 
+def test_preflight_simulation_probe_carries_asserted(ws, client):
+    """#530：预演探针必须带上断言图，分层统计不能被吞成 0 后照常通过。
+
+    `_breakdown` 用 `OntologyEngine.__new__` 绕过 `__init__`，漏补 `asserted`
+    会让 `inference_breakdown()` 抛异常、被 except 吞成零值，预检却仍然
+    `ok=true`——声称跑过的预演其实一步都没跑成。
+    """
+    from advice import preflight as advice_preflight
+
+    engine = M.DOMAINS.current().engine
+    baseline = advice_preflight._breakdown(engine.raw)
+    assert "error" not in baseline, baseline
+    assert baseline["total"] == (
+        baseline["reflexive"] + baseline["meta"] + baseline["business"]
+    )
+    # 断言图小于等于物化图；现实规模应与主引擎物化图一致（副本各多一次物化噪声）。
+    assert baseline["total"] >= 0
+    assert len(engine.raw) <= len(engine.g)
+
+    proposal = _create(diff={
+        "classes": [{"id": "AdviceSimProbe", "label": "预演探针", "parent": "Agent"}],
+    })
+    before = _engine_sizes()
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    simulation = result["simulation"]
+    assert "error" not in simulation["current"], simulation["current"]
+    assert "error" not in simulation["proposed"], simulation["proposed"]
+    assert simulation["proposed"]["total"] >= simulation["current"]["total"]
+    assert result["ok"] is True
+    assert _engine_sizes() == before
+
+
+def test_preflight_simulation_error_blocks_pass(ws, client, monkeypatch):
+    """#530 护栏：预演任一侧失败时，预检不能出 ok=true。"""
+    from advice import preflight as advice_preflight
+
+    real = advice_preflight._breakdown
+    calls = {"n": 0}
+
+    def flaky_breakdown(g):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            return {"error": "模拟物化失败", "total": 0, "business": 0, "meta": 0, "reflexive": 0}
+        return real(g)
+
+    monkeypatch.setattr(advice_preflight, "_breakdown", flaky_breakdown)
+    proposal = _create(diff={
+        "classes": [{"id": "AdviceSimBroken", "label": "预演异常", "parent": "Agent"}],
+    })
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["ok"] is False
+    assert "预演" in result["failed_at"]
+    assert "预演未完成" in result["next"]
+
+
 def test_preflight_failure_blocks_write_and_keeps_pending(ws, client):
     proposal = _create(diff={"classes": [{"id": "Bad", "gates": "passed"}]})
     before = _engine_sizes()
@@ -407,6 +466,39 @@ def test_text_and_file_source_are_not_marked_verified(ws, client):
     assert by_ref["Task"]["verified"] is True
     assert by_ref["NotAnEntity"]["verified"] is False
     assert result["ok"] is False
+
+
+def test_source_items_survive_being_fed_back_into_check(ws, client):
+    """check_source 的输出必须能原样回灌。
+
+    MCP 提交把归一化后的 items（含系统写入的 verified）落进提案，采纳前的预检
+    又拿同一份 source 复检。若回灌被判非法，提交成功的建议永远过不了预检。
+    """
+    tools = _tools()
+    submitted = tools["ontology_advice_submit"](
+        title="补一条 inverseOf", category="axiom",
+        diff={"objectProps": [{"id": "executedBy", "inverseOf": "can_execute"}]},
+        source=[{"kind": "iri", "ref": "Agent"}, {"kind": "text", "ref": "体检：业务派生不足"}],
+    )
+    assert submitted["ok"] is True, submitted
+    proposal = submitted["proposal"]
+    assert proposal["source"][0]["verified"] is True
+
+    again = advice_diff.check_source(M.ENGINE, proposal["source"])
+    assert again["ok"] is True, again["errors"]
+
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["failed_at"] != "source", result["source_check"]
+    assert result["source_check"]["ok"] is True
+
+    # 传入的 verified 不被采信：复算说了算
+    forged = advice_diff.check_source(
+        M.ENGINE, [{"kind": "iri", "ref": "NotAnEntity", "verified": True}]
+    )
+    assert forged["ok"] is False
+    assert forged["items"][0]["verified"] is False
 
 
 def test_gate_switches_follow_pipeline_config(monkeypatch):

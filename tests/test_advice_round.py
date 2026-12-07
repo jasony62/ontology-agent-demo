@@ -59,6 +59,28 @@ def test_round_ids_are_daily_sequence(client):
     assert first != second
 
 
+def test_round_views_keep_cq_and_improvement_apart(client, ws):
+    """#531：改进轮 endpoint 的轮次清单只含 IR- 轮，CQ 轮留在 CQ 视图。"""
+    training_service.training_write(WS, "round_opened", {
+        "round_id": "R13-MVP-20261207",
+    })
+    opened = client.post("/api/domains/current/advice/round/open", json={})
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    rid = body["round_id"]
+    assert [item["round_id"] for item in body["rounds"]] == [rid]
+    assert body["current_round"] == rid
+
+    closed = client.post(
+        "/api/domains/current/advice/round/close", json={"round_id": rid},
+    )
+    assert closed.status_code == 200, closed.text
+    assert [item["round_id"] for item in closed.json()["rounds"]] == [rid]
+
+    cq = client.get("/api/domains/current/cq/rounds")
+    assert [item["round_id"] for item in cq.json()["rounds"]] == ["R13-MVP-20261207"]
+
+
 def test_proposal_gets_current_round_and_reads_back(client):
     """验收 4：新建建议带当前轮号，详情读回同值。"""
     rid = _open(client)

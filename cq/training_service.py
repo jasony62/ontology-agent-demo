@@ -33,6 +33,8 @@ UNASSIGNED_ROUND = ROUND_UNASSIGNED
 TIMELINE_SOURCES = ("training", "audit", "regression", "iteration", "advice")
 # #512：图谱改进轮号前缀，与 CQ 训练轮 `R13-...` 天然隔离。
 ADVICE_ROUND_PREFIX = "IR-"
+# #531：轮次清单的读侧视图。前缀已能无歧义区分两类轮，不需要往事件里加字段。
+ROUND_KINDS = ("cq", "improvement", "all")
 
 
 class TrainingError(ValueError):
@@ -630,18 +632,30 @@ def evaluation_freshness(engine, data: dict, last_regression: dict | None) -> di
     }
 
 
-def _current_round(events: list[dict]) -> str:
+def round_kind(round_id: str) -> str:
+    """轮号 → 轮类别（#531）：`IR-` 是图谱改进轮，其余是 CQ 训练轮。"""
+    return (
+        "improvement"
+        if str(round_id or "").startswith(ADVICE_ROUND_PREFIX)
+        else "cq"
+    )
+
+
+def _current_round(events: list[dict], *, kind: str = "cq") -> str:
     """最近一条 `round_opened` 的轮次号（#451）；无开轮记录时为空串。
 
     只做回读派生，不引入轮次状态机；已关闭的轮次仍返回其 id，前端只把它
     当作决策事件的归属标签，不据此限制提交。事件流按追加顺序读，最后一条
     开轮即当前轮，不依赖同秒时间戳排序。
+
+    #531：`kind` 只看响应中的视图（`cq` 缺省 / `improvement` / `all`），
+    与 `list_rounds` 同口径；CQ 页的「当前轮」不会被改进轮顶掉。
     """
     for event in reversed(events):
         if event.get("event") != "round_opened":
             continue
         round_id = str((event.get("content") or {}).get("round_id") or "")
-        if round_id:
+        if round_id and (kind == "all" or round_kind(round_id) == kind):
             return round_id
     return ""
 
@@ -1293,20 +1307,30 @@ def _round_view(events: list[dict], round_id: str) -> dict:
     }
 
 
-def list_rounds(ontology_id: str) -> dict:
+def list_rounds(ontology_id: str, *, kind: str = "cq") -> dict:
     """轮次清单（#466 / #467）：从事件流派生，不新增存储。
 
     每轮给出开 / 收次数、最近一次收口结论、事件数与收口后追加数；当前轮取
     最近一条 `round_opened`，与 `_current_round` 同口径。时间新到旧排列。
+
+    #531：`kind` 是读侧视图——`cq`（缺省）只回 CQ 训练轮，`improvement`
+    只回 `IR-` 改进轮，`all` 回全部。两类轮共用同一份 `training_log` 投影，
+    但 CQ 页的轮次下拉与建议轮号计数不能被改进轮挤占。
     """
+    if kind not in ROUND_KINDS:
+        raise ValueError(
+            f"kind 非法：{kind!r}；只接受 {' / '.join(ROUND_KINDS)}"
+        )
     events = _events(ontology_id)
-    current = _current_round(events)
+    current = _current_round(events, kind=kind)
     seen: dict[str, dict] = {}
     order: list[str] = []
     for event in events:
         content = event.get("content") or {}
         rid = str(content.get("round_id") or "")
         if not rid:
+            continue
+        if kind != "all" and round_kind(rid) != kind:
             continue
         if rid not in seen:
             seen[rid] = {

@@ -3179,10 +3179,21 @@ def cq_timeline(
         200: {"model": OpenEnvelope, "description": "轮次清单（新到旧）、当前轮、开收次数与收口结论。"},
     },
 )
-def cq_rounds():
-    """轮次清单（#466 / #467）：从事件流派生，不新增存储。"""
+def cq_rounds(
+    kind: str = Query(
+        "cq", description="轮类别视图：cq（缺省，CQ 训练轮）/ improvement（IR- 改进轮）/ all",
+    ),
+):
+    """轮次清单（#466 / #467）：从事件流派生，不新增存储。
+
+    #531：缺省只回 CQ 训练轮，改进轮不再混进 CQ 页的下拉与建议轮号计数。
+    """
     ontology_id, _ = _cq_identity()
-    return {"ontology_id": ontology_id, **training_service.list_rounds(ontology_id)}
+    try:
+        data = training_service.list_rounds(ontology_id, kind=kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ontology_id": ontology_id, **data}
 
 
 @app.post(

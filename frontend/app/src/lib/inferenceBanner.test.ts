@@ -42,19 +42,19 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     expect(text.lead).not.toContain('545 个推理三元组');
   });
 
-  it('文案 B（原始）：断言数 / 隐藏的推理数正确，指向「显示推理全貌」', () => {
+  it('文案 B（原始）：断言数 / 隐藏的推理数正确，指向「推理全貌」', () => {
     const text = buildInferenceNotice(snapshotWith(10), 'asserted')!;
 
     expect(text.lead).toContain('当前只显示声明过的 64 条连线');
     expect(text.lead).toContain('另有 22 条推理新增（10 条「谁能做这个任务」）');
-    expect(text.action).toContain('点「显示推理全貌」可见');
+    expect(text.action).toContain('点「推理全貌」可见');
   });
 
   it('文案 C（新增）：只讲推理边与缺失的断言边', () => {
     const text = buildInferenceNotice(snapshotWith(10), 'diff')!;
 
     expect(text.lead).toContain('这里只有推理新增的 22 条连线；声明过的 64 条已隐藏');
-    expect(text.action).toContain('点「显示推理全貌」看全貌');
+    expect(text.action).toContain('点「推理全貌」看全貌');
   });
 
   it('数据变化数字跟着变（抓硬编码常量）：换一组数据 / 无 can_execute 的领域', () => {

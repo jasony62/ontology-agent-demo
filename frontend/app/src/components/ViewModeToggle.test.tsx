@@ -37,22 +37,22 @@ function buttons(): HTMLButtonElement[] {
 }
 
 describe('ViewModeToggle（#54 默认视图与口语化文案）', () => {
-  it('初始渲染高亮「显示推理全貌」（materialized）', () => {
+  it('初始渲染高亮「推理全貌」（materialized）', () => {
     render();
 
     const pressed = buttons().filter((b) => b.getAttribute('aria-pressed') === 'true');
     expect(pressed).toHaveLength(1);
-    expect(pressed[0].textContent).toBe('显示推理全貌');
+    expect(pressed[0].textContent).toBe('推理全貌');
   });
 
-  it('三档 label 为口语化新文案，顺序保持原始 ⊂ 全貌 ⊃ 新增', () => {
+  it('三档 label 去掉「只看 / 显示」前缀，顺序保持原始 ⊂ 全貌 ⊃ 新增', () => {
     render();
 
     // 顺序承载集合关系：原始 ⊂ 全貌，新增 = 全貌 − 原始，不要调整。
     expect(buttons().map((b) => b.textContent)).toEqual([
-      '只看原始的',
-      '显示推理全貌',
-      '只看新推出的',
+      '原始的',
+      '推理全貌',
+      '推理新增',
     ]);
   });
 

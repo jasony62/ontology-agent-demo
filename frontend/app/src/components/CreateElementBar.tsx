@@ -124,7 +124,7 @@ export default function CreateElementBar() {
   const viewHint = readOnly
     ? '导入的本体为只读副本，编辑请先导出'
     : viewMode === 'diff'
-      ? '仅差异视图只读；切回「显示推理全貌」再新建'
+      ? '仅差异视图只读；切回「推理全貌」再新建'
       : '';
 
   return (

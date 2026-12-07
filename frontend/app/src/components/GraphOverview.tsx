@@ -130,7 +130,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
                 {' '}
                 {health.profile === 'reasoning_ready' ? (
                   viewMode === 'diff' ? (
-                    <>正在看推理新增；切回「显示推理全貌」可看两者叠加。</>
+                    <>正在看推理新增；切回「推理全貌」可看两者叠加。</>
                   ) : (
                     <>
                       想看推理给模型新增了什么？
@@ -139,7 +139,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
                         className="overview-hint-action"
                         onClick={() => setViewMode('diff')}
                       >
-                        切到「只看推理新增」
+                        切到「推理新增」
                       </button>
                     </>
                   )

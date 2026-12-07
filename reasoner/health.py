@@ -41,7 +41,7 @@ def ontology_health(engine, examples: list[dict]) -> dict:
         profile = "reasoning_ready"
         profile_label = f"有推理素材：{individuals} 个个体 + {axioms} 条公理"
         suggestion = (
-            "切到「只看推理新增」看结论，再点一条绿色虚线查依据。"
+            "切到「推理新增」看结论，再点一条绿色虚线查依据。"
             if breakdown["business"] > 0
             else "本体的公理与个体没有形成可派生的组合；先看推理新增，"
             "若图上仍无新连线，可补 inverseOf / 属性链让个体之间产生结论。"

@@ -64,7 +64,7 @@ const GUIDE: DomainGuide = {
         { feature: '推理新增业务结论', available: true, detail: '业务派生 3 条' },
         { feature: '查依据（点推理连线看前提）', available: true, detail: '有业务个体，可逐条展开前提链' },
       ],
-      suggestion: '切到「只看推理新增」看结论，再点一条绿色虚线查依据。',
+      suggestion: '切到「推理新增」看结论，再点一条绿色虚线查依据。',
     },
     rules: {
       ok: true, total_derived: 7, exceeded_iterations: false,
@@ -304,7 +304,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(text).toContain('个体 23 · TBox 公理 39 · 推理新增 20（业务 3）');
     expect(text).toContain('推理新增业务结论');
     expect(text).toContain('业务派生 3 条');
-    expect(text).toContain('下一步：切到「只看推理新增」看结论');
+    expect(text).toContain('下一步：切到「推理新增」看结论');
   });
 
   it('#130 类计数含 owl:Thing 时标注业务类，与示例题「共 N 个类」对得上', () => {

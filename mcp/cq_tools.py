@@ -294,16 +294,21 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             except ValueError as exc:
                 return _error("invalid_prompts", str(exc))
             # #306：出题要求与 prompts 一样按工作区存；坏文件按空清单处理。
-            loaded = requirements_store.items(target)
+            # #510：两级合并 + 加载上限，超限如实回传而不静默截断。
+            guidance = requirements_store.guidance(target)
+            loaded = guidance["items"]
             engine = get_engine()
             if draft:
                 return {"ok": True, "result": gen.validate_cqs(
                     draft, prompts=prompts, bank_path=None,
                     extra_terms=_extra_terms(engine),
                     allow_declared_anchors=True,
+                    requirements=loaded,
                 )}
             guide = gen.guide_cq_generation(
                 prompts=prompts, engine=engine, focus=focus, requirements=loaded,
+                requirements_total=guidance["total"],
+                requirements_limit=guidance["limit"],
             )
             # #175：SDK 默认文案指向已随 #172 收敛掉的 validate_cqs；
             # 改指本端点真实存在的 cq_validate，避免智能体按指引落空。
@@ -331,6 +336,9 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             return _error("read_failed", str(exc))
 
         engine = get_engine()
+        # #509：逐题机检人沉淀的出题要求；只出「疑似违反」告警，不影响 ok。
+        req_guidance = requirements_store.guidance(target)
+        req_items = req_guidance["items"]
         existing_norm: dict[str, str | None] = {}
         for item in existing.get("cases") or []:
             norm = gen.normalize(str(item.get("cq") or ""))
@@ -385,6 +393,9 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                     elif location["counts"]["total"] == 0:
                         warnings.append("有锚点但 0 条证据（coverage=gap）")
 
+            for finding in gen.check_requirements(text, req_items):
+                warnings.append(finding["message"])
+
             results.append({
                 "cq": text,
                 "expected_type": expected_type or None,
@@ -401,6 +412,13 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             "ok": failed == 0,
             "ontology_id": target,
             "summary": {"total": len(results), "ok": len(results) - failed, "failed": failed},
+            "requirements": {
+                "loaded": req_guidance["loaded"],
+                "total": req_guidance["total"],
+                "limit": req_guidance["limit"],
+                "truncated": req_guidance["truncated"],
+                "notice": req_guidance["notice"],
+            },
             "results": results,
         }
 

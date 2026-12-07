@@ -223,9 +223,21 @@ class CqRequirementsRequest(BaseModel):
         description=(
             "整份要求清单。条目字段：`text`（原文，必填）、`rule`（正面祈使句，"
             "缺省由服务端按原文机械转换）、`source`（review / feedback / manual）、"
-            "`source_id`（来源题号或决策编号）。已有 `id` 保留创建时间。"
+            "`source_id`（来源题号或决策编号）、`scope`（domain 领域级 / common 通用级）、"
+            "`check`（可选机检描述：禁用词 / 必需词 / 字数上限 / 结尾字符）。"
+            "已有 `id` 保留创建时间。"
         ),
     )
+
+
+class CqRequirementsMergeRequest(BaseModel):
+    """把多条要求合并成一条（#510）：只由人确认触发，机器不自动合并。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[str] = Field(..., min_length=2, description="要合并的条目 id，至少两条。")
+    text: str = Field(..., min_length=1, description="合并后的原文。")
+    rule: str | None = Field(None, description="合并后的规则；缺省按原文机械转换。")
 
 
 class CqDispositionRequest(BaseModel):
@@ -355,9 +367,20 @@ class AdviceRequirementsRequest(BaseModel):
         description=(
             "整份要求清单。条目字段：`text`（原文，必填）、`rule`（正面祈使句，"
             "缺省由服务端机械转换）、`source`（review / feedback / manual）、"
-            "`source_id`（来源建议编号）。已有 `id` 保留创建时间。"
+            "`source_id`（来源建议编号）、`scope`（domain 领域级 / common 通用级）、"
+            "`check`（可选机检描述）。已有 `id` 保留创建时间。"
         ),
     )
+
+
+class AdviceRequirementsMergeRequest(BaseModel):
+    """把多条改进要求合并成一条（#510）：只由人确认触发。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[str] = Field(..., min_length=2, description="要合并的条目 id，至少两条。")
+    text: str = Field(..., min_length=1, description="合并后的原文。")
+    rule: str | None = Field(None, description="合并后的规则；缺省按原文机械转换。")
 
 
 class CqDecisionRequest(BaseModel):

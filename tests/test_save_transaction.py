@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -159,3 +160,49 @@ def test_audit_endpoint_survives_truncated_tail(isolated_api):
     entries = response.json()["entries"]
     assert len(entries) == 1
     assert entries[0]["reason"] == "正常一条"
+
+
+# ---------------- #511：哈希口径与写盘换行 ----------------
+
+
+def test_sha256_normalizes_crlf_and_matches_text(tmp_path):
+    """验收 2：同一内容的 CRLF / LF 文件哈希相等，且等于 LF 文本哈希。"""
+    text = "<rdf:RDF>\n  <owl:Class rdf:about=\"#A\"/>\n</rdf:RDF>\n"
+    lf = tmp_path / "lf.owl"
+    crlf = tmp_path / "crlf.owl"
+    lf.write_bytes(text.encode("utf-8"))
+    crlf.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+
+    assert ontology_audit.sha256_file(crlf) == ontology_audit.sha256_file(lf)
+    assert ontology_audit.sha256_file(lf) == ontology_audit.sha256_text(text)
+    # 单独的 \r 也归一到 \n，不能被 \r\n 规则拆成两个换行。
+    lone_cr = tmp_path / "cr.owl"
+    lone_cr.write_bytes(text.replace("\n", "\r").encode("utf-8"))
+    assert ontology_audit.sha256_file(lone_cr) == ontology_audit.sha256_text(text)
+
+
+def test_saved_ontology_file_is_lf(isolated_api):
+    """验收 3：保存后落盘字节不含 CRLF。"""
+    client = isolated_api.client
+    model = _edit_model(client)
+    ok = client.post("/api/ontology/save", json={
+        "model": model, "mode": "overwrite", "reason": "换行口径",
+    })
+    assert ok.status_code == 200, ok.text
+
+    target = M.DOMAINS.current().onto_path
+    assert b"\r\n" not in Path(target).read_bytes()
+
+
+def test_audit_hash_matches_source_hash_after_save(isolated_api):
+    """验收 4：保存后审计 after_hash 等于 LF 源码文本哈希（跨平台口径一致）。"""
+    client = isolated_api.client
+    model = _edit_model(client)
+    ok = client.post("/api/ontology/save", json={
+        "model": model, "mode": "overwrite", "reason": "哈希口径",
+    })
+    assert ok.status_code == 200, ok.text
+
+    entry = ontology_audit.read(isolated_api.name)[-1]
+    assert entry["outcome"] == "ok"
+    assert entry["after_hash"] == ontology_audit.sha256_text(_source(client))

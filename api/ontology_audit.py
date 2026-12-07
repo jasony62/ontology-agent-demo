@@ -37,15 +37,21 @@ def sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _normalized_bytes(raw: bytes) -> bytes:
+    # 换行不参与内容身份：Windows 落盘 / 手工编辑可能引入 CRLF。
+    # 必须先 \r\n 再 \r，否则 \r\n 会被拆成两个 \n。
+    return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 def sha256_text(text: str) -> str:
-    return sha256_bytes(str(text).encode("utf-8"))
+    return sha256_bytes(_normalized_bytes(str(text).encode("utf-8")))
 
 
 def sha256_file(path: Path | None) -> str:
     if path is None:
         return ""
     try:
-        return sha256_bytes(Path(path).read_bytes())
+        return sha256_bytes(_normalized_bytes(Path(path).read_bytes()))
     except OSError:
         return ""
 

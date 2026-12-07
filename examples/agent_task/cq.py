@@ -46,16 +46,18 @@ def guide_cq_generation(engine=None, focus: str | None = None) -> dict:
                                    schema_map=_SCHEMA_MAP)
 
 
-def validate_cqs(cqs: list, engine=None) -> dict:
+def validate_cqs(cqs: list, engine=None, requirements: list | None = None) -> dict:
     return gen.validate_cqs(cqs, _P, bank_path=_CQ_TESTS,
-                            extra_terms=_runtime_terms(engine))
+                            extra_terms=_runtime_terms(engine),
+                            requirements=requirements)
 
 
-def validate_cqs_declared(cqs: list, engine=None) -> dict:
+def validate_cqs_declared(cqs: list, engine=None, requirements: list | None = None) -> dict:
     """质检 `focus` 模式产物：采信 dict 条目里的 `anchor_terms` 声明锚点。"""
     return gen.validate_cqs(cqs, _P, bank_path=_CQ_TESTS,
                             extra_terms=_runtime_terms(engine),
-                            allow_declared_anchors=True)
+                            allow_declared_anchors=True,
+                            requirements=requirements)
 
 
 def guide_tbox_draft(engine, cqs) -> dict:

@@ -22,7 +22,9 @@ import re
 
 from advice import context as advice_context
 from advice import diff as advice_diff
+from advice import requirements as advice_requirements
 from advice import store as advice_store
+from ontology_plugin_sdk.cq import gen
 
 # #440：与 cq_tools 同一口径——actor 只校验格式、不做白名单，空值回落 mcp。
 _ACTOR = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -58,6 +60,17 @@ def _forbidden_keys(payload) -> list[str]:
 
     walk(payload)
     return sorted(set(found))
+
+
+def _text_of(value) -> str:
+    """把结构化 diff / source 摊平成可扫描文本，供要求机检复用。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return " ".join(_text_of(item) for item in value.values())
+    if isinstance(value, list):
+        return " ".join(_text_of(item) for item in value)
+    return "" if value is None else str(value)
 
 
 def register_tools(server, get_engine, get_advice_context) -> None:
@@ -106,10 +119,29 @@ def register_tools(server, get_engine, get_advice_context) -> None:
             engine = get_engine()
             check = advice_diff.check_diff(engine, diff)
             source_check = advice_diff.check_source(engine, source) if source is not None else None
+            # #509：建议侧也扫描人沉淀的改进要求，只出「疑似违反」，不影响 ok。
+            ontology_id, _domain, _examples = resolve()
+            guidance = advice_requirements.guidance(ontology_id)
+            findings = gen.check_requirements(
+                _text_of({"diff": diff, "source": source}), guidance["items"],
+            )
         except Exception as exc:  # noqa: BLE001
             return _error("validate_failed", str(exc))
         ok = bool(check.get("ok")) and (source_check is None or bool(source_check.get("ok")))
-        return {"ok": ok, "diff_check": check, "source_check": source_check}
+        return {
+            "ok": ok,
+            "diff_check": check,
+            "source_check": source_check,
+            "warnings": [finding["message"] for finding in findings],
+            "requirement_warnings": findings,
+            "requirements": {
+                "loaded": guidance["loaded"],
+                "total": guidance["total"],
+                "limit": guidance["limit"],
+                "truncated": guidance["truncated"],
+                "notice": guidance["notice"],
+            },
+        }
 
     @server.tool(description=(
         "提交改进建议（写草稿）：校验 diff / source 后写入待审草稿（pending + draft），"

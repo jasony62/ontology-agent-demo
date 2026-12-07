@@ -645,6 +645,21 @@ export interface CqPromptsResponse {
   config: CqPromptsConfig;
 }
 
+/** #509：一条要求的可机检描述；`null` 表示不可机检（纯语义）。 */
+export interface RequirementCheck {
+  kind: 'forbid_terms' | 'require_terms' | 'max_chars' | 'must_end_with' | string;
+  terms?: string[];
+  value?: number | string;
+}
+
+export interface RequirementMergedFrom {
+  id?: string;
+  text?: string;
+  rule?: string;
+  source?: string;
+  source_id?: string | null;
+}
+
 /** #306：出题要求（人沉淀的评价 → 下一次出题加载的规则）。 */
 export interface CqRequirement {
   id?: string;
@@ -660,12 +675,42 @@ export interface CqRequirement {
   /** 规则是否仍由原文自动转换（人改过后为 false）。 */
   rule_auto?: boolean;
   edited?: boolean;
+  /** #510：domain 领域级 / common 通用级；存量条目按领域级读取。 */
+  scope?: 'domain' | 'common' | string;
+  /** #509：可机检描述；null / 缺省表示不可机检。 */
+  check?: RequirementCheck | null;
+  machine_checkable?: boolean;
+  /** #510：合并条目保留的原始条目溯源。 */
+  merged_from?: RequirementMergedFrom[];
 }
 
 export interface CqRequirementsResponse {
   ontology_id: string;
   count: number;
+  common_count?: number;
+  domain_count?: number;
   items: CqRequirement[];
+}
+
+/** #510：疑似同类要求的归纳候选（只读，未确认前资产不变）。 */
+export interface RequirementCandidateGroup {
+  scope?: string;
+  count: number;
+  items: CqRequirement[];
+  suggested_text: string;
+  suggested_rule: string;
+}
+
+export interface RequirementCandidatesResponse {
+  ontology_id: string;
+  threshold: number;
+  groups: RequirementCandidateGroup[];
+  total_candidates: number;
+}
+
+export interface RequirementMergeResponse {
+  ontology_id: string;
+  item: CqRequirement;
 }
 
 /** #320 补充：出题指令预览（与真实出题同一拼装函数）。 */
@@ -677,6 +722,10 @@ export interface CqPromptsPreviewResponse {
   prompt: string;
   mode?: string;
   requirements_count: number;
+  requirements_total?: number;
+  requirements_limit?: number | null;
+  requirements_truncated?: boolean;
+  requirements_notice?: string;
   requirements_loaded: CqRequirement[];
 }
 
@@ -838,12 +887,18 @@ export interface AdviceRequirement {
   edited?: boolean;
   created_at?: string | null;
   updated_at?: string | null;
+  scope?: 'domain' | 'common' | string;
+  check?: RequirementCheck | null;
+  machine_checkable?: boolean;
+  merged_from?: RequirementMergedFrom[];
 }
 
 export interface AdviceRequirementsResponse {
   ontology_id: string;
   source: 'workspace' | 'empty' | string;
   count: number;
+  common_count?: number;
+  domain_count?: number;
   items: AdviceRequirement[];
 }
 
@@ -1382,6 +1437,18 @@ export const api = {
       body: JSON.stringify({ items }),
     }),
 
+  /** #510：疑似同类要求的归纳候选；只读，确认前资产不变。 */
+  cqRequirementCandidates: () =>
+    request<RequirementCandidatesResponse>('/api/domains/current/cq/requirements/candidates'),
+
+  /** #510：人确认后合并多条要求；合并条目保留 merged_from。 */
+  cqMergeRequirements: (itemIds: string[], text: string, rule?: string) =>
+    request<RequirementMergeResponse>('/api/domains/current/cq/requirements/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_ids: itemIds, text, rule: rule || null }),
+    }),
+
   /** #320 补充：预览出题指令；传草稿配置 / 要求可看未保存的编辑结果 */
   cqPromptsPreview: (config: CqPromptsConfig, items: CqRequirement[]) =>
     request<CqPromptsPreviewResponse>('/api/domains/current/cq/prompts/preview', {
@@ -1751,6 +1818,16 @@ export const api = {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items }),
+    }),
+
+  adviceRequirementCandidates: () =>
+    request<RequirementCandidatesResponse>('/api/domains/current/advice/requirements/candidates'),
+
+  adviceMergeRequirements: (itemIds: string[], text: string, rule?: string) =>
+    request<RequirementMergeResponse>('/api/domains/current/advice/requirements/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_ids: itemIds, text, rule: rule || null }),
     }),
 
   advicePrompts: () =>

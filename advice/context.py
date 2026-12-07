@@ -52,7 +52,11 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
     """组装智能体提建议前的只读上下文。"""
     ontology_id = identity(domain_name)
     health = ontology_health(engine, examples)
-    rules = requirements.rules(ontology_id)
+    guidance = requirements.guidance(ontology_id)
+    rules = [
+        str(item.get("rule") or item.get("text") or "")
+        for item in guidance["items"]
+    ]
     config = prompts_store.load(ontology_id)
     prompt = prompts_store.build_prompt(
         config, rules, shape_note="字段清单以 ontology_advice_shape 的返回为准，不要凭记忆写字段名。"
@@ -68,8 +72,11 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
         "health": health,
         "requirements": {
             "count": len(rules),
-            "items": requirements.items(ontology_id),
+            "total": guidance["total"],
+            "items": guidance["items"],
             "rules": rules,
+            "truncated": guidance["truncated"],
+            "notice": guidance["notice"],
             "source": "workspace" if requirements.path(ontology_id).is_file() else "empty",
         },
         "prompts_loaded": {

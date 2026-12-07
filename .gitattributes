@@ -1,0 +1,4 @@
+# 产物仓由 cq/artifact_repo.py 落盘；rounds/** 的字节会被 manifest 记录 sha256。
+# 若 core.autocrlf=true 在检出时把 LF 改回 CRLF，manifest 里的哈希会当场失效。
+# 只约束该目录，不影响源码文件。
+rounds/** -text

@@ -437,3 +437,19 @@ def test_preflight_gate_scope_reflects_switch(ws, client, monkeypatch):
     assert result["gates"]["G1"]["status"] == "deferred"
     assert result["gates"]["G4"]["status"] == "deferred"
     assert "G2 已验" in result["next"]
+
+
+def test_advice_validate_reports_requirement_warnings_without_changing_ok(ws):
+    """#509 验收 5：建议侧返回 warnings，ok 不受影响。"""
+    requirements.upsert("agent_task", {
+        "text": "建议依据不得出现『系统』",
+        "check": {"kind": "forbid_terms", "terms": ["系统"]},
+    }, by="human/web")
+    tools = _tools()
+    result = tools["ontology_advice_validate"](
+        diff={"classes": [{"id": "X"}]},
+        source=[{"kind": "text", "ref": "系统 体检结论"}],
+    )
+    assert result["ok"] is True
+    assert any("疑似违反" in item for item in result["warnings"])
+    assert result["requirements"]["total"] >= 1

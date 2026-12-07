@@ -163,3 +163,43 @@ def test_guide_from_description_mode_with_focus():
     for kind in ("retrieval", "derived", "counting", "negative"):
         assert kind in r["prompt"]
     assert "JSON" in r["prompt"]  # 输出格式要求仍在
+
+
+# ---------------- #509：要求机检 ----------------
+
+def test_validate_cqs_requirement_warnings_are_advisory():
+    """验收 1/4：命中可机检要求 → 逐题 warnings；不影响 usable 判定。"""
+    requirement = {
+        "id": "r1",
+        "text": "题干不得出现『系统』",
+        "rule": "避免出现系统",
+        "check": {"kind": "forbid_terms", "terms": ["系统"]},
+    }
+    result = cq.validate_cqs([
+        "系统里有哪些 Agent？",
+        "哪些 Agent 具备 Coding 能力？",
+    ], requirements=[requirement])
+
+    hit, clean = result["results"]
+    assert hit["status"] == "usable"  # 告警不降级、不拦截
+    assert any("疑似违反第 1 条" in item for item in hit["warnings"])
+    assert hit["requirement_warnings"][0]["reason"] == "出现禁用词：系统"
+    assert clean["status"] == "usable"
+    assert clean["warnings"] == []
+
+
+def test_validate_cqs_semantic_requirement_is_not_checked():
+    """验收 2：纯语义要求（无机检描述）不参与检测，也不误报。"""
+    requirement = {"id": "r2", "text": "问法避免绕口", "rule": "问法避免绕口"}
+    result = cq.validate_cqs([
+        "系统里有哪些 Agent？",
+    ], requirements=[requirement])
+    assert result["results"][0]["warnings"] == []
+    assert "requirement_warnings" not in result["results"][0]
+
+
+def test_validate_cqs_without_requirements_is_unchanged():
+    """验收 3：不传 requirements 时旧响应结构逐字节不新增字段。"""
+    legacy = cq.validate_cqs(["哪些 Agent 具备 Coding 能力？"])
+    assert all("warnings" not in item for item in legacy["results"])
+    assert all("requirement_warnings" not in item for item in legacy["results"])

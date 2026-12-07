@@ -243,11 +243,21 @@ export default function OntologyAdviceConfigModal({ onClose }: OntologyAdviceCon
 
             <section className="oa-advice-config-section">
               <h3>改进要求（可增删改；与折叠区同一份资产）</h3>
+              <p className="oa-proposal-muted">
+                注入不保证 LLM 遵守：可机检条目会在建议校验时给出「疑似违反（请复核）」，
+                不可机检条目仍需人工复核。
+              </p>
               {requirements.length === 0 && <p className="oa-proposal-muted">还没有改进要求。</p>}
               <ul className="oa-advice-requirements">
                 {requirements.map((item, index) => (
                   <li key={item.id ?? `new-${index}`}>
                     <span className="oa-proposal-chip">{SOURCE_LABELS[String(item.source)] ?? item.source ?? '手写'}</span>
+                    <span className="oa-proposal-chip">
+                      {item.scope === 'common' ? '通用级' : '领域级'}
+                    </span>
+                    <span className="oa-proposal-chip">
+                      {item.machine_checkable ? '可机检' : '不可机检'}
+                    </span>
                     <input
                       value={item.text}
                       placeholder="人的原话 / 评价"

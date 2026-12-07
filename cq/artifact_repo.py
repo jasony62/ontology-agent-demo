@@ -508,7 +508,7 @@ def _load_slices(repo: Path) -> dict[str, dict]:
             continue
         round_id = str(data.get("round_id") or "")
         key = _round_key(round_id)
-        data["slice"] = str(path.parent.relative_to(repo))
+        data["slice"] = path.parent.relative_to(repo).as_posix()
         rounds[key] = data
     return rounds
 
@@ -522,7 +522,7 @@ def _artifact_hashes(repo: Path) -> dict[str, dict]:
             data = path.read_bytes()
         except OSError:
             continue
-        result[str(path.relative_to(repo))] = {
+        result[path.relative_to(repo).as_posix()] = {
             "sha256": _sha256(data),
             "size": len(data),
         }

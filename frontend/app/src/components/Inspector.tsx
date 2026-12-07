@@ -243,7 +243,7 @@ export default function Inspector({ onJump }: Props) {
 
   if (isEdge) {
     const diffNote = viewMode === 'diff'
-      ? <div className="element-readonly-note">仅差异视图：这里只展示推理新增，编辑框降级为只读。切回「显示推理全貌」再改。</div>
+      ? <div className="element-readonly-note">仅差异视图：这里只展示推理新增，编辑框降级为只读。切回「推理全貌」再改。</div>
       : null;
 
     if (inferredEdge) {
@@ -368,7 +368,7 @@ export default function Inspector({ onJump }: Props) {
 
       {viewMode === 'diff' && (
         <div className="element-readonly-note">
-          仅差异视图：编辑框降级为只读。切回「显示推理全貌」或「只看原始的」再改。
+          仅差异视图：编辑框降级为只读。切回「推理全貌」或「原始的」再改。
         </div>
       )}
 

@@ -42,7 +42,7 @@ beforeEach(() => {
       profile_label: '有推理素材：44 个个体 + 139 条公理',
       facts: { individuals: 44, axioms: 139, inferred: 1326, business_inferred: 0 },
       expectations: [],
-      suggestion: '切到「只看推理新增」看结论。',
+      suggestion: '切到「推理新增」看结论。',
     },
     viewMode: 'asserted',
   });

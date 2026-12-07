@@ -96,13 +96,13 @@ export function buildInferenceNotice(
   if (viewMode === 'asserted') {
     return {
       lead: `当前只显示声明过的 ${assertedEdges} 条连线；另有 ${inferredEdges} 条推理新增${domainClauseB}。`,
-      action: '点「显示推理全貌」可见。',
+      action: '点「推理全貌」可见。',
       detail,
     };
   }
   return {
     lead: `这里只有推理新增的 ${inferredEdges} 条连线；声明过的 ${assertedEdges} 条已隐藏。`,
-    action: '点「显示推理全貌」看全貌。',
+    action: '点「推理全貌」看全貌。',
     detail,
   };
 }

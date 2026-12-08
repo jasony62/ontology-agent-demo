@@ -36,25 +36,29 @@
       "element": "能力",
       "in_ontology": "Capability + declaresCapability / declaredBy",
       "where": "领域包声明「我提供什么」；R1 可达判定的起点",
-      "yours": "API 能力、CLI 子命令、SDK 方法"
+      "yours": "API 能力、CLI 子命令、SDK 方法",
+      "ontology_refs": ["Capability", "declaresCapability", "declaredBy"]
     },
     {
       "element": "落点",
       "in_ontology": "Landing + hasLanding",
       "where": "声明即承诺：能力必须有落点，否则按悬空拒载",
-      "yours": "处理器、路由、实现函数"
+      "yours": "处理器、路由、实现函数",
+      "ontology_refs": ["Landing", "hasLanding"]
     },
     {
       "element": "闸门",
       "in_ontology": "Gate + validates",
       "where": "G1–G4 校验哪些工件（本体 / 形状 / 规则 / 冒烟）",
-      "yours": "CI 检查、发布门禁"
+      "yours": "CI 检查、发布门禁",
+      "ontology_refs": ["Gate"]
     },
     {
       "element": "通道",
       "in_ontology": "Channel + servedOn / reachableVia",
       "where": "能力从哪条入口可达（REST / MCP / CLI）",
-      "yours": "HTTP 网关、消息队列、CLI"
+      "yours": "HTTP 网关、消息队列、CLI",
+      "ontology_refs": ["Channel", "servedOn", "reachableVia"]
     }
   ],
   "examples": [

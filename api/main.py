@@ -1101,6 +1101,62 @@ def _policy_summary(domain_name: str) -> dict:
     return summary
 
 
+def _paradigm_check(profile: dict, engine) -> list[dict]:
+    """#538：01 问「范式要素对照」的本体名核对（只读，按当前引擎实测）。
+
+    作者在 `ontology_refs` 点名要核的短名；框架只回答「在不在当前图里」，
+    不从 `in_ontology` 的自由文本抽名字。四态由后端判定，前端不推断。
+    """
+    rows = profile.get("paradigm_map") or []
+    if not rows:
+        return []
+    try:
+        classes = {item.get("name") for item in engine.classes()}
+        predicates = {local(pred) for pred in engine.g.predicates()}
+    except Exception:  # noqa: BLE001 —— 通用模式 / 读取异常时不让说明页失败
+        return []
+    out: list[dict] = []
+    for row in rows:
+        element = row.get("element") or ""
+        if row.get("kind") == "implementation":
+            out.append({
+                "element": element,
+                "kind": "implementation",
+                "refs": [],
+                "status": "implementation",
+            })
+            continue
+        names = [name for name in row.get("ontology_refs") or [] if name]
+        if not names:
+            out.append({
+                "element": element,
+                "kind": "ontology",
+                "refs": [],
+                "status": "unverifiable",
+            })
+            continue
+        refs: list[dict] = []
+        missing: list[str] = []
+        for name in names:
+            if name in classes:
+                refs.append({"name": name, "exists": True, "as": "class"})
+            elif name in predicates:
+                refs.append({"name": name, "exists": True, "as": "predicate"})
+            else:
+                refs.append({"name": name, "exists": False, "as": None})
+                missing.append(name)
+        item = {
+            "element": element,
+            "kind": "ontology",
+            "refs": refs,
+            "status": "verified" if not missing else "mismatch",
+        }
+        if missing:
+            item["missing"] = missing
+        out.append(item)
+    return out
+
+
 def _simulation_node(value, kind: str, ns):
     """推演改动的取值节点：IRI 短名 / 字面量（尽量沿用原字面量 datatype）。"""
     if kind == "iri":
@@ -1423,10 +1479,14 @@ def domain_guide():
         ],
     }
 
+    # #539：与 /entities/schema 共用同一份可写判定，guide 不再绕过 create 门禁。
     try:
-        full_schema = validate_entity_schema(entity_schema(ADAPTER))
+        entity_schema_view = _entity_schema_view(
+            ADAPTER, handle.display_name or handle.name
+        )
     except (TypeError, ValueError):
-        full_schema = None
+        # 声明不合法：说明页不能 500，前端拿不到 schema 区块。
+        entity_schema_view = None
 
     # MCP 接入参数是框架级约定（端口来自运行态配置），不属于领域声明；
     # 放在 runtime 里让「怎么接进去」页跟当前领域一起换，不在前端写死。
@@ -1496,7 +1556,7 @@ def domain_guide():
                 cap for cap in declared
                 if cap not in query_kinds and cap not in apply_kinds
             ],
-            "entity_schema": full_schema,
+            "entity_schema": entity_schema_view,
             # 当前对外服务的本体文件（通用模式下是上传/保存的那一份）
             "ontology": _ontology_basename(ENGINE, handle),
             # #131：给用户看的原始文件名（去掉上传副本的 uuid 前缀）；
@@ -1521,6 +1581,8 @@ def domain_guide():
             # 读实际开关与领域包策略文件，不在展示层写死。
             "gates": _gates_summary(),
             "policy": _policy_summary(handle.name),
+            # #538：01 问对照表的核对结果，按 element 与 profile.paradigm_map 对齐。
+            "paradigm_check": _paradigm_check(profile, ENGINE),
             # #129：本体体检——分型 / 预期 / 下一步，导入后用户不必读文档
             # 就能知道哪些功能有得看、哪些没得看。
             "health": _ontology_health(ENGINE, examples),
@@ -1733,7 +1795,7 @@ def _entity_example_payload(schema: dict) -> dict:
     return example
 
 
-def _entity_schema_unavailable(code: str, message: str, why: str) -> dict:
+def _entity_schema_unavailable(adapter, code: str, message: str, why: str) -> dict:
     """没有 create 时的结构化回答：能不能建、为什么不能、还能干什么（#403）。
 
     只列**真实可用**的写入口：导入态一条都没有就是空数组，不粉饰；hints 也
@@ -1741,14 +1803,14 @@ def _entity_schema_unavailable(code: str, message: str, why: str) -> dict:
     """
     # 优先如实转述领域声明的能力清单（导入的本体即 7 个通用只读能力）；
     # 领域没声明 CAPABILITIES 时才回落到框架只读表。
-    declared = getattr(ADAPTER, "CAPABILITIES", None)
+    declared = getattr(adapter, "CAPABILITIES", None)
     capabilities = (
         list(declared)
         if declared
-        else sorted(kind for kind in _query_kinds(ADAPTER) if supports(ADAPTER, kind))
+        else sorted(kind for kind in _query_kinds(adapter) if supports(adapter, kind))
     )
     apply_kinds = sorted(
-        kind for kind in _apply_kinds(ADAPTER) if supports(ADAPTER, kind)
+        kind for kind in _apply_kinds(adapter) if supports(adapter, kind)
     )
     return {
         "creatable": False,
@@ -1764,6 +1826,39 @@ def _entity_schema_unavailable(code: str, message: str, why: str) -> dict:
                 "本体导出：GET /api/ontology/export",
             ],
         },
+    }
+
+
+def _entity_schema_view(adapter, display: str) -> dict:
+    """实体 schema 的可写 / 不可写判定（#539：两个通道共用这一份）。
+
+    guide 与 `/entities/schema` 以前各算一次：guide 绕过 create 门禁，同一份
+    本体两个说法。这里把四段判定收成一个入口；schema 不合法时抛 ValueError，
+    由调用方决定转 400（端点）还是降级成 None（说明页不 500）。
+    """
+    schema = entity_schema(adapter)
+    if schema is None:
+        return _entity_schema_unavailable(
+            adapter,
+            "no_entity_schema",
+            f"当前领域「{display}」未声明实体创建形状（ENTITY_SCHEMA），不提供通用创建",
+            "通用创建要求领域适配器声明 ENTITY_SCHEMA 并实现 create；"
+            "当前领域没有声明这份形状，因此无法给出可校验的字段。",
+        )
+    normalized = validate_entity_schema(schema)
+    if not supports(adapter, "create"):
+        return _entity_schema_unavailable(
+            adapter,
+            "create_not_declared",
+            f"当前领域「{display}」声明了实体形状，但未提供 create 能力",
+            "ENTITY_SCHEMA 只描述字段形状；写入还需要领域声明 create 能力，"
+            "当前领域没有声明，因此这份形状暂时没有写入口。",
+        )
+    return {
+        "creatable": True,
+        **normalized,
+        "example_payload": _entity_example_payload(normalized),
+        "create_endpoint": _ENTITY_CREATE_ENDPOINT,
     }
 
 
@@ -1797,31 +1892,10 @@ def entity_schema_endpoint():
     # 用领域句柄的展示名（导入的本体 / 包声明的 DISPLAY_NAME），
     # 不要把内部标识 imported 抛给调用方。
     display = getattr(DOMAINS.current(), "display_name", None) or getattr(ADAPTER, "NAME", "当前领域")
-    schema = entity_schema(ADAPTER)
-    if schema is None:
-        return _entity_schema_unavailable(
-            "no_entity_schema",
-            f"当前领域「{display}」未声明实体创建形状（ENTITY_SCHEMA），不提供通用创建",
-            "通用创建要求领域适配器声明 ENTITY_SCHEMA 并实现 create；"
-            "当前领域没有声明这份形状，因此无法给出可校验的字段。",
-        )
     try:
-        normalized = validate_entity_schema(schema)
+        return _entity_schema_view(ADAPTER, display)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not supports(ADAPTER, "create"):
-        return _entity_schema_unavailable(
-            "create_not_declared",
-            f"当前领域「{display}」声明了实体形状，但未提供 create 能力",
-            "ENTITY_SCHEMA 只描述字段形状；写入还需要领域声明 create 能力，"
-            "当前领域没有声明，因此这份形状暂时没有写入口。",
-        )
-    return {
-        "creatable": True,
-        **normalized,
-        "example_payload": _entity_example_payload(normalized),
-        "create_endpoint": _ENTITY_CREATE_ENDPOINT,
-    }
 
 
 @app.post(

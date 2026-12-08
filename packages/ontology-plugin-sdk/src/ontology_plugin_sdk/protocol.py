@@ -329,6 +329,9 @@ _EXAMPLE_SLOTS = (
 _GUIDE_OPTIONAL_SLOTS = ("paradigm_map",)
 _EXAMPLE_OPTIONAL_SLOTS = ("predict", "group", "simulate")
 _PARADIGM_KEYS = ("element", "in_ontology", "where", "yours")
+# #538：可选引用——作者点名要核对的本体短名，以及「实现层」标记。
+_PARADIGM_OPTIONAL_KEYS = ("ontology_refs", "kind")
+_PARADIGM_KINDS = ("ontology", "implementation")
 _PREDICT_KEYS = ("prompt", "options", "answer", "explain")
 _SIMULATE_KEYS = ("edits",)
 _SIMULATE_EDIT_KEYS = ("op", "subject", "predicate", "value", "kind")
@@ -374,7 +377,11 @@ def _guide_list(value: Any, slot: str, *, min_items: int = 0) -> list[str]:
 
 
 def _guide_paradigm_map(value: Any) -> list[dict]:
-    """校验可选的范式要素对照表：非空数组，每行四列齐全且非空。"""
+    """校验可选的范式要素对照表：非空数组，每行四列齐全且非空。
+
+    #538：可选 `ontology_refs`（本体短名数组）与 `kind`（ontology / implementation）。
+    两者缺省都合法——老包不改也能加载；出现时严格校验，写错直接拒绝。
+    """
     if not isinstance(value, list):
         raise DomainGuideError(
             f"槽位 paradigm_map 应为对象数组，实际 {type(value).__name__}；"
@@ -395,15 +402,30 @@ def _guide_paradigm_map(value: Any) -> list[dict]:
             raise DomainGuideError(
                 f"paradigm_map[{i}] 缺少必填字段：{'、'.join(missing)}"
             )
-        unknown = sorted(set(item) - set(_PARADIGM_KEYS))
+        unknown = sorted(set(item) - set(_PARADIGM_KEYS) - set(_PARADIGM_OPTIONAL_KEYS))
         if unknown:
             raise DomainGuideError(
                 f"paradigm_map[{i}] 含未知字段：{'、'.join(unknown)}"
             )
-        out.append({
+        row = {
             key: _guide_text(item[key], f"paradigm_map[{i}].{key}")
             for key in _PARADIGM_KEYS
-        })
+        }
+        if "ontology_refs" in item:
+            row["ontology_refs"] = _guide_list(
+                item["ontology_refs"],
+                f"paradigm_map[{i}].ontology_refs",
+                min_items=1,
+            )
+        if "kind" in item:
+            kind = item["kind"]
+            if kind not in _PARADIGM_KINDS:
+                raise DomainGuideError(
+                    f"paradigm_map[{i}].kind 只能是 {' / '.join(_PARADIGM_KINDS)}，"
+                    f"实际 {kind!r}"
+                )
+            row["kind"] = kind
+        out.append(row)
     return out
 
 

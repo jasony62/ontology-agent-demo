@@ -507,3 +507,22 @@ def test_switch_back_to_preset_restores_guide_and_graph(restore_engine):
     assert back["imported"] is False
     assert back["profile"]["display_name"] == preset_guide["profile"]["display_name"]
     assert client.get("/api/domains/current/ontology").status_code == 200
+
+
+def test_imported_domain_guide_entity_schema_is_readonly(restore_engine):
+    """#539：导入的本体没有写入口——guide 与 schema 端点一致说不可写（#403 口径）。"""
+    assert _upload(OWL_A, "people.owl").status_code == 200
+
+    guide = client.get("/api/domains/current/guide").json()
+    schema = guide["runtime"]["entity_schema"]
+    endpoint = client.get("/api/domains/current/entities/schema").json()
+
+    assert schema["creatable"] is False is endpoint["creatable"]
+    assert schema["reason"]["code"] == "no_entity_schema"
+    assert schema["reason"]["why"]
+    # 不可写时不给字段表；如实列出仍可用的只读能力与写路径
+    assert "fields" not in schema
+    assert schema["available"]["write_paths"] == []
+    assert set(schema["available"]["capabilities"]) == set(
+        guide["runtime"]["declared_capabilities"]
+    )

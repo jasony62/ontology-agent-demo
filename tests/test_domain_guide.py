@@ -112,7 +112,11 @@ def test_unknown_slot_and_safe_are_rejected():
 
 
 def test_paradigm_map_is_optional_but_validated():
-    """可选槽位：不写不报错；写了就必须是四列齐全的非空数组（#111）。"""
+    """可选槽位：不写不报错；写了就必须是四列齐全的非空数组（#111）。
+
+    #538：`ontology_refs` / `kind` 也是可选键——出现时严格校验，写错直接拒绝；
+    老包不带这两个键照样加载。
+    """
     valid = copy.deepcopy(GOOD)
     valid["paradigm_map"] = [{
         "element": "任务",
@@ -122,6 +126,31 @@ def test_paradigm_map_is_optional_but_validated():
     }]
     guide = validate_domain_guide(valid)
     assert guide["paradigm_map"][0]["element"] == "任务"
+
+    # #538：两个可选键合法时透传
+    with_optional = copy.deepcopy(GOOD)
+    with_optional["paradigm_map"] = [
+        {
+            "element": "任务",
+            "in_ontology": "Task + composed_of",
+            "where": "编排的对象",
+            "yours": "工单、需求",
+            "ontology_refs": ["Task", "composed_of"],
+            "kind": "ontology",
+        },
+        {
+            "element": "规则",
+            "in_ontology": "rules/*.ttl + adapter.py",
+            "where": "推导逻辑",
+            "yours": "分派制度",
+            "kind": "implementation",
+        },
+    ]
+    rows = validate_domain_guide(with_optional)["paradigm_map"]
+    assert rows[0]["ontology_refs"] == ["Task", "composed_of"]
+    assert rows[0]["kind"] == "ontology"
+    assert rows[1]["kind"] == "implementation"
+    assert "ontology_refs" not in rows[1]
 
     assert "paradigm_map" not in validate_domain_guide(copy.deepcopy(GOOD))
 
@@ -139,6 +168,31 @@ def test_paradigm_map_is_optional_but_validated():
     not_list["paradigm_map"] = {}
     with pytest.raises(DomainGuideError, match="对象数组"):
         validate_domain_guide(not_list)
+
+    # #538 三态坏 fixture：refs 非数组 / 元素非字符串 / kind 非法
+    bad_refs = copy.deepcopy(GOOD)
+    bad_refs["paradigm_map"] = [{
+        "element": "任务", "in_ontology": "Task", "where": "编排", "yours": "工单",
+        "ontology_refs": "Task",
+    }]
+    with pytest.raises(DomainGuideError, match="ontology_refs"):
+        validate_domain_guide(bad_refs)
+
+    bad_ref_item = copy.deepcopy(GOOD)
+    bad_ref_item["paradigm_map"] = [{
+        "element": "任务", "in_ontology": "Task", "where": "编排", "yours": "工单",
+        "ontology_refs": ["Task", 3],
+    }]
+    with pytest.raises(DomainGuideError, match="ontology_refs"):
+        validate_domain_guide(bad_ref_item)
+
+    bad_kind = copy.deepcopy(GOOD)
+    bad_kind["paradigm_map"] = [{
+        "element": "任务", "in_ontology": "Task", "where": "编排", "yours": "工单",
+        "kind": "vocabulary",
+    }]
+    with pytest.raises(DomainGuideError, match="kind"):
+        validate_domain_guide(bad_kind)
 
 
 def test_group_is_optional_but_validated():
@@ -325,10 +379,13 @@ def test_guide_endpoint_returns_one_complete_response():
     assert body["profile"]["display_name"]
     assert body["profile"]["summary"]
     # #111：范式要素对照表随 profile 全量透传，四列齐全
+    # #538：可选 ontology_refs / kind 也随行透传（示例包已补齐）
     assert len(body["profile"]["paradigm_map"]) == 8
-    assert set(body["profile"]["paradigm_map"][0]) == {
-        "element", "in_ontology", "where", "yours",
-    }
+    assert {"element", "in_ontology", "where", "yours"} <= set(
+        body["profile"]["paradigm_map"][0]
+    )
+    # 第八行是规则实现，不是本体类
+    assert body["profile"]["paradigm_map"][-1]["kind"] == "implementation"
 
     assert "capability_match" in body["runtime"]["query_kinds"]
     assert "assign" in body["runtime"]["apply_kinds"]
@@ -732,3 +789,149 @@ def test_runtime_policy_broken_file_does_not_500(tmp_path, monkeypatch):
     policy = response.json()["runtime"]["policy"]
     assert policy["available"] is False
     assert "无法解析" in policy["error"]
+
+
+# ---------------------------------------------------------------- #538 核对
+
+
+def test_runtime_paradigm_check_verifies_agent_task_refs():
+    """#538：01 问对照表的核对列——agent_task 八行一一对应，前七行全命中。"""
+    from fastapi.testclient import TestClient
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    rows = body["profile"]["paradigm_map"]
+    checks = body["runtime"]["paradigm_check"]
+    assert len(checks) == len(rows) == 8
+    # 按 element 与声明行对齐，顺序也一致
+    assert [check["element"] for check in checks] == [row["element"] for row in rows]
+    for row, check in zip(rows, checks[:-1]):
+        assert check["kind"] == "ontology"
+        assert check["status"] == "verified", (row["element"], check)
+        assert "missing" not in check
+        # refs 与作者声明一一对应，帧内都是真名
+        assert [ref["name"] for ref in check["refs"]] == row["ontology_refs"]
+        assert all(ref["exists"] for ref in check["refs"])
+        assert all(ref["as"] in {"class", "predicate"} for ref in check["refs"])
+    # 第八行是规则实现层，不是本体类
+    assert checks[-1]["kind"] == "implementation"
+    assert checks[-1]["status"] == "implementation"
+    assert checks[-1]["refs"] == []
+
+
+def test_runtime_paradigm_check_onto_playground_refs(monkeypatch, tmp_path):
+    """#538：第二个包也补齐了 refs，切换后核对结果跟着换。"""
+    from fastapi.testclient import TestClient
+
+    from tests.test_domain_guide import _copy_example, _settings
+
+    root = tmp_path / "domains"
+    root.mkdir()
+    _copy_example(root, "agent_task")
+    _copy_example(root, "onto_playground")
+    mgr = DomainManager(_settings(root))
+    mgr.activate("agent_task")
+
+    previous = M.DOMAINS
+    monkeypatch.setattr(M, "DOMAINS", mgr)
+    M._sync_runtime(force=True)
+    try:
+        client = TestClient(M.app)
+        assert client.post("/api/domains/onto_playground/activate").status_code == 200
+        body = client.get("/api/domains/current/guide").json()
+        rows = body["profile"]["paradigm_map"]
+        checks = body["runtime"]["paradigm_check"]
+        assert len(checks) == len(rows) == 4
+        assert all(check["status"] == "verified" for check in checks)
+        assert all([ref["name"] for ref in check["refs"]] == row["ontology_refs"]
+                   for row, check in zip(rows, checks))
+    finally:
+        monkeypatch.setattr(M, "DOMAINS", previous)
+        M._sync_runtime(force=True)
+        M.ENGINE = previous.engine
+
+
+class _FakeGraph:
+    def __init__(self, predicates):
+        self._predicates = predicates
+
+    def predicates(self):
+        return list(self._predicates)
+
+
+class _FakeEngine:
+    """只回答核对需要的两件事：类短名与图谓词（#538）。"""
+
+    def __init__(self, classes, predicates):
+        from rdflib import URIRef
+
+        self._classes = classes
+        self.g = _FakeGraph(URIRef(p) for p in predicates)
+
+    def classes(self):
+        return [{"name": name} for name in self._classes]
+
+
+def test_paradigm_check_reports_mismatch_and_unverifiable():
+    """#538：核对四种状态由后端判定；缺名进 missing，不猜自由文本。"""
+    engine = _FakeEngine(["Task"], ["http://example.org/ns#composed_of"])
+    profile = {"paradigm_map": [
+        {
+            "element": "任务", "in_ontology": "Task", "where": "w", "yours": "y",
+            "ontology_refs": ["Task", "composed_of"],
+        },
+        {
+            "element": "执行者", "in_ontology": "Agent", "where": "w", "yours": "y",
+            "ontology_refs": ["Agent"],
+        },
+        {"element": "规则", "in_ontology": "rules", "where": "w", "yours": "y"},
+        {
+            "element": "工具", "in_ontology": "Tool", "where": "w", "yours": "y",
+            "kind": "implementation",
+        },
+    ]}
+    checks = M._paradigm_check(profile, engine)
+    assert [check["status"] for check in checks] == [
+        "verified", "mismatch", "unverifiable", "implementation",
+    ]
+    assert checks[1]["missing"] == ["Agent"]
+    assert checks[1]["refs"] == [{"name": "Agent", "exists": False, "as": None}]
+    assert checks[2]["refs"] == [] and checks[2]["kind"] == "ontology"
+
+
+def test_paradigm_check_empty_when_no_map(monkeypatch):
+    """#538：没有 paradigm_map（老包）→ 空数组，前端不显示核对列。"""
+    engine = _FakeEngine(["Task"], [])
+    assert M._paradigm_check({}, engine) == []
+    assert M._paradigm_check({"paradigm_map": []}, engine) == []
+
+
+# ---------------------------------------------------------------- #539 实体字段
+
+
+def test_guide_entity_schema_matches_endpoint_writable():
+    """#539：可写领域下，guide 与 /entities/schema 的字段口径完全一致。"""
+    from fastapi.testclient import TestClient
+
+    client = TestClient(M.app)
+    guide = client.get("/api/domains/current/guide").json()["runtime"]["entity_schema"]
+    endpoint = client.get("/api/domains/current/entities/schema").json()
+    assert guide["creatable"] is True is endpoint["creatable"]
+    assert guide["fields"] == endpoint["fields"]
+    assert guide["class"] == endpoint["class"]
+    assert guide["example_payload"] == endpoint["example_payload"]
+    assert guide["create_endpoint"] == "POST /api/domains/current/entities"
+
+
+def test_guide_entity_schema_readonly_when_create_not_declared(monkeypatch):
+    """#539：声明了 schema 但没声明 create → 两个通道都说不可写，且不给字段表。"""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(M.ADAPTER, "CAPABILITIES", ("graph_export",), raising=False)
+    client = TestClient(M.app)
+    guide = client.get("/api/domains/current/guide").json()["runtime"]["entity_schema"]
+    endpoint = client.get("/api/domains/current/entities/schema").json()
+    assert guide["creatable"] is False is endpoint["creatable"]
+    assert guide["reason"]["code"] == endpoint["reason"]["code"] == "create_not_declared"
+    assert "fields" not in guide
+    assert guide["reason"]["why"]
+    assert guide["available"]["write_paths"] == []

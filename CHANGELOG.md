@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-08
+
 ### Added
 
 - **图谱改进轮边界（#512）**：建议与处置事件新增 `round_id`，轮号 `IR-YYYYMMDD-NN` 与 CQ 训练轮 `R13-...` 各自隔离；新增 `POST /api/domains/current/advice/round/open|close` 与 MCP `advice_round_open` / `advice_round_close`，开 / 收轮复用 `round_opened` / `round_closed` 事件形状并走同一写入路径。建议创建时自动归属当前打开的改进轮，无开轮写空串；跨轮处置只给事件加轮号，不覆盖建议归属轮。零建议轮允许直接收口。

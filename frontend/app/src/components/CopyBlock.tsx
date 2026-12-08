@@ -10,6 +10,7 @@ export default function CopyBlock({ code, note }: { code: string; note?: string 
   const [copied, setCopied] = useState(false);
   return (
     <div className="code-block">
+      <div className="code-block-head">
       <button
         className="code-copy"
         onClick={async () => {
@@ -24,6 +25,7 @@ export default function CopyBlock({ code, note }: { code: string; note?: string 
       >
         {copied ? '已复制 ✓' : '复制'}
       </button>
+      </div>
       <pre>{code}</pre>
       {note && <div className="guide-code-note">{note}</div>}
     </div>

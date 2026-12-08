@@ -534,9 +534,10 @@ textarea.source-editor {
 .method.patch { background: #f3e8fd; color: #7b3fa0; }
 .method.delete { background: #fce8e6; color: #c5221f; }
 .code-block { position: relative; background: #1e1e1e; border-radius: 8px; margin: 4px 0; }
-.code-block pre { margin: 0; padding: 12px; overflow: auto; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; color: #d4d4d4; }
+.code-block pre { margin: 0; padding: 8px 12px 12px; overflow: auto; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; color: #d4d4d4; }
+.code-block-head { display: flex; justify-content: flex-end; padding: 5px 6px 0; }
 .code-copy {
-  position: absolute; top: 6px; right: 6px; background: rgba(255,255,255,.12); color: #e6e6e6;
+  background: rgba(255,255,255,.12); color: #e6e6e6;
   border: none; border-radius: 5px; font-size: 11px; padding: 3px 9px; cursor: pointer;
 }
 .code-copy:hover { background: rgba(255,255,255,.22); }
@@ -1114,7 +1115,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* #139：能力槽位（固定全显，原因与下一步在卡头） */
 .guide-slot-groups { display: flex; flex-direction: column; gap: 18px; }
 .guide-slot-group-title { font-size: var(--fs-md); color: var(--heading); }
-.guide-slot-group-hint { font-size: var(--fs-xs); color: var(--muted); margin: 4px 0 8px; }
+.guide-slot-group-hint { font-size: var(--fs-sm2); color: var(--muted); margin: 4px 0 8px; }
 .guide-slot-list { display: flex; flex-direction: column; gap: 10px; }
 .guide-slot {
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -1207,7 +1208,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-tag { font-size: var(--fs-xs); color: #0b57a0; background: #eef3f8; border-radius: var(--radius-pill); padding: 3px 9px; }
 .guide-two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 .guide-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--panel-2); }
-.guide-card h4 { font-size: var(--fs-md); color: var(--heading); margin-bottom: 6px; }
+.guide-card h3, .guide-card h4 { font-size: var(--fs-md); color: var(--heading); margin-bottom: 6px; }
 .guide-paradigm { margin-top: 12px; }
 .guide-paradigm h4 { font-size: var(--fs-md); color: var(--heading); }
 .guide-table-wrap { overflow-x: auto; margin-top: 8px; }
@@ -1332,23 +1333,42 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-plan-reviewers li code { color: var(--muted); font-size: var(--fs-xs); }
 .guide-plan-review-empty { font-size: var(--fs-xs); color: var(--warning); line-height: 1.6; }
 
-.guide-cap-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; }
+/* 02：无题、无通道的槽位收成一条，不再每项占一张卡 */
+.guide-slot-collapsed {
+  margin-top: 8px; padding: 8px 10px;
+  border: 1px dashed var(--border); border-radius: var(--radius);
+  background: var(--panel); font-size: var(--fs-sm2); color: var(--muted);
+}
+.guide-slot-collapsed summary { cursor: pointer; color: var(--heading); }
+.guide-slot-collapsed-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+.guide-slot-collapsed-list li { display: flex; align-items: baseline; gap: 8px; }
+.guide-slot-collapsed-list i { font-style: normal; color: var(--muted); }
+/* 04：对账常态可见，避免「沉默 = 通过」的歧义 */
+.guide-reconcile {
+  display: flex; flex-direction: column; gap: 2px; margin-top: 6px;
+  padding-top: 6px; border-top: 1px dashed var(--border);
+  font-size: var(--fs-sm2); color: var(--muted);
+}
+.guide-reconcile-note { margin-top: 4px; }
+.guide-unavailable span { margin-left: 6px; }
+.guide-health-try { margin-left: 8px; }
+.guide-cap-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; align-items: start; align-content: start; }
 /* #521 评论：来源是组的属性——本包能力 / 系统自带能力分两层表达 */
 .guide-cap-layers { display: flex; flex-direction: column; gap: 18px; }
 .guide-cap-layer-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .guide-cap-layer-head h3 { font-size: var(--fs-md); color: var(--heading); }
-.guide-cap-layer-hint { font-size: var(--fs-xs); color: var(--muted); margin: 4px 0 8px; }
+.guide-cap-layer-hint { font-size: var(--fs-sm2); color: var(--muted); margin: 4px 0 8px; }
 .guide-cap-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--panel-2); }
 .guide-cap-group.is-disabled { opacity: .55; }
 .guide-cap-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .guide-cap-head h4 { font-size: var(--fs-md); color: var(--heading); }
 .guide-cap-count { font-size: var(--fs-xs); color: var(--muted); }
-.guide-cap-hint { font-size: var(--fs-xs); color: var(--muted); margin: 4px 0 8px; line-height: 1.6; }
+.guide-cap-hint { font-size: var(--fs-sm2); color: var(--muted); margin: 4px 0 8px; line-height: 1.6; }
 .guide-cap-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .guide-cap-list li { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .guide-cap-list li.is-mismatched { opacity: .65; }
 .guide-cap-list code { font-size: var(--fs-sm2); color: var(--primary); }
-.guide-cap-note { font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; }
+.guide-cap-note { font-size: var(--fs-md); color: var(--muted); line-height: 1.6; }
 .guide-note-box { margin-top: 10px; font-size: var(--fs-sm2); color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; line-height: 1.8; }
 .guide-note-box.warn { color: #7a3b12; background: #fdf6e8; border-color: #ecd9a9; }
 .guide-note-box code { margin-left: 6px; color: var(--primary); }
@@ -1383,7 +1403,11 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 @media (max-width: 900px) {
   .guide-layout { grid-template-columns: minmax(0, 1fr); }
   .guide-toc { position: static; flex-direction: row; overflow-x: auto; }
-  .guide-toc-progress { display: none; }
+  .guide-toc-progress {
+    display: inline-flex; align-items: center; margin: 0 2px; padding: 4px 9px;
+    border: 0; border-radius: var(--radius-pill); background: var(--panel-2);
+    white-space: nowrap;
+  }
 }
 .guide-back-top { display: flex; justify-content: center; padding: 2px 0 8px; }
 .guide-mismatch-group { margin-top: 10px; }
@@ -1391,7 +1415,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-cap-request { margin-top: 2px; }
 .guide-cap-request summary { font-size: var(--fs-xs); color: var(--link); cursor: pointer; }
 .guide-cap-request .code-block { margin-top: 4px; }
-.guide-cap-no-rest { font-size: var(--fs-xs); color: var(--muted); }
+.guide-cap-no-rest { font-size: var(--fs-sm2); color: var(--muted); }
 /* #521：框架通用能力组——系统自带，不跟领域一起置灰 */
 .guide-cap-group-framework { border-style: dashed; }
 .guide-cap-framework-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }

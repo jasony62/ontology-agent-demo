@@ -47,6 +47,18 @@ const SECTIONS = [
 
 type SectionId = (typeof SECTIONS)[number]['id'];
 
+/** 把服务端给的 URL 主机名换成当前访问主机，端口与路径保持不变。 */
+function withCurrentHost(raw: string): string {
+  if (!raw) return raw;
+  try {
+    const url = new URL(raw);
+    url.hostname = window.location.hostname;
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return raw;
+  }
+}
+
 /** #137：首次引导的本地记忆键；与旧页头提示共用，升级后不会重复打扰。 */
 const OFFER_ONBOARDING_KEY = 'oa.onboarding.dismissed.v1';
 
@@ -718,7 +730,7 @@ export default function DomainGuidePage({
   // 只在导入的本体上标注（默认领域没有类示例题，多一个「业务类」反而多一个问题）。
   const counts = guide?.runtime.counts;
   const classLabel =
-    guide?.imported && counts && counts.business_classes !== undefined
+    counts && counts.business_classes !== undefined
     && counts.business_classes !== counts.classes
       ? `类（业务类 ${counts.business_classes}）`
       : '类';
@@ -922,6 +934,23 @@ export default function DomainGuidePage({
   const genericCapabilities = runtime.generic_capabilities ?? [];
   const frameworkCaps = new Set(genericCapabilities.map((item) => item.capability));
   const businessClasses = runtime.counts.business_classes ?? runtime.counts.classes;
+  // 02 只展开有示例或可直接试跑的槽位；其余收成一条，去 03 看声明清单。
+  const primaryDomainSlots = domainSlots.filter(
+    (slot) => slot.examples.length > 0 || slot.state === 'runnable',
+  );
+  const collapsedDomainSlots = domainSlots.filter(
+    (slot) => slot.examples.length === 0 && slot.state !== 'runnable',
+  );
+  const domainDeclared = runtime.query_kinds.length + runtime.apply_kinds.length + otherCapabilities.length;
+  const domainWired = runtime.query_kinds.length + runtime.apply_kinds.length;
+  const mergedTriples = Math.max(
+    0,
+    runtime.counts.asserted + runtime.counts.inferred - runtime.counts.triples,
+  );
+  const capabilitiesWithoutNote = reconcile.capabilities_without_note
+    .filter((cap) => !frameworkCaps.has(cap));
+  const mcpDisplayUrl = withCurrentHost(runtime.mcp.url);
+  const cqDisplayUrl = withCurrentHost(runtime.mcp.cq_url);
 
   const renderExample = (example: GuideExample) => {
     const open = openExample === example.id;
@@ -1178,6 +1207,16 @@ export default function DomainGuidePage({
                 <div className="guide-health-next">
                   <b>下一步：</b>
                   <TermText text={runtime.health.suggestion} scope="overview" site="health-next" />
+                  {firstSafe && (
+                    <button
+                      type="button"
+                      className="btn guide-health-try"
+                      title="展开第一道可试跑的题，就地发一次只读请求"
+                      onClick={runFirstExample}
+                    >
+                      试一题
+                    </button>
+                  )}
                   {onPropose && (
                     <button
                       type="button"
@@ -1195,7 +1234,7 @@ export default function DomainGuidePage({
             )}
             <div className="guide-two-col">
               <div className="guide-card">
-                <h4>覆盖什么</h4>
+                <h3>覆盖什么</h3>
                 {profile.covers.length ? (
                   <ul className="guide-list">
                     {profile.covers.map((item) => (
@@ -1298,8 +1337,61 @@ export default function DomainGuidePage({
                       随当前领域包变化：换包后这一组按新包的声明与处理器重算。
                     </p>
                     <div className="guide-slot-list">
-                      {domainSlots.map(renderSlot)}
+                      {primaryDomainSlots.map(renderSlot)}
                     </div>
+                    {collapsedDomainSlots.length > 0 && (
+                      <details className="guide-slot-collapsed">
+                        <summary>
+                          另有 {collapsedDomainSlots.length} 项已声明但页内无题、无调用通道：
+                          {collapsedDomainSlots.map((slot) => slot.capability).join(' · ')}
+                        </summary>
+                        <div className="guide-slot-collapsed-list">
+                          {collapsedDomainSlots.map((slot) => (
+                            <article className="guide-slot guide-slot-compact" key={slot.capability}>
+                              <div className="guide-slot-head">
+                                <div className="guide-slot-title">
+                                  <code>{slot.capability}</code>
+                                  <span className={`guide-badge slot-${slot.state}`}>
+                                    {SLOT_STATE_LABEL[slot.state] ?? slot.state}
+                                  </span>
+                                </div>
+                                <p className="guide-slot-note">
+                                  {slot.note || '该包暂未提供用途说明'}
+                                </p>
+                                <div className="guide-slot-blocked">
+                                  <div className="guide-slot-reason">
+                                    <b>为什么：</b>
+                                    {slot.reason ?? '当前不可试跑'}
+                                  </div>
+                                  {slot.next_steps.length > 0 && (
+                                    <div className="guide-slot-steps">
+                                      <b>怎么才能用：</b>
+                                      {slot.next_steps.map((step) => (
+                                        <button
+                                          type="button"
+                                          key={`${step.action}-${step.label}`}
+                                          className="guide-step"
+                                          onClick={() => handleSlotStep(step)}
+                                        >
+                                          {step.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn link"
+                          onClick={() => scrollToSection('capabilities')}
+                        >
+                          看第 03 问的声明清单 →
+                        </button>
+                      </details>
+                    )}
                   </section>
                 )}
                 {frameworkSlots.length > 0 && (
@@ -1339,7 +1431,7 @@ export default function DomainGuidePage({
               <CapabilityLayer
                 title="本包能力"
                 hint="只读 / 变更 / 其他已声明三组都来自当前领域包：换包时随包变化，包不注册就没有。"
-                meta={`${runtime.query_kinds.length + runtime.apply_kinds.length + otherCapabilities.length} 项`}
+                meta={`${domainDeclared} 项 · 可调用 ${domainWired} · 未接通道 ${otherCapabilities.length}`}
               >
                 <CapabilityGroup
                   title="只读能力"
@@ -1418,7 +1510,7 @@ export default function DomainGuidePage({
             </p>
             <div className="guide-two-col">
               <div className="guide-card">
-                <h4>凭什么可信</h4>
+                <h3>凭什么可信</h3>
                 <div className="guide-stats">
                   <div><b>{runtime.counts.triples}</b><span>推理后三元组</span></div>
                   <div><b>{runtime.counts.asserted}</b><span>文件里声明的</span></div>
@@ -1426,6 +1518,12 @@ export default function DomainGuidePage({
                   <div><b>{runtime.counts.classes}</b><span>{classLabel}</span></div>
                   <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="trust" site="trust-individuals" /></span></div>
                 </div>
+                {mergedTriples > 0 && (
+                  <div className="guide-muted guide-reconcile-note">
+                    声明 {runtime.counts.asserted} + 推出 {runtime.counts.inferred} → 去重后{' '}
+                    {runtime.counts.triples}（{mergedTriples} 条被合并）
+                  </div>
+                )}
                 {runtime.inference && (
                   <div className="guide-muted">
                     <TermText
@@ -1434,6 +1532,23 @@ export default function DomainGuidePage({
                       site="inference"
                     />
                   </div>
+                )}
+                <div className="guide-reconcile">
+                  <span>
+                    对账：领域声明 {domainDeclared} 项 · 可调用 {domainWired} 项 · 未接通道 {otherCapabilities.length} 项
+                  </span>
+                  <span>
+                    说明缺失 {reconcile.notes_without_capability.length} · 说明多余 {capabilitiesWithoutNote.length}
+                    {' · '}不可试跑示例 {reconcile.unavailable_examples.length}
+                  </span>
+                </div>
+                {reconcile.unavailable_examples.length > 0 && (
+                  <p className="guide-muted guide-unavailable">
+                    另有 {reconcile.unavailable_examples.length} 道示例不提供页内试跑：
+                    {reconcile.unavailable_examples.map((item) => (
+                      <span key={item.id}>{item.id}{item.reason ? `（${item.reason}）` : ''}</span>
+                    ))}
+                  </p>
                 )}
                 <p className="guide-proof-entry">
                   <TermText
@@ -1503,7 +1618,7 @@ export default function DomainGuidePage({
               <div className="guide-empty-inline">该包未提供接入说明</div>
             )}
 
-            <h4 className="guide-subhead">MCP 接入（智能体自动发现工具）</h4>
+            <h3 className="guide-subhead">MCP 接入（智能体自动发现工具）</h3>
             <p className="guide-section-hint">
               <TermText
                 text="MCP Server 自带引擎，不需要先启动 REST API；工具随当前领域注册。页面切换领域后会自动通知 MCP 同步，未同步时页头会提示并可一键修复。"
@@ -1536,8 +1651,8 @@ export default function DomainGuidePage({
               <div className="guide-card">
                 <h4>Streamable HTTP（豆包等连接器）</h4>
                 <p className="guide-muted">
-                  连接器传输类型选 HTTP，URL 填 <code>{runtime.mcp.url}</code>
-                  （本体推理工具；CQ 出题 / 训练工具在 <code>{runtime.mcp.cq_url}</code>，CQ 概览页也有可复制配置）。
+                  连接器传输类型选 HTTP，URL 填 <code>{mcpDisplayUrl}</code>
+                  （本体推理工具；CQ 出题 / 训练工具在 <code>{cqDisplayUrl}</code>，CQ 概览页也有可复制配置）。
                 </p>
                 <CopyBlock code={`# 启动 MCP Server\n${runtime.mcp.start_command}`} />
                 <CopyBlock
@@ -1545,7 +1660,7 @@ export default function DomainGuidePage({
                     mcpServers: {
                       'ontology-agent-demo': {
                         type: 'http',
-                        url: runtime.mcp.url,
+                        url: mcpDisplayUrl,
                       },
                     },
                   })}
@@ -1593,6 +1708,7 @@ export default function DomainGuidePage({
             </div>
             <h4 className="guide-subhead">新建实体要填哪些字段</h4>
             {runtime.entity_schema ? (
+              <div className="guide-table-wrap">
               <table className="guide-table">
                 <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>写入属性</th></tr></thead>
                 <tbody>
@@ -1606,6 +1722,7 @@ export default function DomainGuidePage({
                   ))}
                 </tbody>
               </table>
+              </div>
             ) : (
               <div className="guide-empty-inline">该包未提供实体 schema</div>
             )}
@@ -1634,7 +1751,7 @@ export default function DomainGuidePage({
             {/* #137/#142：作者声明的口径属排障信息，统一收在 06 问，不在 04 区冒充闸门 */}
             {profile.constraints.length > 0 && (
               <div className="guide-runtime-constraints">
-                <h4 className="guide-subhead">口径说明</h4>
+                <h3 className="guide-subhead">口径说明</h3>
                 <ul className="guide-list muted">
                   {profile.constraints.map((item) => (
                     <li key={item}><TermText text={item} scope="runtime" site={`constraint-${item}`} /></li>

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -62,3 +63,19 @@ def make_adapter(module: ModuleType, engine, config=None):
     from ontology_plugin_sdk import PluginContext
 
     return module.create_adapter_ctx(PluginContext.for_module(module, engine, config))
+
+
+def py_subprocess_env(**extra: object) -> dict[str, str]:
+    """子进程 Python 的环境：统一 UTF-8，别让 Windows 控制台编码毁掉断言。
+
+    背景（Windows CI 自 #515 起长红）：Windows 子进程 stdout 默认用 locale
+    cp1252，脚本 / probe 一 print 中文就 `UnicodeEncodeError`；即使子进程改成
+    UTF-8，父进程 `subprocess.run(text=True)` 仍按 cp1252 解码，中文变乱码，
+    `"导入的本体" in stdout` 一样失败。所以两端都要固定：这里负责子进程，
+    调用方负责给 `subprocess.run` 传 `encoding="utf-8"`。
+    """
+    env = {key: str(value) for key, value in os.environ.items()}
+    env["PYTHONIOENCODING"] = "utf-8"   # stdout / stderr
+    env["PYTHONUTF8"] = "1"             # open() / 文件系统默认编码
+    env.update({key: str(value) for key, value in extra.items()})
+    return env

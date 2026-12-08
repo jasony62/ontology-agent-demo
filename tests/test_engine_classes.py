@@ -13,6 +13,7 @@ BNode 特征：rdflib 自动生成的 ID 形如 `N` + 32 位 hex（共 33 字符
 
 from rdflib import BNode, OWL, RDF, RDFS
 
+from _helpers import py_subprocess_env
 from reasoner.engine import ONTO_PATH, OntologyEngine
 
 # 最小反例本体：Employee 等价于「Person ∩ 具有 worksFor 属性」的 intersectionOf 类表达式。
@@ -103,9 +104,10 @@ def test_classes_stable_across_hash_seeds():
     )
     signatures = set()
     for seed in range(10):
-        env = {**os.environ, "PYTHONHASHSEED": str(seed)}
+        env = py_subprocess_env(PYTHONHASHSEED=seed)
         proc = subprocess.run(
-            [sys.executable, "-c", snippet], env=env, capture_output=True, text=True,
+            [sys.executable, "-c", snippet], env=env, capture_output=True,
+            text=True, encoding="utf-8",
             check=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         )
         signatures.add(proc.stdout.strip())

@@ -18,6 +18,8 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from _helpers import py_subprocess_env  # noqa: E402
+
 import ontology_plugin_sdk as sdk  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,11 +60,10 @@ def test_sdk_imports_without_touching_host(tmp_path):
         "assert not leaked, f'SDK 导入泄漏宿主模块: {leaked}'\n"
         "assert s.PLUGIN_API == '2'\n"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(SDK_SRC)
+    env = py_subprocess_env(PYTHONPATH=SDK_SRC)
     r = subprocess.run(
         [sys.executable, "-c", code], cwd=str(tmp_path), env=env,
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
 
@@ -373,11 +374,11 @@ def test_domain_package_runs_outside_repo(tmp_path):
     probe = tmp_path / "probe.py"
     probe.write_text(_PROBE_SRC, encoding="utf-8")
 
-    env = dict(os.environ)
+    env = py_subprocess_env()
     env.pop("PYTHONPATH", None)          # 不让外部环境偷偷补路
     r = subprocess.run(
         [sys.executable, str(probe), str(sdk_dir), str(dom_dir), str(ROOT)],
-        cwd=str(tmp_path), env=env, capture_output=True, text=True,
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, encoding="utf-8",
     )
     assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
     assert "STANDALONE-OK" in r.stdout

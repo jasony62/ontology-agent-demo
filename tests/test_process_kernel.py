@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import subprocess
 import sys
@@ -14,6 +13,7 @@ import pytest
 
 from ontology_plugin_sdk import process
 from cq.training_state import project_training_state
+from _helpers import py_subprocess_env
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -48,11 +48,10 @@ def test_kernel_imports_with_heterogeneous_domain_name(tmp_path):
         "assert process.transition_status(conclusion='defer') == 'followup'\n"
         "assert not [m for m in sys.modules if m == 'reasoner' or m.startswith('reasoner.')]\n"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(SDK_SRC)
+    env = py_subprocess_env(PYTHONPATH=SDK_SRC)
     result = subprocess.run(
         [sys.executable, "-c", code], cwd=str(tmp_path), env=env,
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
 

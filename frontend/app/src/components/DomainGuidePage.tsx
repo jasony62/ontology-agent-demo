@@ -738,7 +738,7 @@ function RuleFileItem({
 
   return (
     <li>
-      <details className="guide-rule-file">
+      <details className="guide-rule-file" id={`guide-rule-${ruleSlug(file.file)}`}>
         <summary>
           <span className="guide-rule-title">{title}</span>
           <span className={`guide-rule-count ${file.error ? 'bad' : ''}`}>
@@ -810,6 +810,30 @@ function RuleFileItem({
       </details>
     </li>
   );
+}
+
+/** #536：规则文件的稳定锚点（06 的 R* 跳转到 04 的规则清单）。 */
+const ruleSlug = (file: string) => file.replace(/[^A-Za-z0-9_-]+/g, '-');
+
+/** #536：R* 导航目标——规则文件存在则跳转展开，否则标「代码校验」。 */
+function ruleRefs(
+  files: GuideRulesFile[],
+  constraints: string[],
+): { id: string; file: GuideRulesFile | null }[] {
+  const byId = new Map<string, GuideRulesFile>();
+  for (const file of files) {
+    const match = /^(R\d+[a-z]?)(?=[_.-])/i.exec(file.file || '');
+    if (match) byId.set(match[1], file);
+  }
+  const ids = new Set<string>(byId.keys());
+  // 包作者在口径里点名的编号也要出现在导航里：没有对应规则文件的，
+  // 说明它落在领域代码中（如 R4 合规校验），不产出派生。
+  for (const line of constraints) {
+    for (const match of (line || '').matchAll(/\bR\d+[a-z]?\b/g)) ids.add(match[0]);
+  }
+  return [...ids]
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    .map((id) => ({ id, file: byId.get(id) ?? null }));
 }
 
 export default function DomainGuidePage({
@@ -938,6 +962,18 @@ export default function DomainGuidePage({
     card?.closest('details')?.setAttribute('open', '');
     card?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }, [pendingReveal]);
+
+  /**
+   * #536：从 06 的 R* 跳到 04 的对应规则项并展开。
+   * 规则项就是 `<details>` 本身，直接设 open 再滚过去；展开会让 04 变高，
+   * 但定位在展开之后执行，目标位置仍准确。
+   */
+  const revealRule = (file: GuideRulesFile) => {
+    setActive('trust');
+    const target = document.getElementById(`guide-rule-${ruleSlug(file.file)}`);
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    (target ?? undefined)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  };
 
   const toggleExample = (id: string) => {
     if (openExample === id) {
@@ -1102,6 +1138,9 @@ export default function DomainGuidePage({
     .filter((cap) => !frameworkCaps.has(cap));
   const mcpDisplayUrl = withCurrentHost(runtime.mcp.url);
   const cqDisplayUrl = withCurrentHost(runtime.mcp.cq_url);
+  // #536：06「系统实测」的规则与边界行——规则文件数 / 派生数，以及 R* 导航。
+  const ruleFiles = runtime.rules?.files ?? [];
+  const refs = ruleRefs(ruleFiles, profile.constraints);
 
   const renderExample = (example: GuideExample) => {
     const open = openExample === example.id;
@@ -1952,24 +1991,119 @@ export default function DomainGuidePage({
                 ))}
               </div>
             )}
-            {/* #137/#142：作者声明的口径属排障信息，统一收在 06 问，不在 04 区冒充闸门 */}
-            {profile.constraints.length > 0 && (
-              <div className="guide-runtime-constraints">
-                <h3 className="guide-subhead">口径说明</h3>
-                <ul className="guide-list muted">
-                  {profile.constraints.map((item) => (
-                    <li key={item}><TermText text={item} scope="runtime" site={`constraint-${item}`} /></li>
-                  ))}
+            {/* #536：作者声明与系统实测分开——来源不同不能同组渲染 */}
+            <div className="guide-runtime-constraints">
+              <h3 className="guide-subhead">口径说明</h3>
+              <div className="guide-runtime-group">
+                <div className="guide-runtime-group-title">
+                  包作者口径
+                  <span>由当前领域包声明，框架原样呈现，不代表已核验。</span>
+                </div>
+                {profile.constraints.length > 0 ? (
+                  <ul className="guide-list muted">
+                    {profile.constraints.map((item) => (
+                      <li key={item}><TermText text={item} scope="runtime" site={`constraint-${item}`} /></li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="guide-empty-inline">本包没有额外声明口径。</div>
+                )}
+              </div>
+              <div className="guide-runtime-group">
+                <div className="guide-runtime-group-title">
+                  系统实测
+                  <span>由框架按当前运行态计算，随领域切换同步更新。</span>
+                </div>
+                <ul className="guide-list guide-runtime-measured">
+                  {runtime.gates && (
+                    <li>
+                      <div className="guide-runtime-label">
+                        <TermText text="构件齐备闸门" scope="runtime" site="gates" />
+                      </div>
+                      <div className="guide-runtime-chips">
+                        {runtime.gates.connected.map((gate) => (
+                          <span
+                            key={gate.id}
+                            className={`guide-gate-chip${gate.enabled ? '' : ' off'}`}
+                            title={gate.enabled ? '写入预检会执行这道闸门' : '已在 pipeline/gates.json 关闭'}
+                          >
+                            {gate.id} {gate.name} · {gate.enabled ? '已接通' : '已关闭'}
+                          </span>
+                        ))}
+                        {runtime.gates.deferred.map((gate) => (
+                          <span key={gate.id} className="guide-gate-chip deferred" title={gate.reason}>
+                            {gate.id} {gate.name} · 第二期接入
+                          </span>
+                        ))}
+                      </div>
+                    </li>
+                  )}
+                  {runtime.policy && (
+                    <li>
+                      <div className="guide-runtime-label">
+                        <TermText text="语义白名单" scope="runtime" site="policy" />
+                      </div>
+                      {runtime.policy.available ? (
+                        <div className="guide-runtime-value">
+                          <div>类 {runtime.policy.classes.length} 个：<code>{runtime.policy.classes.join('、') || '无'}</code></div>
+                          <div>谓词 {runtime.policy.predicates.length} 个：<code>{runtime.policy.predicates.join('、') || '无'}</code></div>
+                          <div className="guide-muted">
+                            <TermText
+                              text={`仅 ${runtime.policy.channels.join('、')}生效；${runtime.policy.not_applied.length > 1
+                                ? `${runtime.policy.not_applied.slice(0, -1).join('、')}与${runtime.policy.not_applied[runtime.policy.not_applied.length - 1]}`
+                                : runtime.policy.not_applied[0] ?? '无'}不受约束。`}
+                              scope="runtime"
+                              site="policy-scope"
+                            />
+                          </div>
+                        </div>
+                      ) : runtime.policy.error ? (
+                        <div className="guide-runtime-value guide-blocked">{runtime.policy.error}</div>
+                      ) : (
+                        <div className="guide-runtime-value">本包未配置（MCP 工具不做类 / 谓词过滤）。</div>
+                      )}
+                    </li>
+                  )}
+                  <li>
+                    <div className="guide-runtime-label">规则与边界</div>
+                    <div className="guide-runtime-value">
+                      {ruleFiles.length} 个规则文件，本次派生 {runtime.rules?.total_derived ?? 0} 条。
+                      {refs.length > 0 && (
+                        <div className="guide-runtime-chips">
+                          <span className="guide-muted">R 编号：</span>
+                          {refs.map((ref) => (ref.file ? (
+                            <button
+                              key={ref.id}
+                              type="button"
+                              className="btn link guide-rule-ref"
+                              title="跳到第 04 问的规则清单并展开"
+                              onClick={() => revealRule(ref.file as GuideRulesFile)}
+                            >
+                              {ref.id}
+                            </button>
+                          ) : (
+                            <span
+                              key={ref.id}
+                              className="guide-rule-ref guide-rule-ref-code"
+                              title="规则清单里没有这个编号：它在领域代码里执行，不产出派生"
+                            >
+                              {ref.id} 代码校验
+                            </span>
+                          )))}
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                  <li className="guide-runtime-value guide-muted">
+                    <TermText
+                      text="切换领域 / 重载领域不落盘；进程重启会回到配置里的默认领域。第 06 问的内容随当前句柄实时计算，不来自缓存。"
+                      scope="runtime"
+                      site="note"
+                    />
+                  </li>
                 </ul>
               </div>
-            )}
-            <p className="guide-muted">
-              <TermText
-                text="切换领域 / 重载领域不落盘；进程重启会回到配置里的默认领域。第 06 问的内容随当前句柄实时计算，不来自缓存。"
-                scope="runtime"
-                site="note"
-              />
-            </p>
+            </div>
           </section>
 
           <div className="guide-back-top">

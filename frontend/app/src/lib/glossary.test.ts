@@ -59,6 +59,18 @@ describe('框架词表（#138）', () => {
     ]);
   });
 
+  it('#536 只补两条框架概念，领域包 R 编号不进全局词表', () => {
+    const added = GLOSSARY.filter((entry) => ['构件齐备闸门', '语义白名单'].includes(entry.term));
+    expect(added).toHaveLength(2);
+    expect(added.every((entry) => entry.level === 'L1')).toBe(true);
+    expect(terms('06 问的构件齐备闸门与语义白名单')).toEqual([
+      ['构件齐备闸门', '构件齐备闸门'],
+      ['语义白名单', '语义白名单'],
+    ]);
+    // 包内编号换包即失效，写进全局词表会变成错误知识。
+    expect(JSON.stringify(GLOSSARY)).not.toContain('R4');
+  });
+
   it('区间互不重叠，别名按最长匹配', () => {
     const hits = matchTerms('本体的属性取值');
     for (let i = 1; i < hits.length; i += 1) {

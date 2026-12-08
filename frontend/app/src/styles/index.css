@@ -1397,7 +1397,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-rules { display: flex; flex-direction: column; gap: 8px; }
 .guide-rule-files { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm2); color: var(--muted); }
 .guide-rule-files > li { display: block; }
-.guide-rule-file { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); }
+.guide-rule-file { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); scroll-margin-top: 8px; }
 .guide-rule-file > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; cursor: pointer; padding: 7px 10px; color: var(--text); font-weight: 500; }
 .guide-rule-file[open] > summary { border-bottom: 1px solid var(--border); }
 .guide-rule-title { min-width: 0; text-wrap: pretty; }
@@ -1429,6 +1429,28 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-proof-entry a { margin-left: 6px; color: #0b57a0; }
 .guide-gate { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; font-size: var(--fs-sm2); line-height: 1.7; color: var(--text); }
 .guide-runtime-constraints { margin-top: 10px; }
+/* #536：06 区「包作者口径」与「系统实测」两组，来源不同不混排 */
+.guide-runtime-group + .guide-runtime-group { margin-top: 12px; }
+.guide-runtime-group-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: var(--fs-md); color: var(--heading); }
+.guide-runtime-group-title span { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }
+.guide-runtime-measured { list-style: none; padding-left: 0; }
+.guide-runtime-measured > li { padding: 7px 0; border-top: 1px dashed var(--border); }
+.guide-runtime-measured > li:first-child { border-top: 0; padding-top: 0; }
+.guide-runtime-label { font-size: var(--fs-sm2); color: var(--text); font-weight: 600; }
+.guide-runtime-value { font-size: var(--fs-sm2); color: var(--muted); line-height: 1.75; }
+.guide-runtime-value code { color: var(--primary); word-break: break-all; }
+.guide-runtime-chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 5px; }
+.guide-gate-chip {
+  font-size: var(--fs-xs); color: #0b57a0; background: #eef3f8;
+  border-radius: var(--radius-pill); padding: 2px 9px;
+}
+.guide-gate-chip.off { color: #a12b2b; background: #fbeeee; }
+.guide-gate-chip.deferred { color: var(--muted); background: transparent; border: 1px solid var(--border); }
+.guide-rule-ref { font-size: var(--fs-sm2); }
+.guide-rule-ref-code {
+  font-size: var(--fs-xs); color: var(--muted); border: 1px dashed var(--border);
+  border-radius: var(--radius-pill); padding: 2px 8px;
+}
 .guide-kv { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--fs-sm2); padding: 3px 0; }
 .guide-kv span { color: var(--muted); }
 .guide-kv b { color: var(--text); font-weight: 600; text-align: right; }

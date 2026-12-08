@@ -408,6 +408,35 @@ export interface GuideRulesReport {
   preview?: boolean;
 }
 
+/** #536：06 问「系统实测」的闸门行——接通 / 顺延由框架声明，开关读实际配置 */
+export interface GuideGateConnected {
+  id: string;
+  name: string;
+  enabled: boolean;
+}
+
+export interface GuideGateDeferred {
+  id: string;
+  name: string;
+  reason: string;
+}
+
+export interface GuideGates {
+  connected: GuideGateConnected[];
+  deferred: GuideGateDeferred[];
+}
+
+/** #536：语义白名单的实际名单与生效通道（无策略文件时 available=false） */
+export interface GuidePolicy {
+  available: boolean;
+  classes: string[];
+  predicates: string[];
+  channels: string[];
+  not_applied: string[];
+  /** 策略文件损坏时的原因；正常 / 未配置时没有该键 */
+  error?: string;
+}
+
 export interface GuideRuntime {
   /** 当前实际可调用的只读能力名（POST capabilities/query） */
   query_kinds: string[];
@@ -463,6 +492,10 @@ export interface GuideRuntime {
     business: number;
   };
   rules: GuideRulesReport | null;
+  /** #536：闸门接通 / 顺延与实时开关；旧后端不发时页面不渲染该行 */
+  gates?: GuideGates;
+  /** #536：语义白名单名单与生效通道；旧后端不发时页面不渲染该行 */
+  policy?: GuidePolicy;
   /** 本体体检（#129）：分型 / 预期 / 下一步；旧后端不发时前端不渲染该区块 */
   health?: GuideHealth;
   graph_groups: GraphGroup[];

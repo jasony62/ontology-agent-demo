@@ -84,6 +84,23 @@ const GUIDE: DomainGuide = {
         error: null,
       }], note: null,
     },
+    gates: {
+      connected: [
+        { id: 'G1', name: 'DL 格式', enabled: true },
+        { id: 'G2', name: '一致性', enabled: true },
+      ],
+      deferred: [
+        { id: 'G3', name: '物化冒烟', reason: 'G3 需要领域断言集，第二期接入' },
+        { id: 'G4', name: 'SHACL 形状', reason: 'G4 需要领域 shapes，第二期接入' },
+      ],
+    },
+    policy: {
+      available: true,
+      classes: ['Agent', 'Task', 'Capability', 'ComplianceRequirement'],
+      predicates: ['has_capability', 'required_by', 'can_execute', 'depends_on', 'assigned_to'],
+      channels: ['MCP 语义白名单工具'],
+      not_applied: ['REST /api/query', '界面 SPARQL 面板'],
+    },
     graph_groups: [{ name: 'Agent', class: 'Agent', label: '智能体', members: ['dev_agent'] }],
     individuals: ['dev_agent', 'junior_dev', 't_login_dev'],
   },
@@ -176,6 +193,11 @@ function render(node: ReactElement) {
 function buttons(text?: string): HTMLButtonElement[] {
   const all = [...container!.querySelectorAll('button')];
   return text ? all.filter((b) => b.textContent?.includes(text)) : all;
+}
+
+function runtimeGroup(title: string): HTMLElement {
+  return [...container!.querySelectorAll<HTMLElement>('#guide-runtime .guide-runtime-group')]
+    .find((group) => group.querySelector('.guide-runtime-group-title')?.textContent?.includes(title))!;
 }
 
 describe('DomainGuidePage（#103 当前领域单页）', () => {
@@ -1206,6 +1228,149 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(item.textContent).toContain('Turtle 解析失败');
     expect(item.textContent).not.toContain('预览这条规则');
     expect(item.querySelector('.guide-rule-triples')).toBeNull();
+  });
+
+  it('#536 06 区拆「包作者口径」与「系统实测」，声明原文逐字不变', () => {
+    const constraints = [
+      '构件齐备闸门 G1–G4：建模范式、一致性、能力冒烟与 SHACL 形状',
+      '访问策略只允许 4 类主体 / 5 个谓词，越界请求会被拦下',
+      'R4：合规任务分配给未持有效认证的智能体会产生合规冲突',
+      'R5 / R6：高风险任务在无人能担责或满足条件时派生人工介入 / 双人复核标记；R6a 给出复核候选（持有效认证且非执行者）',
+    ];
+    const guide: DomainGuide = {
+      ...GUIDE,
+      profile: { ...GUIDE.profile, constraints },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const runtime = container!.querySelector('#guide-runtime')!;
+    expect(runtime.textContent).toContain('包作者口径');
+    expect(runtime.textContent).toContain('系统实测');
+    const author = runtimeGroup('包作者口径');
+    for (const line of constraints) expect(author.textContent).toContain(line);
+    // 「越界请求会被拦下」只在包作者声明里出现一次，不混进系统实测
+    expect((runtime.textContent ?? '').split('越界请求会被拦下')).toHaveLength(2);
+    expect(runtimeGroup('系统实测').textContent).not.toContain('越界请求会被拦下');
+  });
+
+  it('#536 系统实测显示闸门开关与实际白名单通道', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        gates: {
+          connected: [
+            { id: 'G1', name: 'DL 格式', enabled: false },
+            { id: 'G2', name: '一致性', enabled: true },
+          ],
+          deferred: [
+            { id: 'G3', name: '物化冒烟', reason: '第二期接入' },
+            { id: 'G4', name: 'SHACL 形状', reason: '第二期接入' },
+          ],
+        },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const measured = runtimeGroup('系统实测');
+    expect(measured.textContent).toContain('构件齐备闸门');
+    expect(measured.textContent).toContain('G1 DL 格式 · 已关闭');
+    expect(measured.textContent).toContain('G2 一致性 · 已接通');
+    expect(measured.textContent).toContain('G3 物化冒烟 · 第二期接入');
+    expect(measured.textContent).toContain('G4 SHACL 形状 · 第二期接入');
+    expect(measured.textContent).toContain('类 4 个');
+    expect(measured.textContent).toContain('ComplianceRequirement');
+    expect(measured.textContent).toContain('仅 MCP 语义白名单工具生效');
+    expect(measured.textContent).toContain('REST /api/query');
+    expect(measured.textContent).toContain('界面 SPARQL 面板不受约束');
+  });
+
+  it('#536 无策略文件的包显示「本包未配置」，不显示空名单', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        policy: {
+          available: false,
+          classes: [],
+          predicates: [],
+          channels: ['MCP 语义白名单工具'],
+          not_applied: ['REST /api/query', '界面 SPARQL 面板'],
+        },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const measured = runtimeGroup('系统实测');
+    expect(measured.textContent).toContain('本包未配置');
+    expect(measured.textContent).not.toContain('类 0 个');
+    expect(measured.textContent).not.toContain('谓词 0 个');
+  });
+
+  it('#536 R 编号跳到 04 规则项并展开，R4 标「代码校验」', () => {
+    const constraints = [
+      'R4：合规任务分配给未持有效认证的智能体会产生合规冲突',
+      'R5 / R6：高风险任务在无人能担责或满足条件时派生人工介入 / 双人复核标记；R6a 给出复核候选（持有效认证且非执行者）',
+    ];
+    const guide: DomainGuide = {
+      ...GUIDE,
+      profile: { ...GUIDE.profile, constraints },
+      runtime: {
+        ...GUIDE.runtime,
+        rules: {
+          ...GUIDE.runtime.rules!,
+          total_derived: 2,
+          files: [{
+            file: 'R5_high_risk_manual.ttl',
+            label: '高风险人工介入',
+            comment: '无人可担责时派生人工介入标记。',
+            rule_count: 1,
+            derived: 2,
+            derived_triples: [],
+            derived_truncated: false,
+            sample_query: null,
+            error: null,
+          }],
+        },
+      },
+    };
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const measured = runtimeGroup('系统实测');
+    expect(measured.textContent).toContain('1 个规则文件，本次派生 2 条');
+    const r4 = [...measured.querySelectorAll('.guide-rule-ref-code')]
+      .find((node) => node.textContent?.includes('R4'))!;
+    expect(r4.textContent).toContain('代码校验');
+
+    const r5 = [...measured.querySelectorAll<HTMLButtonElement>('button')]
+      .find((node) => node.textContent === 'R5')!;
+    act(() => r5.click());
+
+    const detail = container!.querySelector<HTMLDetailsElement>(
+      '#guide-rule-R5_high_risk_manual-ttl',
+    )!;
+    expect(detail.open).toBe(true);
+    expect(detail.textContent).toContain('高风险人工介入');
+    expect(detail.textContent).toContain('无人可担责时派生人工介入标记。');
+    expect(scroll).toHaveBeenCalled();
+  });
+
+  it('#536 无规则文件时「规则与边界」计数为 0，空口径不报错', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      profile: { ...GUIDE.profile, constraints: [] },
+      runtime: { ...GUIDE.runtime, rules: null },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const author = runtimeGroup('包作者口径');
+    expect(author.textContent).toContain('本包没有额外声明口径');
+    const measured = runtimeGroup('系统实测');
+    expect(measured.textContent).toContain('0 个规则文件，本次派生 0 条');
+    // 末句移入系统实测组，不在组外
+    expect(measured.textContent).toContain('切换领域 / 重载领域不落盘');
+    expect(container!.querySelector('#guide-runtime > .guide-muted')).toBeNull();
   });
 
   it('#138 术语提示可整体关闭，关闭后不渲染任何标记', () => {

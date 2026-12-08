@@ -651,3 +651,84 @@ def test_guide_changes_whole_response_after_switch(tmp_path, monkeypatch):
         monkeypatch.setattr(M, "DOMAINS", previous)
         M._sync_runtime(force=True)
         E._engine = previous.engine
+
+
+def test_runtime_gates_declare_connected_and_deferred():
+    """#536：06 问「系统实测」的闸门行——接通 / 顺延来自预检声明，不写死。"""
+    from fastapi.testclient import TestClient
+
+    from advice import preflight
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    gates = body["runtime"]["gates"]
+    assert [gate["id"] for gate in gates["connected"]] == list(preflight.CONNECTED_GATES)
+    assert [gate["id"] for gate in gates["deferred"]] == list(preflight.DEFERRED_GATES)
+    for gate in gates["connected"]:
+        assert gate["name"] and isinstance(gate["enabled"], bool)
+    for gate in gates["deferred"]:
+        assert gate["name"] and gate["reason"]
+
+
+def test_runtime_gate_enabled_follows_pipeline_switch(monkeypatch):
+    """#536：关闭 G1 后接口如实给 enabled=false，展示层不读硬编码。"""
+    from fastapi.testclient import TestClient
+    from reasoner import pipeline_gate
+
+    monkeypatch.setattr(pipeline_gate, "_load_gates", lambda: {
+        "gates": ["G1", "G2", "G3", "G4"],
+        "G1_dl_format": {"enabled": False},
+        "G2_consistency": {"enabled": True},
+        "G3_materialize_smoke": {"enabled": True},
+        "G4_shacl_tests": {"enabled": True},
+    })
+    gates = TestClient(M.app).get("/api/domains/current/guide").json()["runtime"]["gates"]
+    connected = {gate["id"]: gate for gate in gates["connected"]}
+    assert connected["G1"]["enabled"] is False
+    assert connected["G2"]["enabled"] is True
+    assert connected["G1"]["name"] == "DL 格式"
+
+
+def test_runtime_policy_lists_whitelist_and_channels():
+    """#536：白名单行给出实际类 / 谓词名单与生效通道。"""
+    from fastapi.testclient import TestClient
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    policy = body["runtime"]["policy"]
+    assert policy["available"] is True
+    assert policy["classes"] == sorted(policy["classes"])
+    assert policy["predicates"] == sorted(policy["predicates"])
+    assert policy["classes"] and policy["predicates"]
+    assert policy["channels"] == ["MCP 语义白名单工具"]
+    assert policy["not_applied"] == ["REST /api/query", "界面 SPARQL 面板"]
+
+
+def test_runtime_policy_unconfigured_domain_is_honest(tmp_path, monkeypatch):
+    """#536：没有策略文件的包 → available=false，不报错、不显示空名单。"""
+    from fastapi.testclient import TestClient
+
+    # 指向一个空目录：任何领域都找不到 access_policy.json。
+    monkeypatch.setattr(M._mcp_policy_module(), "_DOMAINS_DIR", str(tmp_path))
+    response = TestClient(M.app).get("/api/domains/current/guide")
+    assert response.status_code == 200
+    policy = response.json()["runtime"]["policy"]
+    assert policy["available"] is False
+    assert policy["classes"] == [] and policy["predicates"] == []
+    assert "error" not in policy
+    assert policy["channels"] == ["MCP 语义白名单工具"]
+
+
+def test_runtime_policy_broken_file_does_not_500(tmp_path, monkeypatch):
+    """#536：策略文件损坏只影响白名单行，说明页仍可读。"""
+    from fastapi.testclient import TestClient
+
+    domain = M.DOMAINS.current().name
+    package = tmp_path / domain
+    package.mkdir()
+    (package / "access_policy.json").write_text("{ not json", encoding="utf-8")
+    monkeypatch.setattr(M._mcp_policy_module(), "_DOMAINS_DIR", str(tmp_path))
+
+    response = TestClient(M.app).get("/api/domains/current/guide")
+    assert response.status_code == 200
+    policy = response.json()["runtime"]["policy"]
+    assert policy["available"] is False
+    assert "无法解析" in policy["error"]

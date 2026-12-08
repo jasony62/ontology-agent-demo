@@ -1077,6 +1077,7 @@ export default function DomainGuidePage({
       resetKey={`${guide.domain}:${guide.loaded_at}:${guide.guide_version}`}
     >
     <div className="domain-guide">
+      <a className="guide-skip" href="#guide-overview">跳到正文</a>
       {/* #137 R2：现状卡 = 文件名 + 可扫读指标；不复述 display_name / summary / 内部状态 */}
       <div className="guide-head guide-status">
         <div className="guide-status-id">
@@ -1156,6 +1157,7 @@ export default function DomainGuidePage({
               <button
                 key={section.id}
                 className={`guide-toc-item ${active === section.id ? 'active' : ''}`}
+                aria-current={active === section.id ? 'step' : undefined}
                 onClick={() => scrollToSection(section.id)}
               >
                 <span className="guide-toc-no">{section.no}</span>

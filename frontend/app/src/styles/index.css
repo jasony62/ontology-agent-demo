@@ -1130,8 +1130,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-slot-title .guide-badge.slot-blocked_generic { color: #7a3b12; background: #fdf1e9; border-color: #f0c7a8; }
 .guide-slot-note { font-size: var(--fs-sm2); color: var(--text); line-height: 1.6; }
 .guide-slot-blocked {
-  border: 1px solid #e0a458; background: #fdf9f2; border-radius: var(--radius-sm);
-  padding: 6px 10px; display: flex; flex-direction: column; gap: 4px;
+  border: 0; border-left: 3px solid #e0a458; background: transparent; border-radius: 0;
+  padding: 4px 0 4px 10px; display: flex; flex-direction: column; gap: 4px;
   font-size: var(--fs-sm2); color: #7a3b12;
 }
 .guide-slot-reason { line-height: 1.6; }
@@ -1190,7 +1190,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   padding: 0; letter-spacing: .04em;
 }
 .guide-section-head h2 { font-size: var(--fs-title); color: var(--heading); font-weight: 600; }
-.guide-section-hint { font-size: var(--fs-sm2); color: var(--muted); line-height: 1.7; margin-bottom: 10px; }
+.guide-section-hint { font-size: var(--fs-sm2); color: var(--muted); line-height: 1.7; margin-bottom: 10px; text-wrap: pretty; }
 .guide-hero { background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
 /* #129：本体体检——分型 / 预期 / 下一步。默认中性色，可推理时转绿，
    有缺口时保持中性（不报警：纯术语层是正常形态，不是错误）。 */
@@ -1337,6 +1337,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 
 
 .guide-status-pos { margin-left: 8px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.guide-skip {
+  position: absolute; left: -9999px; top: 0; z-index: 90;
+  padding: 6px 12px; border-radius: var(--radius-sm);
+  background: var(--panel); border: 1px solid var(--primary); color: var(--link);
+  font-size: var(--fs-sm2);
+}
+.guide-skip:focus { left: 12px; top: 8px; }
 /* 仅供读屏的播报区域（复制成功等） */
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -1376,12 +1383,12 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-cap-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .guide-cap-head h4 { font-size: var(--fs-md); color: var(--heading); }
 .guide-cap-count { font-size: var(--fs-xs); color: var(--muted); }
-.guide-cap-hint { font-size: var(--fs-sm2); color: var(--muted); margin: 4px 0 8px; line-height: 1.6; }
+.guide-cap-hint { font-size: var(--fs-sm2); color: var(--muted); margin: 4px 0 8px; line-height: 1.6; text-wrap: pretty; }
 .guide-cap-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .guide-cap-list li { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .guide-cap-list li.is-mismatched { opacity: .65; }
 .guide-cap-list code { font-size: var(--fs-sm2); color: var(--primary); }
-.guide-cap-note { font-size: var(--fs-md); color: var(--muted); line-height: 1.6; }
+.guide-cap-note { font-size: var(--fs-md); color: var(--muted); line-height: 1.6; text-wrap: pretty; }
 .guide-note-box { margin-top: 10px; font-size: var(--fs-sm2); color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; line-height: 1.8; }
 .guide-note-box.warn { color: #7a3b12; background: #fdf6e8; border-color: #ecd9a9; }
 .guide-note-box code { margin-left: 6px; color: var(--primary); }
@@ -1391,7 +1398,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-rule-files { list-style: none; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--muted); }
 .guide-rule-files li { display: flex; gap: 8px; justify-content: space-between; }
 .guide-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 10px; }
-.guide-stats div { display: flex; flex-direction: column; gap: 2px; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+.guide-stats div { display: flex; flex-direction: column; gap: 2px; background: transparent; border: 0; border-radius: 0; padding: 0; }
 .guide-stats b { font-size: var(--fs-title); color: var(--heading); }
 .guide-stats span { font-size: var(--fs-xs); color: var(--muted); }
 /* #142：04 区「可信 / 被拦」两半——证据与真实闸门 */

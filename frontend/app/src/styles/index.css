@@ -1170,6 +1170,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-toc-item:hover { background: var(--surface-hover); color: var(--text); }
 .guide-toc-item.active { background: var(--primary-soft); color: var(--link); font-weight: 600; }
 .guide-toc-no { font-family: 'SF Mono', Menlo, monospace; font-size: var(--fs-xs); opacity: 1; color: var(--muted); }
+.guide-toc-pos { display: none; margin-left: 4px; font-size: 10px; color: var(--muted); }
 .guide-toc-progress {
   margin-top: 4px; border-top: 1px solid var(--border); padding: 8px 8px 2px;
   font-size: var(--fs-xs); color: var(--muted);
@@ -1340,8 +1341,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   background: var(--panel); font-size: var(--fs-sm2); color: var(--muted);
 }
 .guide-slot-collapsed summary { cursor: pointer; color: var(--heading); }
-.guide-slot-collapsed-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
-.guide-slot-collapsed-list li { display: flex; align-items: baseline; gap: 8px; }
+.guide-slot-collapsed-list { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
+.guide-slot-collapsed-list .guide-slot-compact { border: 0; background: transparent; padding: 6px 0; }
 .guide-slot-collapsed-list i { font-style: normal; color: var(--muted); }
 /* 04：对账常态可见，避免「沉默 = 通过」的歧义 */
 .guide-reconcile {
@@ -1403,7 +1404,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 @media (max-width: 900px) {
   .guide-layout { grid-template-columns: minmax(0, 1fr); }
   .guide-toc { position: static; flex-direction: row; overflow-x: auto; }
-  .guide-toc-progress {
+  .guide-toc-pos { display: none; margin-left: 4px; font-size: 10px; color: var(--muted); }
+.guide-toc-progress {
     display: inline-flex; align-items: center; margin: 0 2px; padding: 4px 9px;
     border: 0; border-radius: var(--radius-pill); background: var(--panel-2);
     white-space: nowrap;

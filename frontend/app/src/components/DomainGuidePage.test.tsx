@@ -993,7 +993,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
   });
 
-  it('#137 首次进来点「带我试一题」会真发一次只读请求，跑过即消失', async () => {
+  it('#137 首次进来点「试一题」会真发一次只读请求，跑过即消失', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -1003,13 +1003,15 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
 
-    const start = buttons('带我试一题')[0];
+    const banner = container!.querySelector('.guide-first-run')!;
+    const start = [...banner.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '试一题')!;
     expect(start).toBeTruthy();
     await act(async () => { start.click(); });
 
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(container!.textContent).toContain('本次真实返回');
-    expect(buttons('带我试一题')).toHaveLength(0);
+    expect(container!.querySelector('.guide-first-run')).toBeNull();
     expect(window.localStorage.getItem('oa.onboarding.dismissed.v1')).toBe('1');
   });
 
@@ -1216,6 +1218,21 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(trust.textContent).toContain('对账：领域声明');
     expect(trust.textContent).toContain('10 条被合并');
     expect(trust.textContent).toContain('声明 80 + 推出 20 → 去重后 90');
+  });
+
+  it('04 对账的「说明缺失 / 说明多余」方向正确（评审 P1）', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      reconcile: {
+        notes_without_capability: [{ capability: 'diagnose', note: '这个包没有实现 diagnose' }],
+        capabilities_without_note: ['graph_export', 'explain'],
+        unavailable_examples: [],
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+    const trust = container!.querySelector('#guide-trust')!.textContent ?? '';
+    expect(trust).toContain('说明缺失 2');
+    expect(trust).toContain('说明多余 1');
   });
 
   it('首屏提供「试一题」入口，不用先滚到 02（评审 P2）', () => {

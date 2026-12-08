@@ -30,7 +30,7 @@ interface Props {
  *   细节与依据 01–06 正文（同一字段只渲染一次，换位置必须换视角）
  *   边界      例外横幅（只写后果）或 03 区能力说明
  *   排障      06 问（guide_version / 契约 / 模式 / 口径）
- *   引导      仅首次：02 区「带我试一题」，一次真能跑完，跑过即消失
+ *   引导      01 的「试一题」是快捷入口；02 的首次引导一次真能跑完，跑过即消失
  *   术语解释  就地注解层（#138）：不占布局、不入目录、不重复事实
  *
  * 一句话：同一事实只在一个位置出现一次；换位置复述必须换视角。
@@ -347,7 +347,7 @@ function CapabilityGroup({
                     />
                   </details>
                 ) : (
-                  <span className="guide-cap-no-rest">无通用 REST 请求模板（见专用端点或 MCP）</span>
+                  <span className="guide-cap-no-rest">未接入调用通道：页内没有可调用的通用端点</span>
                 )}
               </li>
             );
@@ -673,7 +673,7 @@ export default function DomainGuidePage({
   const [pendingReveal, setPendingReveal] = useState<{ id: string; token: number } | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>({});
-  // #137 R5：首次引导只剩这一处「带我试一题」，一次真跑；用本地记忆保证只出现一次。
+  // #137 R5：02 的首次引导一次真跑；用本地记忆保证只出现一次。01 另有同名快捷入口。
   const [showFirstRun, setShowFirstRun] = useState(() => {
     try {
       return window.localStorage.getItem(OFFER_ONBOARDING_KEY) !== '1';
@@ -1148,6 +1148,7 @@ export default function DomainGuidePage({
               >
                 <span className="guide-toc-no">{section.no}</span>
                 <span>{section.title}</span>
+                {active === section.id && <span className="guide-toc-pos">{section.no}/06</span>}
               </button>
             ))}
             <div className="guide-toc-progress">
@@ -1210,7 +1211,7 @@ export default function DomainGuidePage({
                   {firstSafe && (
                     <button
                       type="button"
-                      className="btn guide-health-try"
+                      className="btn secondary guide-health-try"
                       title="展开第一道可试跑的题，就地发一次只读请求"
                       onClick={runFirstExample}
                     >
@@ -1246,7 +1247,7 @@ export default function DomainGuidePage({
                 )}
               </div>
               <div className="guide-card">
-                <h4>不覆盖什么</h4>
+                <h3>不覆盖什么</h3>
                 {profile.not_covers.length ? (
                   <ul className="guide-list muted">
                     {profile.not_covers.map((item) => (
@@ -1260,7 +1261,7 @@ export default function DomainGuidePage({
             </div>
             {profile.paradigm_map && profile.paradigm_map.length > 0 && (
               <div className="guide-paradigm">
-                <h4>范式要素对照</h4>
+                <h3>范式要素对照</h3>
                 <p className="guide-section-hint">
                   <TermText
                     text="把本体的要素映射到你自己的系统；最后一列是「你的系统里通常对应什么」。"
@@ -1309,7 +1310,7 @@ export default function DomainGuidePage({
                 {firstSafe ? (
                   <>
                     <span>第一次用？用下面这道题真跑一次，看看返回什么。</span>
-                    <button type="button" className="btn" onClick={runFirstExample}>带我试一题</button>
+                    <button type="button" className="btn" onClick={runFirstExample}>试一题</button>
                   </>
                 ) : (
                   <span>该领域当前没有可页内试跑的示例题，可以按第 05 问直接发请求。</span>
@@ -1538,7 +1539,7 @@ export default function DomainGuidePage({
                     对账：领域声明 {domainDeclared} 项 · 可调用 {domainWired} 项 · 未接通道 {otherCapabilities.length} 项
                   </span>
                   <span>
-                    说明缺失 {reconcile.notes_without_capability.length} · 说明多余 {capabilitiesWithoutNote.length}
+                    说明缺失 {capabilitiesWithoutNote.length} · 说明多余 {reconcile.notes_without_capability.length}
                     {' · '}不可试跑示例 {reconcile.unavailable_examples.length}
                   </span>
                 </div>
@@ -1566,7 +1567,7 @@ export default function DomainGuidePage({
                 </p>
               </div>
               <div className="guide-card">
-                <h4>什么会被拦</h4>
+                <h3>什么会被拦</h3>
                 {runtime.rules ? (
                   <div className="guide-rules">
                     <div className="guide-kv"><span>整体状态</span><b>{runtime.rules.ok ? '规则校验通过' : '有错误'}</b></div>

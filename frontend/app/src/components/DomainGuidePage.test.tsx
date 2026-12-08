@@ -69,7 +69,20 @@ const GUIDE: DomainGuide = {
     rules: {
       ok: true, total_derived: 7, exceeded_iterations: false,
       elapsed_ms: 12, materialize_ms: 30,
-      files: [{ file: 'R1.ttl', derived: 7, error: null }], note: null,
+      files: [{
+        file: 'R1_capability_coverage.ttl',
+        label: '能力全覆盖',
+        comment: '为每个任务推导可执行它的智能体。',
+        rule_count: 1,
+        derived: 7,
+        derived_triples: [
+          { s: 'dev_agent', p: 'can_execute', o: 't_login_dev' },
+          { s: 'junior_dev', p: 'can_execute', o: 't_login_dev' },
+        ],
+        derived_truncated: false,
+        sample_query: 'SELECT ?s ?o WHERE { ?s <http://ontology.localhost/agent-task#can_execute> ?o } LIMIT 5',
+        error: null,
+      }], note: null,
     },
     graph_groups: [{ name: 'Agent', class: 'Agent', label: '智能体', members: ['dev_agent'] }],
     individuals: ['dev_agent', 'junior_dev', 't_login_dev'],
@@ -1049,7 +1062,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(scroll.mock.contexts).toContain(document.getElementById('guide-integrations'));
   });
 
-  it('#142 04 区只答「可信 / 被拦」，约束声明移到 06 问，规则层为空不再渲染死卡片', () => {
+  it('#534 04 区只答「凭什么可信」，闸门归位到 03 变更能力组', () => {
     const trustGuide: DomainGuide = {
       ...GUIDE,
       profile: { ...GUIDE.profile, constraints: ['只读：不覆盖原文件'] },
@@ -1060,13 +1073,139 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
     const trust = container!.querySelector('#guide-trust')!;
     expect(trust.textContent).toContain('凭什么可信');
-    expect(trust.textContent).toContain('什么会被拦');
-    expect(trust.textContent).toContain('真实闸门在能力层');
+    // #534：内容里没有拦截动作，标题与卡内不再承诺「什么会被拦」
+    expect(trust.textContent).not.toContain('什么会被拦');
+    expect(trust.textContent).not.toContain('真实闸门在能力层');
     expect(trust.textContent).toContain('当前领域没有加载规则层');
     expect(trust.textContent).not.toContain('约束摘要');
     expect(trust.textContent).not.toContain('该包没有规则执行报告');
+    // 闸门归位到 03 变更能力组末尾
+    expect(container!.querySelector('#guide-capabilities')!.textContent).toContain('写入不可撤销');
     // 作者声明的口径归到 06 问排障
     expect(container!.querySelector('#guide-runtime')!.textContent).toContain('只读：不覆盖原文件');
+  });
+
+  it('#534 04 右卡只留规则成败与新增结论，规则文件用业务 label 展开', () => {
+    render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
+
+    const trust = container!.querySelector('#guide-trust')!;
+    expect(trust.textContent).toContain('推理层状态');
+    expect(trust.textContent).toContain('本次新增结论');
+    expect(trust.textContent).toContain('7 条');
+    // 耗时默认收起在「激活耗时（排查用）」里
+    const cost = trust.querySelector<HTMLDetailsElement>('details.guide-rule-cost')!;
+    expect(cost).toBeTruthy();
+    expect(cost.open).toBe(false);
+    expect(cost.textContent).toContain('激活耗时（排查用）');
+
+    // 规则文件标题用 label，文件名退到展开区
+    const item = trust.querySelector<HTMLDetailsElement>('details.guide-rule-file')!;
+    expect(item.querySelector('summary')!.textContent).toContain('能力全覆盖');
+    expect(item.querySelector('summary')!.textContent).not.toContain('R1_capability_coverage.ttl');
+    act(() => {
+      item.open = true;
+      item.dispatchEvent(new Event('toggle', { bubbles: true }));
+    });
+    expect(item.textContent).toContain('为每个任务推导可执行它的智能体。');
+    expect(item.textContent).toContain('本次激活实际派生');
+    expect(item.textContent).toContain('can_execute');
+    expect(item.textContent).toContain('SELECT ?s ?o');
+  });
+
+  it('#534 规则样例「填入查询框」把 sample_query 交给父级，不自动执行', () => {
+    const onFillSparql = vi.fn();
+    render(
+      <DomainGuidePage
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+        onFillSparql={onFillSparql}
+      />,
+    );
+    const trust = container!.querySelector('#guide-trust')!;
+    const item = trust.querySelector<HTMLDetailsElement>('details.guide-rule-file')!;
+    act(() => {
+      item.open = true;
+      item.dispatchEvent(new Event('toggle', { bubbles: true }));
+    });
+    const fill = [...item.querySelectorAll<HTMLButtonElement>('button')]
+      .find((node) => node.textContent === '填入查询框')!;
+    act(() => fill.click());
+    expect(onFillSparql).toHaveBeenCalledTimes(1);
+    expect(onFillSparql.mock.calls[0][0]).toContain('SELECT ?s ?o');
+  });
+
+  it('#534 规则预览调用只读端点，结果与激活派生并列并标注不改动本体', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        preview: true,
+        ok: true,
+        total_derived: 2,
+        exceeded_iterations: false,
+        elapsed_ms: 1,
+        materialize_ms: 2,
+        note: null,
+        files: [{
+          file: 'R1_capability_coverage.ttl',
+          label: '能力全覆盖',
+          comment: '',
+          rule_count: 1,
+          derived: 2,
+          derived_triples: [{ s: 'dev_agent', p: 'can_execute', o: 't_double_dev' }],
+          derived_truncated: false,
+          sample_query: null,
+          error: null,
+        }],
+      }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
+
+    const item = container!.querySelector<HTMLDetailsElement>('#guide-trust details.guide-rule-file')!;
+    act(() => {
+      item.open = true;
+      item.dispatchEvent(new Event('toggle', { bubbles: true }));
+    });
+    const preview = [...item.querySelectorAll<HTMLButtonElement>('button')]
+      .find((node) => node.textContent === '预览这条规则')!;
+    await act(async () => { preview.click(); });
+
+    const urls = fetchMock.mock.calls.map((call) => callUrl(call));
+    expect(urls).toContain('/api/domains/current/rules/preview');
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit | undefined)?.body));
+    expect(body).toEqual({ file: 'R1_capability_coverage.ttl' });
+    expect(item.textContent).toContain('预览派生（不改动本体）');
+    expect(item.textContent).toContain('t_double_dev');
+  });
+
+  it('#534 报错规则显示错误原文，不显示样例与预览按钮', () => {
+    const badGuide: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        rules: {
+          ...GUIDE.runtime.rules!,
+          ok: false,
+          files: [{
+            file: 'R0_bad_syntax.ttl', label: '坏规则', comment: '',
+            rule_count: 0, derived: null, error: 'Turtle 解析失败',
+          }],
+        },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(badGuide)} error={null} loading={false} onRetry={() => {}} />);
+    const item = container!.querySelector<HTMLDetailsElement>('#guide-trust details.guide-rule-file')!;
+    act(() => {
+      item.open = true;
+      item.dispatchEvent(new Event('toggle', { bubbles: true }));
+    });
+    expect(item.textContent).toContain('Turtle 解析失败');
+    expect(item.textContent).not.toContain('预览这条规则');
+    expect(item.querySelector('.guide-rule-triples')).toBeNull();
   });
 
   it('#138 术语提示可整体关闭，关闭后不渲染任何标记', () => {

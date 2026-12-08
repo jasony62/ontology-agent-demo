@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from api.main import app  # noqa: E402
 from reasoner.engine import OntologyEngine  # noqa: E402
+from rdflib import URIRef  # noqa: E402
 
 client = TestClient(app)
 
@@ -112,3 +113,37 @@ def test_visual_endpoint_returns_same_contract():
         "results", "askAnswer", "nodes", "edges", "row_count", "unmapped",
     }
     assert body["row_count"] == len(body["results"])
+
+
+def test_query_visual_reasoning_selects_graph(tmp_path):
+    """#534：`reasoning` 选图——派生 / 物化结论只在闭包里可见。
+
+    只把三元组加到 `engine.g`（模拟推理新增），断言图查不到；这与
+    04 区「规则推出的结论在推理闭包里」的文案一致。
+    """
+    engine = _engine(tmp_path)
+    predicate = "http://example.org/q#inferredProp"
+    engine.g.add((
+        URIRef("http://example.org/q#alice"),
+        URIRef(predicate),
+        URIRef("http://example.org/q#bob"),
+    ))
+    sparql = f"SELECT ?s ?o WHERE {{ ?s <{predicate}> ?o }}"
+
+    closed = engine.query_visual(sparql)
+    asserted = engine.query_visual(sparql, reasoning="none")
+    assert closed["row_count"] == 1
+    assert closed["results"][0]["o"] == "bob"
+    assert asserted["row_count"] == 0
+
+
+def test_visual_endpoint_rejects_invalid_reasoning():
+    """#534：非法 reasoning 复用同一校验，返回 400。"""
+    response = client.post(
+        "/api/query/visual",
+        json={"sparql": "SELECT ?s WHERE { ?s ?p ?o }", "reasoning": "bogus"},
+    )
+    assert response.status_code == 400
+    assert "reasoning 只能是 none / owlrl" in response.json()["detail"]
+
+

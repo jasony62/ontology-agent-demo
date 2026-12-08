@@ -124,6 +124,60 @@ describe('#374 / #379 图谱页 SPARQL 查询', () => {
     expect(container!.querySelector('.graph-sparql-panel')).toBeTruthy();
   });
 
+  it('#534 查询口径可选推理闭包 / 断言图，默认闭包，界面不暴露参数值', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/query/visual')) {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: [], askAnswer: null, nodes: [], edges: [], row_count: 0, unmapped: [] }),
+        } as unknown as Response;
+      }
+      throw new Error('offline');
+    }));
+
+    act(() => { root!.render(<App />); });
+    await flush();
+
+    const open = [...container!.querySelectorAll('.graph-toolbar button')]
+      .find((button) => button.textContent === 'SPARQL 查询') as HTMLButtonElement;
+    act(() => open.click());
+
+    // 中文主词，界面不出现接口参数值
+    const panel = container!.querySelector('.graph-sparql-panel')!;
+    expect(panel.textContent).toContain('推理闭包');
+    expect(panel.textContent).toContain('断言图');
+    expect(panel.textContent).not.toContain('owlrl');
+    expect(panel.textContent).not.toContain('none');
+    expect(panel.textContent).toContain('推理新增的结论在结果表里，图上只高亮已有节点');
+
+    const input = container!.querySelector<HTMLTextAreaElement>('.graph-sparql-input')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, 'SELECT ?s WHERE { ?s ?p ?o } LIMIT 5');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const run = [...container!.querySelectorAll('button')]
+      .find((button) => button.textContent === '执行') as HTMLButtonElement;
+    await act(async () => {
+      run.click();
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(bodies[0].reasoning).toBe('owlrl');
+
+    const assertRadio = [...container!.querySelectorAll<HTMLInputElement>('.graph-sparql-reasoning input')]
+      .find((node) => node.parentElement?.textContent?.includes('断言图'))!;
+    act(() => assertRadio.click());
+    await act(async () => {
+      run.click();
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(bodies[1].reasoning).toBe('none');
+  });
+
   it('#384 浮层头部「收起」关闭面板；打开「元素」时自动关闭', () => {
     act(() => { root!.render(<App />); });
     return flush().then(() => {

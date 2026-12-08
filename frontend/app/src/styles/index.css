@@ -1394,9 +1394,32 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-note-box code { margin-left: 6px; color: var(--primary); }
 .guide-note-box.warn code { color: #7a3b12; }
 
-.guide-rules { display: flex; flex-direction: column; gap: 4px; }
-.guide-rule-files { list-style: none; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--muted); }
-.guide-rule-files li { display: flex; gap: 8px; justify-content: space-between; }
+.guide-rules { display: flex; flex-direction: column; gap: 8px; }
+.guide-rule-files { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm2); color: var(--muted); }
+.guide-rule-files > li { display: block; }
+.guide-rule-file { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); }
+.guide-rule-file > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; cursor: pointer; padding: 7px 10px; color: var(--text); font-weight: 500; }
+.guide-rule-file[open] > summary { border-bottom: 1px solid var(--border); }
+.guide-rule-title { min-width: 0; text-wrap: pretty; }
+.guide-rule-count { flex: none; font-size: var(--fs-xs); color: var(--muted); }
+.guide-rule-count.bad { color: #a12b2b; }
+.guide-rule-body { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+.guide-rule-id code { font-size: var(--fs-xs); color: var(--muted); }
+.guide-rule-comment { margin: 0; font-size: var(--fs-sm2); color: var(--muted); line-height: 1.7; }
+.guide-rule-caption { font-size: var(--fs-sm2); color: var(--text); }
+.guide-rule-triples { list-style: none; margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.guide-rule-triples li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: var(--fs-xs); }
+.guide-rule-triples code { color: var(--primary); }
+.guide-rule-pred { color: var(--muted); }
+.guide-rule-query { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.guide-rule-query .code-block { width: 100%; }
+.guide-rule-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.guide-rule-preview-result { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; }
+.guide-rule-preview .guide-blocked,
+.guide-rule-body > .guide-blocked { flex-basis: 100%; }
+.guide-rule-cost { margin-top: 6px; }
+.guide-rule-cost > summary { cursor: pointer; font-size: var(--fs-sm2); color: var(--muted); }
+.guide-rule-note { margin: 0; line-height: 1.6; }
 .guide-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-top: 10px; }
 .guide-stats div { display: flex; flex-direction: column; gap: 2px; background: transparent; border: 0; border-radius: 0; padding: 0; }
 .guide-stats b { font-size: var(--fs-title); color: var(--heading); }
@@ -2745,6 +2768,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   background: var(--panel); border-bottom: 1px solid var(--border);
   font-size: var(--fs-sm); color: var(--heading);
 }
+/* #534：查询口径单选（推理闭包 / 断言图）与一行提示 */
+.graph-sparql-reasoning { display: flex; gap: 12px; font-size: var(--fs-sm2); color: var(--text); padding-top: 2px; }
+.graph-sparql-reasoning label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.graph-sparql-hint { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
 .graph-sparql-results summary {
   cursor: pointer; font-size: var(--fs-sm2); color: var(--heading);
   padding: 2px 0;

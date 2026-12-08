@@ -875,24 +875,37 @@ class OntologyEngine:
             return "subClassOf"
         return local(predicate)
 
-    def query_visual(self, sparql: str) -> dict:
+    def query_visual(self, sparql: str, reasoning: str = "owlrl") -> dict:
         """执行 SPARQL，并把结果映射成图上的命中节点 / 边（#374）。
 
         返回：`results`（同 /api/query）、`nodes` / `edges`（用于高亮的 id）、
         `row_count`、`unmapped`（字面量等无法映射到图的值）。
 
+        `reasoning` 选图（#534，与 query_sparql 同口径）：
+          - `owlrl`（缺省）：推理闭包（`self.g`），规则派生与物化结论可查；
+          - `none`：断言图（`self.asserted`），规则派生查不到——这正是
+            「派生结论在哪一层」的对照。
+
         - 只用**原始 term** 判断类型：字面量 / 空节点不参与高亮；
+        - 高亮映射仍基于断言图（`self.raw`）：闭包新增的边不在图谱节点集合里，
+          因此查得到结果、未必点亮得到边，这是已知限制（不是丢结果）；
         - id 必须同时存在于当前断言图的节点 / 边集合里，避免图外的短名点亮；
         - SPARQL 只返回投影变量：谓词写成常量、或 s/p/o 没全投影时拼不出边，
           这是查询语义决定的，不是丢结果（前端会提示）。
         """
+        if reasoning not in {"none", "owlrl"}:
+            raise ValueError(
+                "reasoning 只能是 none / owlrl：none=断言图（源文件+会话断言），"
+                "owlrl=推理闭包"
+            )
+        graph = self.g if reasoning == "owlrl" else self.asserted
         _reject_service(sparql)
         first, total = _resolve_timeouts(None, None)
         if first is None and total is None:
-            payload = _consume_query_visual(self.g, sparql)
+            payload = _consume_query_visual(graph, sparql)
         else:
             payload = _run_query_timed(
-                self.g, sparql, first, total, consume=_consume_query_visual)
+                graph, sparql, first, total, consume=_consume_query_visual)
         rows, terms = payload
         if terms is None:  # ASK：没有可高亮的绑定
             return {

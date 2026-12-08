@@ -130,6 +130,18 @@ class QueryVisualRequest(SparqlRequest):
     """SPARQL 查询 + 图谱高亮（#374）：请求与 /api/query 相同。"""
 
 
+class RulesPreviewRequest(BaseModel):
+    """单条规则文件预览（#534）：只接受当前领域 rules/ 下的文件名。"""
+
+    file: str = Field(
+        ...,
+        description=(
+            "当前领域 rules/ 目录下的文件名（不含路径），如 R5_high_risk_manual.ttl；"
+            "不接受路径片段或绝对路径。"
+        ),
+    )
+
+
 class IndividualsRequest(BaseModel):
     """指定类（短名）的个体列表。"""
 

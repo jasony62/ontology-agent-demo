@@ -116,6 +116,18 @@ def _clone(graph: Graph) -> Graph:
     return out
 
 
+def _sample_query(derived: set) -> str | None:
+    """从派生集合生成一条可直接粘贴的查询（#534）。
+
+    用**原始 URIRef** 拼完整 IRI，不用报告里的短名——`_short()` 丢掉了命名
+    空间，前端无从得知前缀。宾语留变量，绕开字面量与 IRI 的差异。
+    """
+    if not derived:
+        return None
+    _s, predicate, _o = sorted(derived, key=lambda t: tuple(map(str, t)))[0]
+    return f"SELECT ?s ?o WHERE {{ ?s <{predicate}> ?o }} LIMIT 5"
+
+
 def _parse_rule_catalog(path: Path) -> dict:
     """解析单个规则文件 → {file, rules:[{id,kind,label,comment,deactivated,supported}]}。
 
@@ -164,9 +176,16 @@ def _run_rules_file(work: Graph, path: Path, max_iterations: int) -> dict:
     稳定性由差集判定，上限由本层控制且触顶如实报告（见下方 note 文案）。
     """
     catalog = _parse_rule_catalog(path)
+    labels = [r["label"] for r in catalog["rules"] if r["label"]]
+    comments = [r["comment"] for r in catalog["rules"] if r["comment"]]
     entry = {
         "file": path.name,
         "rules": [r["id"] for r in catalog["rules"]],
+        # #534：文件级报告透出业务语义，界面不再只显示文件名。
+        "rule_count": len(catalog["rules"]),
+        "label": " / ".join(labels),
+        "comment": " ".join(comments),
+        "sample_query": None,
         "iterations": 0,
         "stable": True,
         "derived_new": 0,
@@ -205,6 +224,7 @@ def _run_rules_file(work: Graph, path: Path, max_iterations: int) -> dict:
         ({"s": _short(s), "p": _short(p), "o": _short(o)} for s, p, o in derived),
         key=lambda t: (t["s"], t["p"], t["o"]),
     )[:_REPORT_LIMIT]
+    entry["sample_query"] = _sample_query(derived)
     if len(derived) > _REPORT_LIMIT:
         entry["derived_truncated"] = True
     return entry

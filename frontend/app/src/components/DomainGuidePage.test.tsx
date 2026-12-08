@@ -1235,6 +1235,40 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(trust).toContain('说明多余 1');
   });
 
+  it('04「查一条推断依据」带个体跳图谱（评审 P1）', () => {
+    const onOpenProof = vi.fn();
+    render(
+      <DomainGuidePage
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+        onOpenProof={onOpenProof}
+      />,
+    );
+    const button = buttons('查一条推断依据')[0];
+    act(() => button.click());
+    expect(onOpenProof).toHaveBeenCalledWith(GUIDE.runtime.individuals[0]);
+  });
+
+  it('02 系统自带能力收进 details，不默认铺开（评审 P2）', () => {
+    const base = withGuide(GUIDE);
+    const guide: DomainGuide = {
+      ...base,
+      capability_slots: [
+        ...(base.capability_slots ?? []),
+        { capability: 'query_sparql', origin: 'framework', note: null, state: 'runnable', reason: null, next_steps: [], examples: [] },
+      ],
+    };
+    render(<DomainGuidePage guide={guide} error={null} loading={false} onRetry={() => {}} />);
+    const details = container!.querySelector('.guide-framework-slots')!;
+    expect(details).not.toBeNull();
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.querySelectorAll('.guide-slot').length).toBeGreaterThan(0);
+    expect(container!.querySelector('.code-copy')?.getAttribute('aria-label')).toContain('复制');
+    expect(container!.querySelector('.sr-only[role="status"]')).not.toBeNull();
+  });
+
   it('首屏提供「试一题」入口，不用先滚到 02（评审 P2）', () => {
     render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
     expect(container!.querySelectorAll('.guide-health-try')).toHaveLength(1);

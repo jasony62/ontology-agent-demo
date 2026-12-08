@@ -88,6 +88,12 @@ export default function App() {
     setPage('graph');
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   };
+  // 领域页 04「查一条推断依据」：切到图谱的推理视图，并选中一个个体看前提链。
+  const openProofFromGuide = (subject?: string) => {
+    gotoGraph();
+    setViewMode('diff');
+    setSelectedId(subject || null);
+  };
   // 图谱概览里的「去当前领域」用普通 <a href="#guide">，这里跟随 hash 切页。
   useEffect(() => {
     const onHashChange = () => {
@@ -783,6 +789,7 @@ export default function App() {
             onSwitchDomain={(name) => void runDomainAction('切换领域', () => api.activateDomain(name))}
             mcpSync={mcpSync}
             onPropose={proposeFromGuide}
+            onOpenProof={openProofFromGuide}
           />
         ) : page === 'cq' ? (
           // key 跟着当前领域走：切领域后 CQ 集 / 训练现场 / 时间线一起按新身份重读，不跨领域串数据

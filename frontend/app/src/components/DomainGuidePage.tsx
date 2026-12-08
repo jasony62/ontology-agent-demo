@@ -20,6 +20,8 @@ interface Props {
   mcpSync?: McpSyncStatus | null;
   /** #393：体检卡的「让智能体提具体方案」——带建议类别跳到图谱页建议面板 */
   onPropose?: (category: string) => void;
+  /** 04「查一条推断依据」：跳到图谱推理视图并选中个体 */
+  onOpenProof?: (subject?: string) => void;
 }
 
 /*
@@ -344,6 +346,7 @@ function CapabilityGroup({
                     <CopyBlock
                       code={`curl -s -X POST ${window.location.origin}${endpoint} \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(body)}'`}
                       note={write ? '会改图 / 落盘，需确认后再执行' : '只读端点，可重复执行'}
+                      label={`${kind} 请求`}
                     />
                   </details>
                 ) : (
@@ -442,7 +445,7 @@ function ResultBody({ data }: { data: unknown }) {
           </ol>
         </div>
       )}
-      <CopyBlock code={pretty(data)} />
+      <CopyBlock code={pretty(data)} label="真实返回" />
     </>
   );
 }
@@ -609,6 +612,7 @@ function ExamplePanel({
         <div className="guide-endpoint"><code>{example.endpoint ?? '不提供页内试跑'}</code></div>
         <CopyBlock
           code={curlCode}
+          label={`${example.id} 请求`}
           note={
             example.simulate
               ? '只读推演：在断言图副本上施加改动并重新推理，不改活图、不落盘'
@@ -664,6 +668,7 @@ function ExamplePanel({
 
 export default function DomainGuidePage({
   guide, error, loading, onRetry, onImport, onReloadDomain, onSwitchDomain, mcpSync, onPropose,
+  onOpenProof,
 }: Props) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [active, setActive] = useState<SectionId>('overview');
@@ -1092,6 +1097,10 @@ export default function DomainGuidePage({
             </div>
           )}
         </div>
+        <label className="guide-glossary-toggle guide-glossary-toggle-head">
+          <input type="checkbox" checked={glossaryOn} onChange={toggleGlossary} />
+          术语提示
+        </label>
         {loading && <span className="guide-muted">刷新中…</span>}
       </div>
 
@@ -1401,9 +1410,14 @@ export default function DomainGuidePage({
                     <p className="guide-slot-group-hint">
                       平台提供，换任意领域都在；通用模式下本包能力不可用时这一组仍可查。
                     </p>
-                    <div className="guide-slot-list">
-                      {frameworkSlots.map(renderSlot)}
-                    </div>
+                    <details className="guide-framework-slots">
+                      <summary>
+                        系统自带能力 {frameworkSlots.length} 项（均可试跑，展开看示例）
+                      </summary>
+                      <div className="guide-slot-list">
+                        {frameworkSlots.map(renderSlot)}
+                      </div>
+                    </details>
                   </section>
                 )}
               </div>
@@ -1563,6 +1577,16 @@ export default function DomainGuidePage({
                     scope="trust"
                     site="proof-tail"
                   />
+                  {onOpenProof && (
+                    <button
+                      type="button"
+                      className="btn secondary guide-proof-action"
+                      onClick={() => onOpenProof(runtime.individuals[0])}
+                      title="切到图谱页的推理视图，并选中一个个体查看前提链"
+                    >
+                      查一条推断依据 →
+                    </button>
+                  )}
                   <a href="/api-docs" target="_blank" rel="noreferrer">打开接口文档 ↗</a>
                 </p>
               </div>
@@ -1655,7 +1679,7 @@ export default function DomainGuidePage({
                   连接器传输类型选 HTTP，URL 填 <code>{mcpDisplayUrl}</code>
                   （本体推理工具；CQ 出题 / 训练工具在 <code>{cqDisplayUrl}</code>，CQ 概览页也有可复制配置）。
                 </p>
-                <CopyBlock code={`# 启动 MCP Server\n${runtime.mcp.start_command}`} />
+                <CopyBlock code={`# 启动 MCP Server\n${runtime.mcp.start_command}`} label="MCP 启动命令" />
                 <CopyBlock
                   code={pretty({
                     mcpServers: {
@@ -1665,6 +1689,7 @@ export default function DomainGuidePage({
                       },
                     },
                   })}
+                  label="HTTP 客户端配置"
                   note="通用 MCP 客户端配置；字段名以客户端为准（部分客户端用 transport 替代 type）"
                 />
               </div>
@@ -1673,7 +1698,7 @@ export default function DomainGuidePage({
                 <p className="guide-muted">
                   stdio 是单通道：这一份命令同时含本体与 CQ 全部工具，不需要分别配置。
                 </p>
-                <CopyBlock code={runtime.mcp.stdio_command} />
+                <CopyBlock code={runtime.mcp.stdio_command} label="stdio 启动命令" />
                 <CopyBlock
                   code={pretty({
                     mcpServers: {
@@ -1687,6 +1712,7 @@ export default function DomainGuidePage({
                       },
                     },
                   })}
+                  label="stdio 客户端配置"
                   note="把 <项目根目录> 换成仓库在本机的绝对路径"
                 />
               </div>
@@ -1695,12 +1721,14 @@ export default function DomainGuidePage({
             <h4 className="guide-subhead">最小 curl</h4>
             <CopyBlock
               code={`curl -s -X POST ${window.location.origin}/api/domains/current/capabilities/query \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(firstSafe ? { kind: firstSafe.capability, params: firstSafe.params } : { kind: '<能力名>', params: {} })}'`}
+              label="最小 curl"
               note="可直接粘到终端运行；只读端点，不改图、不落盘"
             />
             {/* #145：示例没覆盖到字面量时也能直接查——属性值不只有对象属性 */}
             <h4 className="guide-subhead">直接查任意个体的属性（含字面量）</h4>
             <CopyBlock
               code={`curl -s -X POST ${window.location.origin}/api/property \\\n  -H 'Content-Type: application/json' \\\n  -d '{"subject":"<个体短名>","property":"<属性短名>"}'`}
+              label="属性查询 curl"
               note="对象属性与字面量属性都支持；主体 / 属性不存在时返回空列表，不是报错"
             />
             <div className="guide-inline-links">
@@ -1711,7 +1739,7 @@ export default function DomainGuidePage({
             {runtime.entity_schema ? (
               <div className="guide-table-wrap">
               <table className="guide-table">
-                <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>写入属性</th></tr></thead>
+                <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">写入属性</th></tr></thead>
                 <tbody>
                   {runtime.entity_schema.fields.map((field) => (
                     <tr key={field.name}>
@@ -1760,11 +1788,6 @@ export default function DomainGuidePage({
                 </ul>
               </div>
             )}
-            {/* #138 R7：术语提示开关，关闭后整页不再渲染任何标记 */}
-            <label className="guide-glossary-toggle">
-              <input type="checkbox" checked={glossaryOn} onChange={toggleGlossary} />
-              显示术语提示（悬停 / 聚焦看解释）
-            </label>
             <p className="guide-muted">
               <TermText
                 text="切换领域 / 重载领域不落盘；进程重启会回到配置里的默认领域。第 06 问的内容随当前句柄实时计算，不来自缓存。"

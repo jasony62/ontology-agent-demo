@@ -57,6 +57,14 @@ GATE_NAMES = {
     "G3": "G3_materialize_smoke",
     "G4": "G4_shacl_tests",
 }
+# #536：展示层用的中文名（权威口径见 docs/MODELING_GATES.md）。
+# 只给编号配名字，不解释领域含义；接口 / 日志仍用 GATE_NAMES 的键。
+GATE_LABELS = {
+    "G1": "DL 格式",
+    "G2": "一致性",
+    "G3": "物化冒烟",
+    "G4": "SHACL 形状",
+}
 # 失败处置（规格文档口径：G1/G2 回公理补全、G3 检查骨架/公理、G4 修数据字典或 SHACL）
 REMEDIATION = {
     "G1_dl_format": "移除违规公理（主键唯一等不该用 OWL 表达的约束改放 SHACL），回 S2",

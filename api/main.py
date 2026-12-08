@@ -46,6 +46,7 @@
 """
 
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import logging
@@ -1023,6 +1024,83 @@ def _rules_summary(report: dict | None) -> dict | None:
     }
 
 
+# #536：白名单的生效 / 不生效通道是框架属性，不随领域变化。
+POLICY_CHANNELS = ("MCP 语义白名单工具",)
+POLICY_NOT_APPLIED = ("REST /api/query", "界面 SPARQL 面板")
+
+_POLICY_MODULE = None
+
+
+def _mcp_policy_module():
+    """按文件路径加载 `mcp/policy.py`（仓库的 mcp/ 与 pip 的 mcp SDK 同名）。"""
+    global _POLICY_MODULE
+    if _POLICY_MODULE is None:
+        path = Path(__file__).resolve().parents[1] / "mcp" / "policy.py"
+        spec = importlib.util.spec_from_file_location("_api_mcp_policy", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载语义白名单模块：{path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _POLICY_MODULE = module
+    return _POLICY_MODULE
+
+
+def _gates_summary() -> dict:
+    """#536：06 问「系统实测」的闸门行。
+
+    「接通 / 顺延」来自 `advice.preflight` 的声明（第一期只接 G1/G2），
+    「已关闭」读 `pipeline/gates.json` 的实际开关；两者都不在展示层写死。
+    """
+    from reasoner.pipeline_gate import GATE_LABELS, gate_switches
+
+    try:
+        switches = gate_switches()
+    except Exception:  # noqa: BLE001 —— 展示信息不能拖垮整页说明
+        switches = {}
+    connected = [
+        {
+            "id": gate,
+            "name": GATE_LABELS.get(gate, gate),
+            "enabled": bool(switches.get(gate, True)),
+        }
+        for gate in advice_preflight.CONNECTED_GATES
+    ]
+    deferred = [
+        {
+            "id": gate,
+            "name": GATE_LABELS.get(gate, gate),
+            "reason": reason,
+        }
+        for gate, reason in advice_preflight.DEFERRED_GATES.items()
+    ]
+    return {"connected": connected, "deferred": deferred}
+
+
+def _policy_summary(domain_name: str) -> dict:
+    """#536：06 问「系统实测」的白名单行。
+
+    `available=false` 表示本包没有 `access_policy.json`（MCP 出口层直通）；
+    策略文件损坏时 `available=false` 并给出 `error`，不让说明页 500。
+    """
+    summary = {
+        "available": False,
+        "classes": [],
+        "predicates": [],
+        "channels": list(POLICY_CHANNELS),
+        "not_applied": list(POLICY_NOT_APPLIED),
+    }
+    try:
+        policy = _mcp_policy_module().load_policy(domain_name)
+    except Exception:  # noqa: BLE001 —— 坏策略文件只影响这一行
+        summary["error"] = "access_policy.json 无法解析，白名单未生效；请检查领域包里的策略文件。"
+        return summary
+    if policy is not None:
+        summary["available"] = True
+        summary["classes"] = policy.visible_classes()
+        summary["predicates"] = policy.visible_predicates()
+    return summary
+
+
 def _simulation_node(value, kind: str, ns):
     """推演改动的取值节点：IRI 短名 / 字面量（尽量沿用原字面量 datatype）。"""
     if kind == "iri":
@@ -1439,6 +1517,10 @@ def domain_guide():
             # 「A 等于 A」当成卖点。三层互斥且相加等于 counts.inferred。
             "inference": ENGINE.inference_breakdown(),
             "rules": _rules_summary(handle.rules_report),
+            # #536：包作者声明与系统实测分开——闸门 / 白名单是框架侧事实，
+            # 读实际开关与领域包策略文件，不在展示层写死。
+            "gates": _gates_summary(),
+            "policy": _policy_summary(handle.name),
             # #129：本体体检——分型 / 预期 / 下一步，导入后用户不必读文档
             # 就能知道哪些功能有得看、哪些没得看。
             "health": _ontology_health(ENGINE, examples),

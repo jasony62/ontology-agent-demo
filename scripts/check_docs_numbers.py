@@ -159,7 +159,20 @@ def _mcp_tool_counts() -> dict[str, int]:
     }
 
 
+def _force_utf8_console() -> None:
+    """固定控制台输出为 UTF-8（Windows 默认 cp1252，中文一 print 就炸）。
+
+    测试 / CI 会再传 `PYTHONIOENCODING`，但脚本也可能被单独执行；这里兜底，
+    让「导入的本体…」这类中文提示在 Windows 上也能正常打印而不是抛异常。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+
+
 def main() -> int:
+    _force_utf8_console()
     client = TestClient(app)
     health = client.get("/api/health").json()
     # 导入态（data/workspaces/_current.json）没有领域规则层，health.rules 为 None；

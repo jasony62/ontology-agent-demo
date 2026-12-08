@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled：PR 打上 `ci-windows` 标签时补跑 Windows job（默认事件不含 labeled）。
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 # 连续 push 时取消同 ref 上尚未完成的旧跑，省排队时间（CI 反馈提速）。
@@ -45,6 +47,12 @@ jobs:
     # 只在 main push / 手动触发时跑；PR 需要时给 PR 打 `ci-windows` 标签。
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-windows')
     runs-on: windows-latest
+    # Windows 控制台默认 cp1252，子进程 print 中文会 UnicodeEncodeError。
+    # 测试侧已统一给子进程传 PYTHONIOENCODING/PYTHONUTF8 + encoding="utf-8"；
+    # 这里再兜底，保证不经测试 helper 的脚本也走 UTF-8。
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python

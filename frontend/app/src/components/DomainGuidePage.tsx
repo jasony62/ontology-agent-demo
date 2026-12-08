@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
-import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideRulesFile, GuideRulesReport, GuideRuntime, McpSyncStatus } from '../api/client';
+import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideParadigmCheck, GuideRulesFile, GuideRulesReport, GuideRuntime, McpSyncStatus } from '../api/client';
 import { formatLocalTime } from '../lib/time';
 import { GlossaryProvider, TermText } from './TermText';
 import CopyBlock, { pretty } from './CopyBlock';
@@ -836,6 +836,17 @@ function ruleRefs(
     .map((id) => ({ id, file: byId.get(id) ?? null }));
 }
 
+/** #538：核对列的文案（四态由后端判定，前端只翻译）。 */
+function paradigmCheckLabel(check?: GuideParadigmCheck): string {
+  if (!check || check.status === 'unverifiable') return '未声明可核对的本体名';
+  if (check.status === 'verified') return '本体中已核对';
+  if (check.status === 'implementation') return '实现层，不是本体类';
+  const missing = check.missing?.length
+    ? check.missing.join('、')
+    : check.refs.filter((ref) => !ref.exists).map((ref) => ref.name).join('、');
+  return `本体中找不到 ${missing || '声明项'}`;
+}
+
 export default function DomainGuidePage({
   guide, error, loading, onRetry, onImport, onReloadDomain, onSwitchDomain, mcpSync, onPropose,
   onOpenProof, onFillSparql,
@@ -973,6 +984,21 @@ export default function DomainGuidePage({
     const target = document.getElementById(`guide-rule-${ruleSlug(file.file)}`);
     if (target instanceof HTMLDetailsElement) target.open = true;
     (target ?? undefined)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  };
+
+  /**
+   * #538：01 问的 R 编号只给导航——滚到 04 问规则清单并展开第一条。
+   * 没有规则文件时退回 04 区顶部（空态本身也说明没有规则层）。
+   */
+  const revealRules = () => {
+    setActive('trust');
+    const first = document.querySelector('#guide-trust details.guide-rule-file');
+    if (first instanceof HTMLDetailsElement) {
+      first.open = true;
+      first.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    scrollToSection('trust');
   };
 
   const toggleExample = (id: string) => {
@@ -1141,6 +1167,20 @@ export default function DomainGuidePage({
   // #536：06「系统实测」的规则与边界行——规则文件数 / 派生数，以及 R* 导航。
   const ruleFiles = runtime.rules?.files ?? [];
   const refs = ruleRefs(ruleFiles, profile.constraints);
+  // #538：01 问对照表只在至少一行可核对时显示核对列；全不可核对（老包）照旧四列。
+  const paradigmRows = profile.paradigm_map ?? [];
+  const paradigmChecks = new Map(
+    (runtime.paradigm_check ?? []).map((check) => [check.element, check]),
+  );
+  const showParadigmCheck = (runtime.paradigm_check ?? [])
+    .some((check) => check.status !== 'unverifiable');
+  const paradigmHasRules = paradigmRows.some((row) => /\bR\d/.test(`${row.where} ${row.in_ontology}`));
+  // #539：05 问实体字段——可写判定与 schema 端点同源；旧后端无 creatable 按可写处理。
+  const entitySchema = runtime.entity_schema;
+  const entityWritable = !!entitySchema && entitySchema.creatable !== false;
+  const entityFields = entityWritable ? (entitySchema?.fields ?? []) : [];
+  const entityCreatePath = (entitySchema?.create_endpoint ?? 'POST /api/domains/current/entities')
+    .split(/\s+/).pop();
 
   const renderExample = (example: GuideExample) => {
     const open = openExample === example.id;
@@ -1458,14 +1498,20 @@ export default function DomainGuidePage({
                 )}
               </div>
             </div>
-            {profile.paradigm_map && profile.paradigm_map.length > 0 && (
+            {paradigmRows.length > 0 && (
               <div className="guide-paradigm">
                 <h3>范式要素对照</h3>
                 <p className="guide-section-hint">
                   <TermText
-                    text="把本体的要素映射到你自己的系统；最后一列是「你的系统里通常对应什么」。"
+                    text="以下由领域包手写，是从业务词汇到本体词汇的迁移对照，不是从本体自动生成的视图。"
                     scope="overview"
                     site="paradigm-hint"
+                  />
+                  <br />
+                  <TermText
+                    text="「你的系统里通常对应什么」列是你自己系统里的类比物，本体里没有这些类，以第二列为准。"
+                    scope="overview"
+                    site="paradigm-yours-hint"
                   />
                 </p>
                 <div className="guide-table-wrap">
@@ -1476,20 +1522,41 @@ export default function DomainGuidePage({
                         <th>本体里叫什么</th>
                         <th>在系统哪一步起作用</th>
                         <th>你的系统里通常对应什么</th>
+                        {showParadigmCheck && <th>核对</th>}
                       </tr>
                     </thead>
                     <tbody>
-                      {profile.paradigm_map.map((row) => (
-                        <tr key={row.element}>
-                          <td>{row.element}</td>
-                          <td><code>{row.in_ontology}</code></td>
-                          <td><TermText text={row.where} scope="overview" site={`where-${row.element}`} /></td>
-                          <td><TermText text={row.yours} scope="overview" site={`yours-${row.element}`} /></td>
-                        </tr>
-                      ))}
+                      {paradigmRows.map((row) => {
+                        const check = paradigmChecks.get(row.element);
+                        return (
+                          <tr key={row.element}>
+                            <td>{row.element}</td>
+                            <td><code>{row.in_ontology}</code></td>
+                            <td><TermText text={row.where} scope="overview" site={`where-${row.element}`} /></td>
+                            <td><TermText text={row.yours} scope="overview" site={`yours-${row.element}`} /></td>
+                            {showParadigmCheck && (
+                              <td className={`guide-paradigm-check ${check?.status ?? 'unverifiable'}`}>
+                                {paradigmCheckLabel(check)}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
+                {paradigmHasRules && (
+                  <p className="guide-section-hint guide-paradigm-rules">
+                    <TermText
+                      text="第三列的 R 编号是领域包内部编号，规则清单见 04 问。"
+                      scope="overview"
+                      site="paradigm-rules"
+                    />
+                    <button type="button" className="btn link" onClick={revealRules}>
+                      打开 04 问规则清单 →
+                    </button>
+                  </p>
+                )}
               </div>
             )}
           </section>
@@ -1949,23 +2016,50 @@ export default function DomainGuidePage({
               <a href="/api-docs" target="_blank" rel="noreferrer">打开完整接口文档 ↗</a>
               <span>参数与错误码以 OpenAPI 为准</span>
             </div>
-            <h4 className="guide-subhead">新建实体要填哪些字段</h4>
-            {runtime.entity_schema ? (
-              <div className="guide-table-wrap">
-              <table className="guide-table">
-                <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">写入属性</th></tr></thead>
-                <tbody>
-                  {runtime.entity_schema.fields.map((field) => (
-                    <tr key={field.name}>
-                      <td><code>{field.name}</code>{field.name === runtime.entity_schema?.id_field ? '（主键）' : ''}</td>
-                      <td>{field.kind === 'node' ? '个体引用' : field.type}{field.many ? '[]' : ''}</td>
-                      <td>{field.required ? '是' : '否'}</td>
-                      <td><code>{field.property}</code></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <h4 className="guide-subhead">用接口新建实体：字段怎么填</h4>
+            {entitySchema && !entityWritable ? (
+              <div className="guide-empty-inline">
+                <div>{entitySchema.reason?.message ?? '当前领域不可写。'}</div>
+                {entitySchema.reason?.why && <p className="guide-muted">{entitySchema.reason.why}</p>}
+                <p className="guide-muted">
+                  {entitySchema.available?.write_paths?.length
+                    ? `可用的写入口：${entitySchema.available.write_paths.join('、')}`
+                    : '当前没有写入口'}
+                </p>
               </div>
+            ) : entitySchema && entityFields.length > 0 ? (
+              <>
+                <p className="guide-section-hint">
+                  <TermText
+                    text="以下是当前领域声明的实体字段，用于构造 POST /api/domains/current/entities 的请求体。页面不提供新建入口，写入走接口。"
+                    scope="integrations"
+                    site="entity-schema-hint"
+                  />
+                </p>
+                <div className="guide-writable-note">当前领域可写</div>
+                <div className="guide-table-wrap">
+                <table className="guide-table">
+                  <thead><tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">必填</th><th scope="col">写入属性</th></tr></thead>
+                  <tbody>
+                    {entityFields.map((field) => (
+                      <tr key={field.name}>
+                        <td><code>{field.name}</code>{field.name === entitySchema.id_field ? '（主键）' : ''}</td>
+                        <td>{field.kind === 'node' ? '个体引用' : field.type}{field.many ? '[]' : ''}</td>
+                        <td>{field.required ? '是' : '否'}</td>
+                        <td><code>{field.property}</code></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                </div>
+                {entitySchema.example_payload && (
+                  <CopyBlock
+                    code={`curl -s -X POST ${window.location.origin}${entityCreatePath} \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ payload: entitySchema.example_payload })}'`}
+                    label="示例 curl"
+                    note="这条会改图；默认不落盘，需要落盘在请求体加 persist: true"
+                  />
+                )}
+              </>
             ) : (
               <div className="guide-empty-inline">该包未提供实体 schema</div>
             )}

@@ -299,6 +299,20 @@ export interface GuideParadigmRow {
   in_ontology: string;
   where: string;
   yours: string;
+  /** #538：作者点名要核对的本体短名（类与谓词混合）；缺省表示不声明可核对项 */
+  ontology_refs?: string[];
+  /** #538：ontology（缺省）/ implementation（实现层，不是本体类） */
+  kind?: 'ontology' | 'implementation';
+}
+
+/** #538：范式对照行的本体名核对结果（后端判定，前端只渲染）。 */
+export interface GuideParadigmCheck {
+  element: string;
+  kind: 'ontology' | 'implementation';
+  refs: { name: string; exists: boolean; as: 'class' | 'predicate' | null }[];
+  status: 'verified' | 'mismatch' | 'implementation' | 'unverifiable';
+  /** mismatch 时未命中的本体短名 */
+  missing?: string[];
 }
 
 /** 示例题视图：声明 + 框架按运行态判定的「能否页内试跑」 */
@@ -348,10 +362,22 @@ export interface GuideEntityField {
 }
 
 export interface GuideEntitySchema {
-  class: string;
-  id_field: string;
-  label_field: string | null;
-  fields: GuideEntityField[];
+  /**
+   * #539：是否可写；旧后端不发时按可写处理。
+   * false 时没有 class / fields，改为 reason + available。
+   */
+  creatable?: boolean;
+  class?: string;
+  id_field?: string;
+  label_field?: string | null;
+  fields?: GuideEntityField[];
+  /** #539：不可写时的原因（与 /entities/schema 同口径） */
+  reason?: { code: string; message: string; why: string };
+  /** #539：不可写时仍可用的能力 / 写入口 / 提示 */
+  available?: { capabilities: string[]; write_paths: string[]; hints: string[] };
+  /** #539：可写时的最小示例载荷与创建端点 */
+  example_payload?: Record<string, unknown>;
+  create_endpoint?: string;
 }
 
 /** 本体体检的一条「预期」（#129）：这项能力在这份本体上有得看 / 没得看。 */
@@ -496,6 +522,8 @@ export interface GuideRuntime {
   gates?: GuideGates;
   /** #536：语义白名单名单与生效通道；旧后端不发时页面不渲染该行 */
   policy?: GuidePolicy;
+  /** #538：范式对照行的本体名核对；旧后端不发时不渲染核对列 */
+  paradigm_check?: GuideParadigmCheck[];
   /** 本体体检（#129）：分型 / 预期 / 下一步；旧后端不发时前端不渲染该区块 */
   health?: GuideHealth;
   graph_groups: GraphGroup[];

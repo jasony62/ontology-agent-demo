@@ -823,6 +823,141 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(container!.querySelector('.guide-paradigm')).toBeNull();
   });
 
+  it('#538 核对列：四态各一行，来源与本体名由后端判定', () => {
+    const withMap: DomainGuide = {
+      ...GUIDE,
+      profile: {
+        ...GUIDE.profile,
+        paradigm_map: [
+          { element: '任务', in_ontology: 'Task', where: '编排', yours: '工单', ontology_refs: ['Task'] },
+          { element: '执行者', in_ontology: 'Agent', where: 'w', yours: '员工', ontology_refs: ['Agent'] },
+          { element: '工具', in_ontology: 'Tool', where: 'w', yours: 'CLI', ontology_refs: ['Tool'] },
+          { element: '规则', in_ontology: 'rules/*.ttl', where: 'w', yours: '制度', kind: 'implementation' },
+        ],
+      },
+      runtime: {
+        ...GUIDE.runtime,
+        paradigm_check: [
+          { element: '任务', kind: 'ontology', refs: [{ name: 'Task', exists: true, as: 'class' }], status: 'verified' },
+          { element: '执行者', kind: 'ontology', refs: [{ name: 'Agent', exists: false, as: null }], status: 'mismatch', missing: ['Agent'] },
+          { element: '工具', kind: 'ontology', refs: [], status: 'unverifiable' },
+          { element: '规则', kind: 'implementation', refs: [], status: 'implementation' },
+        ],
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(withMap)} error={null} loading={false} onRetry={() => {}} />);
+    const table = container!.querySelector('.guide-paradigm .guide-table')!;
+    expect(table.textContent).toContain('核对');
+    expect(table.textContent).toContain('本体中已核对');
+    expect(table.textContent).toContain('本体中找不到 Agent');
+    expect(table.textContent).toContain('未声明可核对的本体名');
+    expect(table.textContent).toContain('实现层，不是本体类');
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(4);
+  });
+
+  it('#538 老响应没有 paradigm_check 时照旧四列，不显示核对列', () => {
+    const withMap: DomainGuide = {
+      ...GUIDE,
+      profile: {
+        ...GUIDE.profile,
+        paradigm_map: [{ element: '任务', in_ontology: 'Task', where: '编排', yours: '工单' }],
+      },
+      runtime: { ...GUIDE.runtime, paradigm_check: undefined },
+    };
+    render(<DomainGuidePage guide={withGuide(withMap)} error={null} loading={false} onRetry={() => {}} />);
+    const table = container!.querySelector('.guide-paradigm .guide-table')!;
+    const headers = [...table.querySelectorAll('thead th')].map((th) => th.textContent);
+    expect(headers).toHaveLength(4);
+    expect(headers).not.toContain('核对');
+  });
+
+  it('#538 两句提示语：说明是手写迁移层，第四列是类比物', () => {
+    const withMap: DomainGuide = {
+      ...GUIDE,
+      profile: {
+        ...GUIDE.profile,
+        paradigm_map: [{ element: '任务', in_ontology: 'Task', where: '编排', yours: '工单' }],
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(withMap)} error={null} loading={false} onRetry={() => {}} />);
+    const hint = container!.querySelector('.guide-paradigm .guide-section-hint')!;
+    expect(hint.textContent).toContain('不是从本体自动生成的视图');
+    expect(hint.textContent).toContain('本体里没有这些类');
+    expect(hint.textContent).toContain('以第二列为准');
+  });
+
+  it('#538 R 编号导航：点按钮切到 04 问并展开规则清单', () => {
+    const withMap: DomainGuide = {
+      ...GUIDE,
+      profile: {
+        ...GUIDE.profile,
+        paradigm_map: [{ element: '任务', in_ontology: 'Task', where: 'R1 的依据', yours: '工单' }],
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(withMap)} error={null} loading={false} onRetry={() => {}} />);
+    const nav = container!.querySelector('.guide-paradigm-rules')!;
+    expect(nav.textContent).toContain('第三列的 R 编号是领域包内部编号');
+    const button = buttons('打开 04 问规则清单')[0];
+    act(() => button.click());
+    const firstRule = container!.querySelector<HTMLDetailsElement>('#guide-trust details.guide-rule-file');
+    expect(firstRule).not.toBeNull();
+    expect(firstRule!.open).toBe(true);
+    expect(firstRule!.querySelector('.guide-rule-body')).not.toBeNull();
+  });
+
+  it('#539 05 问可写态：标题、字段表、示例 curl（不落盘）', () => {
+    const writable: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        entity_schema: {
+          ...GUIDE.runtime.entity_schema!,
+          creatable: true,
+          example_payload: { name: '示例名称' },
+          create_endpoint: 'POST /api/domains/current/entities',
+        },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(writable)} error={null} loading={false} onRetry={() => {}} />);
+    const section = container!.querySelector('#guide-integrations')!;
+    expect(section.textContent).toContain('用接口新建实体：字段怎么填');
+    expect(section.textContent).toContain('当前领域可写');
+    const table = section.querySelector('.guide-table')!;
+    expect(table.textContent).toContain('name');
+    expect(table.textContent).toContain('主键');
+    const notes = [...section.querySelectorAll('.guide-code-note')].map((node) => node.textContent ?? '');
+    const curlNote = notes.find((text) => text.includes('这条会改图')) ?? '';
+    expect(curlNote).toContain('默认不落盘');
+    const code = [...section.querySelectorAll('pre')]
+      .map((pre) => pre.textContent ?? '')
+      .find((text) => text.includes('/api/domains/current/entities')) ?? '';
+    expect(code).toContain('/api/domains/current/entities');
+    expect(code).not.toContain('persist');
+  });
+
+  it('#539 05 问只读态：只说原因与可用写路径，不给字段表与 curl', () => {
+    const readonly: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        entity_schema: {
+          creatable: false,
+          reason: { code: 'no_entity_schema', message: '当前领域未声明实体创建形状', why: '只读领域没有 write 能力。' },
+          available: { capabilities: ['classes'], write_paths: [], hints: [] },
+        },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(readonly)} error={null} loading={false} onRetry={() => {}} />);
+    const section = container!.querySelector('#guide-integrations')!;
+    expect(section.textContent).toContain('用接口新建实体：字段怎么填');
+    expect(section.textContent).toContain('当前领域未声明实体创建形状');
+    expect(section.textContent).toContain('只读领域没有 write 能力。');
+    expect(section.textContent).toContain('当前没有写入口');
+    expect(section.querySelector('.guide-table')).toBeNull();
+    const notes = [...section.querySelectorAll('.guide-code-note')].map((node) => node.textContent ?? '');
+    expect(notes.some((text) => text.includes('这条会改图'))).toBe(false);
+  });
+
   it('预测配对题：先猜 → 再跑 → 对错，猜之前不显示答案（#111）', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,

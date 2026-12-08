@@ -1429,6 +1429,15 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-proof-entry a { margin-left: 6px; color: #0b57a0; }
 .guide-gate { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; font-size: var(--fs-sm2); line-height: 1.7; color: var(--text); }
 .guide-runtime-constraints { margin-top: 10px; }
+/* #538：01 问对照表的核对列（状态由后端判定） */
+.guide-paradigm-check { white-space: nowrap; font-size: var(--fs-xs); }
+.guide-paradigm-check.verified { color: var(--ok); }
+.guide-paradigm-check.mismatch { color: var(--danger); }
+.guide-paradigm-check.implementation,
+.guide-paradigm-check.unverifiable { color: var(--muted); }
+.guide-paradigm-rules { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+/* #539：05 问可写状态 */
+.guide-writable-note { font-size: var(--fs-sm2); color: var(--ok); margin-bottom: 6px; }
 /* #536：06 区「包作者口径」与「系统实测」两组，来源不同不混排 */
 .guide-runtime-group + .guide-runtime-group { margin-top: 12px; }
 .guide-runtime-group-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: var(--fs-md); color: var(--heading); }

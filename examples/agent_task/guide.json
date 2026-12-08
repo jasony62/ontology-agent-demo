@@ -43,49 +43,57 @@
       "element": "任务",
       "in_ontology": "Task + composed_of 分解",
       "where": "编排的对象；复合任务由子任务组成",
-      "yours": "工单、需求、审批流节点"
+      "yours": "工单、需求、审批流节点",
+      "ontology_refs": ["Task", "composed_of"]
     },
     {
       "element": "能力",
       "in_ontology": "Capability（原子执行单元）",
       "where": "R1 匹配的依据（requires_capability / has_capability）",
-      "yours": "技能、权限、服务接口"
+      "yours": "技能、权限、服务接口",
+      "ontology_refs": ["Capability", "requires_capability", "has_capability"]
     },
     {
       "element": "执行者",
       "in_ontology": "Agent + holds_certification",
       "where": "被派发的对象；can_execute / can_own 的主体",
-      "yours": "员工、机器人、外部服务"
+      "yours": "员工、机器人、外部服务",
+      "ontology_refs": ["Agent", "holds_certification", "can_execute", "can_own"]
     },
     {
       "element": "工具",
       "in_ontology": "Tool（uses_tool 挂载）",
       "where": "能力的实现绑定",
-      "yours": "CLI、API、SaaS"
+      "yours": "CLI、API、SaaS",
+      "ontology_refs": ["Tool", "uses_tool"]
     },
     {
       "element": "资质",
       "in_ontology": "Certification + issued_by",
       "where": "R2a 有效期、R2b 担责的前提",
-      "yours": "执照、培训记录、安全授权"
+      "yours": "执照、培训记录、安全授权",
+      "ontology_refs": ["Certification", "issued_by"]
     },
     {
       "element": "约束",
       "in_ontology": "Constraint（合规要求、风险阈值）",
       "where": "R4 合规冲突、R5 人工介入、R6 双人复核的判据",
-      "yours": "红线、双人复核制度、SLA"
+      "yours": "红线、双人复核制度、SLA",
+      "ontology_refs": ["Constraint", "requires_constraint", "has_risk_level"]
     },
     {
       "element": "签发方",
       "in_ontology": "SecurityTeam（issued_by 值域）",
       "where": "资质由谁签发",
-      "yours": "安全部门、HR、合规委员会"
+      "yours": "安全部门、HR、合规委员会",
+      "ontology_refs": ["SecurityTeam", "issued_by"]
     },
     {
       "element": "规则",
       "in_ontology": "rules/*.ttl（SHACL SPARQLRule）+ 适配器判定",
       "where": "编排的推导逻辑（R1/R2/R2a/R2b/R5/R6/R6a；R4 在 adapter.py）",
-      "yours": "分派制度、审批制度"
+      "yours": "分派制度、审批制度",
+      "kind": "implementation"
     }
   ],
   "examples": [

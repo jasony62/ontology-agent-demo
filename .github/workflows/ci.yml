@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled：PR 打上 `ci-windows` 标签时补跑 Windows job（默认事件不含 labeled）。
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 # 连续 push 时取消同 ref 上尚未完成的旧跑，省排队时间（CI 反馈提速）。

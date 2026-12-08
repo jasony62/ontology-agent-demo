@@ -938,6 +938,8 @@ export interface AdviceProposal {
   created_by?: { type: string; name: string };
   created_at?: string;
   updated_at?: string;
+  round_id?: string;
+  request_id?: string;
   why?: string;
   expected?: string;
   risk?: string;
@@ -950,14 +952,25 @@ export interface AdviceProposalDetail extends AdviceProposal {
   source: AdviceSourceItem[];
   preflight?: AdvicePreflight | null;
   events: AdviceEvent[];
+  /** #544：提案由某条请求回答时，后端读时附上该请求任务单（不落资产）。 */
+  request?: AdviceRequestCard | null;
 }
 
+/** #544：请求提议的结构化任务单；`status` 三态中文词由后端 `status_label` 下发。 */
 export interface AdviceRequestCard {
   id: string;
+  title?: string;
+  detail?: string;
+  /** 仅旧资产读入时存在；新请求不再写 note。 */
   note?: string;
   status: string;
+  status_label?: string;
+  schema_version?: number;
   created_at?: string;
   created_by?: { type: string; name: string };
+  answered_by?: string;
+  answered_at?: string;
+  migrated_from?: string;
 }
 
 export interface AdviceListResponse {
@@ -969,6 +982,13 @@ export interface AdviceListResponse {
     rejected: number;
     total: number;
     applied: number;
+    /** #544：请求三态计数；缺省时兼容旧后端。 */
+    requests?: {
+      pending: number;
+      answered: number;
+      withdrawn: number;
+      total: number;
+    };
   };
   preflight_capabilities?: {
     /** #542：四道闸门全部接通；运行时缺资产在预检结果里标 skipped */
@@ -1000,6 +1020,29 @@ export interface AdviceDispositionResponse {
   actions: AdviceAction[];
   write?: { preflight?: AdvicePreflight; save?: SaveModelResponse } | null;
   proposal?: AdviceProposalDetail;
+}
+
+/** #544：收轮预览的一条判据结果（与落盘事件同一份口径）。 */
+export interface AdviceCriterionResult {
+  criterion: string;
+  label?: string;
+  result: string;
+  note?: string;
+  evidence_ref?: string;
+}
+
+export interface AdviceRoundPreview {
+  round_id: string;
+  recommended_outcome: 'closed' | 'carried' | string;
+  criteria: AdviceCriterionResult[];
+}
+
+export interface AdviceRoundResponse extends CqRoundListResponse {
+  round_id: string;
+  event: unknown;
+  recommended_outcome?: string;
+  outcome?: string;
+  criteria?: AdviceCriterionResult[];
 }
 
 export interface AdviceRequirement {
@@ -1071,6 +1114,9 @@ export interface AdviceContextResponse {
   };
   pending: { count: number; ids: string[] };
   requests: AdviceRequestCard[];
+  /** #544：当前打开的改进轮；无开轮时为空串。 */
+  current_round?: string;
+  round_policy?: string;
   counts: AdviceListResponse['counts'];
   updated_at?: string | null;
 }
@@ -1909,12 +1955,18 @@ export const api = {
     return res.blob();
   },
 
-  /** #391：现有建议列表（按审核态 / 运营态 / 类别过滤；只读） */
-  adviceList: (params: { review?: string; status?: string; category?: string } = {}) => {
+  /** #391 / #544：建议列表（按审核态 / 运营态 / 类别 / 请求状态过滤；只读） */
+  adviceList: (params: {
+    review?: string;
+    status?: string;
+    category?: string;
+    request_status?: string;
+  } = {}) => {
     const query = new URLSearchParams();
     if (params.review) query.set('review', params.review);
     if (params.status) query.set('status', params.status);
     if (params.category) query.set('category', params.category);
+    if (params.request_status) query.set('request_status', params.request_status);
     const suffix = query.toString() ? `?${query.toString()}` : '';
     return request<AdviceListResponse>(`/api/domains/current/advice${suffix}`);
   },
@@ -1930,13 +1982,13 @@ export const api = {
     ),
 
   /** 四动作处置；采纳时后端预检通过才写盘，失败返回 ApiError.detail.preflight */
-  adviceDispose: (proposalId: string, action: string, note = '') =>
+  adviceDispose: (proposalId: string, action: string, note = '', roundId = '') =>
     request<AdviceDispositionResponse>(
       `/api/domains/current/advice/${encodeURIComponent(proposalId)}/disposition`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, note }),
+        body: JSON.stringify({ action, note, round_id: roundId }),
       },
     ),
 
@@ -1983,11 +2035,11 @@ export const api = {
       body: JSON.stringify({ config, items }),
     }),
 
-  adviceCreateRequest: (note: string) =>
+  adviceCreateRequest: (title: string, detail = '') =>
     request<{ request: AdviceRequestCard }>('/api/domains/current/advice/requests', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ note }),
+      body: JSON.stringify({ title, detail }),
     }),
 
   adviceWithdrawRequest: (requestId: string) =>
@@ -1995,6 +2047,32 @@ export const api = {
       `/api/domains/current/advice/requests/${encodeURIComponent(requestId)}`,
       { method: 'DELETE' },
     ),
+
+  /** #544：开一轮改进（轮号留空自动分配） */
+  adviceRoundOpen: (payload: {
+    round_id?: string; note?: string; baseline?: string; snapshot_ref?: string;
+  } = {}) =>
+    request<AdviceRoundResponse>('/api/domains/current/advice/round/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  /** #544：收轮前只读预览四條判据，不写事件 */
+  adviceRoundPreview: (roundId: string) =>
+    request<AdviceRoundPreview>(
+      `/api/domains/current/advice/rounds/preview?round_id=${encodeURIComponent(roundId)}`,
+    ),
+
+  /** #544：收一轮改进（先落判据再收口） */
+  adviceRoundClose: (roundId: string, payload: {
+    outcome?: 'closed' | 'abandoned' | 'carried'; note?: string;
+  } = {}) =>
+    request<AdviceRoundResponse>('/api/domains/current/advice/round/close', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ round_id: roundId, ...payload }),
+    }),
 
   /** 当前本体 → 结构化编辑模型（在线编辑） */
   editModel: () => request<EditModelPayload>('/api/ontology/edit-model'),

@@ -7,6 +7,7 @@
 
 ### Added
 
+- **改进建议面板任务单化与轮次界面（#544）**：请求提议从「一段备注」改为结构化任务单（`title` 必填 ≤80 字 + `detail` ≤500 字，`schema_version: 2`），旧资产（只有 `note`）在读取时投影成任务单、原文件不改，界面标「已从旧备注自动迁移」。请求三态为待响应 / 已响应 / 已撤销，已响应请求不再从列表消失：请求卡可回跳回答它的建议，建议详情显示 `request_id` 指向的请求标题，两处标题逐字一致。MCP 上下文新增 `current_round` 与 `round_policy`，`requests` 统一为任务单结构且仍只含待响应。建议面板新增当前改进轮常驻提示、开轮 / 收轮弹窗（复用 CQ 页交互）与收轮前只读判据预览（`GET /api/domains/current/advice/rounds/preview`，与真正收口同一份纯函数、不写事件）；轮次筛选支持「未归轮」，处置可勾选「归入当前轮」（`round_id` 与事件同批写回）。开 / 收轮事件的操作者由调用方透传：MCP 记 `agent/{actor}`，REST 仍记 `human/web`。建议对象新增 `request_id` 回链键，advice REST 增至 15 个路径 / 18 个方法。
 - **建议预检接通 G3/G4，只拦本次新增失败（#542）**：预检不再把 G3/G4 恒标「未接入」，四道闸门都按 `reasoner/pipeline_gate.py` 真跑；缺领域资产（无 `gates_smoke.json` / `shapes/*.ttl`）或导入态如实 `skipped`，不算通过。预检同时以当前断言图为基线逐闸比较，只把本次 diff 新增的 G3 未满足项 / G4 违规计入 `failed_at`，存量问题列在 `baseline.already_failing` 并标「既有问题（非本次引入）」，不再挡住无关建议，也不会因既有失败掩盖新违规。`run_gates` 新增仅关键字参数 `fail_fast=False`（默认语义不变），供预检逐道跑完再比较；领域说明页 06 闸门行按 `verified` / `skipped`（附理由）/ `closed` 分组，删除「第二期接入」硬编码，建议面板结论统一读后端返回。
 
 ## [0.13.0] - 2026-12-08

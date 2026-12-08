@@ -38,8 +38,28 @@ const FAIL_PREFLIGHT = {
   conflict: { summary: { conflicts: 1, warnings: 0 }, conflicts: [{ type: 'disjoint_axiom_violation' }] },
 };
 
+const PREVIEW_CRITERIA = [
+  { criterion: 'advice_event_coverage', label: '本轮建议事件全部可在时间线按轮查到', result: 'pass' },
+  { criterion: 'human_adoption', label: '采纳动作的操作者是人', result: 'pass' },
+  { criterion: 'write_audit_complete', label: '写盘有结构化审计，改前改后可查', result: 'not_applicable' },
+  { criterion: 'regression_not_degraded', label: '写盘后回归通过数不低于写盘前', result: 'pass' },
+];
+
+interface RequestItem {
+  id: string;
+  title: string;
+  detail?: string;
+  note?: string;
+  status: string;
+  status_label: string;
+  schema_version: number;
+  answered_by?: string;
+  migrated_from?: string;
+}
+
 interface StubOptions {
   preflight?: typeof PASS_PREFLIGHT | typeof FAIL_PREFLIGHT;
+  startRound?: string;
 }
 
 function stubFetch(options: StubOptions = {}) {
@@ -47,17 +67,30 @@ function stubFetch(options: StubOptions = {}) {
   let review = 'pending';
   let status = 'draft';
   let preflight = options.preflight ?? PASS_PREFLIGHT;
+  let currentRound = options.startRound ?? 'IR-20261208-01';
+  let rounds = currentRound
+    ? [{
+      round_id: currentRound, opened_at: '2026-12-08T09:00:00+00:00', closed_at: '',
+      opened_count: 1, closed_count: 0, event_count: 1, outcome: '', next_round: '',
+      note: '', is_current: true, post_close_count: 0,
+    }]
+    : [];
+  let requests: RequestItem[] = [
+    { id: 'R1', title: '补业务公理', detail: '范围只改断言', status: 'pending', status_label: '待响应', schema_version: 2 },
+    { id: 'R2', title: '补逆属性', status: 'answered', status_label: '已响应', schema_version: 2, answered_by: 'P1' },
+    { id: 'R3', title: '旧备注任务', note: '旧备注任务\n旧说明', status: 'withdrawn', status_label: '已撤销', schema_version: 1, migrated_from: 'v1' },
+  ];
+  let proposals = [{
+    id: 'P1', title: '给 Task 补一条 inverseOf', category: 'axiom', category_label: '补公理',
+    review, status, revision: 0, round_id: currentRound || '', request_id: 'R2',
+  }];
 
-  const detail = () => ({
+  const detail = (id: string) => ({
     ontology_id: 'agent_task',
     proposal: {
-      id: 'P1',
-      title: '给 Task 补一条 inverseOf',
-      category: 'axiom',
-      category_label: '补公理',
+      ...(proposals.find((item) => item.id === id) ?? proposals[0]),
       review,
       status,
-      revision: 0,
       why: '逆属性能让「谁能执行任务」双向可查。',
       expected: '预期多推出 3 条业务结论。',
       risk: '无已知风险。',
@@ -68,6 +101,7 @@ function stubFetch(options: StubOptions = {}) {
       ],
       events: review === 'pending' ? [] : [{ action: 'revise', at: '2026-11-22T11:00:00+00:00', note: '父类选错' }],
       preflight: null,
+      request: id === 'P1' ? requests.find((item) => item.id === 'R2') : undefined,
     },
     actions: status === 'applied' ? [] : [
       { action: 'approve_apply', label: '采纳并写入本体', effect: '', requires_preflight: true },
@@ -77,35 +111,57 @@ function stubFetch(options: StubOptions = {}) {
     ],
   });
 
-  const list = () => ({
-    ontology_id: 'agent_task',
-    counts: { none: 0, pending: review === 'pending' ? 1 : 0, approved: 0, rejected: 0, total: 1, applied: status === 'applied' ? 1 : 0 },
-    proposals: [{
-      id: 'P1', title: '给 Task 补一条 inverseOf', category: 'axiom', category_label: '补公理',
-      review, status, revision: 0,
-    }],
-    requests: [] as { id: string; note: string; status: string }[],
-    updated_at: null,
-  });
+  const list = (params: URLSearchParams) => {
+    const wanted = params.get('request_status') ?? '';
+    const visibleRequests = wanted
+      ? requests.filter((item) => item.status === wanted)
+      : requests.filter((item) => item.status === 'pending' || item.status === 'answered');
+    const requestCounts = {
+      pending: requests.filter((item) => item.status === 'pending').length,
+      answered: requests.filter((item) => item.status === 'answered').length,
+      withdrawn: requests.filter((item) => item.status === 'withdrawn').length,
+      total: requests.length,
+    };
+    return {
+      ontology_id: 'agent_task',
+      counts: {
+        none: 0, pending: review === 'pending' ? 1 : 0, approved: 0, rejected: 0,
+        total: 1, applied: status === 'applied' ? 1 : 0, requests: requestCounts,
+      },
+      proposals: proposals.map((item) => ({ ...item, review, status })),
+      requests: visibleRequests,
+      updated_at: null,
+    };
+  };
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+    const url = new URL(String(input), 'http://localhost');
+    const path = url.pathname;
     const method = String(init?.method || 'GET').toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ url, method, body });
+    calls.push({ url: url.pathname + url.search, method, body });
     const json = (payload: unknown) => new Response(JSON.stringify(payload), {
       status: 200, headers: { 'Content-Type': 'application/json' },
     });
 
-    if (url.endsWith('/api/domains/current/advice') && method === 'GET') return json(list());
-    if (url.endsWith('/api/domains/current/advice/P1') && method === 'GET') return json(detail());
-    if (url.endsWith('/advice/P1/preflight')) {
+    if (path === '/api/domains/current/advice' && method === 'GET') return json(list(url.searchParams));
+    if (/^\/api\/domains\/current\/advice\/P\d+$/.test(path) && method === 'GET') {
+      return json(detail(path.split('/').pop() as string));
+    }
+    if (path.endsWith('/preflight')) {
       return json({ proposal_id: 'P1', preflight });
     }
-    if (url.endsWith('/advice/P1/disposition')) {
+    if (path.endsWith('/disposition')) {
+      const proposalId = path.split('/').slice(-2)[0];
       const action = String(body?.action);
       if (action === 'approve_apply') { review = 'approved'; status = 'applied'; }
       if (action === 'revise') review = 'pending';
+      const roundId = String(body?.round_id || '');
+      if (roundId) {
+        proposals = proposals.map((item) => (
+          item.id === proposalId ? { ...item, round_id: roundId } : item
+        ));
+      }
       return json({
         action, label: action === 'approve_apply' ? '采纳并写入本体' : '退回修改',
         effect: '', note: '', review, status, idempotent: false,
@@ -113,11 +169,59 @@ function stubFetch(options: StubOptions = {}) {
         write: action === 'approve_apply' ? { preflight, save: { mode: 'overwrite' } } : null,
       });
     }
-    if (url.endsWith('/advice/requests') && method === 'POST') {
-      const item = { id: 'R1', note: String(body?.note || ''), status: 'pending' };
+    if (path === '/api/domains/current/advice/requests' && method === 'POST') {
+      const item: RequestItem = {
+        id: `R${requests.length + 1}`,
+        title: String(body?.title || ''),
+        detail: String(body?.detail || ''),
+        status: 'pending',
+        status_label: '待响应',
+        schema_version: 2,
+      };
+      requests = [item, ...requests];
       return json({ request: item });
     }
-    if (url.endsWith('/advice/prompts')) {
+    if (path.startsWith('/api/domains/current/advice/requests/') && method === 'DELETE') {
+      const id = path.split('/').pop() as string;
+      requests = requests.map((item) => (
+        item.id === id ? { ...item, status: 'withdrawn', status_label: '已撤销' } : item
+      ));
+      return json({ request: requests.find((item) => item.id === id) });
+    }
+    if (path === '/api/domains/current/cq/rounds' && method === 'GET') {
+      return json({ ontology_id: 'agent_task', current_round: currentRound, rounds });
+    }
+    if (path === '/api/domains/current/advice/rounds/preview' && method === 'GET') {
+      return json({
+        round_id: url.searchParams.get('round_id'),
+        recommended_outcome: 'closed',
+        criteria: PREVIEW_CRITERIA,
+      });
+    }
+    if (path === '/api/domains/current/advice/round/open' && method === 'POST') {
+      currentRound = String(body?.round_id || 'IR-20261208-02');
+      rounds = [{
+        round_id: currentRound, opened_at: '2026-12-08T10:00:00+00:00', closed_at: '',
+        opened_count: 1, closed_count: 0, event_count: 1, outcome: '', next_round: '',
+        note: '', is_current: true, post_close_count: 0,
+      }, ...rounds];
+      return json({ round_id: currentRound, event: {}, current_round: currentRound, rounds });
+    }
+    if (path === '/api/domains/current/advice/round/close' && method === 'POST') {
+      const roundId = String(body?.round_id || currentRound);
+      currentRound = '';
+      rounds = rounds.map((item) => (
+        item.round_id === roundId
+          ? { ...item, closed_count: 1, outcome: String(body?.outcome || 'closed'), is_current: false }
+          : item
+      ));
+      return json({
+        round_id: roundId, recommended_outcome: 'closed',
+        outcome: String(body?.outcome || 'closed'), criteria: PREVIEW_CRITERIA,
+        event: {}, current_round: '', rounds,
+      });
+    }
+    if (path.endsWith('/advice/prompts')) {
       return json({
         ontology_id: 'agent_task', source: 'default',
         config: {
@@ -133,10 +237,10 @@ function stubFetch(options: StubOptions = {}) {
         },
       });
     }
-    if (url.endsWith('/advice/requirements')) {
+    if (path.endsWith('/advice/requirements')) {
       return json({ ontology_id: 'agent_task', source: 'empty', count: 0, items: [] });
     }
-    return new Response(JSON.stringify({ detail: `未覆盖的请求 ${method} ${url}` }), { status: 404 });
+    return new Response(JSON.stringify({ detail: `未覆盖的请求 ${method} ${path}` }), { status: 404 });
   }));
   return { calls, setPreflight: (next: typeof PASS_PREFLIGHT) => { preflight = next; } };
 }
@@ -159,9 +263,31 @@ describe('OntologyProposalPanel', () => {
   });
 
   async function flush() {
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 10; i += 1) {
       await act(async () => { await Promise.resolve(); });
     }
+  }
+
+  async function setInput(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setValue = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    await act(async () => {
+      setValue?.call(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  async function setSelect(element: HTMLSelectElement, value: string) {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+    await act(async () => {
+      setValue?.call(element, value);
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  function button(text: string) {
+    return Array.from(container.querySelectorAll('button')).find((item) =>
+      (item.textContent ?? '').includes(text)) as HTMLButtonElement | undefined;
   }
 
   it('列出建议并渲染后端下发的四个动作', async () => {
@@ -187,21 +313,17 @@ describe('OntologyProposalPanel', () => {
     });
     await flush();
 
-    const adopt = Array.from(container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('采纳并写入本体')) as HTMLButtonElement;
-    await act(async () => { adopt.click(); });
+    await act(async () => { button('采纳并写入本体')?.click(); });
     await flush();
-    expect(stub.calls.some((call) => call.url.endsWith('/advice/P1/preflight'))).toBe(true);
+    expect(stub.calls.some((call) => call.url.includes('/advice/P1/preflight'))).toBe(true);
     expect(container.textContent).toContain('预检通过（G1/G2/G3/G4 已验');
     expect(container.textContent).not.toContain('第二期接入');
-    // #493：IRI 与 text 证据的核验态必须区分。
     expect(container.textContent).toContain('已核验 IRI');
     expect(container.textContent).toContain('未核验');
 
-    const confirm = Array.from(container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('确认写盘')) as HTMLButtonElement;
+    const confirm = button('确认写盘');
     expect(confirm).toBeTruthy();
-    await act(async () => { confirm.click(); });
+    await act(async () => { confirm?.click(); });
     await flush();
     expect(onApplied).toHaveBeenCalled();
     expect(container.textContent).toContain('已落地');
@@ -214,16 +336,12 @@ describe('OntologyProposalPanel', () => {
     });
     await flush();
 
-    const adopt = Array.from(container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('采纳并写入本体')) as HTMLButtonElement;
-    await act(async () => { adopt.click(); });
+    await act(async () => { button('采纳并写入本体')?.click(); });
     await flush();
     expect(container.textContent).toContain('预检未通过');
     expect(container.textContent).toContain('查看原因并退回');
-    expect(Array.from(container.querySelectorAll('button')).some((button) =>
-      (button.textContent ?? '').includes('确认写盘'))).toBe(false);
+    expect(button('确认写盘')).toBeUndefined();
   });
-
 
   it('工具栏「刷新」重读列表并重置父级探测基线', async () => {
     const stub = stubFetch();
@@ -233,38 +351,155 @@ describe('OntologyProposalPanel', () => {
     });
     await flush();
     const listCalls = () => stub.calls.filter((call) =>
-      call.url.endsWith('/api/domains/current/advice') && call.method === 'GET').length;
+      call.url.startsWith('/api/domains/current/advice?') && call.method === 'GET').length;
     const before = listCalls();
-    const button = Array.from(container.querySelectorAll('button')).find((item) =>
-      item.textContent?.trim() === '刷新') as HTMLButtonElement;
-    expect(button).toBeTruthy();
-    await act(async () => { button.click(); });
+    await act(async () => { button('刷新')?.click(); });
     await flush();
     expect(listCalls()).toBeGreaterThan(before);
     expect(onBaselineReset).toHaveBeenCalled();
   });
 
-  it('「＋ 请求提议」登记待办，写明不代智能体创作', async () => {
+  it('请求弹窗要求标题必填，提交 title + detail 而不是旧 note', async () => {
     const stub = stubFetch();
     await act(async () => {
       root.render(<OntologyProposalPanel />);
     });
     await flush();
-    const request = Array.from(container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('请求提议')) as HTMLButtonElement;
-    await act(async () => { request.click(); });
+
+    await act(async () => { button('请求提议')?.click(); });
     await flush();
-    expect(container.textContent).toContain('只登记待办，不代智能体创作');
-    const textarea = container.querySelector('.oa-modal textarea') as HTMLTextAreaElement;
-    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    expect(container.textContent).toContain('只登记任务单，不代智能体创作');
+
+    const send = button('发出请求');
+    expect(send?.disabled).toBe(true);
+
+    const title = container.querySelector('input[aria-label="任务标题"]') as HTMLInputElement;
+    await setInput(title, '补几条公理');
+    await flush();
+    expect(button('发出请求')?.disabled).toBe(false);
+
+    const detailInput = container.querySelector('textarea[aria-label="补充说明"]') as HTMLTextAreaElement;
+    await setInput(detailInput, '范围只改断言');
+    await flush();
+
+    await act(async () => { button('发出请求')?.click(); });
+    await flush();
+    const posted = stub.calls.find((call) =>
+      call.url === '/api/domains/current/advice/requests' && call.method === 'POST');
+    expect(posted?.body).toEqual({ title: '补几条公理', detail: '范围只改断言' });
+  });
+
+  it('请求卡是 R{n} · 标题 + 状态 chip，补充说明默认折叠、点击展开', async () => {
+    stubFetch();
     await act(async () => {
-      setValue?.call(textarea, '补几条公理');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      root.render(<OntologyProposalPanel />);
     });
-    const send = Array.from(container.querySelectorAll('button')).find((button) =>
-      (button.textContent ?? '').includes('发出请求')) as HTMLButtonElement;
-    await act(async () => { send.click(); });
     await flush();
-    expect(stub.calls.some((call) => call.url.endsWith('/advice/requests') && call.method === 'POST')).toBe(true);
+    const text = container.textContent ?? '';
+    expect(text).toContain('R1');
+    expect(text).toContain('补业务公理');
+    expect(text).toContain('待响应');
+
+    const details = container.querySelector('.oa-request-detail') as HTMLDetailsElement;
+    expect(details).toBeTruthy();
+    expect(details.open).toBe(false);
+    await act(async () => {
+      (details.querySelector('summary') as HTMLElement).click();
+    });
+    expect(details.open).toBe(true);
+  });
+
+  it('请求状态筛选默认传 pending，切到已响应出现回链并降低饱和度', async () => {
+    const stub = stubFetch();
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+
+    const firstList = stub.calls.find((call) =>
+      call.url.startsWith('/api/domains/current/advice?'));
+    expect(firstList?.url).toContain('request_status=pending');
+    expect(container.textContent).not.toContain('↳ 响应于');
+
+    const filter = container.querySelector('select[aria-label="请求状态筛选"]') as HTMLSelectElement;
+    await setSelect(filter, 'answered');
+    await flush();
+
+    const answeredCall = [...stub.calls].reverse().find((call) =>
+      call.url.startsWith('/api/domains/current/advice?'));
+    expect(answeredCall?.url).toContain('request_status=answered');
+    expect(container.textContent).toContain('↳ 响应于 P1：给 Task 补一条 inverseOf');
+    expect(container.querySelector('.oa-proposal-item.request-answered')).toBeTruthy();
+  });
+
+  it('建议详情显示 request_id 对应的请求标题与轮号', async () => {
+    stubFetch();
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+    const text = container.textContent ?? '';
+    expect(text).toContain('响应请求');
+    expect(text).toContain('R2');
+    expect(text).toContain('补逆属性');
+    expect(text).toContain('IR-20261208-01');
+  });
+
+  it('面板头部显示当前轮；收轮前预览四条判据，确认后回落「未开轮」', async () => {
+    const stub = stubFetch();
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+    expect(container.textContent).toContain('改进轮进行中 IR-20261208-01');
+
+    await act(async () => { button('收轮')?.click(); });
+    await flush();
+    const previewCall = stub.calls.find((call) =>
+      call.url.includes('/advice/rounds/preview'));
+    expect(previewCall?.url).toContain('round_id=IR-20261208-01');
+    const text = container.textContent ?? '';
+    expect(text).toContain('本轮建议事件全部可在时间线按轮查到');
+    expect(text).toContain('采纳动作的操作者是人');
+    expect(text).toContain('写盘有结构化审计，改前改后可查');
+    expect(text).toContain('写盘后回归通过数不低于写盘前');
+
+    await act(async () => { button('确认收轮')?.click(); });
+    await flush();
+    expect(container.textContent).toContain('未开轮');
+  });
+
+  it('开轮成功后头部从「未开轮」更新为当前轮', async () => {
+    stubFetch({ startRound: '' });
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+    expect(container.textContent).toContain('未开轮');
+
+    await act(async () => { button('开轮')?.click(); });
+    await flush();
+    const roundInput = container.querySelector('input[aria-label="轮次号"]') as HTMLInputElement;
+    await setInput(roundInput, 'IR-20261208-09');
+    await act(async () => { button('确认开轮')?.click(); });
+    await flush();
+    expect(container.textContent).toContain('改进轮进行中 IR-20261208-09');
+  });
+
+  it('处置时默认勾选归入当前轮，并随请求体发给后端', async () => {
+    const stub = stubFetch();
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+
+    const assign = container.querySelector('.oa-proposal-round-assign input') as HTMLInputElement;
+    expect(assign).toBeTruthy();
+    expect(assign.checked).toBe(true);
+
+    await act(async () => { button('暂缓')?.click(); });
+    await flush();
+    const disposed = stub.calls.find((call) => call.url.endsWith('/advice/P1/disposition'));
+    expect(disposed?.body).toMatchObject({ action: 'defer', round_id: 'IR-20261208-01' });
   });
 });

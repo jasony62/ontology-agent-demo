@@ -3016,6 +3016,57 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .oa-proposal-events ol { list-style: none; display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
 .oa-proposal-events li { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: var(--fs-sm); }
 
+/* #544：请求任务单 / 已响应回链 / 轮次预览 */
+.oa-proposal-item.is-request { position: relative; }
+.oa-request-head {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+}
+.oa-request-title { font-size: var(--fs-lg); min-width: 0; overflow-wrap: anywhere; }
+.oa-request-dot { color: var(--muted); }
+.oa-request-migrated { font-size: var(--fs-xs); margin: 0; }
+.oa-request-detail summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
+.oa-request-detail p { margin: 4px 0 0; }
+.oa-request-backlink {
+  align-self: flex-start; text-align: left; font-size: var(--fs-sm); padding: 2px 0;
+  color: var(--link);
+}
+.oa-request-withdraw {
+  position: absolute; right: 8px; bottom: 6px;
+  opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+.oa-proposal-item.is-request:hover .oa-request-withdraw,
+.oa-proposal-item.is-request:focus-within .oa-request-withdraw {
+  opacity: 1; pointer-events: auto;
+}
+.oa-proposal-item.is-request.request-answered { background: var(--panel-2); opacity: .78; }
+.oa-proposal-item.is-request.request-answered:hover { opacity: 1; }
+.oa-proposal-chip.request-pending { background: #fff7e6; border-color: #f0d9a8; color: #8a5a00; }
+.oa-proposal-chip.request-answered { background: var(--success-bg); border-color: var(--success-border); color: var(--ok); }
+.oa-proposal-chip.request-withdrawn { background: var(--panel-2); color: var(--muted); text-decoration: line-through; }
+.oa-proposal-request-link {
+  margin: 0; padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--panel-2); color: var(--muted); font-size: var(--fs-sm);
+}
+.oa-proposal-round-assign {
+  display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--fs-sm);
+}
+.oa-round-preview {
+  display: flex; flex-direction: column; gap: 6px; padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.oa-round-preview p { margin: 0; }
+.oa-round-preview ul { list-style: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; }
+.oa-round-preview li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); }
+.oa-criterion {
+  padding: 0 6px; border-radius: var(--radius-full); border: 1px solid var(--border);
+  font-size: var(--fs-xs); color: var(--muted); white-space: nowrap;
+}
+.oa-criterion.result-pass { background: var(--success-bg); border-color: var(--success-border); color: var(--ok); }
+.oa-criterion.result-fail { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); }
+.oa-criterion.result-deferred,
+.oa-criterion.result-not_applicable { border-style: dashed; }
+.oa-modal .field > span { font-size: var(--fs-xs); color: var(--muted); font-weight: 500; }
+
 .oa-proposal-preflight {
   border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-2);
   display: flex; flex-direction: column; gap: 6px; background: var(--panel-2);

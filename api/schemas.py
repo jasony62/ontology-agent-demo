@@ -330,14 +330,36 @@ class AdviceDispositionRequest(BaseModel):
         ),
     )
     note: str = Field("", description="审核意见 / 退回理由；会沉淀进改进要求资产。")
+    round_id: str = Field(
+        "",
+        description=(
+            "可选：把这条建议归入的改进轮号（如 IR-20261208-01）。非空时覆盖建议"
+            "当前归属轮；空串表示不改归属。"
+        ),
+    )
 
 
 class AdviceRequestCreate(BaseModel):
-    """「＋ 请求提议」（#393）：只登记待办占位卡，不代智能体创作。"""
+    """「＋ 请求提议」（#393 / #544）：结构化任务单，只登记待办，不代智能体创作。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    note: str = Field("", max_length=200, description="可选的请求说明（不超过 200 字）。")
+    title: str = Field(
+        ...,
+        min_length=1,
+        max_length=80,
+        description="任务标题（必填，不超过 80 字）：一句话说清要智能体改什么。",
+    )
+    detail: str = Field(
+        "",
+        max_length=500,
+        description="补充说明（可选，不超过 500 字）：背景、范围或验收口径。",
+    )
+    note: str = Field(
+        "",
+        max_length=200,
+        description="仅兼容旧客户端读入；新写入忽略，请改用 title + detail。",
+    )
 
 
 class AdviceRoundOpenRequest(BaseModel):

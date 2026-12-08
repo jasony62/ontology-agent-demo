@@ -186,9 +186,9 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     // #121：推理新增拆成自反 / 元层 / 业务，不再只给一个总数
     expect(text).toContain('推理新增构成：自反 12 · 元层 5 · 业务派生 3');
     expect(text).toContain('MCP 接入');
-    expect(text).toContain('http://127.0.0.1:9000/mcp/ontology');
+    expect(text).toContain(`http://${window.location.hostname}:9000/mcp/ontology`);
     expect(text).not.toContain('URL 填 http://127.0.0.1:9000/mcp。');
-    expect(text).toContain('http://127.0.0.1:9000/mcp/cq');
+    expect(text).toContain(`http://${window.location.hostname}:9000/mcp/cq`);
     expect(text).toContain('stdio 是单通道');
     expect(text).toContain('mcpServers');
     expect(text).toContain('<项目根目录>/.venv/bin/python');
@@ -993,7 +993,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
   });
 
-  it('#137 首次进来点「带我试一题」会真发一次只读请求，跑过即消失', async () => {
+  it('#137 首次进来点「试一题」会真发一次只读请求，跑过即消失', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       status: 200,
@@ -1003,13 +1003,15 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
 
-    const start = buttons('带我试一题')[0];
+    const banner = container!.querySelector('.guide-first-run')!;
+    const start = [...banner.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '试一题')!;
     expect(start).toBeTruthy();
     await act(async () => { start.click(); });
 
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(container!.textContent).toContain('本次真实返回');
-    expect(buttons('带我试一题')).toHaveLength(0);
+    expect(container!.querySelector('.guide-first-run')).toBeNull();
     expect(window.localStorage.getItem('oa.onboarding.dismissed.v1')).toBe('1');
   });
 
@@ -1181,5 +1183,95 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(card.textContent).toContain('true');
     // 只发一次推演请求，无额外写操作
     expect(fetchMock.mock.calls.filter((call) => callUrl(call).includes('/simulate'))).toHaveLength(1);
+  });
+
+  it('02 只展开有示例的槽位，无题无通道的收成一条（评审 P1）', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      capability_slots: [
+        { capability: 'capability_match', origin: 'domain', note: '能做', state: 'runnable', reason: null, next_steps: [], examples: [GUIDE.examples[0]] },
+        { capability: 'classify', origin: 'domain', note: '分类', state: 'not_wired', reason: '没有注册处理器', next_steps: [{ action: 'open_declaration', label: '看声明清单（第 03 问）' }], examples: [] },
+        { capability: 'consistency', origin: 'domain', note: '一致性', state: 'not_wired', reason: '没有注册处理器', next_steps: [{ action: 'open_declaration', label: '看声明清单（第 03 问）' }], examples: [] },
+      ],
+    };
+    render(<DomainGuidePage guide={guide} error={null} loading={false} onRetry={() => {}} />);
+
+    expect(container!.querySelectorAll('.guide-slot-list .guide-slot')).toHaveLength(1);
+    const collapsed = container!.querySelector('.guide-slot-collapsed')!;
+    expect(collapsed.textContent).toContain('另有 2 项');
+    expect(collapsed.textContent).toContain('classify');
+    expect(collapsed.textContent).toContain('consistency');
+    expect(collapsed.textContent).not.toContain('本槽位当前没有可出题的内容');
+  });
+
+  it('04 对账常驻，并解释声明 + 推出与去重后的差额（评审 P1）', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        counts: { triples: 90, asserted: 80, inferred: 20, classes: 12, individuals: 23 },
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+
+    const trust = container!.querySelector('#guide-trust')!;
+    expect(trust.textContent).toContain('对账：领域声明');
+    expect(trust.textContent).toContain('10 条被合并');
+    expect(trust.textContent).toContain('声明 80 + 推出 20 → 去重后 90');
+  });
+
+  it('04 对账的「说明缺失 / 说明多余」方向正确（评审 P1）', () => {
+    const guide: DomainGuide = {
+      ...GUIDE,
+      reconcile: {
+        notes_without_capability: [{ capability: 'diagnose', note: '这个包没有实现 diagnose' }],
+        capabilities_without_note: ['graph_export', 'explain'],
+        unavailable_examples: [],
+      },
+    };
+    render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
+    const trust = container!.querySelector('#guide-trust')!.textContent ?? '';
+    expect(trust).toContain('说明缺失 2');
+    expect(trust).toContain('说明多余 1');
+  });
+
+  it('04「查一条推断依据」带个体跳图谱（评审 P1）', () => {
+    const onOpenProof = vi.fn();
+    render(
+      <DomainGuidePage
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+        onOpenProof={onOpenProof}
+      />,
+    );
+    const button = buttons('查一条推断依据')[0];
+    act(() => button.click());
+    expect(onOpenProof).toHaveBeenCalledWith(GUIDE.runtime.individuals[0]);
+  });
+
+  it('02 系统自带能力收进 details，不默认铺开（评审 P2）', () => {
+    const base = withGuide(GUIDE);
+    const guide: DomainGuide = {
+      ...base,
+      capability_slots: [
+        ...(base.capability_slots ?? []),
+        { capability: 'query_sparql', origin: 'framework', note: null, state: 'runnable', reason: null, next_steps: [], examples: [] },
+      ],
+    };
+    render(<DomainGuidePage guide={guide} error={null} loading={false} onRetry={() => {}} />);
+    const details = container!.querySelector('.guide-framework-slots')!;
+    expect(details).not.toBeNull();
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.querySelectorAll('.guide-slot').length).toBeGreaterThan(0);
+    expect(container!.querySelector('.code-copy')?.getAttribute('aria-label')).toContain('复制');
+    expect(container!.querySelector('.sr-only[role="status"]')).not.toBeNull();
+  });
+
+  it('首屏提供「试一题」入口，不用先滚到 02（评审 P2）', () => {
+    render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
+    expect(container!.querySelectorAll('.guide-health-try')).toHaveLength(1);
+    expect(container!.querySelector('#guide-integrations .guide-table-wrap table')).not.toBeNull();
   });
 });

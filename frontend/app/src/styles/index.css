@@ -1454,6 +1454,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   border-radius: var(--radius-pill); padding: 2px 9px;
 }
 .guide-gate-chip.off { color: #a12b2b; background: #fbeeee; }
+.guide-gate-chip.skipped { color: var(--muted); background: transparent; border: 1px solid var(--border); }
 .guide-gate-chip.deferred { color: var(--muted); background: transparent; border: 1px solid var(--border); }
 .guide-rule-ref { font-size: var(--fs-sm2); }
 .guide-rule-ref-code {

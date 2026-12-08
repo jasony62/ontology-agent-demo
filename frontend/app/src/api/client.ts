@@ -434,22 +434,29 @@ export interface GuideRulesReport {
   preview?: boolean;
 }
 
-/** #536：06 问「系统实测」的闸门行——接通 / 顺延由框架声明，开关读实际配置 */
-export interface GuideGateConnected {
+/** #536 / #542：06 问「系统实测」的闸门行——按实际状态分组，展示层不推断 */
+export interface GuideGateVerified {
   id: string;
   name: string;
   enabled: boolean;
 }
 
-export interface GuideGateDeferred {
+export interface GuideGateSkipped {
   id: string;
   name: string;
   reason: string;
 }
 
+export interface GuideGateClosed {
+  id: string;
+  name: string;
+  reason?: string;
+}
+
 export interface GuideGates {
-  connected: GuideGateConnected[];
-  deferred: GuideGateDeferred[];
+  verified: GuideGateVerified[];
+  skipped: GuideGateSkipped[];
+  closed: GuideGateClosed[];
 }
 
 /** #536：语义白名单的实际名单与生效通道（无策略文件时 available=false） */
@@ -861,11 +868,20 @@ export interface AdviceEvent {
 
 export interface AdviceGateResult {
   gate: string;
-  /** pass / fail / skipped / deferred / error */
+  /** pass / fail / skipped / closed / error（skipped 不算通过） */
   status: string;
   reason?: string;
   evidence?: Record<string, unknown>;
   remediation?: string | null;
+}
+
+/** 基线闸门结果：只用于判断本次失败是否为新增，不回传整份 trace */
+export interface AdviceBaselineGate {
+  status: string;
+  unmet?: string[];
+  violations?: (string | Record<string, unknown>)[];
+  error?: string;
+  reason?: string;
 }
 
 export interface AdviceSimulationCounts {
@@ -881,8 +897,17 @@ export interface AdvicePreflight {
   checked_at: string;
   failed_at: string | null;
   next: string;
+  /** 本次实际启用的闸门（`pipeline/gates.json` 关掉的不在其中） */
   connected_gates: string[];
+  /** 已跑通且通过的闸门 */
+  verified_gates?: string[];
+  /** 如实跳过（缺资产 / 导入态），不是通过；由 skipped 状态派生 */
   deferred_gates: { gate: string; reason: string }[];
+  /** 与当前断言图对比的逐闸基线；already_failing 是存量问题，不拦本次建议 */
+  baseline?: {
+    gates: Record<string, AdviceBaselineGate>;
+    already_failing: string[];
+  };
   diff_check?: { ok: boolean; errors: { path: string; message: string }[]; warnings?: { path: string; message: string }[] };
   source_check?: { ok: boolean; errors: { path: string; message: string }[] } | null;
   gates: Record<string, AdviceGateResult>;
@@ -946,7 +971,9 @@ export interface AdviceListResponse {
     applied: number;
   };
   preflight_capabilities?: {
+    /** #542：四道闸门全部接通；运行时缺资产在预检结果里标 skipped */
     gates_connected: string[];
+    /** 兼容旧后端字段；新后端恒为空数组（不再有静态未接入名单） */
     gates_deferred: string[];
     conflict_scan: boolean;
     simulation: boolean;

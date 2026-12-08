@@ -1,16 +1,18 @@
 import type { AdvicePreflight } from '../api/client';
 
 /**
- * 预检实测区（#391 / #393）：卡片内展开，非弹窗。
+ * 预检实测区（#391 / #393 / #542）：卡片内展开，非弹窗。
  *
  * 只渲染后端结果，前端不解释闸门通过与否：
- *  - 第一期接通 G1/G2 + 冲突扫描 + 预演，G3/G4 如实标「第二期接入」；
+ *  - G1–G4 都真跑；缺资产如实 skipped（未验 ≠ 通过），关掉的标「已关闭」；
+ *  - 结论行读 `verified_gates` / `deferred_gates` / 基线，不本地拼「已验」；
  *  - 失败时给出卡在哪一闸、为什么、整改建议，不留死按钮。
  */
 const STATUS_LABELS: Record<string, string> = {
   pass: '通过',
   fail: '未通过',
-  skipped: '跳过',
+  skipped: '跳过（未验）',
+  closed: '已关闭',
   deferred: '未验',
   error: '未返回结果',
 };
@@ -22,8 +24,19 @@ function pct(delta: number | undefined): string {
 
 export default function OntologyProposalPreflight({ result }: { result: AdvicePreflight }) {
   const conflict = result.conflict?.summary;
-  const connected = result.connected_gates ?? [];
-  const scope = connected.length ? `${connected.join('/')} 已验` : '无已接入闸门';
+  // 结论只读后端分组：verified / skipped（deferred_gates）/ closed 各说各的，
+  // 不把 connected_gates（本次启用）说成「已验」。
+  const verified = result.verified_gates ?? [];
+  const skipped = result.deferred_gates ?? [];
+  const closed = Object.entries(result.gates)
+    .filter(([, gate]) => gate.status === 'closed')
+    .map(([key]) => key);
+  const scope = [
+    verified.length ? `${verified.join('/')} 已验` : '',
+    skipped.length ? `${skipped.map((item) => item.gate).join('/')} 未验` : '',
+    closed.length ? `${closed.join('/')} 已关闭` : '',
+  ].filter(Boolean).join('，') || '无已验闸门';
+  const alreadyFailing = result.baseline?.already_failing ?? [];
   return (
     <section className={`oa-proposal-preflight${result.ok ? ' is-ok' : ' is-bad'}`} aria-label="预检实测">
       <header className="oa-proposal-preflight-head">
@@ -50,6 +63,12 @@ export default function OntologyProposalPreflight({ result }: { result: AdvicePr
           </span>
         </div>
       </div>
+
+      {alreadyFailing.length > 0 && (
+        <p className="oa-proposal-muted">
+          既有问题（非本次引入）：{alreadyFailing.join('/')}；不拦本次建议。
+        </p>
+      )}
 
       {result.simulation && (
         <div className="oa-proposal-sim">

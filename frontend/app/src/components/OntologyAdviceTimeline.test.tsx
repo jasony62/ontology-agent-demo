@@ -22,8 +22,10 @@ const DETAIL = {
       { action: 'approve_apply', at: '2026-12-06T10:30:00+00:00', actor_type: 'human', actor: 'lianluoguan', note: '预检通过' },
     ],
     preflight: {
-      ok: true, checked_at: '2026-12-06T10:20:00+00:00', next: '预检通过（G1/G2 已验）',
-      connected_gates: ['G1', 'G2'], deferred_gates: [], gates: {}, diff_check: { ok: true, errors: [] },
+      ok: true, checked_at: '2026-12-06T10:20:00+00:00', next: '预检通过（G1/G2/G3/G4 已验）',
+      connected_gates: ['G1', 'G2', 'G3', 'G4'], verified_gates: ['G1', 'G2', 'G3', 'G4'],
+      deferred_gates: [], baseline: { gates: {}, already_failing: [] },
+      gates: {}, diff_check: { ok: true, errors: [] },
       source_check: null, conflict: null, simulation: null,
     },
   },

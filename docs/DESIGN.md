@@ -194,7 +194,7 @@ CQ 集（能力问题集）是「本体到底能不能回答业务问题」的�
 |---|---|
 | `store.py` | **建议资产的权威存储**：原子写 `ontology_proposals.json` + 事件流；按 `ontology_id` 隔离，与本体共址 |
 | `diff.py` | **补丁形状**：`SHAPE` / `_REQUIRED` 定义允许段与字段，16 个实测 / 状态键拒收，`source` 必填且 IRI 可核验，`merge()` 把 diff 合到编辑模型 |
-| `preflight.py` | 落地前预检：复用 `reasoner.pipeline_gate` 的 G1/G2、`reasoner.merge_check` 的三类扫描，并在**图副本**上预演 owlrl；G3/G4 如实标 `deferred` |
+| `preflight.py` | 落地前预检：复用 `reasoner.pipeline_gate` 的 G1–G4、`reasoner.merge_check` 的三类扫描，并在**图副本**上预演 owlrl；缺资产如实标 `skipped`，并只拦本次 diff 新增的失败 |
 | `disposition.py` | 四动作封闭枚举（`approve_apply` / `revise` / `reject` / `defer`）+ 六种合法迁移 + 「非 applied 必有动作」的防死锁 |
 | `requirements.py` | 改进要求：审核意见 / 处置反馈 / 手写三源沉淀，按 `(source, source_id)` 去重并支持删除抑制 |
 | `prompts_store.py` | 建议生成提示词：框架默认 → 领域包 → 工作区三层深合并；写操作只碰工作区，`reset()` 回落 |
@@ -208,7 +208,7 @@ CQ 集（能力问题集）是「本体到底能不能回答业务问题」的�
 智能体（MCP）                                   人（页面 / REST）
   context ─► shape ─► validate ─► submit ──► pending + draft
                                                   │
-                                    preflight ◄───┤（G1/G2 + 冲突扫描 + 副本预演）
+                                    preflight ◄───┤（G1–G4 + 冲突扫描 + 副本预演）
                                                   │
                               disposition ◄───────┘
                                    │
@@ -223,8 +223,8 @@ CQ 集（能力问题集）是「本体到底能不能回答业务问题」的�
 
 1. **写路径单向**：创建建议只经 MCP（`ontology_advice_submit`），REST 没有 `POST /advice`——REST 只负责读、预检、处置。人不会在面板里手写 diff；要直接改本体请用「在线编辑」。
 2. **资产按 `ontology_id` 隔离**：预置领域用领域名，导入本体用工作区 id，与 CQ 题库同根（`data/workspaces/<id>/`）；因此同样不在 `scripts/backup.sh` 的覆盖范围内。
-3. **预检复用框架机制**：G1/G2 接 `reasoner/pipeline_gate.py`，冲突扫描接 `reasoner/merge_check.py`；预演必须在新 `Graph` 副本上跑，不能像 `infer()` 那样 `expand(self.g)` 改活图。
-4. **「不冒充通过」是设计口径**：`CONNECTED_GATES = ("G1", "G2")`，G3/G4 返回「第二期接入」而不是「通过」。
+3. **预检复用框架机制**：G1–G4 接 `reasoner/pipeline_gate.py`，冲突扫描接 `reasoner/merge_check.py`；预演必须在新 `Graph` 副本上跑，不能像 `infer()` 那样 `expand(self.g)` 改活图。
+4. **「不冒充通过」是设计口径**：四道闸门都真跑；缺资产 / 导入态返回 `skipped`（不算通过），关掉的闸门标 `closed`。预检还拿当前断言图做基线，只拦本次 **新增** 的失败，存量问题列在 `baseline.already_failing`。
 5. **补丁形状由 `advice/diff.py` 定义**：`_REQUIRED` 规定四类实体的必备字段，16 个禁用键把 `gates` / `preflight` / `business_inferred` 这类实测字段挡在提交之外——这是接口层约束，不是文档约定。
 
 页面用法、资产上限、状态机与与 CQ 审核的区别见 [11 本体改进建议](manual/11-本体改进建议.md)。

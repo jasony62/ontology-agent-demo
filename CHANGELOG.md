@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **建议预检接通 G3/G4，只拦本次新增失败（#542）**：预检不再把 G3/G4 恒标「未接入」，四道闸门都按 `reasoner/pipeline_gate.py` 真跑；缺领域资产（无 `gates_smoke.json` / `shapes/*.ttl`）或导入态如实 `skipped`，不算通过。预检同时以当前断言图为基线逐闸比较，只把本次 diff 新增的 G3 未满足项 / G4 违规计入 `failed_at`，存量问题列在 `baseline.already_failing` 并标「既有问题（非本次引入）」，不再挡住无关建议，也不会因既有失败掩盖新违规。`run_gates` 新增仅关键字参数 `fail_fast=False`（默认语义不变），供预检逐道跑完再比较；领域说明页 06 闸门行按 `verified` / `skipped`（附理由）/ `closed` 分组，删除「第二期接入」硬编码，建议面板结论统一读后端返回。
+
 ## [0.13.0] - 2026-12-08
 
 ### Added

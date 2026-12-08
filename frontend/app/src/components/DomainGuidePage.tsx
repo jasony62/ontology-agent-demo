@@ -2115,7 +2115,7 @@ export default function DomainGuidePage({
                         <TermText text="构件齐备闸门" scope="runtime" site="gates" />
                       </div>
                       <div className="guide-runtime-chips">
-                        {runtime.gates.connected.map((gate) => (
+                        {runtime.gates.verified.map((gate) => (
                           <span
                             key={gate.id}
                             className={`guide-gate-chip${gate.enabled ? '' : ' off'}`}
@@ -2124,9 +2124,22 @@ export default function DomainGuidePage({
                             {gate.id} {gate.name} · {gate.enabled ? '已接通' : '已关闭'}
                           </span>
                         ))}
-                        {runtime.gates.deferred.map((gate) => (
-                          <span key={gate.id} className="guide-gate-chip deferred" title={gate.reason}>
-                            {gate.id} {gate.name} · 第二期接入
+                        {runtime.gates.skipped.map((gate) => (
+                          <span
+                            key={gate.id}
+                            className="guide-gate-chip skipped"
+                            title={gate.reason}
+                          >
+                            {gate.id} {gate.name} · 跳过（未验）
+                          </span>
+                        ))}
+                        {runtime.gates.closed.map((gate) => (
+                          <span
+                            key={gate.id}
+                            className="guide-gate-chip off"
+                            title={gate.reason ?? '已在 pipeline/gates.json 关闭'}
+                          >
+                            {gate.id} {gate.name} · 已关闭
                           </span>
                         ))}
                       </div>

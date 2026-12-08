@@ -10,14 +10,16 @@ const PASS_PREFLIGHT = {
   ok: true,
   checked_at: '2026-11-22T10:00:00+00:00',
   failed_at: null,
-  next: '预检通过（G1/G2 + 冲突扫描 + 预演）；可确认写盘。',
-  connected_gates: ['G1', 'G2'],
-  deferred_gates: [{ gate: 'G3', reason: '第二期接入' }],
+  next: '预检通过（G1/G2/G3/G4 已验 + 冲突扫描 + 预演）；可确认写盘。',
+  connected_gates: ['G1', 'G2', 'G3', 'G4'],
+  verified_gates: ['G1', 'G2', 'G3', 'G4'],
+  deferred_gates: [],
+  baseline: { gates: {}, already_failing: [] },
   gates: {
     G1: { gate: 'G1', status: 'pass' },
     G2: { gate: 'G2', status: 'pass' },
-    G3: { gate: 'G3', status: 'deferred', reason: '第二期接入' },
-    G4: { gate: 'G4', status: 'deferred', reason: '第二期接入' },
+    G3: { gate: 'G3', status: 'pass' },
+    G4: { gate: 'G4', status: 'pass' },
   },
   conflict: { summary: { conflicts: 0, warnings: 0 }, conflicts: [] },
   simulation: {
@@ -190,8 +192,8 @@ describe('OntologyProposalPanel', () => {
     await act(async () => { adopt.click(); });
     await flush();
     expect(stub.calls.some((call) => call.url.endsWith('/advice/P1/preflight'))).toBe(true);
-    expect(container.textContent).toContain('预检通过（G1/G2 已验）');
-    expect(container.textContent).toContain('第二期接入');
+    expect(container.textContent).toContain('预检通过（G1/G2/G3/G4 已验');
+    expect(container.textContent).not.toContain('第二期接入');
     // #493：IRI 与 text 证据的核验态必须区分。
     expect(container.textContent).toContain('已核验 IRI');
     expect(container.textContent).toContain('未核验');

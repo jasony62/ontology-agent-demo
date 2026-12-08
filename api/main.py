@@ -1045,35 +1045,44 @@ def _mcp_policy_module():
     return _POLICY_MODULE
 
 
-def _gates_summary() -> dict:
-    """#536：06 问「系统实测」的闸门行。
+def _gates_summary(handle) -> dict:
+    """#536 / #542：06 问「系统实测」的闸门行。
 
-    「接通 / 顺延」来自 `advice.preflight` 的声明（第一期只接 G1/G2），
-    「已关闭」读 `pipeline/gates.json` 的实际开关；两者都不在展示层写死。
+    四道闸门都已接通，所以三组由**当前运行态**派生，而不是写在展示层：
+
+    - `verified`：资产齐备，写入预检会真正执行（G1/G2 始终可执行）；
+    - `skipped`：缺资产（如没有 `gates_smoke.json` / `shapes/*.ttl`）或导入态，
+      理由与预检的 skipped 文案同源；
+    - `closed`：`pipeline/gates.json` 里关掉的闸门。
+
+    「跳过」不是「通过」，展示层按组渲染即可，不再拼「第二期接入」。
     """
-    from reasoner.pipeline_gate import GATE_LABELS, gate_switches
+    from reasoner.pipeline_gate import (
+        GATE_LABELS,
+        gate_asset_status,
+        gate_switches,
+    )
 
     try:
         switches = gate_switches()
     except Exception:  # noqa: BLE001 —— 展示信息不能拖垮整页说明
         switches = {}
-    connected = [
-        {
-            "id": gate,
-            "name": GATE_LABELS.get(gate, gate),
-            "enabled": bool(switches.get(gate, True)),
-        }
-        for gate in advice_preflight.CONNECTED_GATES
-    ]
-    deferred = [
-        {
-            "id": gate,
-            "name": GATE_LABELS.get(gate, gate),
-            "reason": reason,
-        }
-        for gate, reason in advice_preflight.DEFERRED_GATES.items()
-    ]
-    return {"connected": connected, "deferred": deferred}
+    domain = "" if getattr(handle, "is_imported", False) else handle.name
+    assets = gate_asset_status(domain)
+    verified: list[dict] = []
+    skipped: list[dict] = []
+    closed: list[dict] = []
+    for gate in advice_preflight.CONNECTED_GATES:
+        item = {"id": gate, "name": GATE_LABELS.get(gate, gate)}
+        if not switches.get(gate, True):
+            closed.append({**item, "reason": "已在 pipeline/gates.json 关闭"})
+            continue
+        reason = assets.get(gate)
+        if reason:
+            skipped.append({**item, "reason": reason})
+        else:
+            verified.append({**item, "enabled": True})
+    return {"verified": verified, "skipped": skipped, "closed": closed}
 
 
 def _policy_summary(domain_name: str) -> dict:
@@ -1579,7 +1588,7 @@ def domain_guide():
             "rules": _rules_summary(handle.rules_report),
             # #536：包作者声明与系统实测分开——闸门 / 白名单是框架侧事实，
             # 读实际开关与领域包策略文件，不在展示层写死。
-            "gates": _gates_summary(),
+            "gates": _gates_summary(handle),
             "policy": _policy_summary(handle.name),
             # #538：01 问对照表的核对结果，按 element 与 profile.paradigm_map 对齐。
             "paradigm_check": _paradigm_check(profile, ENGINE),
@@ -4167,7 +4176,7 @@ def _advice_identity() -> str:
 
 
 def _advice_gate_domain() -> str:
-    """预检跑闸门时的领域名；导入态显式传空串（G3/G4 本来就 deferred）。"""
+    """预检跑闸门时的领域名；导入态显式传空串（G3/G4 无资产，如实 skipped）。"""
     handle = DOMAINS.current()
     return "" if handle.is_imported else handle.name
 
@@ -4542,7 +4551,8 @@ def advice_detail(proposal_id: str = ApiPath(..., description="建议编号（�
         200: {
             "model": OpenEnvelope,
             "description": (
-                "预检实测：G1/G2 + 冲突扫描 + 引擎副本预演；G3/G4 如实标 deferred。"
+                "预检实测：G1–G4 + 冲突扫描 + 引擎副本预演；缺资产的闸门如实标"
+                " skipped（不算通过），并只拦截本次 diff 新增的失败。"
                 "无论通过与否都写回建议（不改审核态），供界面展示。"
             ),
         },

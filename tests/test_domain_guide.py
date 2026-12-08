@@ -710,24 +710,23 @@ def test_guide_changes_whole_response_after_switch(tmp_path, monkeypatch):
         E._engine = previous.engine
 
 
-def test_runtime_gates_declare_connected_and_deferred():
-    """#536：06 问「系统实测」的闸门行——接通 / 顺延来自预检声明，不写死。"""
+def test_runtime_gates_grouped_by_actual_state():
+    """#536 / #542：06 问「系统实测」按实际状态分组，不再有静态「未接入」。"""
     from fastapi.testclient import TestClient
 
     from advice import preflight
 
     body = TestClient(M.app).get("/api/domains/current/guide").json()
     gates = body["runtime"]["gates"]
-    assert [gate["id"] for gate in gates["connected"]] == list(preflight.CONNECTED_GATES)
-    assert [gate["id"] for gate in gates["deferred"]] == list(preflight.DEFERRED_GATES)
-    for gate in gates["connected"]:
-        assert gate["name"] and isinstance(gate["enabled"], bool)
-    for gate in gates["deferred"]:
-        assert gate["name"] and gate["reason"]
+    # agent_task 资产齐备：四道都可执行，既没有跳过也没有关闭。
+    assert [gate["id"] for gate in gates["verified"]] == list(preflight.CONNECTED_GATES)
+    assert gates["skipped"] == [] and gates["closed"] == []
+    for gate in gates["verified"]:
+        assert gate["name"] and gate["enabled"] is True
 
 
 def test_runtime_gate_enabled_follows_pipeline_switch(monkeypatch):
-    """#536：关闭 G1 后接口如实给 enabled=false，展示层不读硬编码。"""
+    """#536：关闭 G1 后接口把它归到 closed，展示层不读硬编码。"""
     from fastapi.testclient import TestClient
     from reasoner import pipeline_gate
 
@@ -739,10 +738,24 @@ def test_runtime_gate_enabled_follows_pipeline_switch(monkeypatch):
         "G4_shacl_tests": {"enabled": True},
     })
     gates = TestClient(M.app).get("/api/domains/current/guide").json()["runtime"]["gates"]
-    connected = {gate["id"]: gate for gate in gates["connected"]}
-    assert connected["G1"]["enabled"] is False
-    assert connected["G2"]["enabled"] is True
-    assert connected["G1"]["name"] == "DL 格式"
+    assert [gate["id"] for gate in gates["closed"]] == ["G1"]
+    verified = {gate["id"]: gate for gate in gates["verified"]}
+    assert "G1" not in verified
+    assert verified["G2"]["enabled"] is True
+    assert gates["closed"][0]["name"] == "DL 格式"
+
+
+def test_runtime_gates_skip_missing_assets():
+    """#542：没有冒烟断言集 / 形状文件的领域 → G3/G4 进 skipped 并写明理由。
+
+    直接以空领域资产查询（等价导入态 / 最小包），不依赖哪个包被安装。
+    """
+    from reasoner.pipeline_gate import gate_asset_status
+
+    assets = gate_asset_status("")
+    assert "导入态" in assets["G3"] and "导入态" in assets["G4"]
+    # 有资产的包返回 None（会真正执行），缺资产的返回可读理由。
+    assert gate_asset_status("agent_task") == {"G3": None, "G4": None}
 
 
 def test_runtime_policy_lists_whitelist_and_channels():

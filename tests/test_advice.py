@@ -150,17 +150,18 @@ def _engine_sizes() -> tuple[int, int, int]:
     return len(engine.g), len(engine.raw), engine.individual_count()
 
 
-def test_preflight_is_read_only_and_marks_deferred_gates(ws, client):
+def test_preflight_is_read_only_and_runs_all_four_gates(ws, client):
     proposal = _create(diff={"classes": [{"id": "AdvicePreviewOnly", "label": "仅预检", "parent": "Agent"}]})
     before = _engine_sizes()
     response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
     assert response.status_code == 200, response.text
     result = response.json()["preflight"]
     assert _engine_sizes() == before
-    assert result["gates"]["G1"]["status"] in {"pass", "fail"}
-    assert result["gates"]["G2"]["status"] in {"pass", "fail"}
-    assert result["gates"]["G3"]["status"] == "deferred"
-    assert result["gates"]["G4"]["status"] == "deferred"
+    assert result["connected_gates"] == ["G1", "G2", "G3", "G4"]
+    # #542：四道都真跑，缺资产才会 skipped；这里 agent_task 资产齐备。
+    for key in ("G1", "G2", "G3", "G4"):
+        assert result["gates"][key]["status"] in {"pass", "fail"}, result["gates"][key]
+    assert "skipped" not in {gate["status"] for gate in result["gates"].values()}
     assert result["simulation"]["note"]
     # 预检结果写回建议，但不改审核态
     stored = store.get("agent_task", proposal["id"])
@@ -311,6 +312,32 @@ def test_apply_writes_ontology_keeps_backup_and_marks_applied(isolated_api):
     assert again.status_code == 200
     assert again.json()["idempotent"] is True
     assert store.get("agent_task", proposal["id"])["status"] == "applied"
+
+
+def test_imported_preflight_skips_gates_without_domain_assets(client):
+    """#542：导入态 G3/G4 没有领域资产 → skipped 且理由写明，不算已验。"""
+    from advice import context as advice_context
+
+    upload = client.post(
+        "/api/ontology/load",
+        files={"file": ("readonly.owl", OWL_A.encode("utf-8"), "application/rdf+xml")},
+    )
+    assert upload.status_code == 200, upload.text
+    proposal = store.create(advice_context.identity("imported"), _payload(
+        diff={"classes": [{"id": "ImportedPreview", "label": "导入态预检", "parent": "Person"}]},
+        source=[{"kind": "text", "ref": "导入本体缺业务类"}],
+    ))["proposal"]
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["ok"] is True
+    for key in ("G3", "G4"):
+        assert result["gates"][key]["status"] == "skipped"
+        assert "导入态无领域资产" in result["gates"][key]["reason"]
+    assert result["verified_gates"] == ["G1", "G2"]
+    assert {item["gate"] for item in result["deferred_gates"]} == {"G3", "G4"}
+    assert "G3 未验（导入态无领域资产）" in result["next"]
+    assert "G4 未验（导入态无领域资产）" in result["next"]
 
 
 def test_imported_ontology_apply_uses_mode_new_and_keeps_source_readonly(client):
@@ -517,7 +544,7 @@ def test_gate_switches_follow_pipeline_config(monkeypatch):
 
 
 def test_preflight_gate_scope_reflects_switch(ws, client, monkeypatch):
-    """#493：关掉 G1 后，预检只宣称 G2 已验。"""
+    """#493 / #542：关掉 G1/G3 后，预检只把 G2/G4 算已验，关掉的标「已关闭」。"""
     from advice import preflight as advice_preflight
 
     monkeypatch.setattr(advice_preflight, "gate_switches", lambda: {
@@ -527,10 +554,143 @@ def test_preflight_gate_scope_reflects_switch(ws, client, monkeypatch):
     response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
     assert response.status_code == 200, response.text
     result = response.json()["preflight"]
-    assert result["connected_gates"] == ["G2"]
-    assert result["gates"]["G1"]["status"] == "deferred"
-    assert result["gates"]["G4"]["status"] == "deferred"
-    assert "G2 已验" in result["next"]
+    assert result["connected_gates"] == ["G2", "G4"]
+    # 关掉的是「已关闭」，不是「未验」——两者不能混说。
+    assert result["gates"]["G1"]["status"] == "closed"
+    assert result["gates"]["G3"]["status"] == "closed"
+    assert result["gates"]["G4"]["status"] in {"pass", "fail"}
+    assert "G2/G4 已验" in result["next"]
+    assert "G1 已关闭" in result["next"] and "G3 已关闭" in result["next"]
+
+
+def test_preflight_blocks_new_g4_violation(ws, client):
+    """#542：新增 G4 违规必须拦——基线通过、本次引入一条缺能力要求的数据。"""
+    from reasoner.pipeline_gate import GATE_NAMES, REMEDIATION
+
+    proposal = _create(diff={"individuals": [{
+        "id": "t_missing_capability",
+        "label": "缺能力要求的简单任务",
+        "types": ["SimpleTask"],
+    }]})
+    response = client.post(f"/api/domains/current/advice/{proposal['id']}/preflight")
+    assert response.status_code == 200, response.text
+    result = response.json()["preflight"]
+    assert result["ok"] is False
+    assert result["failed_at"] == "G4"
+    assert result["gates"]["G4"]["status"] == "fail"
+    assert result["gates"]["G4"]["remediation"] == REMEDIATION[GATE_NAMES["G4"]]
+    assert result["baseline"]["already_failing"] == []
+    assert "G4" not in result["deferred_gates"]
+
+
+def test_preflight_ignores_existing_g3_failure(ws, monkeypatch):
+    """#542：存量 G3 失败不拦本次建议，只把新增失败计入 failed_at。
+
+    基线对比是逐闸的：本次与基线拿到同一条 unmet 时，说明问题早就存在，
+    本次 diff 没有让它变坏——此时放行，但如实列出 `already_failing`。
+    """
+    from advice import preflight as advice_preflight
+    from reasoner.pipeline_gate import GATE_NAMES, REMEDIATION
+
+    unmet = "required_by（required_by 物化 0 条 < 期望 1）"
+
+    def fake_run_gates(*args, **kwargs):
+        trace = []
+        for key in ("G1", "G2", "G3", "G4"):
+            item = {"gate": GATE_NAMES[key], "status": "pass", "evidence": {}}
+            if key == "G3":
+                item.update({
+                    "status": "fail",
+                    "evidence": {"unmet": [unmet]},
+                    "remediation": REMEDIATION[GATE_NAMES["G3"]],
+                })
+            trace.append(item)
+        return {"gate_trace": trace, "overall": "fail", "failed_at": "G3_materialize_smoke"}
+
+    monkeypatch.setattr(advice_preflight, "run_gates", fake_run_gates)
+    proposal = _create(diff={"classes": [{"id": "ExistingG3Only", "label": "存量问题", "parent": "Agent"}]})
+    result = advice_preflight.check(
+        M.ENGINE, store.get("agent_task", proposal["id"])["diff"], domain="agent_task",
+    )
+    assert result["ok"] is True
+    assert result["failed_at"] is None
+    assert result["gates"]["G3"]["status"] == "fail"
+    assert result["baseline"]["already_failing"] == ["G3"]
+    assert "既有问题非本次引入：G3，不拦本次" in result["next"]
+
+
+def test_preflight_ignores_existing_g4_violations(ws, monkeypatch):
+    """#542：存量 G4 违规按指纹比较，不把基线里同一条违规重复算成新增。"""
+    from advice import preflight as advice_preflight
+    from reasoner.pipeline_gate import GATE_NAMES
+
+    violation = {
+        "constraint": "MinCount",
+        "focus_node": "t_legacy_bad",
+        "path": "requires_capability",
+        "value": None,
+    }
+
+    def fake_run_gates(*args, **kwargs):
+        trace = []
+        for key in ("G1", "G2", "G3", "G4"):
+            item = {"gate": GATE_NAMES[key], "status": "pass", "evidence": {}}
+            if key == "G4":
+                item.update({
+                    "status": "fail",
+                    "evidence": {"violations": [dict(violation)]},
+                })
+            trace.append(item)
+        return {"gate_trace": trace, "overall": "fail", "failed_at": "G4_shacl_tests"}
+
+    monkeypatch.setattr(advice_preflight, "run_gates", fake_run_gates)
+    result = advice_preflight.check(
+        M.ENGINE,
+        {"classes": [{"id": "ExistingG4Only", "label": "存量形状问题", "parent": "Agent"}]},
+        domain="agent_task",
+    )
+    assert result["ok"] is True
+    assert result["gates"]["G4"]["status"] == "fail"
+    assert result["baseline"]["already_failing"] == ["G4"]
+    assert "既有问题非本次引入：G4，不拦本次" in result["next"]
+
+
+def test_preflight_g4_new_violation_not_hidden_by_existing_g3(ws, monkeypatch):
+    """#542：既有 G3 失败 + 新增 G4 违规 → 预检仍必须拦 G4。"""
+    from advice import preflight as advice_preflight
+    from reasoner.pipeline_gate import GATE_NAMES, REMEDIATION
+
+    def fake_run_gates(ttl, **kwargs):
+        proposed = "G4WithG3Baseline" in ttl   # 基线是 engine.raw，不含本次新增类
+        trace = []
+        for key in ("G1", "G2", "G3", "G4"):
+            item = {"gate": GATE_NAMES[key], "status": "pass", "evidence": {}}
+            if key == "G3":
+                item.update({
+                    "status": "fail",
+                    "evidence": {"unmet": ["depends_on（depends_on 物化 1 条 < 期望 2）"]},
+                    "remediation": REMEDIATION[GATE_NAMES["G3"]],
+                })
+            if key == "G4" and proposed:
+                item.update({
+                    "status": "fail",
+                    "evidence": {"violations": [{
+                        "constraint": "MinCount", "focus_node": "t_missing_capability",
+                        "path": "requires_capability",
+                    }]},
+                    "remediation": REMEDIATION[GATE_NAMES["G4"]],
+                })
+            trace.append(item)
+        return {"gate_trace": trace, "overall": "fail", "failed_at": "G3_materialize_smoke"}
+
+    monkeypatch.setattr(advice_preflight, "run_gates", fake_run_gates)
+    proposal = _create(diff={"classes": [{"id": "G4WithG3Baseline", "label": "双闸", "parent": "Agent"}]})
+    result = advice_preflight.check(
+        M.ENGINE, store.get("agent_task", proposal["id"])["diff"], domain="agent_task",
+    )
+    assert result["ok"] is False
+    assert result["failed_at"] == "G4"
+    assert result["baseline"]["already_failing"] == ["G3"]
 
 
 def test_advice_validate_reports_requirement_warnings_without_changing_ok(ws):

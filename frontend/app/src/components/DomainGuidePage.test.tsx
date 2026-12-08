@@ -85,14 +85,14 @@ const GUIDE: DomainGuide = {
       }], note: null,
     },
     gates: {
-      connected: [
+      verified: [
         { id: 'G1', name: 'DL 格式', enabled: true },
         { id: 'G2', name: '一致性', enabled: true },
+        { id: 'G3', name: '物化冒烟', enabled: true },
+        { id: 'G4', name: 'SHACL 形状', enabled: true },
       ],
-      deferred: [
-        { id: 'G3', name: '物化冒烟', reason: 'G3 需要领域断言集，第二期接入' },
-        { id: 'G4', name: 'SHACL 形状', reason: 'G4 需要领域 shapes，第二期接入' },
-      ],
+      skipped: [],
+      closed: [],
     },
     policy: {
       available: true,
@@ -1394,13 +1394,15 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
       runtime: {
         ...GUIDE.runtime,
         gates: {
-          connected: [
-            { id: 'G1', name: 'DL 格式', enabled: false },
+          verified: [
             { id: 'G2', name: '一致性', enabled: true },
           ],
-          deferred: [
-            { id: 'G3', name: '物化冒烟', reason: '第二期接入' },
-            { id: 'G4', name: 'SHACL 形状', reason: '第二期接入' },
+          skipped: [
+            { id: 'G3', name: '物化冒烟', reason: '冒烟断言集为空' },
+            { id: 'G4', name: 'SHACL 形状', reason: 'SHACL 形状文件不存在' },
+          ],
+          closed: [
+            { id: 'G1', name: 'DL 格式', reason: '已在 pipeline/gates.json 关闭' },
           ],
         },
       },
@@ -1411,8 +1413,9 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(measured.textContent).toContain('构件齐备闸门');
     expect(measured.textContent).toContain('G1 DL 格式 · 已关闭');
     expect(measured.textContent).toContain('G2 一致性 · 已接通');
-    expect(measured.textContent).toContain('G3 物化冒烟 · 第二期接入');
-    expect(measured.textContent).toContain('G4 SHACL 形状 · 第二期接入');
+    expect(measured.textContent).toContain('G3 物化冒烟 · 跳过（未验）');
+    expect(measured.textContent).toContain('G4 SHACL 形状 · 跳过（未验）');
+    expect(measured.textContent).not.toContain('第二期接入');
     expect(measured.textContent).toContain('类 4 个');
     expect(measured.textContent).toContain('ComplianceRequirement');
     expect(measured.textContent).toContain('仅 MCP 语义白名单工具生效');

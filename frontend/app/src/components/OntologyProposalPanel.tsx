@@ -164,12 +164,12 @@ export default function OntologyProposalPanel({
       setPreflight(data.preflight);
       // 预检结果会写回建议资产（updated_at 变化），别让它变成「智能体新提交」
       onBaselineReset?.();
-      const scope = data.preflight.connected_gates?.length
-        ? `${data.preflight.connected_gates.join('/')} 已验`
-        : '无已接入闸门';
-      setNotice(data.preflight.ok
-        ? `预检通过（${scope}）；确认后可写盘。`
-        : '预检未通过：可查看原因后退回。');
+      // #542：结论（哪几道已验 / 跳过 / 关闭、存量失败不拦）由后端拼好，
+      // 前端不再拿 connected_gates 本地拼「已验」——那会把跳过说成通过。
+      setNotice(
+        data.preflight.next
+        || (data.preflight.ok ? '预检通过；确认后可写盘。' : '预检未通过：可查看原因后退回。'),
+      );
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {

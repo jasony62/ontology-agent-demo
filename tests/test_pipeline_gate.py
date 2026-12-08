@@ -252,6 +252,23 @@ def test_current_ontology_passes_all_gates():
 
 # ---------------- 边界 ----------------
 
+def test_fail_fast_false_runs_later_gates_after_failure():
+    """#542：预检要逐闸对比基线，既有的 G2 失败不能把 G4 的新违规藏起来。"""
+    ttl = _current_ttl(with_bad_task=True) + "\n" + BAD_INDIVIDUAL_TTL
+    r = pipeline_gate.run_gates(ttl, domain="agent_task", fail_fast=False)
+    statuses = {t["gate"]: t["status"] for t in r["gate_trace"]}
+    assert r["failed_at"] == "G2_consistency"
+    assert statuses == {
+        "G1_dl_format": "pass",
+        "G2_consistency": "fail",
+        "G3_materialize_smoke": "pass",
+        "G4_shacl_tests": "fail",
+    }
+    # 默认仍是 fail-fast：同一份素材只跑到第一处失败。
+    default = pipeline_gate.run_gates(ttl, domain="agent_task")
+    assert [t["status"] for t in default["gate_trace"][2:]] == ["not_run", "not_run"]
+
+
 def test_empty_gates_list_all_skipped():
     """边界①：gates=[] → 全部闸门 skipped 透传（向后兼容，非假通过）。"""
     r = pipeline_gate.run_gates(_current_ttl(), gates=[])

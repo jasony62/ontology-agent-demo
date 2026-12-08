@@ -307,6 +307,36 @@ def _resolve_shapes(shapes_file: str, domain: str) -> str | None:
     return os.path.join(_REPO_ROOT, shapes_file)
 
 
+def gate_asset_status(domain: str) -> dict[str, str | None]:
+    """#542：G3/G4 在当前领域是否有可执行资产（说明页用，不跑闸门）。
+
+    返回 `{闸门: 跳过原因或 None}`；None 表示资产齐备、预检会真正执行。
+    理由与 `_gate_g3` / `_gate_g4` 的 skipped 文案同源，避免说明页和预检
+    对同一个缺失给出两套说法。
+    """
+    if not domain:
+        reason = "导入态无领域资产，G3/G4 如实跳过（非假通过）"
+        return {"G3": reason, "G4": reason}
+    smoke = _load_smoke(domain)
+    expected = smoke.get("expected_derived") or []
+    g3 = None
+    if not expected:
+        g3 = (f"冒烟断言集为空（domains/{domain}/gates_smoke.json 未配置 "
+              "expected_derived）")
+    shapes_file = _load_gates().get("G4_shacl_tests", {}).get(
+        "shapes_file", SHAPES_FROM_DOMAIN)
+    shapes_path = _resolve_shapes(shapes_file, domain)
+    g4 = None
+    if not shapes_path or not os.path.isfile(shapes_path):
+        g4 = f"SHACL 形状文件不存在（{shapes_path or '未解析到'}）"
+    else:
+        try:
+            import pyshacl  # noqa: F401 —— 仅探测依赖，不在此执行校验
+        except ImportError:
+            g4 = "缺少依赖 pyshacl，SHACL 段跳过（非假通过）"
+    return {"G3": g3, "G4": g4}
+
+
 def _gate_g4(g: Graph, domain: str, degraded: list) -> dict:
     """G4 SHACL + 测试：数据形状约束（pyshacl + 领域包内 shapes）。
 
@@ -398,12 +428,15 @@ def _default_domain() -> str:
 
 
 def run_gates(ttl: str, abox: str | None = None,
-              gates: list[str] | None = None, domain: str | None = None) -> dict:
-    """对建模草稿（Turtle）跑四道闸门，fail-fast；返回逐闸 trace 与整体结论。
+              gates: list[str] | None = None, domain: str | None = None,
+              *, fail_fast: bool = True) -> dict:
+    """对建模草稿（Turtle）跑四道闸门，默认 fail-fast；返回逐闸 trace 与整体结论。
 
     - ttl：TBox 草稿（必需）；abox：可选 ABox 数据（合并后一起过闸）
     - gates：闸门子集（如 ["G3"] 单闸调试）；None=按 pipeline/gates.json；[] → 全 skipped
     - domain：领域包名（决定 G3 冒烟断言集与 G4 shapes）；None=按运行态配置的默认领域
+    - fail_fast：默认 True（首个 fail 后其余闸门不跑，保持既有调用方语义）；
+      False 时每道都跑，供预检做逐闸基线对比（#542：既有 G3 失败不能挡住 G4 的新违规）。
     """
     # None = 用运行态默认领域；空串 = 显式"无领域"（G3/G4 如实跳过）。
     # 若写成 `domain or _default_domain()`，空串会被悄悄换成默认领域，
@@ -438,7 +471,7 @@ def run_gates(ttl: str, abox: str | None = None,
     failed_at = None
     for key in _DEFAULT_GATES:
         full = GATE_NAMES[key]
-        if failed_at is not None:
+        if fail_fast and failed_at is not None:
             trace.append({"gate": full, "status": "not_run"})
             continue
         if full not in selected and key not in selected:
@@ -447,7 +480,7 @@ def run_gates(ttl: str, abox: str | None = None,
             continue
         result = _CHECKERS[key](g, domain, degraded)
         trace.append(result)
-        if result["status"] == "fail":
+        if result["status"] == "fail" and failed_at is None:
             failed_at = full
 
     if failed_at is not None:

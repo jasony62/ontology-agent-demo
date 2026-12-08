@@ -306,6 +306,9 @@ def view(
     counts = {state: 0 for state in REVIEW_STATES}
     for item in proposals:
         counts[str(item.get("review"))] = counts.get(str(item.get("review")), 0) + 1
+    # 延迟导入：只读列表不必为「已接通闸门」这行付 rdflib / owlrl 的导入成本。
+    from advice.preflight import CONNECTED_GATES
+
     return {
         "ontology_id": ontology_id,
         "counts": {
@@ -315,8 +318,10 @@ def view(
             "applied": sum(1 for item in proposals if item.get("status") == "applied"),
         },
         "preflight_capabilities": {
-            "gates_connected": ["G1", "G2"],
-            "gates_deferred": ["G3", "G4"],
+            # #542：四道闸门全部接通；运行时缺资产会在预检结果里标 skipped，
+            # 不再有静态「未接入」名单。
+            "gates_connected": list(CONNECTED_GATES),
+            "gates_deferred": [],
             "conflict_scan": True,
             "simulation": True,
         },

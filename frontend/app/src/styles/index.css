@@ -1178,15 +1178,16 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 
 .guide-content { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
 .guide-section {
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow-sm);
+  background: transparent; border: 0; border-top: 1px solid var(--border);
+  border-radius: 0; padding: 14px 14px 0; box-shadow: none;
   scroll-margin-top: 8px;
 }
+.guide-section:first-child { border-top: 0; padding-top: 0; }
 .guide-section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .guide-section-head > span {
   font-family: 'SF Mono', Menlo, monospace; font-size: var(--fs-sm);
-  color: var(--link); background: var(--primary-soft); border-radius: var(--radius-sm);
-  padding: 2px 7px;
+  color: var(--muted); background: transparent; border-radius: 0;
+  padding: 0; letter-spacing: .04em;
 }
 .guide-section-head h2 { font-size: var(--fs-title); color: var(--heading); font-weight: 600; }
 .guide-section-hint { font-size: var(--fs-sm2); color: var(--muted); line-height: 1.7; margin-bottom: 10px; }
@@ -1335,6 +1336,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .guide-plan-review-empty { font-size: var(--fs-xs); color: var(--warning); line-height: 1.6; }
 
 
+.guide-status-pos { margin-left: 8px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 /* 仅供读屏的播报区域（复制成功等） */
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;

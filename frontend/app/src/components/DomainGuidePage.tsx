@@ -1097,6 +1097,9 @@ export default function DomainGuidePage({
             </div>
           )}
         </div>
+        <span className="guide-status-pos">
+          正在看 {SECTIONS.find((section) => section.id === active)?.no ?? '01'} / 06
+        </span>
         <label className="guide-glossary-toggle guide-glossary-toggle-head">
           <input type="checkbox" checked={glossaryOn} onChange={toggleGlossary} />
           术语提示
@@ -1530,7 +1533,7 @@ export default function DomainGuidePage({
                   <div><b>{runtime.counts.triples}</b><span>推理后三元组</span></div>
                   <div><b>{runtime.counts.asserted}</b><span>文件里声明的</span></div>
                   <div><b>{runtime.counts.inferred}</b><span>推出来的</span></div>
-                  <div><b>{runtime.counts.classes}</b><span>{classLabel}</span></div>
+                  <div><b>{runtime.counts.classes}</b><span title="类计数含 owl:Thing 兜底根；业务类不含">{classLabel}</span></div>
                   <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="trust" site="trust-individuals" /></span></div>
                 </div>
                 {mergedTriples > 0 && (
@@ -1554,7 +1557,6 @@ export default function DomainGuidePage({
                   </span>
                   <span>
                     说明缺失 {capabilitiesWithoutNote.length} · 说明多余 {reconcile.notes_without_capability.length}
-                    {' · '}不可试跑示例 {reconcile.unavailable_examples.length}
                   </span>
                 </div>
                 {reconcile.unavailable_examples.length > 0 && (
@@ -1678,6 +1680,7 @@ export default function DomainGuidePage({
                 <p className="guide-muted">
                   连接器传输类型选 HTTP，URL 填 <code>{mcpDisplayUrl}</code>
                   （本体推理工具；CQ 出题 / 训练工具在 <code>{cqDisplayUrl}</code>，CQ 概览页也有可复制配置）。
+                  主机名已按当前访问地址替换；MCP 与 API 同主机、不同端口，经反向代理时请按实际协议与主机调整。
                 </p>
                 <CopyBlock code={`# 启动 MCP Server\n${runtime.mcp.start_command}`} label="MCP 启动命令" />
                 <CopyBlock

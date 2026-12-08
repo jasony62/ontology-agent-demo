@@ -4462,11 +4462,15 @@ def advice_prompts_preview(req: AdvicePromptsPreviewRequest):
     },
 )
 def advice_request_create(req: AdviceRequestCreate, request: Request):
-    """人登记一条「请求提议」，只写待办占位卡。"""
+    """人登记一条「请求提议」，只写结构化待办任务单。"""
     _require_loopback(request)
     try:
         created = advice_store.add_request(
-            _advice_identity(), note=req.note, actor_type="human", actor="web",
+            _advice_identity(),
+            title=req.title,
+            detail=req.detail,
+            actor_type="human",
+            actor="web",
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"请求提议无法登记：{exc}")
@@ -4515,10 +4519,23 @@ def advice_list(
     review: str = Query("", description="按审核态过滤：none / pending / approved / rejected。"),
     status: str = Query("", description="按运营态过滤：draft / applied / archived。"),
     category: str = Query("", description="按建议类别过滤：axiom / terminology / instance / hygiene / other。"),
+    request_status: str = Query(
+        "",
+        description=(
+            "按请求状态过滤：pending（待响应）/ answered（已响应）/ withdrawn（已撤销）；"
+            "空值返回待响应 + 已响应。"
+        ),
+    ),
 ):
     """按本体标识读建议列表；只读，不播种。"""
     try:
-        return advice_store.view(_advice_identity(), review=review, status=status, category=category)
+        return advice_store.view(
+            _advice_identity(),
+            review=review,
+            status=status,
+            category=category,
+            request_status=request_status,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"建议列表无法读取：{exc}")
 
@@ -4612,6 +4629,7 @@ def advice_dispose(
         result = advice_disposition.dispose(
             ontology_id, proposal_id, req.action,
             note=req.note, actor_type=actor_type, actor=actor,
+            round_id=req.round_id,
             apply=_advice_apply(item),
         )
     except advice_disposition.ApplyBlocked as exc:
@@ -4623,6 +4641,28 @@ def advice_dispose(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {**result, "proposal": _advice_detail_view(ontology_id, proposal_id)["proposal"]}
+
+
+@app.get(
+    "/api/domains/current/advice/rounds/preview",
+    tags=["通用查询"],
+    summary="预览收轮判据（只读）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "四条判据逐条结果与推荐收口结论；只读，不写任何事件。",
+        },
+        **ERROR_400,
+    },
+)
+def advice_round_preview(
+    round_id: str = Query(..., description="要预览的改进轮号（如 IR-20261208-01）。"),
+):
+    """收轮前预览（#544）：复用与 `close_round` 同一份取数与纯函数，不写盘。"""
+    try:
+        return advice_rounds.preview_round(_advice_identity(), round_id)
+    except (training_service.TrainingError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post(

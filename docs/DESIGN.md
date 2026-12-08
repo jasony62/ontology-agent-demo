@@ -539,13 +539,15 @@ CQ 相关 REST 共 31 个路径 / 37 个方法，全部挂在 `/api/domains/curr
 
 ### 8.4 建议端点（框架级，任意本体可用）
 
-本体改进建议的 REST 共 10 个路径 / 13 个方法，全部挂在 `/api/domains/current/advice/` 下，按功能三组：
+本体改进建议的 REST 共 15 个路径 / 18 个方法，全部挂在 `/api/domains/current/advice/` 下，按功能三组：
 
 | 分组 | 覆盖操作 | 端点前缀 |
 |---|---|---|
-| 读与上下文 | 列表与计数、智能体上下文（只读）、单条详情（含事件流与可用动作） | `advice`、`advice/context`、`advice/{proposal_id}` |
-| 提示词与要求 | 建议生成配置的读 / 存 / 恢复出厂 / 预览、改进要求读写 | `advice/prompts*`、`advice/requirements` |
-| 请求与处置 | 「＋ 请求提议」登记与撤销、预检、四动作处置 | `advice/requests*`、`advice/{proposal_id}/preflight`、`advice/{proposal_id}/disposition` |
+| 读与上下文 | 列表与计数（可按请求状态过滤）、智能体上下文（只读）、单条详情（含事件流、可用动作与请求回链） | `advice`、`advice/context`、`advice/{proposal_id}` |
+| 提示词与要求 | 建议生成配置的读 / 存 / 恢复出厂 / 预览、改进要求读写与归纳合并 | `advice/prompts*`、`advice/requirements*` |
+| 请求、轮次与处置 | 「＋ 请求提议」登记与撤销、预检、四动作处置（可归轮）、开轮 / 收轮、收轮判据只读预览 | `advice/requests*`、`advice/{proposal_id}/preflight`、`advice/{proposal_id}/disposition`、`advice/round/open`、`advice/round/close`、`advice/rounds/preview` |
+
+请求提议是结构化任务单（`title` / `detail`），三态为待响应 / 已响应 / 已撤销；缺省列表返回待响应 + 已响应，已响应卡经 `answered_by` 回跳建议，建议详情经 `request_id` 回链请求标题。开 / 收轮事件的操作者由通道注入：REST 记 `human/web`，MCP 记 `agent/{actor}`。收轮预览复用与收口相同的取数与 `improvement_criteria` 纯函数，只读、不写事件。
 
 **创建建议没有 REST 端点**：写路径只经 MCP（`ontology_advice_submit`），REST 只读、预检、处置。逐条说明见 [11 本体改进建议](manual/11-本体改进建议.md)。
 

@@ -35,6 +35,17 @@ CATEGORY_LABELS = {
 }
 MAX_PROPOSALS = 200
 MAX_TEXT = 2000
+# #544：请求提议从「一段备注」改为结构化任务单。三态中文词只在这里定义，
+# REST / MCP / 前端共用同一份口径；`schema_version` 用于区分 v1 读时投影。
+REQUEST_STATUSES = ("pending", "answered", "withdrawn")
+REQUEST_STATUS_LABELS = {
+    "pending": "待响应",
+    "answered": "已响应",
+    "withdrawn": "已撤销",
+}
+REQUEST_TITLE_MAX = 80
+REQUEST_DETAIL_MAX = 500
+REQUEST_SCHEMA_VERSION = 2
 
 
 def _now() -> str:
@@ -85,9 +96,30 @@ def _normalize(data: Any) -> dict:
         item.setdefault("revision", 0)
         # #512：轮归属是建议资产的正式字段；旧资产读回补空串，不裁掉。
         item.setdefault("round_id", "")
+        # #544：建议与请求的回链键；旧资产读回补空串，不裁掉。
+        item.setdefault("request_id", "")
         for event in item["events"]:
             if isinstance(event, dict):
                 event.setdefault("round_id", "")
+    for item in requests:
+        status = str(item.get("status") or "pending")
+        item["status"] = status if status in REQUEST_STATUSES else "pending"
+        note = str(item.get("note") or "")
+        raw_title = item.get("title")
+        if raw_title is None or not str(raw_title).strip():
+            # #544：v1 旧请求只有 note，读时投影迁移，**不落盘**。
+            # title 取首行前 80 字，detail 取余下部分截 500。
+            lines = note.splitlines()
+            first = (lines[0] if lines else "").strip()
+            rest = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
+            item["title"] = first[:REQUEST_TITLE_MAX]
+            if "detail" not in item:
+                item["detail"] = rest[:REQUEST_DETAIL_MAX]
+            item.setdefault("schema_version", 1)
+            item.setdefault("migrated_from", "v1")
+        else:
+            item.setdefault("detail", "")
+            item.setdefault("schema_version", REQUEST_SCHEMA_VERSION)
     return {
         "version": VERSION,
         "ontology_id": str(data.get("ontology_id") or ""),
@@ -125,6 +157,27 @@ def write(ontology_id: str, data: dict) -> dict:
 
 def _clip(value: Any, limit: int = MAX_TEXT) -> str:
     return str(value or "").strip()[:limit]
+
+
+def request_view(item: dict) -> dict:
+    """请求提议的对外统一结构（读时投影，不写回资产）。"""
+    status = str(item.get("status") or "pending")
+    out = {
+        "id": item.get("id"),
+        "title": str(item.get("title") or ""),
+        "detail": str(item.get("detail") or ""),
+        "note": str(item.get("note") or ""),
+        "status": status,
+        "status_label": REQUEST_STATUS_LABELS.get(status, status),
+        "schema_version": int(item.get("schema_version") or 1),
+        "created_at": item.get("created_at"),
+        "created_by": item.get("created_by"),
+    }
+    for key in ("answered_by", "answered_at", "migrated_from"):
+        value = item.get(key)
+        if value:
+            out[key] = value
+    return out
 
 
 def find(data: dict, proposal_id: str) -> tuple[int, dict]:
@@ -189,6 +242,7 @@ def create(
     proposal_id = f"P{seq}"
     now = _now()
     attributed_round = _current_round(ontology_id) if round_id is None else str(round_id or "")
+    request_id = str(payload.get("request_id") or "").strip()
     proposal = {
         "id": proposal_id,
         "title": _clip(payload.get("title")),
@@ -208,6 +262,7 @@ def create(
         "created_at": now,
         "updated_at": now,
         "round_id": attributed_round,
+        "request_id": request_id,
         "preflight": None,
         "events": [{
             "action": "submit",
@@ -222,7 +277,6 @@ def create(
     }
     data["next_seq"] = seq + 1
     data["proposals"].insert(0, proposal)
-    request_id = str(payload.get("request_id") or "").strip()
     if request_id:
         for request in data.get("requests") or []:
             if str(request.get("id")) == request_id:
@@ -236,24 +290,34 @@ def create(
 def add_request(
     ontology_id: str,
     *,
-    note: str = "",
+    title: str,
+    detail: str = "",
     actor_type: str = "human",
     actor: str = "web",
 ) -> dict:
-    """「＋ 请求提议」：只登记待办占位卡，不代智能体创作。"""
+    """「＋ 请求提议」：只登记待办任务单，不代智能体创作。
+
+    #544：请求从「一段备注」改为结构化任务单（title / detail）。新对象不再
+    写 note；`schema_version: 2` 标记结构版本。
+    """
+    clean_title = _clip(title, REQUEST_TITLE_MAX)
+    if not clean_title:
+        raise ValueError("请求标题必填：一句话说清要智能体改什么")
     data = read(ontology_id)
     seq = int(data.get("next_request_seq") or 1)
     request = {
         "id": f"R{seq}",
-        "note": _clip(note, 200),
+        "title": clean_title,
+        "detail": _clip(detail, REQUEST_DETAIL_MAX),
         "status": "pending",
         "created_at": _now(),
         "created_by": {"type": actor_type, "name": actor},
+        "schema_version": REQUEST_SCHEMA_VERSION,
     }
     data["next_request_seq"] = seq + 1
     data["requests"].insert(0, request)
     write(ontology_id, data)
-    return request
+    return request_view(request)
 
 
 def withdraw_request(ontology_id: str, request_id: str) -> dict:
@@ -262,7 +326,7 @@ def withdraw_request(ontology_id: str, request_id: str) -> dict:
         if str(request.get("id")) == str(request_id):
             request["status"] = "withdrawn"
             write(ontology_id, data)
-            return request
+            return request_view(request)
     raise ValueError(f"提议请求不存在：{request_id}")
 
 
@@ -280,6 +344,7 @@ def _summary(item: dict) -> dict:
         "created_at": item.get("created_at"),
         "updated_at": item.get("updated_at"),
         "round_id": item.get("round_id") or "",
+        "request_id": item.get("request_id") or "",
         "why": item.get("why"),
         "expected": item.get("expected"),
         "risk": item.get("risk"),
@@ -294,7 +359,13 @@ def view(
     review: str = "",
     status: str = "",
     category: str = "",
+    request_status: str = "",
 ) -> dict:
+    if request_status and request_status not in REQUEST_STATUSES:
+        raise ValueError(
+            f"请求状态非法：{request_status!r}；"
+            f"只接受 {' / '.join(REQUEST_STATUSES)} 或空串"
+        )
     data = read(ontology_id)
     proposals = data["proposals"]
     filtered = [
@@ -303,9 +374,24 @@ def view(
         and (not status or str(item.get("status")) == status)
         and (not category or str(item.get("category")) == category)
     ]
+    if request_status:
+        request_items = [
+            item for item in data["requests"]
+            if str(item.get("status")) == request_status
+        ]
+    else:
+        # #544：缺省返回 pending + answered（已响应可见），显式 withdrawn 才看已撤销。
+        request_items = [
+            item for item in data["requests"]
+            if str(item.get("status")) in {"pending", "answered"}
+        ]
     counts = {state: 0 for state in REVIEW_STATES}
     for item in proposals:
         counts[str(item.get("review"))] = counts.get(str(item.get("review")), 0) + 1
+    request_counts = {state: 0 for state in REQUEST_STATUSES}
+    for item in data["requests"]:
+        state = str(item.get("status") or "pending")
+        request_counts[state] = request_counts.get(state, 0) + 1
     # 延迟导入：只读列表不必为「已接通闸门」这行付 rdflib / owlrl 的导入成本。
     from advice.preflight import CONNECTED_GATES
 
@@ -316,6 +402,7 @@ def view(
             "total": len(proposals),
             "pending": counts.get("pending", 0),
             "applied": sum(1 for item in proposals if item.get("status") == "applied"),
+            "requests": {**request_counts, "total": len(data["requests"])},
         },
         "preflight_capabilities": {
             # #542：四道闸门全部接通；运行时缺资产会在预检结果里标 skipped，
@@ -326,7 +413,7 @@ def view(
             "simulation": True,
         },
         "proposals": [_summary(item) for item in filtered],
-        "requests": [item for item in data["requests"] if item.get("status") == "pending"],
+        "requests": [request_view(item) for item in request_items],
         "updated_at": data.get("updated_at"),
     }
 
@@ -334,7 +421,15 @@ def view(
 def detail(ontology_id: str, proposal_id: str) -> dict:
     data = read(ontology_id)
     _index, item = find(data, proposal_id)
-    return {"proposal": item, "ontology_id": ontology_id}
+    body = dict(item)
+    request_id = str(body.get("request_id") or "")
+    if request_id:
+        for request in data.get("requests") or []:
+            if str(request.get("id")) == request_id:
+                # #544：详情读时附上请求任务单，供界面显示回链标题；不写回资产。
+                body["request"] = request_view(request)
+                break
+    return {"proposal": body, "ontology_id": ontology_id}
 
 
 def save_proposal(ontology_id: str, proposal_id: str, item: dict) -> dict:
@@ -353,6 +448,8 @@ def append_event(item: dict, event: dict) -> None:
 __all__ = [
     "CATEGORIES",
     "CATEGORY_LABELS",
+    "REQUEST_STATUSES",
+    "REQUEST_STATUS_LABELS",
     "REVIEW_STATES",
     "STATUSES",
     "add_request",
@@ -364,6 +461,7 @@ __all__ = [
     "get",
     "path",
     "read",
+    "request_view",
     "save_proposal",
     "view",
     "withdraw_request",

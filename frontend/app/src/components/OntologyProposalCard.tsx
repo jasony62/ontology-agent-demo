@@ -17,6 +17,11 @@ export interface OntologyProposalCardProps {
   busy: boolean;
   note: string;
   preflight?: AdvicePreflight | null;
+  /** #544：当前打开的改进轮；无开轮时为空串。 */
+  currentRound?: string;
+  /** #544：处置时是否归入当前轮（仅界面勾选，默认由面板给当前轮）。 */
+  assignRound?: boolean;
+  onAssignRoundChange?: (value: boolean) => void;
   onNoteChange: (value: string) => void;
   onPreflight: () => void;
   onConfirmApply: () => void;
@@ -38,6 +43,9 @@ export default function OntologyProposalCard({
   busy,
   note,
   preflight,
+  currentRound = '',
+  assignRound = false,
+  onAssignRoundChange,
   onNoteChange,
   onPreflight,
   onConfirmApply,
@@ -69,8 +77,15 @@ export default function OntologyProposalCard({
           <span className="oa-proposal-chip">{detail.category_label ?? detail.category}</span>
           <span className={`oa-proposal-chip review-${detail.review}`}>{reviewLabel(detail.review)}</span>
           <span className={`oa-proposal-chip status-${detail.status}`}>{statusLabel(detail.status)}</span>
+          <span className="oa-proposal-chip">{detail.round_id || '未归轮'}</span>
         </div>
       </header>
+
+      {detail.request && (
+        <p className="oa-proposal-request-link">
+          ↳ 响应请求 <code>{detail.request.id}</code>：{detail.request.title}
+        </p>
+      )}
 
       <section className="oa-proposal-section">
         <h4>改什么</h4>
@@ -145,6 +160,17 @@ export default function OntologyProposalCard({
               onChange={(event) => onNoteChange(event.target.value)}
             />
           </label>
+
+          {currentRound && (
+            <label className="oa-proposal-round-assign">
+              <input
+                type="checkbox"
+                checked={assignRound}
+                onChange={(event) => onAssignRoundChange?.(event.target.checked)}
+              />
+              归入 {currentRound}
+            </label>
+          )}
 
           <div className="oa-proposal-actions">
             {approve && !blocked && (

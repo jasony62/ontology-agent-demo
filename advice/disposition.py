@@ -140,12 +140,16 @@ def dispose(
     note: str = "",
     actor_type: str = "human",
     actor: str = "web",
+    round_id: str = "",
     apply=None,
 ) -> dict:
     """按处置码原子写入状态与事件；枚举外 / 非法迁移明确拒绝。
 
     `apply`：仅 `approve_apply` 需要，负责预检 + 写盘 + 重建；失败抛
     `ApplyBlocked`（不写状态）或任意异常（不写状态）。
+
+    `round_id`（#544）：非空时把建议归属覆盖到该轮，处置事件与状态同批落盘；
+    空串表示不改归属（事件仍按当前打开的轮记账）。
     """
     if action not in ACTION_CODES:
         raise ValueError(f"未知处置动作：{action!r}；允许：{' / '.join(ACTION_CODES)}")
@@ -154,7 +158,8 @@ def dispose(
     item = dict(found)
     before = {"review": str(item.get("review") or "none"), "status": str(item.get("status") or "draft")}
     note = str(note or "").strip()[:store.MAX_TEXT]
-    event_round = _current_round(ontology_id)
+    attributed_round = str(round_id or "").strip()
+    event_round = attributed_round or _current_round(ontology_id)
 
     # 幂等：已是 applied 再采纳一次，不重复写盘、不重复记事件
     if action == "approve_apply" and before == {"review": "approved", "status": "applied"}:
@@ -200,6 +205,9 @@ def dispose(
             raise
 
     item["review"], item["status"] = after
+    if attributed_round:
+        # #544：勾选「归入 IR-…」时，归属轮与处置事件同批写回。
+        item["round_id"] = attributed_round
     if action == "revise":
         item["revision"] = int(item.get("revision") or 0) + 1
     extra = {"write": write_result} if write_result else None

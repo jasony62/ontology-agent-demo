@@ -34,8 +34,13 @@ def open_round(
     note: str = "",
     baseline: str = "",
     snapshot_ref: str = "",
+    actor_type: str = "human",
+    actor: str = "web",
 ) -> dict:
-    """开一轮图谱改进；不传轮号时按当日序号自动分配。"""
+    """开一轮图谱改进；不传轮号时按当日序号自动分配。
+
+    #544：`actor_type` / `actor` 由调用方透传（REST 默认 human/web，MCP 传 agent）。
+    """
     rid = str(round_id or "").strip() or training_service.next_advice_round_id(ontology_id)
     payload: dict = {"round_id": rid}
     for key, value in (
@@ -45,7 +50,7 @@ def open_round(
         if text:
             payload[key] = text
     written = training_service.training_write(
-        ontology_id, "round_opened", payload, actor_type="human", actor="web",
+        ontology_id, "round_opened", payload, actor_type=actor_type, actor=actor,
     )
     return {
         "round_id": rid,
@@ -74,23 +79,13 @@ def _has_write(
     )
 
 
-def close_round(
+def _round_inputs(
     ontology_id: str,
-    round_id: str,
+    rid: str,
     *,
-    outcome: str = "",
-    note: str = "",
     tool_names=DEFAULT_TOOL_NAMES,
 ) -> dict:
-    """收口：先逐条落判据，再按结果推荐 / 写入收口结论。
-
-    `outcome` 为空时采用推荐值（有 fail → carried，否则 closed）；显式传入
-    可覆盖推荐值，覆盖理由写进 `round_closed.note`。
-    """
-    rid = training_log.validate_round_id(str(round_id or ""))
-    if not rid:
-        raise ValueError("收口必须指定 round_id")
-
+    """收轮 / 预览共用的一次取数与判据计算（纯读，不写事件）。"""
     proposals = advice_store.read(ontology_id).get("proposals") or []
     timeline = training_service.timeline(ontology_id, round_id=rid, limit=1000)
     items = timeline.get("items") or []
@@ -118,6 +113,59 @@ def close_round(
         has_write=has_write,
         tool_names=tool_names,
     )
+    labels = dict(improvement_criteria.CRITERIA)
+    criteria = [
+        {**result, "label": labels.get(result["criterion"], "")}
+        for result in results
+    ]
+    return {
+        "results": results,
+        "criteria": criteria,
+        "recommended": improvement_criteria.recommend_outcome(results),
+    }
+
+
+def preview_round(
+    ontology_id: str,
+    round_id: str,
+    *,
+    tool_names=DEFAULT_TOOL_NAMES,
+) -> dict:
+    """只读预览收轮判据（#544）：复用收口的取数与纯函数，不写任何事件。"""
+    rid = training_log.validate_round_id(str(round_id or ""))
+    if not rid:
+        raise ValueError("预览必须指定 round_id")
+    data = _round_inputs(ontology_id, rid, tool_names=tool_names)
+    return {
+        "round_id": rid,
+        "recommended_outcome": data["recommended"],
+        "criteria": data["criteria"],
+    }
+
+
+def close_round(
+    ontology_id: str,
+    round_id: str,
+    *,
+    outcome: str = "",
+    note: str = "",
+    tool_names=DEFAULT_TOOL_NAMES,
+    actor_type: str = "human",
+    actor: str = "web",
+) -> dict:
+    """收口：先逐条落判据，再按结果推荐 / 写入收口结论。
+
+    `outcome` 为空时采用推荐值（有 fail → carried，否则 closed）；显式传入
+    可覆盖推荐值，覆盖理由写进 `round_closed.note`。
+    #544：`actor_type` / `actor` 由调用方透传，判据事件与收口事件使用同一组值。
+    """
+    rid = training_log.validate_round_id(str(round_id or ""))
+    if not rid:
+        raise ValueError("收口必须指定 round_id")
+
+    data = _round_inputs(ontology_id, rid, tool_names=tool_names)
+    results = data["results"]
+    recommended = data["recommended"]
     for result in results:
         payload: dict = {
             "round_id": rid,
@@ -130,10 +178,9 @@ def close_round(
             payload["evidence_ref"] = result["evidence_ref"]
         training_service.training_write(
             ontology_id, "criterion_result", payload,
-            actor_type="human", actor="web",
+            actor_type=actor_type, actor=actor,
         )
 
-    recommended = improvement_criteria.recommend_outcome(results)
     final = str(outcome or "").strip() or recommended
     if final not in {"closed", "abandoned", "carried"}:
         raise ValueError(f"收口结论非法：{final!r}；只接受 closed / abandoned / carried")
@@ -152,7 +199,7 @@ def close_round(
     if final_note:
         payload["note"] = final_note
     written = training_service.training_write(
-        ontology_id, "round_closed", payload, actor_type="human", actor="web",
+        ontology_id, "round_closed", payload, actor_type=actor_type, actor=actor,
     )
     return {
         "round_id": rid,
@@ -165,4 +212,4 @@ def close_round(
     }
 
 
-__all__ = ["DEFAULT_TOOL_NAMES", "close_round", "open_round"]
+__all__ = ["DEFAULT_TOOL_NAMES", "close_round", "open_round", "preview_round"]

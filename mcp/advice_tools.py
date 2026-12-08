@@ -83,7 +83,8 @@ def register_tools(server, get_engine, get_advice_context) -> None:
 
     @server.tool(description=(
         "建议上下文（只读）：与领域页同一口径的体检三数 + 分型、改进要求、可引用 IRI 摘要、"
-        "待审编号、组装好的 prompt 与 prompts_loaded。不调 infer()、不碰活图、不写盘。"))
+        "待响应请求任务单、待审编号、当前改进轮与归属说明、组装好的 prompt 与 prompts_loaded。"
+        "不调 infer()、不碰活图、不写盘。"))
     def ontology_advice_context() -> dict:
         try:
             ontology_id, domain_name, examples = resolve()
@@ -247,12 +248,23 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         return {"ok": True, **data}
 
     @server.tool(description=(
-        "建议列表（只读）：按审核态 / 运营态 / 类别过滤当前本体的建议与计数；"
-        "供智能体确认哪些还待审、哪些已被退回。"))
-    def ontology_advice_list(review: str = "", status: str = "", category: str = "") -> dict:
+        "建议列表（只读）：按审核态 / 运营态 / 类别 / 请求状态过滤当前本体的建议与计数；"
+        "请求状态 pending / answered / withdrawn 对应待响应 / 已响应 / 已撤销。"))
+    def ontology_advice_list(
+        review: str = "",
+        status: str = "",
+        category: str = "",
+        request_status: str = "",
+    ) -> dict:
         try:
             ontology_id, _domain, _examples = resolve()
-            data = advice_store.view(ontology_id, review=review, status=status, category=category)
+            data = advice_store.view(
+                ontology_id,
+                review=review,
+                status=status,
+                category=category,
+                request_status=request_status,
+            )
         except ValueError as exc:
             return _error("invalid_ontology", str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -267,7 +279,11 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         baseline: str = "",
         snapshot_ref: str = "",
         round_id: str = "",
+        actor: str = "",
     ) -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             ontology_id, _domain, _examples = resolve()
             data = advice_rounds.open_round(
@@ -276,6 +292,8 @@ def register_tools(server, get_engine, get_advice_context) -> None:
                 note=note,
                 baseline=baseline,
                 snapshot_ref=snapshot_ref,
+                actor_type="agent",
+                actor=actor_name,
             )
         except ValueError as exc:
             return _error("round_open_failed", str(exc))
@@ -290,11 +308,16 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         round_id: str,
         outcome: str = "",
         note: str = "",
+        actor: str = "",
     ) -> dict:
+        actor_name, actor_error = _actor_name(actor)
+        if actor_error:
+            return actor_error
         try:
             ontology_id, _domain, _examples = resolve()
             data = advice_rounds.close_round(
                 ontology_id, round_id, outcome=outcome, note=note,
+                actor_type="agent", actor=actor_name,
             )
         except ValueError as exc:
             return _error("round_close_failed", str(exc))

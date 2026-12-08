@@ -48,6 +48,16 @@ def _referenceables(engine, limit: int = 20) -> dict:
     }
 
 
+def _current_round(ontology_id: str) -> str:
+    """当前打开的图谱改进轮（#544）；延迟 import 避免与时间线互相 import。"""
+    try:
+        from cq import training_service
+
+        return training_service.current_advice_round(ontology_id)
+    except Exception:  # noqa: BLE001 —— 轮次是增强信息，读不到就留空
+        return ""
+
+
 def context(engine, examples: list[dict], domain_name: str) -> dict:
     """组装智能体提建议前的只读上下文。"""
     ontology_id = identity(domain_name)
@@ -89,10 +99,16 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
         "shape": diff_mod.shape_payload(engine),
         "referenceable": _referenceables(engine),
         "pending": {"count": len(pending), "ids": pending},
+        # #544：智能体上下文仍只看待响应请求；但输出统一为任务单结构。
         "requests": [
-            item for item in data.get("requests", [])
+            store.request_view(item) for item in data.get("requests", [])
             if str(item.get("status")) == "pending"
         ],
+        "current_round": _current_round(ontology_id),
+        "round_policy": (
+            "建议自动挂到当前打开的改进轮；无开轮时轮号为空串，不影响提交；"
+            "开轮与收轮由人决定。"
+        ),
         "counts": store.view(ontology_id)["counts"],
         "updated_at": data.get("updated_at"),
     }

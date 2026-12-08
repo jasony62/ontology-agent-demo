@@ -150,6 +150,30 @@ def test_per_file_attribution_disjoint(engine):
     assert rep["files"][1]["rules"] == ["R6_high_risk_second_review"]
 
 
+def test_per_file_report_exposes_business_semantics(engine):
+    """#534：文件级报告透出 label / comment / rule_count 与可复制的完整 IRI 查询。"""
+    rep = rules_mod.apply_rules(engine, [R5], dry_run=True)
+    entry = rep["files"][0]
+    assert entry["rule_count"] == 1
+    assert entry["label"] == "R5 高风险无人接手需人工介入"
+    assert "needs_manual_review" in entry["comment"]
+    query = entry["sample_query"]
+    assert query.startswith("SELECT ?s ?o WHERE { ?s <")
+    assert query.endswith(" } LIMIT 5")
+    # 必须用完整 IRI：短名丢了命名空间，前端无从得知前缀
+    assert "http://ontology.localhost/agent-task#needs_manual_review" in query
+    assert "<needs_manual_review>" not in query
+    assert entry["derived_triples"]
+
+
+def test_sample_query_null_when_nothing_derived(engine):
+    """#534：无派生时 sample_query 为 null（不是空串或伪查询）。"""
+    rules_mod.apply_rules(engine, [R5])
+    rep = rules_mod.apply_rules(engine, [R5], dry_run=True)
+    assert rep["files"][0]["derived_new"] == 0
+    assert rep["files"][0]["sample_query"] is None
+
+
 def test_derived_lands_in_engine_graph(engine):
     """正例④：非 dry_run → 派生三元组落在引擎图上（可被后续查询消费）。"""
     rules_mod.apply_rules(engine, [R5])

@@ -378,6 +378,36 @@ export interface GuideHealth {
   suggestion: string;
 }
 
+export interface GuideRulesFile {
+  file: string;
+  /** #534：文件内规则的 rdfs:label 聚合（无则回退文件名） */
+  label?: string;
+  /** #534：文件内规则的 rdfs:comment 聚合 */
+  comment?: string;
+  /** #534：文件内规则条数 */
+  rule_count?: number;
+  derived: number | null;
+  /** #534：派生三元组样例（短名形式，引擎侧上限 50） */
+  derived_triples?: { s: string; p: string; o: string }[];
+  /** #534：派生样例是否被截断（超过引擎上限） */
+  derived_truncated?: boolean;
+  /** #534：可复制的完整 IRI 查询（无派生时为 null） */
+  sample_query?: string | null;
+  error: string | null;
+}
+
+export interface GuideRulesReport {
+  ok: boolean | null;
+  total_derived: number | null;
+  exceeded_iterations: boolean | null;
+  elapsed_ms: number | null;
+  materialize_ms: number | null;
+  files: GuideRulesFile[];
+  note: string | null;
+  /** #534：规则预览端点复用同一报告形状，用该标记区分「本次激活」与「预览」 */
+  preview?: boolean;
+}
+
 export interface GuideRuntime {
   /** 当前实际可调用的只读能力名（POST capabilities/query） */
   query_kinds: string[];
@@ -432,15 +462,7 @@ export interface GuideRuntime {
     meta: number;
     business: number;
   };
-  rules: {
-    ok: boolean | null;
-    total_derived: number | null;
-    exceeded_iterations: boolean | null;
-    elapsed_ms: number | null;
-    materialize_ms: number | null;
-    files: { file: string; derived: number | null; error: string | null }[];
-    note: string | null;
-  } | null;
+  rules: GuideRulesReport | null;
   /** 本体体检（#129）：分型 / 预期 / 下一步；旧后端不发时前端不渲染该区块 */
   health?: GuideHealth;
   graph_groups: GraphGroup[];
@@ -1406,11 +1428,19 @@ export const api = {
     }),
 
   /** #374：SPARQL 查询并在图谱上高亮命中（与 /api/query 同契约）。 */
-  queryVisual: (sparql: string) =>
+  queryVisual: (sparql: string, reasoning: 'owlrl' | 'none' = 'owlrl') =>
     request<QueryVisualResult>('/api/query/visual', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sparql }),
+      body: JSON.stringify({ sparql, reasoning }),
+    }),
+
+  /** #534：只读预览单条规则文件的派生结果（dry_run，不改当前本体）。 */
+  rulesPreview: (file: string) =>
+    request<GuideRulesReport>('/api/domains/current/rules/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file }),
     }),
 
   /** CQ 集（#150）：读当前集 + 概览 summary */

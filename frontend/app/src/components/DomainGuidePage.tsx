@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
-import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideRuntime, McpSyncStatus } from '../api/client';
+import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideRulesFile, GuideRulesReport, GuideRuntime, McpSyncStatus } from '../api/client';
 import { formatLocalTime } from '../lib/time';
 import { GlossaryProvider, TermText } from './TermText';
 import CopyBlock, { pretty } from './CopyBlock';
@@ -22,6 +22,8 @@ interface Props {
   onPropose?: (category: string) => void;
   /** 04「查一条推断依据」：跳到图谱推理视图并选中个体 */
   onOpenProof?: (subject?: string) => void;
+  /** #534：04 规则样例的「填入查询框」——把 sample_query 回填到 SPARQL 面板，不自动执行 */
+  onFillSparql?: (query: string) => void;
 }
 
 /*
@@ -289,6 +291,7 @@ function CapabilityGroup({
   write,
   endpoint,
   frameworkCaps,
+  footer,
 }: {
   title: string;
   hint: string;
@@ -300,6 +303,8 @@ function CapabilityGroup({
   endpoint?: string;
   /** #521：框架自带能力集合；判 fallback 文案用，防止把框架能力读成「包没写说明」 */
   frameworkCaps?: Set<string>;
+  /** #534：组尾说明（写入闸门归位到变更能力组，不再与规则列表相邻） */
+  footer?: ReactNode;
 }) {
   const mismatched = new Set(
     guide.reconcile.notes_without_capability.map((item) => item.capability),
@@ -357,6 +362,7 @@ function CapabilityGroup({
           })}
         </ul>
       )}
+      {footer}
     </div>
   );
 }
@@ -666,9 +672,149 @@ function ExamplePanel({
   );
 }
 
+/**
+ * #534：单条规则文件（`<details>`）——标题用业务 label，展开看 comment、
+ * 派生样例、可复制查询与只读预览。原先只显示文件名，读者无从判断规则在做什么。
+ */
+function RuleFileItem({
+  file,
+  onFillSparql,
+}: {
+  file: GuideRulesFile;
+  onFillSparql?: (query: string) => void;
+}) {
+  const [preview, setPreview] = useState<GuideRulesReport | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [showAllActive, setShowAllActive] = useState(false);
+  const [showAllPreview, setShowAllPreview] = useState(false);
+
+  const title = (file.label ?? '').trim() || file.file;
+  const activeTriples = file.derived_triples ?? [];
+  const previewFile = preview?.files?.find((item) => item.file === file.file) ?? preview?.files?.[0] ?? null;
+  const previewTriples = previewFile?.derived_triples ?? [];
+
+  const runPreview = async () => {
+    setPreviewBusy(true);
+    setPreviewError(null);
+    try {
+      setPreview(await api.rulesPreview(file.file));
+    } catch (e) {
+      setPreviewError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const renderTriples = (
+    triples: GuideRulesFile['derived_triples'],
+    expanded: boolean,
+    setExpanded: (value: boolean) => void,
+  ) => {
+    const list = triples ?? [];
+    if (list.length === 0) {
+      return <div className="guide-muted">没有新增结论</div>;
+    }
+    const visible = expanded ? list : list.slice(0, 5);
+    return (
+      <>
+        <ul className="guide-rule-triples">
+          {visible.map((triple, index) => (
+            <li key={`${triple.s}-${triple.p}-${triple.o}-${index}`}>
+              <code>{triple.s}</code>
+              <span className="guide-rule-pred">{triple.p}</span>
+              <code>{triple.o}</code>
+            </li>
+          ))}
+        </ul>
+        {list.length > 5 && !expanded && (
+          <button type="button" className="btn link" onClick={() => setExpanded(true)}>
+            展开全部（还有 {list.length - 5} 条）
+          </button>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <li>
+      <details className="guide-rule-file">
+        <summary>
+          <span className="guide-rule-title">{title}</span>
+          <span className={`guide-rule-count ${file.error ? 'bad' : ''}`}>
+            {file.error ? '有错误' : `新增 ${file.derived ?? 0} 条`}
+          </span>
+        </summary>
+        <div className="guide-rule-body">
+          {title !== file.file && <div className="guide-rule-id"><code>{file.file}</code></div>}
+          {file.comment && <p className="guide-rule-comment">{file.comment}</p>}
+          {file.error ? (
+            <div className="guide-blocked">错误：{file.error}</div>
+          ) : (
+            <>
+              <div className="guide-rule-caption">
+                本次激活实际派生 <b>{file.derived ?? 0}</b> 条
+                {file.derived_truncated && (
+                  <span className="guide-muted">（只列前 {activeTriples.length} 条，未列全）</span>
+                )}
+              </div>
+              {renderTriples(activeTriples, showAllActive, setShowAllActive)}
+              {file.sample_query && (
+                <div className="guide-rule-query">
+                  <CopyBlock
+                    code={file.sample_query}
+                    note="完整 IRI 免去前缀映射；宾语留变量，IRI 与字面量都能查。"
+                    label="规则样例查询"
+                  />
+                  {onFillSparql && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => onFillSparql(file.sample_query as string)}
+                    >
+                      填入查询框
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="guide-rule-preview">
+                <button
+                  type="button"
+                  className="btn secondary"
+                  disabled={previewBusy}
+                  onClick={() => void runPreview()}
+                >
+                  {previewBusy ? '预览中…' : '预览这条规则'}
+                </button>
+                <span className="guide-muted">预览不改动当前本体</span>
+                {previewError && <div className="guide-blocked">预览失败：{previewError}</div>}
+                {previewFile && (
+                  <div className="guide-rule-preview-result">
+                    <div className="guide-rule-caption">
+                      预览派生（不改动本体） <b>{previewFile.derived ?? 0}</b> 条
+                      {previewFile.derived_truncated && (
+                        <span className="guide-muted">（只列前 {previewTriples.length} 条，未列全）</span>
+                      )}
+                    </div>
+                    {previewFile.error ? (
+                      <div className="guide-blocked">错误：{previewFile.error}</div>
+                    ) : (
+                      renderTriples(previewTriples, showAllPreview, setShowAllPreview)
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </details>
+    </li>
+  );
+}
+
 export default function DomainGuidePage({
   guide, error, loading, onRetry, onImport, onReloadDomain, onSwitchDomain, mcpSync, onPropose,
-  onOpenProof,
+  onOpenProof, onFillSparql,
 }: Props) {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [active, setActive] = useState<SectionId>('overview');
@@ -1318,6 +1464,13 @@ export default function DomainGuidePage({
                 site="hint"
               />
             </p>
+            <p className="guide-muted">
+              <TermText
+                text="规则推出的结论在推理闭包里。要只看自己写进去的数据，把查询口径切到「断言图」。"
+                scope="examples"
+                site="reasoning-scope"
+              />
+            </p>
 
             {showFirstRun && (
               <div className="guide-first-run" role="note">
@@ -1472,6 +1625,18 @@ export default function DomainGuidePage({
                   write
                   endpoint="/api/domains/current/capabilities/apply"
                   frameworkCaps={frameworkCaps}
+                  footer={(
+                    <div className="guide-gate">
+                      <b>改本体要走确认，写入不可撤销</b>：
+                      <TermText
+                        text={imported || generic
+                          ? '当前没有注册任何写入能力，能调的只有只读查询（见本组与只读能力组）。'
+                          : '写操作只走本组变更能力，并且必须走既有确认流程；写入不可逆。'}
+                        scope="trust"
+                        site="gate"
+                      />
+                    </div>
+                  )}
                 />
                 <CapabilityGroup
                   title="其他已声明能力"
@@ -1520,10 +1685,10 @@ export default function DomainGuidePage({
           </section>
 
           <section id="guide-trust" className="guide-section">
-            <div className="guide-section-head"><span>04</span><h2>凭什么可信、什么会被拦</h2></div>
+            <div className="guide-section-head"><span>04</span><h2>凭什么可信</h2></div>
             <p className="guide-section-hint">
               <TermText
-                text="左边是可核验的证据，右边是真正会拦住写操作的那一层——不是作者声明的边界清单。"
+                text="左边是可核验的证据，右边是本次推理的实际状态。这里不拦任何操作——写操作只在第 03 问的变更能力里。"
                 scope="trust"
                 site="hint"
               />
@@ -1595,42 +1760,47 @@ export default function DomainGuidePage({
                 </p>
               </div>
               <div className="guide-card">
-                <h3>什么会被拦</h3>
+                <h3>推理层状态</h3>
                 {runtime.rules ? (
                   <div className="guide-rules">
-                    <div className="guide-kv"><span>整体状态</span><b>{runtime.rules.ok ? '规则校验通过' : '有错误'}</b></div>
-                    <div className="guide-kv"><span>派生三元组</span><b>{runtime.rules.total_derived ?? '—'}</b></div>
-                    <div className="guide-kv"><span>物化 / 规则耗时</span><b>{runtime.rules.materialize_ms ?? '—'} ms / {runtime.rules.elapsed_ms ?? '—'} ms</b></div>
+                    <div className="guide-kv"><span>规则执行</span><b>{runtime.rules.ok ? '成功' : '有错误'}</b></div>
+                    <div className="guide-kv"><span>本次新增结论</span><b>{runtime.rules.total_derived ?? '—'} 条</b></div>
+                    <p className="guide-muted guide-rule-note">
+                      <TermText
+                        text="这是规则层（rules/*.ttl）本次推理新增的结论，与上方物化推出来的数不是同一口径：规则派生只由规则文件产出，物化是 OWL RL 闭包。"
+                        scope="trust"
+                        site="rules-scope"
+                      />
+                    </p>
                     {runtime.rules.files.length > 0 && (
                       <ul className="guide-rule-files">
                         {runtime.rules.files.map((file) => (
-                          <li key={file.file}>
-                            <code>{file.file}</code>
-                            <span>{file.error ? `错误：${file.error}` : `新增 ${file.derived ?? 0} 条`}</span>
-                          </li>
+                          <RuleFileItem key={file.file} file={file} onFillSparql={onFillSparql} />
                         ))}
                       </ul>
                     )}
+                    <details className="guide-rule-cost">
+                      <summary>激活耗时（排查用）</summary>
+                      <div className="guide-kv"><span>物化 / 规则</span><b>{runtime.rules.materialize_ms ?? '—'} ms / {runtime.rules.elapsed_ms ?? '—'} ms</b></div>
+                      <p className="guide-muted">本次引擎重建的一次性开销，与查询、写操作无关；规模变大后用它判断是不是引擎变慢。</p>
+                    </details>
                   </div>
                 ) : (
                   <div className="guide-empty-inline">
                     <TermText
-                      text="当前领域没有加载规则层（rules/*.ttl），因此没有业务约束要执行；带规则层的领域包会在这里显示「是否规则校验通过 / 派生多少条 / 哪个文件报错」。"
+                      text="当前领域没有加载规则层（rules/*.ttl），因此没有规则要执行；带规则层的领域包会在这里显示「规则是否成功 / 新增多少条结论 / 每个文件派生什么」。"
                       scope="trust"
                       site="rules-empty"
                     />
                   </div>
                 )}
-                <div className="guide-gate">
-                  <b>真实闸门在能力层</b>：
+                <p className="guide-muted">
                   <TermText
-                    text={imported || generic
-                      ? '当前没有注册任何写入能力，能调的只有只读查询（见第 03 问的变更能力组）。'
-                      : '写操作只走第 03 问的变更能力，并且必须走既有确认流程；写入不可逆。'}
+                    text="规则推出的结论在推理闭包里。要只看自己写进去的数据，把查询口径切到「断言图」。"
                     scope="trust"
-                    site="gate"
+                    site="rules-reasoning"
                   />
-                </div>
+                </p>
               </div>
             </div>
           </section>

@@ -94,6 +94,12 @@ export default function App() {
     setViewMode('diff');
     setSelectedId(subject || null);
   };
+  // #534：04 规则样例的「填入查询框」——切到图谱、打开 SPARQL 面板并回填，不自动执行。
+  const fillSparqlFromGuide = (query: string) => {
+    gotoGraph();
+    setSparqlText(query);
+    setSparqlOpen(true);
+  };
   // 图谱概览里的「去当前领域」用普通 <a href="#guide">，这里跟随 hash 切页。
   useEffect(() => {
     const onHashChange = () => {
@@ -141,6 +147,8 @@ export default function App() {
     hint: string;
   } | null>(null);
   const [sparqlResult, setSparqlResult] = useState<QueryVisualResult | null>(null);
+  // #534：查询口径——推理闭包（缺省，规则派生 / 物化结论可见）或断言图（只看写进去的数据）。
+  const [sparqlReasoning, setSparqlReasoning] = useState<'owlrl' | 'none'>('owlrl');
 
   // #384：两个左上浮层互斥。回调身份必须稳定，否则 GraphView 的 effect 会在
   // 每次 App 重渲染时重复触发，把刚打开的查询面板又关掉。
@@ -159,7 +167,7 @@ export default function App() {
     setSparqlError(null);
     setSparqlEscapeFix(null);
     try {
-      setSparqlResult(await api.queryVisual(text));
+      setSparqlResult(await api.queryVisual(text, sparqlReasoning));
     } catch (e) {
       setSparqlError(`查询失败：${e instanceof Error ? e.message : String(e)}`);
       // #382：只在已经报错后给线索，不拦截、不自动改写；合法字面量内的转义不算命中
@@ -193,6 +201,27 @@ export default function App() {
           收起
         </button>
       </div>
+      <div className="graph-sparql-reasoning" role="radiogroup" aria-label="查询口径">
+        <label>
+          <input
+            type="radio"
+            name="sparql-reasoning"
+            checked={sparqlReasoning === 'owlrl'}
+            onChange={() => setSparqlReasoning('owlrl')}
+          />
+          推理闭包
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="sparql-reasoning"
+            checked={sparqlReasoning === 'none'}
+            onChange={() => setSparqlReasoning('none')}
+          />
+          断言图
+        </label>
+      </div>
+      <p className="graph-sparql-hint">推理新增的结论在结果表里，图上只高亮已有节点。</p>
       <textarea
         className="graph-sparql-input"
         rows={3}
@@ -790,6 +819,7 @@ export default function App() {
             mcpSync={mcpSync}
             onPropose={proposeFromGuide}
             onOpenProof={openProofFromGuide}
+            onFillSparql={fillSparqlFromGuide}
           />
         ) : page === 'cq' ? (
           // key 跟着当前领域走：切领域后 CQ 集 / 训练现场 / 时间线一起按新身份重读，不跨领域串数据

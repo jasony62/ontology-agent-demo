@@ -157,6 +157,35 @@ def test_health_exposes_rules_report(matched_api):
     assert {"elapsed_ms", "materialize_ms"} <= set(rules)
 
 
+def test_rules_preview_is_read_only(matched_api):
+    """#534 验收⑦⑧：预览端点返回 preview:true，且不改引擎图、不写盘。"""
+    ns = matched_api
+    client = ns.client
+    engine = ns.manager.current().engine
+    before = len(engine.g)
+    r = client.post("/api/domains/current/rules/preview",
+                    json={"file": "R5_high_risk_manual.ttl"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["preview"] is True
+    entry = next(f for f in data["files"] if f["file"] == "R5_high_risk_manual.ttl")
+    assert entry["label"] == "R5 高风险无人接手需人工介入"
+    assert entry["rule_count"] == 1
+    # 与一次直接 dry_run 同口径
+    direct = apply_rules(engine, [ns.package / "rules" / "R5_high_risk_manual.ttl"],
+                         dry_run=True)
+    assert entry["derived"] == direct["files"][0]["derived_new"]
+    assert len(engine.g) == before
+
+
+def test_rules_preview_rejects_path_like_names(matched_api):
+    """#534 验收⑨：只按文件名匹配，拒绝路径片段与绝对路径（404）。"""
+    client = matched_api.client
+    for name in ("../x.ttl", "/etc/passwd", "sub/R5_high_risk_manual.ttl", "missing.ttl"):
+        r = client.post("/api/domains/current/rules/preview", json={"file": name})
+        assert r.status_code == 404, name
+
+
 def test_bad_rule_file_degrades_with_diagnostics(matched_api):
     """验收⑥：故意放一个语法错误的 rules/*.ttl → 领域仍可激活，
     health 报出该文件名与错误类型（不静默忽略，但也不用领域宕机换）。"""

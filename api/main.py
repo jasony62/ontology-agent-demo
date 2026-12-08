@@ -127,7 +127,7 @@ from .schemas import (
     AdviceDispositionRequest, AdviceRequestCreate,
     AdviceRoundOpenRequest, AdviceRoundCloseRequest,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest, AdviceRequirementsMergeRequest,
-    QueryVisualRequest,
+    QueryVisualRequest, RulesPreviewRequest,
 )
 from .response_schemas import (
     ClassesResponse,
@@ -1002,7 +1002,14 @@ def _rules_summary(report: dict | None) -> dict | None:
         path = item.get("file")
         files.append({
             "file": os.path.basename(str(path)) if path else "?",
+            # #534：业务语义 / 派生样例 / 可复制查询一并透出，界面不再只有文件名。
+            "label": item.get("label") or "",
+            "comment": item.get("comment") or "",
+            "rule_count": item.get("rule_count", len(item.get("rules") or [])),
             "derived": item.get("derived_new"),
+            "derived_triples": item.get("derived_triples") or [],
+            "derived_truncated": bool(item.get("derived_truncated")),
+            "sample_query": item.get("sample_query"),
             "error": item.get("error"),
         })
     return {
@@ -1922,11 +1929,16 @@ def sparql_query(req: SparqlRequest):
 def sparql_query_visual(req: QueryVisualRequest):
     """SPARQL 查询 + 图谱高亮（#374），与 /api/query 同契约、同一超时口径。
 
+    `reasoning` 与 /api/query 同口径（#534）：`owlrl` 查推理闭包（规则派生、
+    物化结论可见），`none` 查断言图（源文件 + 会话断言）。高亮映射固定在断言图，
+    闭包新增的边查得到、未必点亮得到，这是已知限制。
+
     给调用方：`edges` 依赖 SPARQL 投影变量——谓词写成常量、或 s/p/o 没全投影时
     拼不出边，只亮节点，这是查询语义决定的预期行为。
     """
+    reasoning = _reasoning_param(str(req.reasoning))
     try:
-        return ENGINE.query_visual(req.sparql)
+        return ENGINE.query_visual(req.sparql, reasoning=reasoning)
     except SparqlTimeoutError as exc:
         raise HTTPException(
             status_code=408,
@@ -1935,6 +1947,41 @@ def sparql_query_visual(req: QueryVisualRequest):
                     "hint": "请缩小查询范围或加 LIMIT，或调整两段超时环境变量"})
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"SPARQL 执行失败: {exc}")
+
+
+@app.post(
+    "/api/domains/current/rules/preview",
+    tags=["通用查询"],
+    summary="只读预览单条规则文件的派生结果",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "与激活报告同形的 `files[]` 摘要（label / comment / 派生样例 / "
+                "sample_query），并带 `preview: true`；引擎图与磁盘均未改动。"
+            ),
+        },
+        **ERROR_400,
+        **ERROR_404,
+    },
+)
+def rules_preview(req: RulesPreviewRequest):
+    """在引擎图副本上执行单条规则文件（#534）：不改当前本体、不写盘。
+
+    只按文件名匹配当前领域 `rules/` 清单，不接受路径片段或绝对路径——
+    否则调用方可以借这个入口读任意文件。
+    """
+    from reasoner.rules import apply_rules, discover_rules
+
+    name = str(req.file or "").strip()
+    if not name or Path(name).name != name:
+        raise HTTPException(status_code=404, detail=f"规则文件不存在：{name or '（空）'}")
+    matched = next((path for path in discover_rules() if path.name == name), None)
+    if matched is None:
+        raise HTTPException(status_code=404, detail=f"规则文件不存在：{name}")
+    report = apply_rules(ENGINE, rules_paths=[matched], dry_run=True)
+    summary = _rules_summary(report) or {}
+    return {**summary, "preview": True}
 
 
 @app.post(

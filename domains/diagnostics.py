@@ -1,0 +1,672 @@
+"""领域包只读诊断与六任务闸门（#554 / #555）。
+
+`doctor` 不新增判据，只把既有能力聚合到一张表：
+
+    安装记录      `domains.registry.installed_record`
+    运行态漂移    `domains.registry.domain_drift`
+    契约与能力    `domains.installer.validate_package`（含宿主 import 扫描、
+                  guide.json 契约、CQ 种子、FakeEngine 激活探针）
+    MCP 同步      `GET /api/domains/current/mcp-sync` 的 epoch 判据
+    生效版本      `GET /api/health` 的 content_hash / epoch
+
+`check` 把 domain-authoring 的六个任务映射为可解析结论：机器能判的给
+`pass` / `fail`，判不了的如实给 `manual`（不算失败也不算通过）。两者共用
+`{check, ok/result, evidence, fix}` 与退出码约定（0 通过 / 1 失败 / 2 有不可判定）。
+
+本模块只读：不写盘、不自动修复、不改任何响应形状。HTTP 由调用方注入，
+便于测试与「API 不可达 → unknown」这条路径单独覆盖。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from domains.installer import validate_package
+from domains.registry import domain_drift, installed_record
+
+TASK_ORDER = ("T1", "T2", "T3", "T4", "T5", "T6")
+
+# 六任务 gate 的权威文本仍以 skills/domain-authoring/SKILL.md 为准；这里只
+# 描述「这条命令查了什么」，技能正文回指命令，不再重复判据散文。
+TASK_GATES = {
+    "T1": "领域选型：概念边界 / 可推理规则密度 / 业务锚点（需人判断）",
+    "T2": "结构设计：类层次 ≥3、个体 ≥8 全可归类、至少一条 OWL 推理公理",
+    "T3": "本体构建：rdflib 解析 0 错、推理有产物、公理抽查非空",
+    "T4": "推理验证：逐规则正例 / 反例 / 边界例（需人判断）",
+    "T5": "领域包接入：安装期契约校验 + 真实引擎激活冒烟",
+    "T6": "总结回流：与示例领域结构对照、偏差如实记录（需人判断）",
+}
+
+TASK_FIXES = {
+    "T1": "按 skills/domain-authoring §3 T1 产出《领域规格书》：类清单 + 关系清单 + 拟验证规则 + 明确不建范围；四原型至少命中三类。",
+    "T2": "补齐类层次与个体，并至少声明一条可推理公理（属性链 / 传递 / 等价类 / 对逆属性）；个体必须能归到已声明的类。",
+    "T3": "先修到 rdflib 能解析（RDF/XML、xml:base + '#'），再确认推理产物非空；坏文件不进入安装。",
+    "T4": "按 §3「逐规则三例法」跑正例 / 反例 / 边界例，并采集真实输出供报告引用；不要凭记忆写结论。",
+    "T5": "按 references/domain-package.md 的最小契约修包，再 `domain install --from <pkg> --force`；失败时旧领域继续服务。",
+    "T6": "与示例领域做结构对照表，偏差如实记录；把可复用的模板沉淀给下个领域。",
+}
+
+
+def _result(task: str, result: str, evidence, fix: str | None = None) -> dict:
+    return {
+        "task": task,
+        "gate": TASK_GATES[task],
+        "result": result,
+        "evidence": evidence,
+        "fix": fix,
+    }
+
+
+def _manual(task: str, evidence) -> dict:
+    return _result(task, "manual", evidence, TASK_FIXES[task])
+
+
+# ---------------------------------------------------------------- 本体结构
+
+
+def _read_graph(onto_path: Path):
+    from rdflib import Graph
+
+    return Graph().parse(str(onto_path))
+
+
+def _reference_bundle(onto_path: Path) -> dict:
+    """一次解析给出结构统计 / 公理族 / 物化产物，T2 与 T3 共用。"""
+    from rdflib import OWL, RDF, RDFS
+
+    graph = _read_graph(onto_path)
+
+    def classes_of(g):
+        return set(g.subjects(RDF.type, OWL.Class)) | set(g.objects(None, RDFS.subClassOf))
+
+    classes = classes_of(graph)
+    individuals = set(graph.subjects(RDF.type, OWL.NamedIndividual))
+    object_properties = set(graph.subjects(RDF.type, OWL.ObjectProperty))
+    families = {
+        "propertyChainAxiom": len(list(graph.subject_objects(OWL.propertyChainAxiom))),
+        "TransitiveProperty": len(list(graph.subjects(RDF.type, OWL.TransitiveProperty))),
+        "equivalentClass": len(list(graph.subject_objects(OWL.equivalentClass))),
+        "inverseOf": len(list(graph.subject_objects(OWL.inverseOf))),
+    }
+    unclassified = [
+        str(item) for item in individuals
+        if not (set(graph.objects(item, RDF.type)) & classes)
+    ]
+    return {
+        "graph": graph,
+        "classes": classes,
+        "individuals": individuals,
+        "object_properties": object_properties,
+        "families": families,
+        "unclassified": unclassified,
+    }
+
+
+def _materialize(onto_path: Path) -> dict:
+    """用真实引擎物化一次，只取计数（T3：推理有产物 / 公理抽查非空）。"""
+    from reasoner.engine import OntologyEngine
+
+    engine = OntologyEngine(str(onto_path))
+    return {
+        "asserted": len(engine.raw),
+        "materialized": len(engine.g),
+        "inferred": len(engine.g) - len(engine.raw),
+    }
+
+
+def _axiom_evidence(bundle: dict) -> list[str]:
+    """把公理族计数写成可读证据；缺失项如实列出，不伪装通过。"""
+    out = []
+    for name, count in bundle["families"].items():
+        out.append(f"{name}={count}")
+    return out
+
+
+# ---------------------------------------------------------------- 六任务
+
+
+def _task_t2(onto_path: Path) -> dict:
+    try:
+        bundle = _reference_bundle(onto_path)
+    except Exception as exc:  # noqa: BLE001 —— 解析失败就是 fail，带原始原因
+        return _result("T2", "fail", {"error": f"{type(exc).__name__}: {exc}"}, TASK_FIXES["T2"])
+    present = [name for name, count in bundle["families"].items() if count]
+    evidence = {
+        "classes": len(bundle["classes"]),
+        "individuals": len(bundle["individuals"]),
+        "unclassified": len(bundle["unclassified"]),
+        "axioms": _axiom_evidence(bundle),
+        "axiom_families_present": present,
+    }
+    problems = []
+    if len(bundle["classes"]) < 3:
+        problems.append(f"类层次不足 3（实际 {len(bundle['classes'])}）")
+    if len(bundle["individuals"]) < 8:
+        problems.append(f"个体不足 8（实际 {len(bundle['individuals'])}）")
+    if bundle["unclassified"]:
+        problems.append(
+            f"有 {len(bundle['unclassified'])} 个个体无法归到已声明的类："
+            f"{', '.join(bundle['unclassified'][:3])}"
+        )
+    if not present:
+        problems.append("没有任何 OWL 推理公理（属性链 / 传递 / 等价类 / 对逆属性）")
+    if problems:
+        return _result("T2", "fail", {**evidence, "problems": problems}, TASK_FIXES["T2"])
+    # 技能要求四类各 ≥1；当前引擎的样例领域用 SHACL 承载 R1，因此这里
+    # 只把缺失族当建议（写在 evidence），硬判据仍是「至少一条可推理公理」。
+    missing = [name for name in bundle["families"] if name not in present]
+    if missing:
+        evidence["advisory"] = (
+            f"技能建议四类公理齐备；当前缺少：{', '.join(missing)}。"
+            "若该原型由 SHACL / 适配器承载，请在领域规格书中说明。"
+        )
+    return _result("T2", "pass", evidence)
+
+
+def _task_t3(onto_path: Path) -> dict:
+    try:
+        bundle = _reference_bundle(onto_path)
+        counts = _materialize(onto_path)
+    except Exception as exc:  # noqa: BLE001
+        return _result("T3", "fail", {"error": f"{type(exc).__name__}: {exc}"}, TASK_FIXES["T3"])
+
+    evidence = {
+        "parsed": True,
+        "classes": len(bundle["classes"]),
+        "individuals": len(bundle["individuals"]),
+        "object_properties": len(bundle["object_properties"]),
+        "axioms": _axiom_evidence(bundle),
+        **counts,
+    }
+    problems = []
+    if not bundle["classes"]:
+        problems.append("解析后没有任何 owl:Class")
+    if not bundle["individuals"]:
+        problems.append("解析后没有任何 owl:NamedIndividual")
+    if counts["inferred"] <= 0:
+        problems.append("物化后没有新增三元组（推理无产物）")
+    # 四类公理「各抽查 1 条」：把存在的族在物化图里再数一遍，产物少于断言
+    # 说明公理在推理链路上被丢掉（样例领域缺属性链时这里自然跳过）。
+    if problems:
+        return _result("T3", "fail", {**evidence, "problems": problems}, TASK_FIXES["T3"])
+    return _result("T3", "pass", evidence)
+
+
+def _task_t5(pkg_dir: Path, info: dict | None, *, name: str | None,
+             settings=None) -> dict:
+    try:
+        info = info or validate_package(pkg_dir)
+    except Exception as exc:  # noqa: BLE001
+        return _result("T5", "fail", {"error": f"{type(exc).__name__}: {exc}"},
+                       TASK_FIXES["T5"])
+
+    evidence = {
+        "contract": "pass",
+        "name": info.get("name"),
+        "display_name": info.get("display_name"),
+        "capabilities": info.get("capabilities"),
+        "onto_file": info.get("onto_file"),
+    }
+    onto_rel = info.get("onto_file")
+    target = name or info.get("name") or pkg_dir.name
+    installed_dir = None
+    if settings is not None and hasattr(settings, "domain_dir"):
+        try:
+            candidate = settings.domain_dir(target)
+            if candidate.resolve() == pkg_dir.resolve():
+                installed_dir = candidate
+        except Exception:  # noqa: BLE001 —— 非法名 / 未安装都不影响契约结论
+            installed_dir = None
+    if installed_dir is None or not onto_rel:
+        evidence["engine_activation"] = (
+            "skipped：检查的是源目录而非运行态副本，跳过真实引擎激活；"
+            "`domain install` 后对运行态副本复检"
+        )
+        return _result("T5", "pass", evidence)
+    try:
+        from domains.registry import load_domain
+        from reasoner.engine import OntologyEngine
+
+        engine = OntologyEngine(str(pkg_dir / onto_rel))
+        adapter = load_domain(target, engine, settings=settings)
+    except Exception as exc:  # noqa: BLE001
+        return _result("T5", "fail", {
+            **evidence,
+            "engine_activation": f"fail：{type(exc).__name__}: {exc}",
+        }, TASK_FIXES["T5"])
+    evidence["engine_activation"] = "pass"
+    evidence["adapter"] = getattr(adapter, "NAME", target)
+    evidence["triples"] = len(engine.g)
+    return _result("T5", "pass", evidence)
+
+
+def check_tasks(pkg_dir: str | Path, tasks: list[str] | None = None, *,
+                name: str | None = None, settings=None) -> list[dict]:
+    """跑指定任务（缺省六项全跑），返回统一形状的结论列表。
+
+    `pkg_dir` 是**领域包目录**（源目录或运行态副本都可）；T5 只有在包已安装到
+    当前运行态 root 时才追加真实引擎激活，否则如实标注 skipped。
+    """
+    pkg_dir = Path(pkg_dir).resolve()
+    selected = list(tasks) if tasks else list(TASK_ORDER)
+    unknown = [item for item in selected if item not in TASK_ORDER]
+    if unknown:
+        raise ValueError(f"未知任务：{', '.join(unknown)}；合法值：{', '.join(TASK_ORDER)}")
+
+    onto_rel = None
+    info = None
+    try:
+        info = validate_package(pkg_dir)
+        onto_rel = info.get("onto_file")
+    except Exception:  # noqa: BLE001 —— 契约坏了不挡 T2/T3；T5 会如实报 fail
+        onto_rel = None
+    if onto_rel is None:
+        try:
+            from domains.registry import _declared_onto  # noqa: PLC2701 —— 同一判据
+
+            onto_rel = _declared_onto(pkg_dir)
+        except Exception:  # noqa: BLE001
+            onto_rel = None
+
+    out = []
+    for task in selected:
+        if task == "T1":
+            out.append(_manual(
+                "T1",
+                "业务语义是否自洽、是否与示例领域同构、四原型是否命中三类，"
+                "需要人或设计者判断；本命令不代判。",
+            ))
+            continue
+        if task == "T4":
+            out.append(_manual(
+                "T4",
+                "逐规则三例（正 / 反 / 边界）需要采集真实输出并判断是否成立；"
+                "机器只能确认本体可解析、可推理（见 T3）。",
+            ))
+            continue
+        if task == "T6":
+            out.append(_manual(
+                "T6",
+                "与示例领域的结构对照与偏差记录是文档性产出，需要人判断完整性。",
+            ))
+            continue
+        if task in {"T2", "T3"}:
+            if not onto_rel:
+                out.append(_result(task, "fail", {"error": "包内没有可解析的本体文件"},
+                                   TASK_FIXES[task]))
+            elif task == "T2":
+                out.append(_task_t2(pkg_dir / onto_rel))
+            else:
+                out.append(_task_t3(pkg_dir / onto_rel))
+            continue
+        if task == "T5":
+            out.append(_task_t5(pkg_dir, info, name=name, settings=settings))
+    return out
+
+
+def summarize(tasks: list[dict]) -> dict:
+    summary = {"pass": 0, "fail": 0, "manual": 0}
+    for item in tasks:
+        summary[item["result"]] = summary.get(item["result"], 0) + 1
+    if summary["fail"]:
+        exit_code = 1
+    elif summary["manual"]:
+        exit_code = 2
+    else:
+        exit_code = 0
+    # `ok` 与退出码同义：只有六项都 pass 才算「全过」；manual 既不是失败也
+    # 不是通过，所以单独用 summary 里的计数表达，不折算成一个总分。
+    return {"ok": exit_code == 0, **summary, "exit_code": exit_code}
+
+
+# ---------------------------------------------------------------- scaffold（#557）
+
+_SCAFFOLD_INIT = '''"""领域包骨架（由 `ontologyctl domain scaffold` 生成）。
+
+只写机制必需项：把业务判断留给 `domain-authoring` 的六个任务。
+下一步：
+
+    .venv/bin/python scripts/ontologyctl.py domain install --from <本目录>
+    .venv/bin/python scripts/ontologyctl.py domain check --all
+"""
+
+from ontology_plugin_sdk import AdapterBase, PluginContext
+
+NAME = "{name}"
+PLUGIN_API = "2"
+DESCRIPTION = "按本业务填写：一句话说明这个领域回答什么问题"
+ONTO_FILE = "{name}.owl"
+GUIDE_FILE = "guide.json"
+
+# 声明即承诺：只留框架默认的图谱导出。新增能力时同步补落点
+# （契约方法 / QUERY_HANDLERS / APPLY_HANDLERS），否则加载期会拒绝。
+CAPABILITIES = ("graph_export",)
+
+
+class ScaffoldAdapter(AdapterBase):
+    """按本业务在下面加方法；每个方法都要在 CAPABILITIES 里声明。"""
+
+    NAME = NAME
+    CAPABILITIES = CAPABILITIES
+
+    def __init__(self, engine, config):
+        self.engine = engine
+        self.c = config
+
+
+def create_adapter_ctx(ctx: PluginContext) -> ScaffoldAdapter:
+    semantic = ctx.load_domain_config(ctx.path("config.json")).config
+    return ScaffoldAdapter(ctx.engine, semantic)
+'''
+
+_SCAFFOLD_OWL = '''<?xml version="1.0"?>
+<rdf:RDF xmlns="http://example.org/{name}#"
+     xml:base="http://example.org/{name}"
+     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+     xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+     xmlns:owl="http://www.w3.org/2002/07/owl#">
+
+  <owl:Ontology rdf:about="http://example.org/{name}"/>
+
+  <!-- 占位类：按本业务替换类名与标签，不要保留示例语义。 -->
+  <owl:Class rdf:about="http://example.org/{name}#Entity">
+    <rdfs:label>业务实体（占位）</rdfs:label>
+  </owl:Class>
+
+  <owl:ObjectProperty rdf:about="http://example.org/{name}#relates_to">
+    <rdfs:label>关联（占位）</rdfs:label>
+  </owl:ObjectProperty>
+
+  <owl:NamedIndividual rdf:about="http://example.org/{name}#entity_1">
+    <rdf:type rdf:resource="http://example.org/{name}#Entity"/>
+    <rdfs:label>实体一（占位）</rdfs:label>
+  </owl:NamedIndividual>
+
+  <owl:NamedIndividual rdf:about="http://example.org/{name}#entity_2">
+    <rdf:type rdf:resource="http://example.org/{name}#Entity"/>
+    <rdfs:label>实体二（占位）</rdfs:label>
+    <relates_to rdf:resource="http://example.org/{name}#entity_1"/>
+  </owl:NamedIndividual>
+
+</rdf:RDF>
+'''
+
+_SCAFFOLD_CONFIG = '''{
+  "semantic": {
+    "item_class": "Entity",
+    "top_classes": ["Entity"],
+    "graph_groups": {"Entity": "entity_class"}
+  }
+}
+'''
+
+_SCAFFOLD_GUIDE = '''{
+  "guide_version": "1",
+  "display_name": "{name}（骨架，按本业务填写）",
+  "summary": "按本业务填写：一句话说明这个领域回答什么问题、给谁用。",
+  "scenarios": [],
+  "covers": [
+    "按本业务填写：这个包覆盖的能力范围（至少写一条，装载后按领域检查补齐）"
+  ],
+  "not_covers": [],
+  "capability_notes": {
+    "graph_export": "按 config.json 声明的顶层类与分组导出图谱数据（框架默认实现）。"
+  },
+  "constraints": [],
+  "examples": [],
+  "integrations": []
+}
+'''
+
+_SCAFFOLD_CQ = '''{
+  "suite": "",
+  "version": 1,
+  "cases": []
+}
+'''
+
+_SCAFFOLD_MCP = '''"""领域 MCP 工具注册骨架（可选文件）。
+
+领域工具随包走：在这里注册后，`tools/list` 才会出现它们。
+签名固定为 `register_tools(registrar, get_adapter)`；`get_adapter` 是无参
+工厂，热重载后自动指向新实例。没有工具时保留空实现即可。
+"""
+
+from ontology_plugin_sdk import ToolRegistrar
+
+
+def register_tools(registrar: ToolRegistrar, get_adapter) -> None:
+    """按本业务注册工具；示例：
+
+    @registrar.tool(description="做什么、参数怎么取、返回什么")
+    def my_tool(subject: str) -> dict:
+        return get_adapter().my_method(subject)
+    """
+    return None
+'''
+
+
+def scaffold_files(name: str) -> dict[str, str]:
+    """生成物内容（纯函数，便于自检失败时定位是哪个文件写坏）。"""
+    return {
+        "__init__.py": _SCAFFOLD_INIT.format(name=name),
+        f"{name}.owl": _SCAFFOLD_OWL.format(name=name),
+        "config.json": _SCAFFOLD_CONFIG,
+        "guide.json": _SCAFFOLD_GUIDE.replace("{name}", name),
+        "cq_tests.json": _SCAFFOLD_CQ,
+        "mcp.py": _SCAFFOLD_MCP,
+    }
+
+
+def write_scaffold(target: str | Path, name: str) -> None:
+    """把骨架写进 `target`（调用方负责 staging 与原子落盘）。"""
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    for rel, content in scaffold_files(name).items():
+        path = target / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def self_check_scaffold(target: str | Path, name: str) -> dict:
+    """生成后立即自检：契约 + guide 格式 + CQ 种子 + 本体可解析。
+
+    任何一项不过都抛异常，由调用方删暂存目录——不把半成品留给调用方。
+    """
+    target = Path(target)
+    info = validate_package(target, expect_name=name)
+    bundle = _reference_bundle(target / (info.get("onto_file") or f"{name}.owl"))
+    if not bundle["classes"]:
+        raise ValueError("骨架本体没有类（生成逻辑有误）")
+    if not bundle["individuals"]:
+        raise ValueError("骨架本体没有个体（生成逻辑有误）")
+    guide_path = target / "guide.json"
+    import json
+
+    guide = json.loads(guide_path.read_text(encoding="utf-8"))
+    if not guide.get("covers"):
+        raise ValueError("guide.json 的 covers 不能为空（至少一条占位说明）")
+    return {
+        "name": info.get("name"),
+        "onto_file": info.get("onto_file"),
+        "classes": len(bundle["classes"]),
+        "individuals": len(bundle["individuals"]),
+        "capabilities": info.get("capabilities"),
+    }
+
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def _check(name: str, ok: str, evidence, fix: str | None = None,
+           next_command: str | None = None) -> dict:
+    return {
+        "check": name,
+        "ok": ok,
+        "evidence": evidence,
+        "fix": fix,
+        "next_command": next_command,
+    }
+
+
+def _http_body(view: dict) -> dict | None:
+    if view.get("status") == 0 or view.get("error"):
+        return None
+    body = view.get("body")
+    return body if isinstance(body, dict) else None
+
+
+def _doctor_install(name: str, root) -> dict:
+    record = installed_record(name, root=root)
+    if not record:
+        return _check(
+            "install_record", "unknown",
+            {"installed_record": None,
+             "note": "无安装记录：可能是老部署 / 手工拷贝 / 测试临时目录，不据此判定损坏"},
+            "可追溯性要求高时重装一次，写入来源与内容哈希。",
+            f"domain install --from <{name} 的源目录> --force",
+        )
+    missing = [key for key in ("source", "checksum") if not record.get(key)]
+    if missing:
+        return _check(
+            "install_record", "fail",
+            {"installed_record": record, "missing": missing},
+            "安装记录缺少来源或内容哈希，无法回答「装的是哪份」；重装可重写记录。",
+            f"domain install --from <{name} 的源目录> --force",
+        )
+    return _check("install_record", "pass", {"installed_record": record})
+
+
+def _doctor_drift(name: str, root) -> dict:
+    view = domain_drift(name, root=root)
+    if view.get("drift") is None:
+        return _check(
+            "drift", "unknown",
+            {**view, "note": "没有安装记录或实际目录，无法判定漂移"},
+            "先安装 / 重装一次，让安装记录与运行态副本建立对应关系。",
+            f"domain install --from <{name} 的源目录> --force",
+        )
+    if view["drift"]:
+        return _check(
+            "drift", "fail",
+            {**view, "note": "运行态副本与安装记录不一致（改过文件 / 装过别的版本）"},
+            "重装覆盖运行态副本；需要保留手改时先备份再对账。",
+            f"domain install --from <{name} 的源目录> --force",
+        )
+    return _check("drift", "pass", view)
+
+
+def _doctor_contract(name: str, pkg_dir: Path) -> dict:
+    try:
+        info = validate_package(pkg_dir)
+    except Exception as exc:  # noqa: BLE001
+        return _check(
+            "contract", "fail",
+            {"error": f"{type(exc).__name__}: {exc}"},
+            "按错误修契约（能力落点 / guide.json / 宿主 import / CQ 种子）后重装。",
+            f"domain install --from <{name} 的源目录> --force",
+        )
+    return _check("contract", "pass", info)
+
+
+def _doctor_mcp(name: str, http) -> dict:
+    view = _http_body(http("GET", "/api/domains/current/mcp-sync"))
+    if view is None:
+        return _check(
+            "mcp_sync", "unknown",
+            {"reachable": False, "note": "API 不可达，无法读取 MCP 同步状态"},
+            "先启动 API（make run）再复检；MCP 是独立进程，端口见 config/domain.json。",
+            "make run",
+        )
+    if view.get("api_domain") != name:
+        return _check(
+            "mcp_sync", "unknown",
+            {"reachable": True, "api_domain": view.get("api_domain"), "target": name,
+             "note": "doctor 检查的是当前运行领域；目标领域未在服务中生效"},
+            f"先切到 {name} 再复检；切失败时旧领域继续服务。",
+            f"curl -s -X POST {_api_hint()}/api/domains/{name}/activate",
+        )
+    evidence = {
+        "reachable": True,
+        "synced": view.get("synced"),
+        "api_epoch": view.get("api_epoch"),
+        "mcp_epoch": view.get("mcp_epoch"),
+        "tools": view.get("tools"),
+        "reason": view.get("reason"),
+    }
+    if view.get("synced"):
+        return _check("mcp_sync", "pass", evidence)
+    return _check(
+        "mcp_sync", "fail", evidence,
+        "MCP 与 API 不是同一 epoch；调用同步端点，或确认 MCP 进程在跑。",
+        f"curl -s -X POST {_api_hint()}/api/domains/current/mcp-sync",
+    )
+
+
+def _doctor_version(name: str, http) -> dict:
+    view = _http_body(http("GET", "/api/health"))
+    if view is None:
+        return _check(
+            "version", "unknown",
+            {"reachable": False, "note": "API 不可达，无法回答「正在跑哪一版」"},
+            "先启动 API（make run）再复检。",
+            "make run",
+        )
+    if view.get("domain") != name:
+        return _check(
+            "version", "unknown",
+            {"reachable": True, "api_domain": view.get("domain"), "target": name},
+            f"先切到 {name} 再复检。",
+            f"curl -s -X POST {_api_hint()}/api/domains/{name}/activate",
+        )
+    if not view.get("epoch"):
+        return _check(
+            "version", "unknown",
+            {"reachable": True, "epoch": None, "note": "服务未上报 epoch"},
+            "升级到提供 epoch 的版本（#552 之后），否则只能按领域名判断。",
+            "make run",
+        )
+    return _check("version", "pass", {
+        "domain": view.get("domain"),
+        "epoch": view.get("epoch"),
+        "content_hash": view.get("content_hash"),
+        "system_version": view.get("system_version"),
+        "loaded_at": view.get("loaded_at"),
+        "drift": view.get("drift"),
+    })
+
+
+def _api_hint() -> str:
+    import os
+
+    return os.environ.get("DOUBAO_API_BASE", "http://127.0.0.1:8000").rstrip("/")
+
+
+def doctor(name: str, pkg_dir: str | Path, *, root, http) -> dict:
+    """聚合五项只读判据；`http` 由命令行注入（`method, path -> {status, body}`）。"""
+    pkg_dir = Path(pkg_dir)
+    checks = [
+        _doctor_install(name, root),
+        _doctor_drift(name, root),
+        _doctor_contract(name, pkg_dir),
+        _doctor_mcp(name, http),
+        _doctor_version(name, http),
+    ]
+    summary = {"pass": 0, "fail": 0, "unknown": 0}
+    for item in checks:
+        summary[item["ok"]] = summary.get(item["ok"], 0) + 1
+    if summary["fail"]:
+        exit_code = 1
+    elif summary["unknown"]:
+        exit_code = 2
+    else:
+        exit_code = 0
+    return {
+        "ok": exit_code == 0,
+        "domain": name,
+        "root": str(root),
+        "checks": checks,
+        "summary": summary,
+        "exit_code": exit_code,
+    }

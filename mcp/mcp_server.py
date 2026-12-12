@@ -128,11 +128,16 @@ class _ToolNameGuard:
     `_server` 的全部属性透传给领域包，"最小注册面"只是纸面约定；领域包能
     顺手拿到 `remove_tool` 之类的框架内部方法，换 MCP 实现就断。领域需要
     的新能力应该先加到 SDK 的 `ToolRegistrar` 协议里。
+
+    #558：传入 `domain` 时给每个工具套一层留痕。留痕是旁路——开关关闭、
+    写盘失败都只返回 None，不影响工具返回值；`functools.wraps` 保留原签名，
+    MCP SDK 的 `tools/list` 形状不变。
     """
 
-    def __init__(self, server):
+    def __init__(self, server, domain: str | None = None):
         self._server = server
         self._names: set[str] = set()
+        self._domain = domain
 
     def tool(self, *args, **kwargs):
         def deco(fn):
@@ -140,8 +145,29 @@ class _ToolNameGuard:
             if name in self._names:
                 raise ValueError(f"领域 MCP 工具重复注册：{name}")
             self._names.add(name)
-            return self._server.tool(*args, **kwargs)(fn)
+            exposed = self._traced(name, fn) if self._domain else fn
+            return self._server.tool(*args, **kwargs)(exposed)
         return deco
+
+    def _traced(self, name: str, fn):
+        import functools
+        import inspect
+
+        from domains import trace
+
+        @functools.wraps(fn)
+        def wrapper(*a, **kw):
+            result = fn(*a, **kw)
+            try:
+                bound = inspect.signature(fn).bind_partial(*a, **kw)
+                bound.apply_defaults()
+                params = dict(bound.arguments)
+            except (TypeError, ValueError):
+                params = {"args": list(a), "kwargs": kw}
+            trace.record(self._domain, name, params, result, channel="mcp")
+            return result
+
+        return wrapper
 
 
 def build_server(get_engine, get_adapter, domain_name: str, description: str,
@@ -178,7 +204,7 @@ def build_server(get_engine, get_adapter, domain_name: str, description: str,
                 file=sys.stderr, flush=True,
             )
         else:
-            guard = _ToolNameGuard(server)
+            guard = _ToolNameGuard(server, domain=domain_name)
             mod.register_tools(guard, get_adapter)
             server._domain_tool_names = set(guard._names)
     if not hasattr(server, "_domain_tool_names"):
@@ -209,7 +235,7 @@ def register_domain_tools(server, domain_name: str, get_adapter) -> set[str]:
         print(f"[mcp] 领域「{domain_name}」未提供 mcp.py，仅注册通用工具",
               file=sys.stderr, flush=True)
         return set()
-    guard = _ToolNameGuard(server)
+    guard = _ToolNameGuard(server, domain=domain_name)
     mod.register_tools(guard, get_adapter)
     return set(guard._names)
 

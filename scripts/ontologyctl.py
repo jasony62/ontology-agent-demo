@@ -343,7 +343,8 @@ def _domain_use(args) -> dict:
         "default": name,
         "config": saved["config"],
         "note": ("API 可立即切换：POST /api/domains/{name}/activate；"
-                 "MCP 的领域在启动时注册工具，需重启进程才会生效"),
+                 "运行中的 MCP 会随 L2/L3 通知跟进（/control/switch-domain、"
+                 "/control/reload-domain），本次配置供下次启动使用"),
     }
 
 
@@ -437,8 +438,144 @@ def _domain_ensure(args) -> dict:
     return result
 
 
+def _resolve_domain_target(args, *, prefer_src: bool = False):
+    """把 `doctor <pkg>` / `check --from DIR` 解析成 `(name, pkg_dir, cfg)`。
+
+    只读：不安装、不复制。名字必须是已安装目录，或者直接给一个存在的目录。
+    """
+    from pathlib import Path
+
+    cfg = _load_cfg(args)
+    raw = getattr(args, "src", None) if prefer_src else getattr(args, "pkg", None)
+    explicit_name = getattr(args, "name", None)
+    if raw:
+        path = Path(str(raw)).expanduser()
+        if path.is_dir():
+            name = explicit_name or path.name
+            return name, path.resolve(), cfg
+        name = explicit_name or str(raw)
+    else:
+        name = explicit_name or cfg.effective_default()
+        if not name:
+            raise ValueError(
+                "未指定领域，且配置里没有默认领域；请传领域名 / 目录，或先 `domain use <name>`"
+            )
+    pkg_dir = Path(cfg.root) / str(name)
+    if not pkg_dir.is_dir():
+        installed = cfg.installed()
+        raise ValueError(
+            f"未安装：{name}（{pkg_dir}）；已安装：{', '.join(installed) or '（空）'}"
+        )
+    return str(name), pkg_dir.resolve(), cfg
+
+
+def _domain_doctor(args) -> dict:
+    """只读诊断（#554）：聚合安装记录 / 漂移 / 契约 / MCP 同步 / 生效版本。"""
+    from domains.diagnostics import doctor
+
+    try:
+        name, pkg_dir, cfg = _resolve_domain_target(args)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "exit_code": 1}
+    return doctor(name, pkg_dir, root=cfg.root, http=_http)
+
+
+def _domain_check(args) -> dict:
+    """六任务闸门（#555）：机器能判的给 pass/fail，判不了的如实标 manual。"""
+    from domains.diagnostics import check_tasks, summarize
+
+    try:
+        name, pkg_dir, cfg = _resolve_domain_target(args, prefer_src=True)
+        tasks = getattr(args, "task", None) or None
+        results = check_tasks(pkg_dir, tasks, name=name, settings=cfg)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "exit_code": 1}
+    summary = summarize(results)
+    return {
+        "ok": summary["ok"],
+        "domain": name,
+        "package": str(pkg_dir),
+        "tasks": results,
+        "summary": summary,
+        "exit_code": summary["exit_code"],
+    }
+
+
+def _domain_scaffold(args) -> dict:
+    """从零生成最小可运行骨架（#557）：先 staging 自检，通过才原子落盘。"""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from config import ConfigError, check_domain_name
+    from domains.diagnostics import self_check_scaffold, write_scaffold
+
+    try:
+        name = check_domain_name(args.name)
+    except ConfigError as exc:
+        return {"ok": False, "error": str(exc), "exit_code": 1}
+
+    parent = Path(args.dir).expanduser() if getattr(args, "dir", None) else Path.cwd()
+    target = parent / name
+    if target.exists():
+        return {
+            "ok": False,
+            "error": f"目标已存在：{target}；scaffold 只生成新包，不覆盖已有目录",
+            "exit_code": 1,
+        }
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".scaffold-{name}-", dir=parent))
+    except OSError as exc:
+        return {"ok": False, "error": f"无法创建暂存目录：{exc}", "exit_code": 1}
+
+    try:
+        write_scaffold(staging, name)
+        info = self_check_scaffold(staging, name)
+        staging.rename(target)      # 同一文件系统内原子改名，不留半成品
+    except Exception as exc:  # noqa: BLE001 —— 自检失败必须让调用方看到原因
+        shutil.rmtree(staging, ignore_errors=True)
+        return {
+            "ok": False,
+            "error": f"骨架自检失败，未落盘：{type(exc).__name__}: {exc}",
+            "exit_code": 1,
+        }
+    return {
+        "ok": True,
+        "name": name,
+        "path": str(target),
+        "files": sorted(str(path.relative_to(target)) for path in target.rglob("*") if path.is_file()),
+        "checked": info,
+        "next_command": "domain check --all",
+    }
+
+
+def _domain_replay(args) -> dict:
+    """留痕回放（#558）：离线 FakeEngine / 在线真实引擎 / 两份记录对比。"""
+    from domains import trace
+
+    try:
+        cfg = _load_cfg(args)
+        name = getattr(args, "name", None) or cfg.effective_default()
+        if not name:
+            raise ValueError("未指定领域，且配置里没有默认领域；请传 --name <domain>")
+        if getattr(args, "list", False):
+            return {"ok": True, "domain": name, "runs": trace.list_runs(name), "exit_code": 0}
+        if not getattr(args, "run", None):
+            raise ValueError("需要 --from <run-id> 指定要回放的留痕；或先用 --list 查看")
+        result = trace.replay(
+            name, args.run,
+            compare=getattr(args, "compare", None),
+            offline=not getattr(args, "online", False),
+            settings=cfg,
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "exit_code": 1}
+    return {**result, "exit_code": 0 if result.get("ok") else 1}
+
+
 def cmd_domain(args) -> dict:
-    """领域包管理：install / ensure / list / uninstall / use。"""
+    """领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay。"""
     from config import ConfigError
 
     action = getattr(args, "domain_action", None)
@@ -453,6 +590,14 @@ def cmd_domain(args) -> dict:
             return _domain_ensure(args)
         if action == "install":
             return _domain_install(args)
+        if action == "doctor":
+            return _domain_doctor(args)
+        if action == "check":
+            return _domain_check(args)
+        if action == "scaffold":
+            return _domain_scaffold(args)
+        if action == "replay":
+            return _domain_replay(args)
         return {"ok": False, "error": f"不支持的 domain 操作：{action}"}
     except ConfigError as exc:
         return {"ok": False, "error": str(exc)}
@@ -498,6 +643,44 @@ def _add_domain_actions(parser, common) -> None:
     use = dsub.add_parser("use", help="把某领域写为配置默认领域", parents=[common])
     use.add_argument("name", help="领域标识")
     use.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
+
+    doctor = dsub.add_parser(
+        "doctor", help="只读诊断：安装记录 / 漂移 / 契约 / MCP 同步 / 生效版本", parents=[common]
+    )
+    doctor.add_argument("pkg", nargs="?", default=None,
+                        help="领域名或包目录（缺省当前默认领域的运行态副本）")
+    doctor.add_argument("--name", default=None, help="领域名（配合包目录使用）")
+    doctor.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
+
+    check = dsub.add_parser(
+        "check", help="六任务闸门：--task T1..T6（可重复）或 --all", parents=[common]
+    )
+    check.add_argument("--task", action="append", choices=list(("T1", "T2", "T3", "T4", "T5", "T6")),
+                       help="只跑指定任务，可重复；缺省等价 --all")
+    check.add_argument("--all", action="store_true", help="逐任务输出六项结论（不聚合总分）")
+    check.add_argument("--from", dest="src", default=None,
+                       help="领域包目录（缺省当前默认领域的运行态副本）")
+    check.add_argument("--name", default=None, help="领域名（配合 --from 使用）")
+    check.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
+
+    scaffold = dsub.add_parser(
+        "scaffold", help="从零生成最小可运行骨架（自检通过才落盘）", parents=[common]
+    )
+    scaffold.add_argument("name", help="领域标识（合法 Python 标识符）")
+    scaffold.add_argument("--dir", default=None,
+                          help="存放骨架的父目录（缺省当前工作区）")
+
+    replay = dsub.add_parser(
+        "replay", help="回放领域工具调用留痕（离线 FakeEngine / --online 真实引擎）",
+        parents=[common],
+    )
+    replay.add_argument("--from", dest="run", default=None, help="要回放的留痕 run-id")
+    replay.add_argument("--compare", default=None, help="与另一份留痕逐条对比（不重跑代码）")
+    replay.add_argument("--online", action="store_true",
+                        help="用真实引擎回放（含推理结论；persist 强制关闭）")
+    replay.add_argument("--list", action="store_true", help="列出该领域已有的留痕运行")
+    replay.add_argument("--name", default=None, help="领域标识（缺省当前默认领域）")
+    replay.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
 
 
 def _artifact_ontology_id(args) -> str:
@@ -561,7 +744,7 @@ SUBCOMMANDS = {
     "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
     "rollback": (cmd_rollback, "git checkout 本体文件并 reload（可指定 tag）"),
     "log": (cmd_log, "git log（本体相关）+ 服务 changelog + tags"),
-    "domain": (cmd_domain, "领域包管理：install --from <path> / ensure --from <path> / list [--scan DIR] / uninstall N / use N"),
+    "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay"),
     "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
 }
 
@@ -608,6 +791,10 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2))   # 结构化文本（默认也输出 JSON）
+    # doctor / check / replay 用三态退出码（0 通过 / 1 失败 / 2 有不可判定）；
+    # 其它子命令沿用 ok 布尔语义。
+    if "exit_code" in result:
+        return int(result["exit_code"])
     return 0 if result.get("ok", True) else 1
 
 

@@ -82,7 +82,15 @@ curl -s -X POST http://127.0.0.1:8000/api/domains/reload                        
 | L2 | `POST /api/domains/reload` | 领域代码 + 本体 | 改了 .py / config.json（L1 不会重读代码） |
 | L3 | `POST /api/domains/{name}/activate` | 跨包切换 | 换到另一个已安装领域 |
 
-三级都是「构造成功才整体替换」：失败一律 400、旧领域保持服务。**MCP 不热切换**——领域工具在启动期注册，换领域后需重启 MCP Server 进程。
+三级都是「构造成功才整体替换」：失败一律 400、旧领域保持服务。**MCP 跟随热切换**：`/control/switch-domain` 不中断换域、`/control/reload-domain` 同包重载；API 的 L2/L3 会自动通知 MCP 挂上新工具表，`GET /api/domains/current/mcp-sync` 可核对两侧 epoch。
+
+<!-- capability: mcp.control.switch_domain=yes, mcp.control.reload_domain=yes, mcp.control.status=yes, api.domains.mcp_sync=yes -->
+
+装完 / 改完想确认整体健康，用只读诊断（安装记录、漂移、契约、MCP 同步、生效版本一次给结论）：
+
+```bash
+.venv/bin/python scripts/ontologyctl.py domain doctor <领域名>
+```
 
 ### 3.5 脱离宿主单测（FakeEngine）
 
@@ -109,7 +117,7 @@ adapter = domain_module.create_adapter_ctx(ctx)
 | 安装报「悬空能力」 | `CAPABILITIES` 里声明的能力没有落点（契约方法 / QUERY_HANDLERS 或 APPLY_HANDLERS 条目 / 包内同名方法三选一；同名不得同时进两张表），补落点或删声明 |
 | 图谱工作台没有配色分组 | 领域需在 `config.json` 声明 `graph_groups`（组名→类键）；框架不会写死组名 |
 | activate 返回 400 | 看响应 detail：契约缺方法 / 本体加载失败 / 领域不存在——旧领域仍在服务，修复后重试 |
-| MCP 工具列表还是旧领域的 | MCP 工具启动期注册不热切换：重启 MCP Server（`make mcp` 或按 quickstart §3.4） |
+| MCP 工具列表还是旧领域的 | API 的 L2/L3 自动通知 MCP 跟随（`/control/switch-domain` / `/control/reload-domain`）；先看 `GET /api/domains/current/mcp-sync` 的 `reason` 与两侧 epoch，再决定是否做一次同步 |
 | 属性名与本体不一致 | 「语义名即本体短名」约定下无需配置；换本体专名时在 config.json 覆盖 |
 | SHACL 形状没生效 | `pipeline/gates.json` 里 G4 的 shapes_file 配 `"@domain"` 才会按当前领域包解析 shapes/*.ttl |
 

@@ -3619,11 +3619,20 @@ async def load_ontology(file: UploadFile = File(..., description="要加载的�
 
     格式按内容嗅探（#405）：扩展名只作提示，`.ttl` / `.nt` / `.jsonld`
     与 RDF/XML 同等对待；落盘仍统一叫 `source.owl`，原文件字节不改。
+    OWL/XML 不是 RDF 序列化（#546）：先明确拒绝并提示另存格式，不按
+    RDF/XML 收下后静默丢数据。
     """
     original = os.path.basename(file.filename or "") or "ontology.owl"
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="上传文件为空")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = ""
+    owl_xml = rdf_format.owl_xml_message(text, original)
+    if owl_xml:
+        raise HTTPException(status_code=400, detail=owl_xml)
     suffix_ok = Path(original).suffix.lower() in rdf_format.SUFFIX_FORMATS
     if not suffix_ok and not rdf_format.looks_like_rdf(data):
         raise HTTPException(

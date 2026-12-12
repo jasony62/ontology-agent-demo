@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **导入 OWL/XML 不再被静默按 RDF/XML 解析（#546）**：Protégé 原生导出的 OWL/XML（根元素 `<Ontology xmlns="http://www.w3.org/2002/07/owl#">`）此前被格式嗅探当成 RDF/XML——声明-only 文件返回 200 但类 / 个体几乎全丢，含公理文件报难以理解的 `Repeat node-elements`。现在上传门禁与 `parse_graph`（reload / 重启路径）都会先做 OWL/XML 根元素探测并直接拒绝，返回 400 提示「检测到 OWL/XML……请用 Protégé 另存为 RDF/XML / Turtle 后再导入」；RDF/XML（含单根节点写法）、Turtle、N-Triples、N3、JSON-LD 的识别与导入行为不变，也不再为被拒文件创建导入工作区。
+
 ## [0.13.1] - 2026-12-08
 
 ### Added

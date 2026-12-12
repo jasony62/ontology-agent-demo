@@ -47,6 +47,53 @@ _FALLBACKS: tuple[str, ...] = ("xml", "turtle", "nt", "n3", "json-ld")
 # 只有 # 注释，不参与格式判断
 _COMMENT_LINE = re.compile(r"^\s*#")
 
+# OWL/XML（#546）：OWL 2 的标准 XML 序列化，根元素 <Ontology> 落在 OWL
+# 命名空间。它与 RDF/XML 都以 `<?xml` 开头，但语义完全不同——按 RDF/XML
+# 读声明-only 文件会「成功」出空图，含公理则报 Repeat node-elements。
+_OWL_NS = "http://www.w3.org/2002/07/owl#"
+_OWL_XML_ROOT = re.compile(
+    r"""\A\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*)*
+        <(?:(?P<prefix>[A-Za-z_][\w.-]*):)?Ontology\b(?P<attrs>[^>]*)>""",
+    re.S | re.X,
+)
+OWL_XML_REJECT = (
+    "检测到 OWL/XML（OWL 2 标准 XML 序列化，Protégé 原生导出格式），"
+    "当前不支持直接导入；请用 Protégé 另存为 RDF/XML / Turtle 后再导入。"
+)
+
+
+def is_owl_xml(text: str) -> bool:
+    """是否 OWL/XML（#546）：根元素 `<Ontology>` 在 OWL 命名空间。
+
+    只认真正的 OWL/XML 根：RDF/XML 的根是 `<rdf:RDF>`；单节点 RDF/XML
+    即使以 `<owl:Ontology>` 开头也带 `rdf:about`，据此排除，避免误拒合法
+    RDF/XML。
+    """
+    if not text:
+        return False
+    head = text.lstrip("\ufeff \t\r\n")[:8192]
+    match = _OWL_XML_ROOT.match(head)
+    if not match:
+        return False
+    attrs = match.group("attrs") or ""
+    if re.search(r"\brdf:about\s*=", attrs):
+        return False
+    prefix = match.group("prefix")
+    if prefix:
+        pattern = rf"\bxmlns:{re.escape(prefix)}\s*=\s*(['\"]){re.escape(_OWL_NS)}\1"
+    else:
+        pattern = rf"\bxmlns\s*=\s*(['\"]){re.escape(_OWL_NS)}\1"
+    return re.search(pattern, attrs) is not None
+
+
+def owl_xml_message(text: str, filename: str = "") -> str:
+    """命中 OWL/XML 时返回面向用户的拒绝文案；未命中返回空串。"""
+    if not is_owl_xml(text):
+        return ""
+    name = Path(filename).name if filename else ""
+    return f"{name}：{OWL_XML_REJECT}" if name else OWL_XML_REJECT
+
+
 
 def supported_label() -> str:
     """给用户看的格式清单（错误文案与上传说明共用）。"""
@@ -131,6 +178,10 @@ def looks_like_rdf(data: bytes) -> bool:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return False
+    # OWL/XML 不是 RDF 序列化，不能放进「看起来像 RDF」；调用方应先给
+    # 专门的格式提示（#546），而不是按 RDF/XML 收下后静默丢数据。
+    if is_owl_xml(text):
+        return False
     return sniff_format(text) is not None
 
 
@@ -157,6 +208,12 @@ def parse_graph(
     """
     text = read_text(path) if text is None else text
     path = Path(path)
+    # #546：OWL/XML 与 RDF/XML 同以 `<?xml` 开头，必须先拒绝；否则声明-only
+    # 文件会被 rdflib 当 RDF/XML「解析成功」出空图，含公理则报难以理解的
+    # Repeat node-elements。这里给出明确的格式提示，不再进入兜底解析。
+    owl_xml = owl_xml_message(text, filename or path.name)
+    if owl_xml:
+        raise ValueError(owl_xml)
     detected = fmt or detect_format(text, filename or path.name)
     public_id = path.resolve().as_uri()
     candidates = [detected, *[item for item in _FALLBACKS if item != detected]]

@@ -8,9 +8,18 @@
 - **格式版本**（`schema_version`）：题库文件按哪套格式编写。
 
 四个词各有唯一含义，互不兼任。发布清单只记录内容身份，不复制内容；序列通过
-`previous` 指针形成。清单默认放在源码侧 `releases/manifest.json`（可由
-`ONTOLOGY_RELEASE_MANIFEST` 覆盖），不写运行态目录——运行态是派生副本，
-写回去会在重装时被覆盖。
+`previous` 指针形成。
+
+**账本跟着所有权走（#567）**：领域包的发布账本默认写在**领域包内**
+`<pkg>/releases/manifest.json`——用户维护 `domains/<name>/` 就记在那里，
+导出时账本随包一起走，系统侧不产生本该进公共仓库的 diff。仓库根
+`releases/manifest.json` 降级为**系统自身发布索引**：只记框架/系统发布了
+哪些版本，不再存用户领域包的内容身份。解析顺序：显式参数 > 环境变量
+`ONTOLOGY_RELEASE_MANIFEST` > 领域包内路径 > 系统索引。
+
+领域包内容身份（`domain`）按整包目录算，但**排除账本目录 `releases/`**：
+账本描述内容、不参与内容本身，否则每写一次账本就会把内容身份改掉，
+形成「记录即失配」的自指。
 
 本模块不依赖任何领域词汇，也不导入 `reasoner` / `api`。读运行态领域包时
 才延迟导入 `config` / `domains.registry`。
@@ -26,17 +35,24 @@ from pathlib import Path
 
 __all__ = [
     "CONTENT_PREFIX",
+    "DOMAIN_SCOPE",
+    "PACKAGE_LEDGER_DIR",
+    "PACKAGE_LEDGER_NAME",
+    "SYSTEM_SCOPE",
     "UNKNOWN",
     "create_release",
+    "create_system_release",
     "current_content_ids",
     "cq_content_id",
     "diff_releases",
     "domain_content_id",
+    "domain_manifest",
     "file_content_id",
     "latest_release",
     "load_manifest",
     "manifest_path",
     "ontology_content_id",
+    "package_manifest_path",
     "release_for_content_id",
     "release_sequence",
     "release_status",
@@ -52,15 +68,52 @@ CONTENT_PREFIX = "sha256:"
 UNKNOWN = "未知"
 MANIFEST_VERSION = 1
 
+# #567：领域包内账本位置与清单角色。
+PACKAGE_LEDGER_DIR = "releases"
+PACKAGE_LEDGER_NAME = "manifest.json"
+DOMAIN_SCOPE = "domain"
+SYSTEM_SCOPE = "system"
 
-def manifest_path(path: str | os.PathLike | None = None) -> Path:
-    """发布清单位置：显式参数 > 环境变量 > 源码侧默认路径。"""
+
+def package_manifest_path(package: str | os.PathLike) -> Path:
+    """领域包内账本路径：`<pkg>/releases/manifest.json`。"""
+    return Path(package).expanduser().resolve() / PACKAGE_LEDGER_DIR / PACKAGE_LEDGER_NAME
+
+
+def _package_manifest(domain: str) -> Path | None:
+    package = _package_dir(domain)
+    return package_manifest_path(package) if package is not None else None
+
+
+def manifest_path(
+    path: str | os.PathLike | None = None,
+    *,
+    domain: str = "",
+    package: str | os.PathLike | None = None,
+) -> Path:
+    """发布清单位置：显式参数 > 环境变量 > 领域包内账本 > 系统索引。
+
+    `package` 直接给包目录（仓库外私有包也适用）；`domain` 给安装名，
+    按运行态 root 解析出包目录。两者都没有才回落到仓库根的系统索引。
+    """
     if path is not None:
         return Path(path).expanduser()
     override = os.environ.get(MANIFEST_ENV, "").strip()
     if override:
         return Path(override).expanduser()
+    if package is not None:
+        return package_manifest_path(package)
+    if domain:
+        found = _package_manifest(domain)
+        if found is not None:
+            return found
     return DEFAULT_MANIFEST
+
+
+def _scope(data: dict) -> str:
+    """清单角色：显式 `scope` 优先，缺失按领域包账本兼容旧文件。"""
+    scope = str(data.get("scope") or "").strip()
+    return scope or DOMAIN_SCOPE
 
 
 def _now() -> str:
@@ -86,8 +139,16 @@ def file_content_id(path: str | os.PathLike | None) -> str | None:
     return f"{CONTENT_PREFIX}{hashlib.sha256(data).hexdigest()}"
 
 
-def tree_content_id(path: str | os.PathLike | None) -> str | None:
-    """目录内容身份：复用领域包的 `tree_hash`（相对路径 + 内容）。"""
+def tree_content_id(
+    path: str | os.PathLike | None,
+    *,
+    exclude: tuple[str, ...] = (),
+) -> str | None:
+    """目录内容身份：复用领域包的 `tree_hash`（相对路径 + 内容）。
+
+    `exclude` 传相对目录名（如账本目录 `releases`），用于把描述内容的元数据
+    从内容身份里剔除，避免「写账本 → 内容身份变化 → 账本立刻失配」。
+    """
     if path is None:
         return None
     target = Path(path)
@@ -95,7 +156,12 @@ def tree_content_id(path: str | os.PathLike | None) -> str | None:
         return None
     from domains.registry import tree_hash
 
-    return f"{CONTENT_PREFIX}{tree_hash(target)}"
+    return f"{CONTENT_PREFIX}{tree_hash(target, exclude=exclude)}"
+
+
+def _domain_tree_id(path: str | os.PathLike) -> str:
+    """领域包内容身份：整包目录，排除包内账本目录。"""
+    return tree_content_id(path, exclude=(PACKAGE_LEDGER_DIR,)) or ""
 
 
 def _package_dir(name: str) -> Path | None:
@@ -116,10 +182,10 @@ def domain_content_id(name_or_path: str | os.PathLike | None) -> str | None:
     text = str(name_or_path)
     candidate = Path(text)
     if candidate.is_dir():
-        return tree_content_id(candidate)
+        return _domain_tree_id(candidate)
     package = _package_dir(text)
     if package is not None:
-        return tree_content_id(package)
+        return _domain_tree_id(package)
     # 工作区 id / 导入态等不是领域包：没有内容身份，不伪造。
     return None
 
@@ -146,20 +212,33 @@ def current_content_ids(
     }
 
 
-def _empty_manifest(domain: str = "") -> dict:
-    return {"manifest_version": MANIFEST_VERSION, "domain": domain, "releases": []}
+def _empty_manifest(domain: str = "", scope: str = DOMAIN_SCOPE) -> dict:
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "scope": scope,
+        "domain": domain,
+        "releases": [],
+    }
 
 
-def load_manifest(path: str | os.PathLike | None = None) -> dict:
+def load_manifest(
+    path: str | os.PathLike | None = None,
+    *,
+    domain: str = "",
+    package: str | os.PathLike | None = None,
+) -> dict:
     """读发布清单；缺失 / 损坏时返回空结构，读接口不因此 500。"""
-    target = manifest_path(path)
+    target = manifest_path(path, domain=domain, package=package)
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return _empty_manifest()
     if not isinstance(data, dict):
         return _empty_manifest()
-    base = _empty_manifest(str(data.get("domain") or ""))
+    base = _empty_manifest(
+        str(data.get("domain") or ""),
+        scope=_scope(data),
+    )
     releases = data.get("releases")
     if isinstance(releases, list):
         base["releases"] = [item for item in releases if isinstance(item, dict)]
@@ -167,8 +246,22 @@ def load_manifest(path: str | os.PathLike | None = None) -> dict:
     return base
 
 
-def save_manifest(data: dict, path: str | os.PathLike | None = None) -> Path:
-    target = manifest_path(path)
+def domain_manifest(domain: str) -> dict | None:
+    """当前领域包内账本；包不存在或没写账本时返回 None（不伪造）。"""
+    target = _package_manifest(domain)
+    if target is None or not target.exists():
+        return None
+    return load_manifest(target)
+
+
+def save_manifest(
+    data: dict,
+    path: str | os.PathLike | None = None,
+    *,
+    domain: str = "",
+    package: str | os.PathLike | None = None,
+) -> Path:
+    target = manifest_path(path, domain=domain, package=package)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
@@ -220,12 +313,29 @@ def _entry_by_version(version: str, manifest: dict | None = None) -> dict | None
     return None
 
 
-def release_for_content_id(kind: str, content_id: str | None, manifest: dict | None = None) -> dict | None:
+def _resolve_manifest(manifest: dict | None, domain: str) -> dict:
+    if isinstance(manifest, dict):
+        return manifest
+    # 领域包账本优先（按所有权），没有时回落到系统索引 / 环境变量。
+    if domain:
+        found = domain_manifest(domain)
+        if found is not None:
+            return found
+    return load_manifest()
+
+
+def release_for_content_id(
+    kind: str,
+    content_id: str | None,
+    manifest: dict | None = None,
+    *,
+    domain: str = "",
+) -> dict | None:
     """按某一类内容身份找发布版本；匹配不到返回 None（不是猜最近一版）。"""
     wanted = _with_prefix(content_id)
     if not wanted:
         return None
-    for item in release_sequence(manifest):
+    for item in release_sequence(_resolve_manifest(manifest, domain)):
         if _with_prefix((item.get("content_ids") or {}).get(kind)) == wanted:
             return item
     return None
@@ -235,8 +345,10 @@ def version_for_content_id(
     kind: str,
     content_id: str | None,
     manifest: dict | None = None,
+    *,
+    domain: str = "",
 ) -> str | None:
-    found = release_for_content_id(kind, content_id, manifest)
+    found = release_for_content_id(kind, content_id, manifest, domain=domain)
     return str(found.get("version")) if found else None
 
 
@@ -248,11 +360,17 @@ def create_release(
     onto_path: str | os.PathLike | None = None,
     cq_path: str | os.PathLike | None = None,
     domain_path: str | os.PathLike | None = None,
+    package: str | os.PathLike | None = None,
     previous: str | None = None,
     generated_at: str | None = None,
     manifest_path_override: str | os.PathLike | None = None,
 ) -> dict:
     """生成一版发布清单条目并写盘。
+
+    默认落点是**当前领域包内** `<pkg>/releases/manifest.json`（#567）：
+    显式给 `package` 就写到那个包，给 `domain` 就按运行态 root 解析包目录；
+    两者都没有才写仓库根的系统索引。根系统索引不允许记领域内容身份，
+    写入时会拒绝，提示把账本放回领域包。
 
     `previous` 缺省指向清单里的最新一版；显式传空串表示这是第一版。
     同一版本已存在时拒绝覆盖（发布序列不能原地改写）。
@@ -260,8 +378,13 @@ def create_release(
     version = str(version or "").strip()
     if not version:
         raise ValueError("发布版本不能为空")
-    target = manifest_path(manifest_path_override)
-    data = load_manifest(target)
+    target = manifest_path(manifest_path_override, domain=domain, package=package)
+    data = load_manifest(target, domain=domain, package=package)
+    if _scope(data) == SYSTEM_SCOPE:
+        raise ValueError(
+            "releases/manifest.json 是系统发布索引，只记框架版本；"
+            "领域包发布账本请写到包内 releases/manifest.json（去掉 --manifest）"
+        )
     if _entry_by_version(version, data) is not None:
         raise ValueError(f"发布版本已存在：{version}（发布序列不允许原地覆盖）")
 
@@ -272,25 +395,76 @@ def create_release(
         if prev and _entry_by_version(prev, data) is None:
             raise ValueError(f"上一版不存在：{prev}")
 
+    if domain_path is None and package is not None:
+        domain_path = package
+    entry_domain = str(domain or (Path(package).name if package else "") or data.get("domain") or "")
+
     content_ids = current_content_ids(
-        domain=domain,
+        domain=entry_domain,
         onto_path=onto_path,
         cq_path=cq_path,
     )
     if domain_path is not None:
-        content_ids["domain"] = tree_content_id(domain_path)
+        content_ids["domain"] = _domain_tree_id(domain_path)
 
     entry = {
         "version": version,
         "previous": prev,
         "generated_at": str(generated_at or _now()),
-        "domain": str(domain or data.get("domain") or ""),
+        "domain": entry_domain,
         "plugin_api": str(plugin_api or ""),
         "content_ids": content_ids,
     }
+    data["scope"] = DOMAIN_SCOPE
     data.setdefault("releases", []).append(entry)
     if not data.get("domain"):
         data["domain"] = entry["domain"]
+    save_manifest(data, target)
+    return entry
+
+
+def create_system_release(
+    version: str,
+    *,
+    previous: str | None = None,
+    git_ref: str = "",
+    note: str = "",
+    generated_at: str | None = None,
+    manifest_path_override: str | os.PathLike | None = None,
+) -> dict:
+    """登记一版系统/框架发布（#567）：只记版本序列，不记领域内容身份。
+
+    默认写仓库根 `releases/manifest.json`，条目含 `version` / `previous` /
+    `generated_at` / `git_ref` / 可选 `note`；与 `pyproject.toml`、git tag 对齐。
+    """
+    version = str(version or "").strip()
+    if not version:
+        raise ValueError("发布版本不能为空")
+    target = manifest_path(manifest_path_override)
+    data = load_manifest(target)
+    if data.get("releases") and _scope(data) != SYSTEM_SCOPE:
+        raise ValueError(f"清单不是系统发布索引：{target}")
+    if _entry_by_version(version, data) is not None:
+        raise ValueError(f"发布版本已存在：{version}（发布序列不允许原地覆盖）")
+
+    latest = latest_release(data)
+    prev = str(latest.get("version") or "") if latest else ""
+    if previous is not None:
+        prev = str(previous or "")
+        if prev and _entry_by_version(prev, data) is None:
+            raise ValueError(f"上一版不存在：{prev}")
+
+    entry = {
+        "version": version,
+        "previous": prev,
+        "generated_at": str(generated_at or _now()),
+        "git_ref": str(git_ref or ""),
+    }
+    if note:
+        entry["note"] = str(note)
+    data["scope"] = SYSTEM_SCOPE
+    data.pop("domain", None)
+    data.setdefault("releases", []).append(entry)
     save_manifest(data, target)
     return entry
 
@@ -333,11 +507,18 @@ def release_status(
     onto_path: str | os.PathLike | None = None,
     cq_path: str | os.PathLike | None = None,
     path: str | os.PathLike | None = None,
+    package: str | os.PathLike | None = None,
 ) -> dict:
-    """当前发布状态：发布版本 + 三块内容身份；清单缺失如实报「未知」。"""
-    data = load_manifest(path)
+    """当前发布状态：发布版本 + 三块内容身份；清单缺失如实报「未知」。
+
+    默认读 `domain` / `package` 定位到的领域包内账本，不再依赖根单例。
+    """
+    data = load_manifest(path, domain=domain, package=package)
     latest = latest_release(data)
     content_ids = current_content_ids(domain=domain, onto_path=onto_path, cq_path=cq_path)
+    if package is not None:
+        # 外部包 / 显式包定位时，领域内容身份按这个包算，而不是运行态同名单例。
+        content_ids["domain"] = _domain_tree_id(package)
     matched = release_for_content_id("ontology", content_ids.get("ontology"), data)
     available = matched is not None
     return {

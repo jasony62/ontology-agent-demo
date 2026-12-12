@@ -716,8 +716,12 @@ def _baseline_hash() -> str:
 
 
 def _ontology_version() -> str:
-    """本体版本：与 MCP `mcp_status` 共用同一解析（#450）。"""
-    return ontology_version(current_engine().g, DOMAINS.current().onto_path)
+    """本体版本：与 MCP `mcp_status` 共用同一解析（#450）。
+
+    #567：带上当前领域名，优先读该领域包内的发布账本，而不是根系统索引。
+    """
+    handle = DOMAINS.current()
+    return ontology_version(current_engine().g, handle.onto_path, domain=handle.name)
 
 
 def _count(method: str) -> int:

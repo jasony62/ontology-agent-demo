@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "scope": "domain",
+  "domain": "agent_task",
+  "releases": [
+    {
+      "version": "0.13.1",
+      "previous": "",
+      "generated_at": "2026-12-08T00:00:00+00:00",
+      "domain": "agent_task",
+      "plugin_api": "2",
+      "content_ids": {
+        "ontology": "sha256:292813115aa87f20e847bf40fb1811cc4b03946fa4e47f951323fb2fb6245409",
+        "cq": "sha256:d657335f19afae459cc3a130edc7b77c499ec72c599deed5aef5aca5683b7a28",
+        "domain": "sha256:8b1f76134bc9ced165b6eb43d46024ed7893c8f1bf39a753c79be9f53b9ca937"
+      }
+    },
+    {
+      "version": "0.14.0",
+      "previous": "0.13.1",
+      "generated_at": "2026-12-12T11:09:24+00:00",
+      "domain": "agent_task",
+      "plugin_api": "2",
+      "content_ids": {
+        "ontology": "sha256:292813115aa87f20e847bf40fb1811cc4b03946fa4e47f951323fb2fb6245409",
+        "cq": "sha256:d657335f19afae459cc3a130edc7b77c499ec72c599deed5aef5aca5683b7a28",
+        "domain": "sha256:c5fc2ff1368c306d23db5f551335806d53a201b6015e1835651c426e9bcf623f"
+      }
+    }
+  ]
+}

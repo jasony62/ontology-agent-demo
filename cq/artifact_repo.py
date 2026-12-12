@@ -508,6 +508,7 @@ def _write_slice(
 
         summary["release_version"] = release.version_for_content_id(
             "ontology", f"sha256:{onto_hash}" if onto_hash else None,
+            domain=ontology_id,
         )
     except Exception:  # noqa: BLE001 —— 发布清单是附加证据
         summary["release_version"] = None

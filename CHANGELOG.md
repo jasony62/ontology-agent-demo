@@ -20,6 +20,7 @@
 
 ### Changed
 
+- **发布账本随领域包走（#567）**：`release create|list|show|diff` 的默认落点从仓库根 `releases/manifest.json` 改为当前领域包内 `<pkg>/releases/manifest.json`（`--domain` 按运行态 root 解析，`--package` 可直接指向仓库外私有包）；领域包账本随包导出，用户在 `domains/<name>/` 维护自己的发布历史，系统侧不再产生本不该进公共仓库的 diff。根 `releases/manifest.json` 降级为**系统自身发布索引**（新增 `release system --version <v> [--git-ref vX]`），只记框架版本序列，不再出现用户领域包的 `content_ids` 明细；领域发布误写根索引会被拒绝并提示改回包内账本。领域包内容身份排除包内 `releases/` 账本目录，写账本不再把自己写失配。原有两条 `agent_task` 历史记录随示例包下沉到 `examples/agent_task/releases/manifest.json`，不静默丢弃。
 - **领域术语分层：四个「版本」不再混用（#560）**：明确四个中文主词——发布版本 `version`（发布者命名、可排序）、内容身份 `content_id`（系统自动算的内容指纹）、契约版本 `PLUGIN_API`（包作者声明、按哪版插件契约编写）、格式版本 `schema_version`（系统指定的文件格式）。四者互不兼任的判据写进 `docs/manual/06-二次开发指南.md`、`skills/domain-dev/SKILL.md`、`skills/domain-authoring/SKILL.md`。本体不再用文件修改时间冒充版本：`config/version.py::ontology_version` 改读发布清单 + 内容身份，`owl:versionInfo` 仅作读取兼容，清单缺失如实报「未知」，不回退 mtime。
 - **CQ 集格式版本与内容版本分开（#561）**：CQ 集新增 `schema_version`（格式版本）与 `content_version`（内容版本），`version` 保留为格式版本兼容别名（旧读侧恒等于 `schema_version`）。旧文件按缺省迁移：只有 `version` 时按格式版本读、内容版本缺省为 1；格式升级只改 `schema_version`，不连带抬高 `content_version`。
 - **本体版本读发布清单 + 内容身份（#561 / #563）**：`GET /api/health` 与 MCP `mcp_status` 的本体版本改由发布清单按内容身份匹配，只读清单与内容身份、不回退 mtime；清单缺失或这一份内容身份不在清单中时如实报「未知」。

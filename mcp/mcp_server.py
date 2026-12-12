@@ -288,7 +288,7 @@ def _runtime_status(runtime: dict) -> dict:
         "loaded_at": runtime["loaded_at"],
         "ontology": os.path.basename(onto_path or ""),
         "system_version": project_version(),
-        "ontology_version": ontology_version(engine.g, onto_path),
+        "ontology_version": ontology_version(engine.g, onto_path, domain=runtime["domain"]),
         # #438：启动期降级（--domain imported 但无导入态本体）。
         "degraded": bool(runtime.get("degraded_reason")),
         "degraded_reason": runtime.get("degraded_reason"),

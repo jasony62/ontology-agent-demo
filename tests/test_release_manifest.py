@@ -1,4 +1,4 @@
-"""#563：发布清单序列、内容身份差异与训练轮版本锚。"""
+"""#563：发布清单序列、内容身份差异与训练轮版本锚；#567：账本随包走。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,19 @@ from pathlib import Path
 
 from cq import artifact_repo, training_service
 from domains import release
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_package(root: Path, name: str) -> Path:
+    package = root / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f'NAME = "{name}"\n', encoding="utf-8")
+    (package / "demo.owl").write_text("<rdf:RDF/>\n", encoding="utf-8")
+    (package / "cq_tests.json").write_text(
+        '{"schema_version": 1, "content_version": 1, "cases": []}\n', encoding="utf-8",
+    )
+    return package
 
 
 def test_release_sequence_and_diff_by_content_id(tmp_path):
@@ -52,6 +65,132 @@ def test_missing_manifest_reports_unknown_without_mtime(tmp_path):
     assert status["available"] is False
     assert status["version"] == "未知"
     assert status["content_ids"]["ontology"].startswith("sha256:")
+
+
+def test_default_ledger_lands_in_domain_package(tmp_path, monkeypatch):
+    """#567：不传 --manifest、不设环境变量时，账本写进当前领域包。"""
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+    # 系统侧根索引保持不动：默认落点必须解析到包内。
+    system_before = release.DEFAULT_MANIFEST.read_bytes()
+
+    entry = release.create_release(
+        "2.0.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    ledger = package / "releases" / "manifest.json"
+    assert ledger.is_file()
+    assert release.manifest_path(domain="demo") == ledger
+    assert release.load_manifest(domain="demo")["scope"] == release.DOMAIN_SCOPE
+    assert release.load_manifest(domain="demo")["releases"][-1]["version"] == "2.0.0"
+    assert release.DEFAULT_MANIFEST.read_bytes() == system_before
+    assert entry["content_ids"]["domain"].startswith("sha256:")
+
+
+def test_ledger_write_does_not_change_domain_content_id(tmp_path, monkeypatch):
+    """#567：账本描述内容、不参与内容本身，写账本不能把自己写失配。"""
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+
+    first = release.create_release(
+        "1.0.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    content_id = release.domain_content_id("demo")
+    assert content_id == first["content_ids"]["domain"]
+
+    second = release.create_release(
+        "1.1.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    assert second["content_ids"]["domain"] == content_id
+    assert release.domain_content_id("demo") == content_id
+    status = release.release_status(
+        domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    assert status["available"] is True
+    assert status["matches_latest"] is True
+
+
+def test_two_domains_keep_separate_ledgers(tmp_path, monkeypatch):
+    root = tmp_path / "domains"
+    alpha = _make_package(root, "alpha")
+    beta = _make_package(root, "beta")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+
+    release.create_release(
+        "1.0.0", domain="alpha",
+        onto_path=alpha / "demo.owl", cq_path=alpha / "cq_tests.json",
+    )
+    release.create_release(
+        "9.0.0", domain="beta",
+        onto_path=beta / "demo.owl", cq_path=beta / "cq_tests.json",
+    )
+    assert release.latest_release(release.load_manifest(domain="alpha"))["version"] == "1.0.0"
+    assert release.latest_release(release.load_manifest(domain="beta"))["version"] == "9.0.0"
+
+
+def test_package_locates_ledger_outside_runtime_root(tmp_path):
+    """#567：仓库外私有包用 --package 定位，账本随包走。"""
+    package = _make_package(tmp_path, "private")
+    entry = release.create_release(
+        "0.1.0", package=package,
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    assert entry["domain"] == "private"
+    assert (package / "releases" / "manifest.json").is_file()
+    status = release.release_status(
+        package=package,
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+    assert status["available"] is True and status["version"] == "0.1.0"
+
+
+def test_root_manifest_is_system_index_without_domain_content_ids(tmp_path):
+    """#567：根清单降级为系统索引；领域发布不得写进根。"""
+    import pytest
+
+    root_data = release.load_manifest(release.DEFAULT_MANIFEST)
+    assert root_data["scope"] == release.SYSTEM_SCOPE
+    assert root_data.get("domain") == ""
+    for item in root_data["releases"]:
+        assert "content_ids" not in item
+
+    system = tmp_path / "system.json"
+    system.write_text(json.dumps({
+        "manifest_version": 1, "scope": "system", "releases": [],
+    }), encoding="utf-8")
+    with pytest.raises(ValueError):
+        release.create_release(
+            "0.0.1", domain="agent_task", manifest_path_override=system,
+        )
+
+    entry = release.create_system_release(
+        "9.9.9", previous="", git_ref="v9.9.9",
+        manifest_path_override=system,
+    )
+    assert "content_ids" not in entry
+    data = release.load_manifest(system)
+    assert data["scope"] == release.SYSTEM_SCOPE
+    assert data.get("domain") == ""
+
+
+def test_example_ledger_keeps_history_and_matches_current_content():
+    """#567：原有两条历史记录随示例包下沉，不静默丢弃；当前内容仍能反查。"""
+    ledger = release.load_manifest(package=ROOT / "examples" / "agent_task")
+    versions = [item["version"] for item in release.release_sequence(ledger)]
+    assert versions == ["0.14.0", "0.13.1"]
+    package = ROOT / "examples" / "agent_task"
+    status = release.release_status(
+        package=package,
+        onto_path=package / "agent_task_ontology.owl",
+        cq_path=package / "cq_tests.json",
+    )
+    assert status["available"] is True
+    assert status["version"] == "0.14.0"
 
 
 def test_training_round_exposes_content_anchors(tmp_path, monkeypatch):

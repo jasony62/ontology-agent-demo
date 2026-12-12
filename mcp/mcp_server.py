@@ -84,7 +84,7 @@ from config import load_config
 from config.version import ontology_version, project_version
 from cq import cq_store
 from domains import load_domain, load_domain_module, package_onto_path
-from domains.registry import file_content_hash, tree_hash
+from domains.registry import file_content_hash, package_content_hash
 from mcp.server.mcpserver import MCPServer
 
 # 本地受控语义策略与调用护栏（mcp/policy.py、mcp/tool_guard.py）。注：仓库的 mcp/ 目录
@@ -241,7 +241,7 @@ def register_domain_tools(server, domain_name: str, get_adapter) -> set[str]:
 
 
 def _content_hash(imported: bool, onto: str, mod) -> str | None:
-    """加载时内容指纹（#552）：安装领域取包目录 tree_hash，导入本体取源文件哈希。
+    """加载时内容指纹（#552）：安装领域取包目录内容哈希，导入本体取源文件哈希。
 
     必须在**加载时**计算并存入 runtime，而不是在 `/control/status` 里现算：
     状态查询只能回答"磁盘现在是什么"，回答不了"正在跑的是哪一版"。
@@ -252,7 +252,7 @@ def _content_hash(imported: bool, onto: str, mod) -> str | None:
         package_file = getattr(mod, "__file__", None)
         if not package_file:
             return None
-        return tree_hash(Path(package_file).resolve().parent)
+        return package_content_hash(Path(package_file).resolve().parent)
     except OSError:
         return None
 

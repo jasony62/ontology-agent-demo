@@ -473,7 +473,7 @@ def test_onto_playground_guide_has_runnable_examples(switched_api):
 def _install_with_record(root, name="agent_task"):
     """把示例包复制进 tmp root，并写一份与副本一致的安装记录。"""
     import shutil as _shutil
-    from domains.registry import tree_hash
+    from domains.registry import package_content_hash
 
     pkg = root / name
     _shutil.copytree(
@@ -484,14 +484,14 @@ def _install_with_record(root, name="agent_task"):
     record_dir = root / ".installed"
     record_dir.mkdir()
     (record_dir / f"{name}.json").write_text(json.dumps({
-        "name": name, "checksum": tree_hash(pkg),
+        "name": name, "checksum": package_content_hash(pkg),
     }), encoding="utf-8")
     return pkg
 
 
 def test_domain_info_reports_drift_and_hashes(tmp_path):
     """#549：手工改运行态副本后，/api/domains 的当前项带 drift=true 与两份哈希。"""
-    from domains.registry import tree_hash
+    from domains.registry import package_content_hash
 
     root = tmp_path / "domains"
     root.mkdir()
@@ -501,7 +501,7 @@ def test_domain_info_reports_drift_and_hashes(tmp_path):
 
     info = mgr.info()
     assert info["drift"] is False
-    assert info["checksum"] == tree_hash(pkg)
+    assert info["checksum"] == package_content_hash(pkg)
     assert info["actual_checksum"] == info["checksum"]
     assert info["epoch"].startswith("agent_task:")
 
@@ -546,12 +546,12 @@ def test_require_pristine_blocks_drifted_package(tmp_path):
 
 def test_api_domains_and_health_expose_drift(isolated_api):
     """#549 / #552：/api/domains 与 /api/health 都能回答「跑的是不是装进去那版」。"""
-    from domains.registry import tree_hash
+    from domains.registry import package_content_hash
 
     root, name, pkg = isolated_api.root, isolated_api.name, isolated_api.package
     (root / ".installed").mkdir(exist_ok=True)
     (root / ".installed" / f"{name}.json").write_text(
-        json.dumps({"name": name, "checksum": tree_hash(pkg)}), encoding="utf-8"
+        json.dumps({"name": name, "checksum": package_content_hash(pkg)}), encoding="utf-8"
     )
     body = isolated_api.client.get("/api/domains").json()
     assert body["drift"] is False

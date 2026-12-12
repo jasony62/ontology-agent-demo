@@ -214,7 +214,7 @@ def _scan_dir(scan_root, installed_root) -> list:
     """
     from pathlib import Path
 
-    from domains.installer import tree_hash
+    from domains.registry import package_content_hash
 
     out = []
     base = Path(scan_root).expanduser()
@@ -228,7 +228,7 @@ def _scan_dir(scan_root, installed_root) -> list:
         same = False
         if installed:
             try:
-                same = tree_hash(pkg) == tree_hash(target)
+                same = package_content_hash(pkg) == package_content_hash(target)
             except OSError:
                 same = False
         out.append({
@@ -256,9 +256,9 @@ def _domain_list(args) -> dict:
         if not content_id:
             package = Path(cfg.root) / name
             if package.is_dir():
-                from domains.registry import tree_hash
+                from domains.registry import package_content_id
 
-                content_id = f"sha256:{tree_hash(package)}"
+                content_id = package_content_id(package)
         items.append({
             "name": name,
             "is_default": name == current,

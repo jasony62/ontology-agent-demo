@@ -17,9 +17,9 @@
 哪些版本，不再存用户领域包的内容身份。解析顺序：显式参数 > 环境变量
 `ONTOLOGY_RELEASE_MANIFEST` > 领域包内路径 > 系统索引。
 
-领域包内容身份（`domain`）按整包目录算，但**排除账本目录 `releases/`**：
-账本描述内容、不参与内容本身，否则每写一次账本就会把内容身份改掉，
-形成「记录即失配」的自指。
+领域包内容身份（`domain`）按整包目录算，但**排除运行期派生物目录**
+（`releases/`、`cq_ci/`）：账本与 CI 留痕描述内容、不参与内容本身，否则每写
+一次账本 / 导一次 CI 就会把内容身份改掉，形成「记录即失配」的自指。
 
 本模块不依赖任何领域词汇，也不导入 `reasoner` / `api`。读运行态领域包时
 才延迟导入 `config` / `domains.registry`。
@@ -160,8 +160,14 @@ def tree_content_id(
 
 
 def _domain_tree_id(path: str | os.PathLike) -> str:
-    """领域包内容身份：整包目录，排除包内账本目录。"""
-    return tree_content_id(path, exclude=(PACKAGE_LEDGER_DIR,)) or ""
+    """领域包内容身份：整包目录，排除运行期派生物（`releases/`、`cq_ci/`）。
+
+    与安装记录 / 漂移判据共用 `domains.registry.package_content_hash`，
+    避免发布侧与漂移侧各写一套排除口径（#575）。
+    """
+    from domains.registry import package_content_id
+
+    return package_content_id(path)
 
 
 def _package_dir(name: str) -> Path | None:

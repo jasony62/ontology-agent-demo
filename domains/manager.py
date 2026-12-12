@@ -45,8 +45,8 @@ from domains.registry import (
     load_domain,
     load_domain_guide,
     load_domain_module,
+    package_content_hash,
     package_onto_path,
-    tree_hash,
 )
 
 __all__ = ["DomainHandle", "DomainManager", "DomainSnapshot", "IMPORTED_DOMAIN_NAME"]
@@ -473,7 +473,7 @@ class DomainManager:
             adapter=load_domain(cur.name, engine, settings=self.settings),
             onto_path=engine.onto_path,
             rules_report=rules_report,
-            content_hash=tree_hash(pkg_dir) if pkg_dir.is_dir() else None,
+            content_hash=package_content_hash(pkg_dir) if pkg_dir.is_dir() else None,
         )
         self._commit(handle, purge_old=False)
         return handle
@@ -598,7 +598,7 @@ class DomainManager:
             name=name, module=module, engine=engine,
             adapter=adapter, onto_path=onto_path,
             rules_report=rules_report,
-            content_hash=tree_hash(_package_dir(name, self.settings, self._root)),
+            content_hash=package_content_hash(_package_dir(name, self.settings, self._root)),
         )
 
     def _commit(self, handle: DomainHandle, *, purge_old: bool = True) -> None:

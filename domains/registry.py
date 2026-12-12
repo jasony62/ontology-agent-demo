@@ -55,6 +55,7 @@ from config import ConfigError, DomainConfig, check_domain_name, load_config
 # 引擎引导路径会先被算成空路径再被缓存。契约校验不是热路径，延迟导入即可。
 
 __all__ = [
+    "PACKAGE_DERIVED_DIRS",
     "DomainContractError",
     "DomainNotFoundError",
     "build_probe_adapter",
@@ -69,6 +70,8 @@ __all__ = [
     "load_domain",
     "load_domain_guide",
     "load_domain_module",
+    "package_content_hash",
+    "package_content_id",
     "package_onto_path",
     "package_shapes_path",
     "refresh_config",
@@ -178,6 +181,12 @@ def file_content_hash(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+# #575：运行期写入的派生物目录，不参与领域包内容身份。
+# 安装记录、漂移判据、发布内容身份、加载缓存与 epoch 共用这一份口径，
+# 否则「写发布账本 / 导出 CI 留痕」会被误判成内容变化。
+PACKAGE_DERIVED_DIRS = ("releases", "cq_ci")
+
+
 def tree_hash(path: str | Path, *, exclude: tuple[str, ...] = ()) -> str:
     """目录内容哈希（相对路径 + 内容，忽略 `__pycache__`）。
 
@@ -201,6 +210,16 @@ def tree_hash(path: str | Path, *, exclude: tuple[str, ...] = ()) -> str:
         digest.update(file.read_bytes())
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def package_content_hash(path: str | Path) -> str:
+    """领域包内容哈希：排除运行期派生物目录（`releases/`、`cq_ci/`）。"""
+    return tree_hash(path, exclude=PACKAGE_DERIVED_DIRS)
+
+
+def package_content_id(path: str | Path) -> str:
+    """领域包内容身份：`sha256:<package_content_hash>`。"""
+    return f"sha256:{package_content_hash(path)}"
 
 
 def installed_record(
@@ -236,17 +255,32 @@ def domain_drift(
     """运行态副本与安装记录是否一致。
 
     返回 `{drift, checksum, actual_checksum}`：
-      - `drift=True`  记录中的 checksum 与当前目录 tree_hash 不同；
+      - `drift=True`  记录中的 checksum 与当前目录内容哈希不同；
       - `drift=False` 一致；
       - `drift=None`  没有安装记录，**不判定为漂移**（老部署不该一升级就报错）。
+
+    内容哈希排除运行期派生物目录（`releases/`、`cq_ci/`，见
+    `PACKAGE_DERIVED_DIRS`）：正常训练回流会写这两处，不能算「有人改了运行副本」。
+    旧安装记录按全量目录计算时，只差派生物目录不报漂移（`legacy_full_checksum`
+    标出来，便于对账）。
 
     这只是可观测性判据；是否阻断由 `domains.require_pristine` 决定。
     """
     pkg_dir = _package_dir(name, settings, root)
-    actual = tree_hash(pkg_dir) if pkg_dir.is_dir() else None
+    actual = package_content_hash(pkg_dir) if pkg_dir.is_dir() else None
     expected = (installed_record(name, settings=settings, root=root) or {}).get("checksum")
     drift = None if not expected or actual is None else actual != expected
-    return {"drift": drift, "checksum": expected, "actual_checksum": actual}
+    legacy_full_checksum = None
+    if drift and pkg_dir.is_dir():
+        full = tree_hash(pkg_dir)
+        if expected == full:
+            # 旧记录按全量目录算；差异只来自排除了的派生物目录。
+            drift = False
+            legacy_full_checksum = full
+    result = {"drift": drift, "checksum": expected, "actual_checksum": actual}
+    if legacy_full_checksum:
+        result["legacy_full_checksum"] = legacy_full_checksum
+    return result
 
 
 def forbidden_host_imports(pkg_dir: str | Path) -> list[dict]:
@@ -341,7 +375,8 @@ def load_domain_module(
         )
 
     full = _module_name(name)
-    current_hash = tree_hash(pkg_dir)
+    # 派生物目录（releases/、cq_ci/）不改变代码内容，不该触发重载。
+    current_hash = package_content_hash(pkg_dir)
 
     existing = sys.modules.get(full)
     if existing is not None and not reload:

@@ -58,7 +58,7 @@ async with stdio_client(params) as (read, write):
         res = await session.call_tool("<tool>", {...})  # CallToolResult.content[0].text 是 JSON
 ```
 
-工具按来源分三组：**通用**在 `mcp/mcp_server.py` 注册；**领域 + 建模/质检**随领域包 `mcp.py` 注册；**工具清单以 `tools/list` 实测为准，文档静态数字必滞后**。换领域后 MCP 需重启进程（工具启动期注册不热切换）。进程内注册级测试（不起子进程）：`MCPServer(name="test")` + `register_tools(server, get_adapter)` + `asyncio.run(server.call_tool(...))`；注意 `mcp/` 同名冲突，加载本地 mcp 模块用 importlib 文件路径模式（见 mcp-extensions.md）。
+工具按来源分三组：**通用**在 `mcp/mcp_server.py` 注册；**领域 + 建模/质检**随领域包 `mcp.py` 注册；**工具清单以 `tools/list` 实测为准，文档静态数字必滞后**。换领域后 MCP 跟随热切换（`/control/switch-domain` 换域、`/control/reload-domain` 同包重载），由 API 的 L2/L3 自动通知；`GET /api/domains/current/mcp-sync` 按 epoch 核对是否一致。进程内注册级测试（不起子进程）：`MCPServer(name="test")` + `register_tools(server, get_adapter)` + `asyncio.run(server.call_tool(...))`；注意 `mcp/` 同名冲突，加载本地 mcp 模块用 importlib 文件路径模式（见 mcp-extensions.md）。
 
 ## 五、测试结构（镜像上游 tests/）
 

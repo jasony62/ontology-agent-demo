@@ -1,0 +1,311 @@
+"""`domain doctor` / `domain check` / `domain scaffold`（#554 / #555 / #557）。
+
+全部使用 tmp 运行态 root，不碰真实 `domains/`；HTTP 由桩函数注入，不启动服务。
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+AGENT_TASK = ROOT / "examples" / "agent_task"
+MINIMAL = ROOT / "examples" / "_minimal"
+
+
+def _load_ctl():
+    path = ROOT / "scripts" / "ontologyctl.py"
+    spec = importlib.util.spec_from_file_location("ontologyctl_diag_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def ctl(tmp_path, monkeypatch):
+    module = _load_ctl()
+    monkeypatch.setattr(module, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.delenv("ONTOLOGY_DOMAINS_ROOT", raising=False)
+    monkeypatch.delenv("ONTOLOGY_DOMAIN", raising=False)
+    return module
+
+
+def _args(**kw):
+    return argparse.Namespace(**kw)
+
+
+def _install(src: Path, root: Path, name: str | None = None):
+    from domains.installer import install
+
+    return install(str(src), root=root, name=name)
+
+
+def _healthy_http(name: str):
+    def http(method, path, payload=None):
+        if path == "/api/health":
+            return {"status": 200, "body": {
+                "domain": name, "epoch": f"{name}:abc", "content_hash": "abc",
+                "system_version": "0.0.0", "loaded_at": "t", "drift": False,
+            }}
+        if path == "/api/domains/current/mcp-sync":
+            return {"status": 200, "body": {
+                "api_domain": name, "synced": True,
+                "api_epoch": f"{name}:abc", "mcp_epoch": f"{name}:abc",
+                "tools": 32, "reason": None,
+            }}
+        return {"status": 404, "body": {}}
+    return http
+
+
+def _offline_http(method, path, payload=None):
+    return {"status": 0, "error": "connection refused"}
+
+
+def _by_check(result: dict) -> dict:
+    return {item["check"]: item for item in result["checks"]}
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def test_doctor_passes_when_install_record_and_sync_agree(ctl, tmp_path, monkeypatch):
+    runtime = tmp_path / "domains"
+    _install(AGENT_TASK, runtime)
+    monkeypatch.setattr(ctl, "_http", _healthy_http("agent_task"))
+
+    result = ctl._domain_doctor(_args(pkg="agent_task", name=None, to=str(runtime)))
+
+    checks = _by_check(result)
+    assert result["exit_code"] == 0, json.dumps(result, ensure_ascii=False, indent=2)
+    assert checks["install_record"]["ok"] == "pass"
+    assert checks["drift"]["ok"] == "pass"
+    assert checks["contract"]["ok"] == "pass"
+    assert checks["mcp_sync"]["ok"] == "pass"
+    assert checks["version"]["ok"] == "pass"
+    assert checks["version"]["evidence"]["epoch"] == "agent_task:abc"
+
+
+def test_doctor_flags_drift_after_installed_copy_changes(ctl, tmp_path, monkeypatch):
+    runtime = tmp_path / "domains"
+    _install(AGENT_TASK, runtime)
+    monkeypatch.setattr(ctl, "_http", _healthy_http("agent_task"))
+    config = runtime / "agent_task" / "config.json"
+    config.write_text(config.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+    result = ctl._domain_doctor(_args(pkg="agent_task", name=None, to=str(runtime)))
+
+    checks = _by_check(result)
+    assert checks["drift"]["ok"] == "fail"
+    assert checks["drift"]["evidence"]["drift"] is True
+    assert result["exit_code"] == 1
+
+
+def test_doctor_without_install_record_is_unknown_not_pass(ctl, tmp_path, monkeypatch):
+    runtime = tmp_path / "domains"
+    runtime.mkdir()
+    shutil.copytree(AGENT_TASK, runtime / "agent_task",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(ctl, "_http", _healthy_http("agent_task"))
+
+    result = ctl._domain_doctor(_args(pkg="agent_task", name=None, to=str(runtime)))
+
+    checks = _by_check(result)
+    assert checks["install_record"]["ok"] == "unknown"
+    assert checks["drift"]["ok"] == "unknown"
+    assert checks["contract"]["ok"] == "pass"
+    assert result["exit_code"] == 2
+
+
+def test_doctor_api_unreachable_is_unknown_and_actionable(ctl, tmp_path, monkeypatch):
+    runtime = tmp_path / "domains"
+    _install(AGENT_TASK, runtime)
+    monkeypatch.setattr(ctl, "_http", _offline_http)
+
+    result = ctl._domain_doctor(_args(pkg="agent_task", name=None, to=str(runtime)))
+
+    checks = _by_check(result)
+    assert checks["mcp_sync"]["ok"] == "unknown"
+    assert checks["version"]["ok"] == "unknown"
+    assert checks["mcp_sync"]["next_command"] == "make run"
+    assert result["exit_code"] == 2
+
+
+def test_doctor_is_read_only(ctl, tmp_path, monkeypatch):
+    from domains.registry import tree_hash
+
+    runtime = tmp_path / "domains"
+    _install(AGENT_TASK, runtime)
+    monkeypatch.setattr(ctl, "_http", _healthy_http("agent_task"))
+    pkg = runtime / "agent_task"
+    before = tree_hash(pkg)
+
+    ctl._domain_doctor(_args(pkg="agent_task", name=None, to=str(runtime)))
+
+    assert tree_hash(pkg) == before
+
+
+def test_doctor_unknown_domain_is_actionable(ctl, tmp_path):
+    result = ctl._domain_doctor(_args(pkg="nope", name=None, to=str(tmp_path)))
+
+    assert result["ok"] is False
+    assert result["exit_code"] == 1
+    assert "未安装" in result["error"]
+
+
+# ---------------------------------------------------------------- check
+
+
+def test_check_all_reports_six_tasks_without_aggregate_score(ctl):
+    result = ctl._domain_check(_args(
+        src=str(AGENT_TASK), name="agent_task", task=None, all=True, to=None,
+    ))
+
+    tasks = {item["task"]: item for item in result["tasks"]}
+    assert list(tasks) == ["T1", "T2", "T3", "T4", "T5", "T6"]
+    assert tasks["T2"]["result"] == "pass"
+    assert tasks["T3"]["result"] == "pass"
+    assert tasks["T5"]["result"] == "pass"
+    assert tasks["T1"]["result"] == "manual"
+    assert tasks["T4"]["result"] == "manual"
+    assert tasks["T6"]["result"] == "manual"
+    assert result["summary"] == {"ok": False, "pass": 3, "fail": 0, "manual": 3, "exit_code": 2}
+    assert result["exit_code"] == 2
+
+
+def test_check_single_task_still_returns_unified_shape(ctl):
+    result = ctl._domain_check(_args(
+        src=str(AGENT_TASK), name="agent_task", task=["T5"], all=False, to=None,
+    ))
+
+    assert [item["task"] for item in result["tasks"]] == ["T5"]
+    entry = result["tasks"][0]
+    assert set(entry) == {"task", "gate", "result", "evidence", "fix"}
+    assert entry["result"] == "pass"
+
+
+def test_check_fails_on_broken_ontology(ctl, tmp_path):
+    broken = tmp_path / "broken_domain"
+    shutil.copytree(AGENT_TASK, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "agent_task_ontology.owl").write_text("<rdf:RDF><unclosed>", encoding="utf-8")
+
+    result = ctl._domain_check(_args(
+        src=str(broken), name="broken_domain", task=["T2", "T3"], all=False, to=None,
+    ))
+
+    tasks = {item["task"]: item for item in result["tasks"]}
+    assert tasks["T2"]["result"] == "fail"
+    assert tasks["T3"]["result"] == "fail"
+    assert result["exit_code"] == 1
+
+
+def test_check_fails_when_contract_is_broken(ctl, tmp_path):
+    broken = tmp_path / "broken_contract"
+    shutil.copytree(AGENT_TASK, broken, ignore=shutil.ignore_patterns("__pycache__"))
+    adapter = broken / "adapter.py"
+    adapter.write_text(
+        adapter.read_text(encoding="utf-8").replace(
+            "def create_adapter_ctx", "def _gone_adapter"
+        ),
+        encoding="utf-8",
+    )
+
+    result = ctl._domain_check(_args(
+        src=str(broken), name="broken_contract", task=["T5"], all=False, to=None,
+    ))
+
+    assert result["tasks"][0]["result"] == "fail"
+    assert "create_adapter_ctx" in result["tasks"][0]["evidence"]["error"]
+
+
+def test_check_runs_real_engine_smoke_only_for_installed_copy(ctl, tmp_path):
+    runtime = tmp_path / "domains"
+    _install(AGENT_TASK, runtime)
+
+    installed = ctl._domain_check(_args(
+        src=str(runtime / "agent_task"), name="agent_task", task=["T5"], all=False,
+        to=str(runtime),
+    ))
+    assert installed["tasks"][0]["evidence"]["engine_activation"] == "pass"
+
+    source = ctl._domain_check(_args(
+        src=str(AGENT_TASK), name="agent_task", task=["T5"], all=False, to=str(runtime),
+    ))
+    assert source["tasks"][0]["evidence"]["engine_activation"].startswith("skipped")
+
+
+def test_check_rejects_unknown_task(ctl):
+    result = ctl._domain_check(_args(
+        src=str(AGENT_TASK), name="agent_task", task=["T9"], all=False, to=None,
+    ))
+
+    assert result["ok"] is False
+    assert "未知任务" in result["error"]
+
+
+# ---------------------------------------------------------------- scaffold
+
+
+def test_scaffold_defaults_to_workspace_and_installs(ctl, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    result = ctl._domain_scaffold(_args(name="acme_demo", dir=None))
+
+    assert result["ok"] is True, result
+    target = tmp_path / "acme_demo"
+    assert Path(result["path"]) == target
+    assert result["next_command"] == "domain check --all"
+    files = {path.name for path in target.iterdir()}
+    assert {"__init__.py", "acme_demo.owl", "config.json", "guide.json",
+            "cq_tests.json", "mcp.py"} <= files
+
+    # 判据 2：生成物里不能出现样例领域的业务词 / 类名 / IRI
+    blob = "\n".join(path.read_text(encoding="utf-8") for path in target.rglob("*") if path.is_file())
+    assert "agent_task" not in blob
+    assert "onto_playground" not in blob
+    assert "can_execute" not in blob
+
+    # 判据 1：不改任何文件即可安装
+    runtime = tmp_path / "runtime"
+    installed = _install(target, runtime)
+    assert installed["name"] == "acme_demo"
+    assert (runtime / "acme_demo" / "acme_demo.owl").is_file()
+
+
+def test_scaffold_honours_dir_option(ctl, tmp_path):
+    parent = tmp_path / "workspace"
+
+    result = ctl._domain_scaffold(_args(name="acme_demo", dir=str(parent)))
+
+    assert result["ok"] is True
+    assert (parent / "acme_demo" / "__init__.py").is_file()
+
+
+def test_scaffold_refuses_to_overwrite_existing_dir(ctl, tmp_path):
+    parent = tmp_path / "workspace"
+    (parent / "acme_demo").mkdir(parents=True)
+
+    result = ctl._domain_scaffold(_args(name="acme_demo", dir=str(parent)))
+
+    assert result["ok"] is False
+    assert "目标已存在" in result["error"]
+
+
+def test_scaffold_self_check_failure_leaves_no_half_package(ctl, tmp_path, monkeypatch):
+    from domains import diagnostics
+
+    monkeypatch.setattr(diagnostics, "scaffold_files", lambda name: {"guide.json": "{}"})
+
+    result = ctl._domain_scaffold(_args(name="acme_demo", dir=str(tmp_path)))
+
+    assert result["ok"] is False
+    assert "自检失败" in result["error"]
+    assert not (tmp_path / "acme_demo").exists()
+    assert not list(tmp_path.glob(".scaffold-*"))

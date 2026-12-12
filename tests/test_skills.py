@@ -105,3 +105,97 @@ def test_inline_commands_exist():
             )
             checked += 1
     assert checked >= 10, f"命令抽取量异常（{checked} < 10），测试覆盖不足"
+
+
+# ---------------------------------------------------------------- 语义漂移（#556）
+#
+# 命令存在性断言抓不到「能力已经具备、文档还按旧边界教」。这里把技能里的
+# 能力边界标记与**从路由代码导出**的 manifest 比对，并禁止已被证伪的旧表述。
+
+CAPABILITY_MARKER = re.compile(r"<!--\s*capability:\s*(.*?)\s*-->")
+
+# 失效口径：代码已支持热切换，任何「不热切换 / 需重启 MCP」的说法都会误导
+# 智能体做多余的重启。断言按行报位置，避免只给一句"文档过期"。
+STALE_CLAIMS = (
+    "不热切换",
+    "需重启 MCP",
+    "重启 MCP Server",
+)
+
+CORRECT_WORDING = (
+    "MCP 支持 /control/switch-domain（不中断换域）与 /control/reload-domain"
+    "（同包重载）；API 的 L2/L3 会自动通知 MCP 跟随。"
+)
+
+
+def _load_manifest():
+    import importlib.util
+
+    path = ROOT / "scripts" / "capability_manifest.py"
+    spec = importlib.util.spec_from_file_location("capability_manifest_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.build_manifest()
+
+
+def _skill_texts() -> list[tuple[Path, str]]:
+    files = sorted(SKILLS_DIR.rglob("*.md"))
+    assert files, "skills/ 下没有任何 Markdown"
+    return [(path, path.read_text(encoding="utf-8")) for path in files]
+
+
+def _line_of(text: str, needle: str) -> int:
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if needle in line:
+            return lineno
+    return 1
+
+
+def _parse_markers(text: str) -> dict[str, str]:
+    facts = {}
+    for raw in CAPABILITY_MARKER.findall(text):
+        for pair in raw.split(","):
+            pair = pair.strip()
+            if not pair:
+                continue
+            key, _, value = pair.partition("=")
+            facts[key.strip()] = value.strip()
+    return facts
+
+
+def test_capability_markers_match_manifest():
+    manifest = _load_manifest()
+    code_facts = manifest["facts"]
+    assert code_facts, "capability manifest 为空（解析路由源码失败）"
+    assert code_facts["mcp.control.switch_domain"] == "yes", (
+        "manifest 未发现 /control/switch-domain；检查 mcp/mcp_server.py 的控制路由"
+    )
+
+    checked = 0
+    for path, text in _skill_texts():
+        for key, claimed in _parse_markers(text).items():
+            assert key in code_facts, (
+                f"{path}: 未知能力标记 {key}（可选：{', '.join(sorted(code_facts))}）"
+            )
+            actual = code_facts[key]
+            assert claimed == actual, (
+                f"{path}:{_line_of(text, key)}: 能力边界漂移 —— 文档声称 {key}={claimed}，"
+                f"代码事实是 {actual}（来源：{manifest['sources'].get(key, '路由源码')}）。"
+                f"正确口径：{CORRECT_WORDING}"
+            )
+            checked += 1
+    assert checked >= 2, f"能力标记过少（{checked} < 2），无法防语义漂移"
+
+
+def test_no_stale_mcp_hot_switch_claims():
+    problems = []
+    for path, text in _skill_texts():
+        for phrase in STALE_CLAIMS:
+            if phrase in text:
+                problems.append(
+                    f"{path}:{_line_of(text, phrase)}: 过期表述「{phrase}」"
+                )
+    assert not problems, (
+        "技能仍在教已失效的 MCP 边界：\n  " + "\n  ".join(problems)
+        + f"\n正确口径：{CORRECT_WORDING}"
+    )

@@ -1001,11 +1001,22 @@ def _run_capability(req, table: dict, endpoint: str, other_table: dict,
     )
     _require_capability(req.kind)
     try:
-        return handler(current_adapter(), req)
+        result = handler(current_adapter(), req)
     except ValueError as exc:
         # 领域处理器的参数校验失败属于**客户端**错误。不让它冒成 500：
         # 领域包不该为了给个正确的状态码去 import FastAPI。
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # #558：领域工具调用留痕（旁路，默认关闭）。REST 能力与 MCP 工具分开标注
+    # channel，回放时能说清这条调用来自哪一侧；写盘失败不影响响应。
+    try:
+        from domains import trace as domain_trace
+
+        domain_trace.record(
+            DOMAINS.current().name, req.kind, req.params, result, channel="rest",
+        )
+    except Exception:  # noqa: BLE001 —— 留痕永远不能影响业务响应
+        pass
+    return result
 
 
 def _schema_summary(adapter) -> dict | None:

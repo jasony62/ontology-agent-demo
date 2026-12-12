@@ -7,11 +7,16 @@
 
 ### Added
 
+- **领域只读诊断 `domain doctor`（#554）**：新增 `ontologyctl domain doctor <pkg>`，只读聚合五项判据——安装记录（`.installed/<name>.json` 的来源与 checksum）、运行态漂移（`domain_drift`，无记录如实报 `unknown`）、契约与能力（宿主 import 扫描 / guide 契约 / FakeEngine 激活探针）、MCP 同步（`GET /api/domains/current/mcp-sync` 的 epoch）、生效版本（`GET /api/health` 的 `content_hash` / `epoch`）。每条输出 `{check, ok, evidence, fix, next_command}`，`ok` 三态 `pass` / `fail` / `unknown`；不写盘、不自动修复、前端零改动。退出码 0 全过 / 1 有失败 / 2 有不可判定项。
+- **六任务闸门 `domain check`（#555）**：新增 `ontologyctl domain check --task T1..T6（可重复）| --all`，逐任务输出 `{task, gate, result, evidence, fix}`，`result` 为 `pass` / `fail` / `manual`；`--all` 不聚合成总分。T2（结构：类 ≥3、个体 ≥8 全可归类、至少一条 OWL 推理公理）与 T3（解析 0 错 + 推理有产物 + 公理抽查非空）机器判定，T5 复用 `validate_package` 并对运行态副本追加真实引擎激活冒烟；T1 / T4 / T6 如实标 `manual`，不伪装 pass。
+- **领域骨架生成器 `domain scaffold`（#557）**：新增 `ontologyctl domain scaffold <name> [--dir 父目录]`，从零生成机制必需项（包入口 / 空本体 / `guide.json` 槽位骨架 / `config.json` / CQ 空集 / 最小 `mcp.py`），不复制 `_minimal` 或 `agent_task` 的任何业务文件。生成在暂存目录完成后依次跑契约、guide 格式、CQ schema 与本体解析自检，通过才原子改名落盘；失败不留半成品。默认落在当前工作区，成功后提示下一条 `domain check --all`。
+- **领域工具调用留痕与回放（#558）**：设 `ONTOLOGY_DOMAIN_TRACE=1` 后，领域 MCP 工具与 REST 能力调用各记一条 `{tool, params, result, timestamp, content_hash}`，写入 `<workspaces root>/<domain>/tool_trace/<run-id>.jsonl`（兼容 `ONTOLOGY_WORKSPACES_ROOT`，`ONTOLOGY_DOMAIN_TRACE_RUN` 可固定 run-id），默认关闭且关闭时零写盘，不污染 `examples/` 与 `domains/`。新增 `ontologyctl domain replay --from <run-id> [--compare <run-id>] [--online]`：离线用 FakeEngine 校验入参 / 路由 / 结果形状并明确标注「未含推理结论」，在线用真实引擎逐字段 diff，`--compare` 只列 `changed_fields`。与产物仓按 subject 重放训练事件的对象不同。
 - **领域运行态可自证「跑的是哪一版」（#549 / #552）**：`/api/domains` 与 `/api/health` 现在给出 `content_hash`（加载时包目录 `tree_hash`，导入本体为源文件哈希）、`epoch`（`<domain>:<content_hash>`）与 `drift` / `checksum` / `actual_checksum`。`drift` 三态：`true` 运行态副本与安装记录不一致、`false` 一致、`null` 没有安装记录（老部署不误报）。默认只观测；`config/domain.json` 设 `domains.require_pristine = true` 后，漂移副本会拒绝加载。MCP `/control/status` 同步返回 `content_hash` / `epoch`，`/api/domains/current/mcp-sync` 优先按 epoch 判定同步，旧 MCP 无 epoch 时退回领域名。
 - **MCP L2 重载端点（#548）**：新增 `/control/reload-domain`，`POST /api/domains/reload` 成功后调用它，让 MCP 真正重执行领域代码并重挂工具；同名切换不再短路（包被 `install --force` 覆盖后，调同步接口也会重读）。
 
 ### Changed
 
+- **技能语义防漂移（#556）**：新增 `scripts/capability_manifest.py`，从 `api/main.py` 的领域路由与 `mcp/mcp_server.py` 的 `/control/*` 路由生成能力事实清单（不手工维护第二份）。技能文档用 `<!-- capability: key=value -->` 声明能力边界，`tests/test_skills.py` 与 manifest 比对，并禁止「MCP 不热切换」「需重启 MCP Server」等已失效表述；失败时指出文件:行号与正确口径。`skills/domain-dev`、`skills/domain-authoring/references/domain-package.md`、`docs/manual/06-二次开发指南.md` 与 `_domain_use` 的提示统一改为「MCP 由 `/control/switch-domain` / `/control/reload-domain` 跟随热切换」。
 - **加载缓存改为按内容判据（#548）**：`load_domain_module` 的缓存键从路径改为 `(path, tree_hash)`，内容变化即隐式重载并清字节码缓存，`domain install --force` 覆盖同一目录后不再跑旧模块；内容不变仍复用模块，避免类对象身份分裂。
 - **请求级领域快照（#550）**：API 的 `ENGINE` / `ADAPTER` 改为 `ContextVar[_RuntimeSnapshot]`，经 `current_engine()` / `current_adapter()` / `current_domain_name()` 读取；慢请求进行中发生领域切换不再读到「新引擎 + 旧适配器」，模式判据与端点数据同源。`DomainManager` 新增 `snapshot()` 与写锁，提交在锁内完成、构造仍在锁外。
 - **能力声明与安装校验对齐（#551）**：`list_domains()` 从适配器实例读能力（此前读模块、门禁读实例，`agent_task` 列表报错）；模块与适配器都声明 `CAPABILITIES` 时必须一致，否则加载 / 安装拒绝。安装期用 `FakeEngine` 构造探针适配器并跑完整契约校验，缺契约方法 / dangling 能力 / 读写表同名 / 非法 `ENTITY_SCHEMA` 在安装阶段失败，不再「能装不能换」。

@@ -266,6 +266,17 @@ def _apply_cq_graduation(item: dict, target: Path) -> dict:
     )
     merged["content_version"] = max(current_version, base_version) + 1
     merged["version"] = merged["schema_version"]  # 兼容旧读侧
+    # #569：批准是最后一道闸门——旧候选若仍带派生视图字段，在这里拒绝写盘，
+    # 不把污染种子交给下一次播种。
+    from cq import cq_store
+
+    try:
+        cq_store.validate_set_payload(merged)
+    except ValueError as exc:
+        raise FixationError(
+            f"候选种子不符合当前 CQ 格式，已拒绝写入（{exc}）；"
+            "请重新生成候选，或运行 ontologyctl cq repair-seed 迁移存量种子"
+        ) from exc
     _atomic_write_text(target, json.dumps(merged, ensure_ascii=False, indent=2) + "\n")
     return {
         "written": str(target),
@@ -372,24 +383,55 @@ def graduation_candidate(
     round_id: str = "",
     directory: str | os.PathLike | None = None,
 ) -> dict:
-    """把毕业题合并进包内种子，生成待确认候选（不写种子）。"""
+    """把毕业题合并进包内种子，生成待确认候选（不写种子）。
+
+    #569：候选种子只收 `CASE_FIELDS` 事实字段。毕业判定用视图里的
+    `graduated`，但**必须先判定、再投影**——投影会把该字段删掉。
+    存量种子若已带派生视图字段，这里明确报错并指向 `cq repair-seed`，
+    不静默丢字段。
+    """
     target = Path(seed_path)
+    from cq.cq_store import DERIVED_CASE_FIELDS, public_case, unknown_case_fields
     from domains.release import file_content_id
 
     current = dict(seed or {})
     existing_cases = [
         dict(case) for case in current.get("cases") or [] if isinstance(case, dict)
     ]
-    by_id = {str(case.get("id") or ""): case for case in existing_cases if case.get("id")}
+    polluted: dict[str, list[str]] = {}
+    for index, case in enumerate(existing_cases):
+        extra = unknown_case_fields(case)
+        if extra:
+            polluted[str(case.get("id") or f"cases[{index}]")] = extra
+    if polluted:
+        detail = "；".join(
+            f"{case_id}: {', '.join(fields)}" for case_id, fields in polluted.items()
+        )
+        hint = (
+            "运行 ontologyctl cq repair-seed --domain <name> 迁移"
+            if all(
+                field in DERIVED_CASE_FIELDS
+                for fields in polluted.values() for field in fields
+            )
+            else "含非派生未知字段，请人工确认"
+        )
+        raise FixationError(f"目标种子已含非 CQ 字段（不会静默丢弃）：{detail}；{hint}")
+
+    by_id = {
+        str(case.get("id") or ""): public_case(case)
+        for case in existing_cases
+        if case.get("id")
+    }
     added: list[str] = []
     for case in graduated_cases:
         case_id = str(case.get("id") or "")
         if not case_id:
             continue
         # 只回写毕业题；草稿 / 归档由调用方过滤，这里再挡一道。
+        # 注意顺序：先看 `graduated` 判定，再投影，否则会把所有题当成非毕业。
         if not case.get("graduated"):
             continue
-        by_id[case_id] = dict(case)
+        by_id[case_id] = public_case(case)
         added.append(case_id)
     merged_cases = [by_id[key] for key in sorted(by_id)]
     base_version = int(

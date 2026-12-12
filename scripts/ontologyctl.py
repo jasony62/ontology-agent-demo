@@ -758,6 +758,12 @@ def _add_cq_actions(parser, common) -> None:
     wb = csub.add_parser("writeback", help="生成毕业题回写候选（不写种子）", parents=[common])
     wb.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
     wb.add_argument("--source", default=None, help="源码包目录（缺省运行态包目录）")
+    rep = csub.add_parser(
+        "repair-seed", help="迁移存量污染种子：删除派生视图字段（只删已知派生字段）",
+        parents=[common],
+    )
+    rep.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    rep.add_argument("--dry-run", action="store_true", help="只报告将删除的字段，不改文件")
 
 
 def _artifact_ontology_id(args) -> str:
@@ -1096,14 +1102,27 @@ def _cq_writeback(args) -> dict:
     view = cq_store.build_view(
         _cq_engine(package_onto_path(name, settings=cfg), package), data
     )
+    # #569：毕业判定来自视图，但回写候选优先带**原始题**（事实字段），
+    # 只把 `graduated` 标记附上；字段投影统一由 fixation 按 CASE_FIELDS 做。
+    raw_by_id = {
+        str(case.get("id") or ""): case
+        for case in data.get("cases") or []
+        if isinstance(case, dict) and case.get("id")
+    }
+    graduated_cases = []
+    for view_case in view.get("cases") or []:
+        if not view_case.get("graduated"):
+            continue
+        case_id = str(view_case.get("id") or "")
+        raw = dict(raw_by_id.get(case_id) or view_case)
+        raw["graduated"] = True
+        graduated_cases.append(raw)
     candidate = fixation.graduation_candidate(
         domain=name,
         source_dir=getattr(args, "source", None) or package,
         seed_path=seed_path,
         seed=seed,
-        graduated_cases=[
-            case for case in view.get("cases") or [] if case.get("graduated")
-        ],
+        graduated_cases=graduated_cases,
     )
     return {
         "ok": True,
@@ -1113,6 +1132,24 @@ def _cq_writeback(args) -> dict:
     }
 
 
+def _cq_repair_seed(args) -> dict:
+    from pathlib import Path
+
+    from cq import cq_store
+
+    cfg = _load_cfg(args)
+    name = getattr(args, "domain", None) or cfg.effective_default() or ""
+    if not name:
+        raise ValueError("未指定领域，且配置里没有默认领域；请传 --domain <name>")
+    seed_path = Path(cfg.domain_dir(name)) / "cq_tests.json"
+    if not seed_path.is_file():
+        raise ValueError(f"种子文件不存在：{seed_path}")
+    result = cq_store.repair_seed_file(
+        seed_path, dry_run=bool(getattr(args, "dry_run", False)),
+    )
+    return {"ok": True, "domain": name, **result}
+
+
 def cmd_cq(args) -> dict:
     action = getattr(args, "cq_action", None)
     try:
@@ -1120,6 +1157,8 @@ def cmd_cq(args) -> dict:
             return _cq_export_ci(args)
         if action == "writeback":
             return _cq_writeback(args)
+        if action == "repair-seed":
+            return _cq_repair_seed(args)
         return {"ok": False, "error": f"不支持的 cq 操作：{action}"}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
@@ -1177,7 +1216,7 @@ SUBCOMMANDS = {
     "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay / candidates"),
     "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
     "release": (cmd_release, "发布账本：create / list / show / diff（领域包内）/ system（系统索引）"),
-    "cq": (cmd_cq, "CQ 工程：export-ci（导出并执行）/ writeback（生成毕业题回写候选）"),
+    "cq": (cmd_cq, "CQ 工程：export-ci（导出并执行）/ writeback（回写候选）/ repair-seed（迁移污染种子）"),
 }
 
 

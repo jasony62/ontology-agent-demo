@@ -716,26 +716,38 @@ def _add_domain_actions(parser, common) -> None:
 
 def _add_release_actions(parser, common) -> None:
     rsub = parser.add_subparsers(dest="release_action", required=True)
-    create = rsub.add_parser("create", help="生成一版发布清单（写源码侧清单）", parents=[common])
+    create = rsub.add_parser("create", help="生成一版领域包发布账本（默认写包内）", parents=[common])
     create.add_argument("--version", required=True, help="发布版本（人命名、可排序）")
     create.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    create.add_argument("--package", default=None, help="领域包目录（仓库外私有包也适用；优先于 --domain）")
     create.add_argument("--onto", default=None, help="本体文件（缺省包内 ONTO_FILE）")
     create.add_argument("--cq", default=None, help="题库文件（缺省包内 cq_tests.json）")
     create.add_argument("--plugin-api", default="", help="插件契约版本（缺省读包声明）")
     create.add_argument("--previous", default=None, help="上一版版本号（缺省清单最新一版；空串=第一版）")
-    create.add_argument("--manifest", default=None, help="清单路径（缺省 releases/manifest.json）")
-    lst = rsub.add_parser("list", help="列发布序列（只读）", parents=[common])
+    create.add_argument("--manifest", default=None, help="清单路径（缺省包内 releases/manifest.json）")
+    lst = rsub.add_parser("list", help="列发布序列（只读，默认当前领域包账本）", parents=[common])
+    lst.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    lst.add_argument("--package", default=None, help="领域包目录")
     lst.add_argument("--manifest", default=None, help="清单路径")
     show = rsub.add_parser("show", help="查当前发布状态或指定版本（只读）", parents=[common])
     show.add_argument("version", nargs="?", default="", help="发布版本；省略查当前状态")
     show.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    show.add_argument("--package", default=None, help="领域包目录")
     show.add_argument("--onto", default=None, help="本体文件")
     show.add_argument("--cq", default=None, help="题库文件")
     show.add_argument("--manifest", default=None, help="清单路径")
     diff = rsub.add_parser("diff", help="按内容身份对照两版（只读）", parents=[common])
     diff.add_argument("old", help="旧版本")
     diff.add_argument("new", help="新版本")
+    diff.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    diff.add_argument("--package", default=None, help="领域包目录")
     diff.add_argument("--manifest", default=None, help="清单路径")
+    system = rsub.add_parser("system", help="登记一版系统/框架发布（根索引，不记领域内容身份）", parents=[common])
+    system.add_argument("--version", required=True, help="系统发版版本（与 pyproject / tag 对齐）")
+    system.add_argument("--previous", default=None, help="上一版版本号（缺省索引最新一版；空串=第一版）")
+    system.add_argument("--git-ref", default="", help="对应 git tag，如 v0.13.1")
+    system.add_argument("--note", default="", help="备注")
+    system.add_argument("--manifest", default=None, help="清单路径（缺省仓库根 releases/manifest.json）")
 
 
 def _add_cq_actions(parser, common) -> None:
@@ -802,8 +814,79 @@ def cmd_artifact(args) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-def _release_paths(args) -> tuple[str, str, str]:
+def _release_package_name(package) -> str:
+    """领域包声明的 `NAME`；读不到退回目录名（只读，不 import 包代码）。"""
+    import ast
     from pathlib import Path
+
+    root = Path(package)
+    try:
+        tree = ast.parse((root / "__init__.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return root.name
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "NAME":
+                value = node.value
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    return value.value
+    return root.name
+
+
+def _package_plugin_api(package) -> str:
+    """包内声明的 `PLUGIN_API`；只读 AST，不 import 包代码。"""
+    import ast
+    from pathlib import Path
+
+    try:
+        tree = ast.parse((Path(package) / "__init__.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return ""
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "PLUGIN_API":
+                value = node.value
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    return value.value
+    return ""
+
+
+def _package_onto(package) -> str:
+    """包内本体：先读 config.json 的 onto_file，再退回唯一 *.owl。"""
+    import json
+    from pathlib import Path
+
+    root = Path(package)
+    try:
+        data = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    declared = data.get("onto_file") if isinstance(data, dict) else None
+    if declared:
+        candidate = root / str(declared)
+        if candidate.is_file():
+            return str(candidate)
+    owls = sorted(p for p in root.glob("*.owl") if p.is_file())
+    return str(owls[0]) if len(owls) == 1 else ""
+
+
+def _release_paths(args) -> tuple[str, object, str, str]:
+    """解析领域名、包目录、本体、题库；`--package` 优先于 `--domain`。"""
+    from pathlib import Path
+
+    explicit_pkg = getattr(args, "package", None)
+    if explicit_pkg:
+        package = Path(explicit_pkg).expanduser().resolve()
+        if not package.is_dir():
+            raise ValueError(f"领域包目录不存在：{package}")
+        name = getattr(args, "domain", None) or _release_package_name(package)
+        onto = getattr(args, "onto", None) or _package_onto(package)
+        cq = getattr(args, "cq", None) or str(package / "cq_tests.json")
+        return name, package, str(onto or ""), str(cq)
 
     cfg = _load_cfg(args)
     name = getattr(args, "domain", None) or cfg.effective_default() or ""
@@ -816,14 +899,17 @@ def _release_paths(args) -> tuple[str, str, str]:
 
         onto = package_onto_path(name, settings=cfg)
     cq = getattr(args, "cq", None) or str(package / "cq_tests.json")
-    return name, str(onto or ""), str(cq)
+    return name, package, str(onto or ""), str(cq)
+
 
 
 def _release_create(args) -> dict:
     from domains import release
 
-    name, onto, cq = _release_paths(args)
+    name, package, onto, cq = _release_paths(args)
     plugin_api = getattr(args, "plugin_api", "") or ""
+    if not plugin_api:
+        plugin_api = _package_plugin_api(package)
     if not plugin_api:
         try:
             from domains.registry import load_domain_module
@@ -831,27 +917,40 @@ def _release_create(args) -> dict:
             plugin_api = str(getattr(load_domain_module(name), "PLUGIN_API", "") or "")
         except Exception:  # noqa: BLE001 —— 契约版本只是清单字段
             plugin_api = ""
+    override = getattr(args, "manifest", None)
     entry = release.create_release(
         args.version,
         domain=name,
         plugin_api=plugin_api,
         onto_path=onto,
         cq_path=cq,
+        package=package,
         previous=getattr(args, "previous", None),
-        manifest_path_override=getattr(args, "manifest", None),
+        manifest_path_override=override,
     )
-    return {"ok": True, **entry, "manifest": str(release.manifest_path(getattr(args, "manifest", None)))}
+    target = release.manifest_path(override, domain=name, package=package)
+    return {"ok": True, **entry, "manifest": str(target)}
+
+
+def _release_locator(args) -> tuple[str, object]:
+    """只读命令的定位：显式 `--manifest` 且没给 domain/package 时不必解析领域。"""
+    override = getattr(args, "manifest", None)
+    if override and not getattr(args, "domain", None) and not getattr(args, "package", None):
+        return "", None
+    name, package, _onto, _cq = _release_paths(args)
+    return name, package
 
 
 def _release_list(args) -> dict:
     from domains import release
 
-    data = release.load_manifest(getattr(args, "manifest", None))
-    sequence = release.release_sequence(data)
+    name, package = _release_locator(args)
+    override = getattr(args, "manifest", None)
+    data = release.load_manifest(override, domain=name, package=package)
     return {
         "ok": True,
-        "manifest": str(release.manifest_path(getattr(args, "manifest", None))),
-        "releases": sequence,
+        "manifest": str(release.manifest_path(override, domain=name, package=package)),
+        "releases": release.release_sequence(data),
         "latest": release.latest_release(data),
     }
 
@@ -859,23 +958,27 @@ def _release_list(args) -> dict:
 def _release_show(args) -> dict:
     from domains import release
 
-    data = release.load_manifest(getattr(args, "manifest", None))
+    override = getattr(args, "manifest", None)
     version = getattr(args, "version", "") or ""
     if version:
-        found = None
-        for item in data.get("releases") or []:
-            if str(item.get("version") or "") == version:
-                found = item
-                break
+        name, package = _release_locator(args)
+        data = release.load_manifest(override, domain=name, package=package)
+        found = next(
+            (
+                item for item in data.get("releases") or []
+                if str(item.get("version") or "") == version
+            ),
+            None,
+        )
         if found is None:
             return {"ok": False, "error": f"发布版本不存在：{version}"}
         return {"ok": True, "release": found}
-    name, onto, cq = _release_paths(args)
+    name, package, onto, cq = _release_paths(args)
     return {
         "ok": True,
         "status": release.release_status(
             domain=name, onto_path=onto, cq_path=cq,
-            path=getattr(args, "manifest", None),
+            path=override, package=package,
         ),
     }
 
@@ -883,13 +986,32 @@ def _release_show(args) -> dict:
 def _release_diff(args) -> dict:
     from domains import release
 
+    name, package = _release_locator(args)
     try:
-        result = release.diff_releases(
-            args.old, args.new, release.load_manifest(getattr(args, "manifest", None))
+        data = release.load_manifest(
+            getattr(args, "manifest", None), domain=name, package=package,
         )
+        result = release.diff_releases(args.old, args.new, data)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **result}
+
+
+def _release_system(args) -> dict:
+    from domains import release
+
+    entry = release.create_system_release(
+        args.version,
+        previous=getattr(args, "previous", None),
+        git_ref=getattr(args, "git_ref", "") or "",
+        note=getattr(args, "note", "") or "",
+        manifest_path_override=getattr(args, "manifest", None),
+    )
+    return {
+        "ok": True,
+        **entry,
+        "manifest": str(release.manifest_path(getattr(args, "manifest", None))),
+    }
 
 
 def cmd_release(args) -> dict:
@@ -903,6 +1025,8 @@ def cmd_release(args) -> dict:
             return _release_show(args)
         if action == "diff":
             return _release_diff(args)
+        if action == "system":
+            return _release_system(args)
         return {"ok": False, "error": f"不支持的 release 操作：{action}"}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
@@ -1052,7 +1176,7 @@ SUBCOMMANDS = {
     "log": (cmd_log, "git log（本体相关）+ 服务 changelog + tags"),
     "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay / candidates"),
     "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
-    "release": (cmd_release, "发布清单：create / list / show / diff（版本序列与内容身份）"),
+    "release": (cmd_release, "发布账本：create / list / show / diff（领域包内）/ system（系统索引）"),
     "cq": (cmd_cq, "CQ 工程：export-ci（导出并执行）/ writeback（生成毕业题回写候选）"),
 }
 

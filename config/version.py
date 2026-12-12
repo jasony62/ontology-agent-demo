@@ -114,12 +114,14 @@ def project_version() -> str:
     return _installed_version() or UNKNOWN_VERSION
 
 
-def ontology_version(graph, onto_path) -> str:
+def ontology_version(graph, onto_path, domain: str = "") -> str:
     """本体版本：发布清单 + 内容身份优先，`owl:versionInfo` 仅兼容，缺失报未知。
 
-    `graph` 是 rdflib 图（`engine.g`），`onto_path` 是当前生效的本体文件。
-    解析口径与 `GET /api/health` 的 `ontology_version` 完全一致（#450 / #561）：
-    MCP 的 `mcp_status` 直接复用本函数，不再在 MCP 侧复制一份解析逻辑。
+    `graph` 是 rdflib 图（`engine.g`），`onto_path` 是当前生效的本体文件，
+    `domain` 是当前领域名——传了就优先读该**领域包内**的发布账本（#567），
+    否则回落到环境变量 / 仓库根系统索引。解析口径与 `GET /api/health` 的
+    `ontology_version` 完全一致（#450 / #561）：MCP 的 `mcp_status` 直接复用
+    本函数，不再在 MCP 侧复制一份解析逻辑。
 
     注意：**不回退 mtime**。文件时间随拷贝变化，不能当版本；清单里没有这
     份内容身份时如实报「未知」，让调用方知道「这一版没有被发布记录覆盖」。
@@ -128,7 +130,7 @@ def ontology_version(graph, onto_path) -> str:
 
     try:
         content_id = ontology_content_id(onto_path) if onto_path else None
-        found = version_for_content_id("ontology", content_id)
+        found = version_for_content_id("ontology", content_id, domain=domain)
         if found:
             return found
     except Exception:  # noqa: BLE001 —— 清单损坏不应让 health / MCP 500

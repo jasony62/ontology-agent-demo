@@ -472,8 +472,9 @@ def test_runtime_status_reports_versions_and_follows_current_onto():
 
     body = mcp_server._runtime_status(runtime)
     assert body["system_version"] == project_version()
+    # #567：本体版本优先读当前领域包内账本，与 health 一样带领域名解析。
     assert body["ontology_version"] == ontology_version(
-        handle.engine.g, handle.onto_path,
+        handle.engine.g, handle.onto_path, domain=handle.name,
     )
     health = TestClient(M.app).get("/api/health").json()
     assert body["ontology_version"] == health["ontology_version"]

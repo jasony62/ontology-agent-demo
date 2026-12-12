@@ -178,18 +178,25 @@ def file_content_hash(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def tree_hash(path: str | Path) -> str:
+def tree_hash(path: str | Path, *, exclude: tuple[str, ...] = ()) -> str:
     """目录内容哈希（相对路径 + 内容，忽略 `__pycache__`）。
 
     以「相对路径 + 内容」而不是 mtime 参与：`domain install --force` 覆盖同一
     目录后 mtime 可能恰好相同，而内容已经换了——按时间判断会留下旧版本。
+
+    `exclude` 传相对目录名（如领域包内的发布账本目录 `releases`）：描述内容的
+    元数据不参与内容身份，否则每写一次账本都会改变内容哈希（#567）。
     """
     root = Path(path)
+    skipped = tuple(item.strip("/") for item in exclude if str(item).strip("/"))
     digest = hashlib.sha256()
     for file in sorted(p for p in root.rglob("*") if p.is_file()):
         if "__pycache__" in file.parts or file.suffix in {".pyc", ".pyo"}:
             continue
-        digest.update(file.relative_to(root).as_posix().encode("utf-8"))
+        relative = file.relative_to(root).as_posix()
+        if any(relative == item or relative.startswith(f"{item}/") for item in skipped):
+            continue
+        digest.update(relative.encode("utf-8"))
         digest.update(b"\0")
         digest.update(file.read_bytes())
         digest.update(b"\0")

@@ -503,15 +503,24 @@ def _write_slice(
             if value:
                 anchors[key] = value
     summary["round_anchors"] = anchors
+    # #575：`onto_hash` 本身已带 `sha256:` 前缀，不能再拼一次（否则永远匹配
+    # 不到账本）。失败时写明原因，不再把错误吞成静默的 null。
     try:
         from domains import release
 
         summary["release_version"] = release.version_for_content_id(
-            "ontology", f"sha256:{onto_hash}" if onto_hash else None,
-            domain=ontology_id,
+            "ontology", onto_hash or None, domain=ontology_id,
         )
-    except Exception:  # noqa: BLE001 —— 发布清单是附加证据
+        if summary["release_version"] is None:
+            summary["release_version_reason"] = (
+                "发布账本中没有匹配该本体内容身份的版本"
+                if onto_hash else "本轮没有可用的本体快照，无法匹配发布版本"
+            )
+    except (ImportError, OSError, ValueError) as exc:
         summary["release_version"] = None
+        summary["release_version_reason"] = (
+            f"读取发布账本失败：{type(exc).__name__}: {exc}"
+        )
     _write_json(slice_dir / "slice.json", summary)
     return summary
 

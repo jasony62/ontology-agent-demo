@@ -550,9 +550,21 @@ def _doctor_drift(name: str, root) -> dict:
     if view["drift"]:
         return _check(
             "drift", "fail",
-            {**view, "note": "运行态副本与安装记录不一致（改过文件 / 装过别的版本）"},
-            "重装覆盖运行态副本；需要保留手改时先备份再对账。",
+            {**view, "note": (
+                "运行态副本的受管内容与安装记录不一致（不含 releases/ 与 cq_ci/ "
+                "派生物）；通常是改过本体 / 配置 / 题库，或装过别的版本"
+            )},
+            "重装会覆盖运行态副本；先备份并确认 cq_tests.json 与未导出的改动已固化，再重装。",
             f"domain install --from <{name} 的源目录> --force",
+        )
+    if view.get("legacy_full_checksum"):
+        return _check(
+            "drift", "pass",
+            {**view, "note": (
+                "旧安装记录按全量目录计算；差异仅来自 releases/ 或 cq_ci/ 派生物，"
+                "无需处理"
+            )},
+            "下一次重装会把安装记录切换到排除派生物的内容哈希。",
         )
     return _check("drift", "pass", view)
 

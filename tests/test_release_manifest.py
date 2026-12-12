@@ -230,4 +230,38 @@ def test_artifact_slice_carries_round_anchors(tmp_path, monkeypatch):
         "base_content_id": "sha256:base",
         "result_content_id": "sha256:result",
     }
-    assert "release_version" in summary
+    # #575：没有匹配发布时如实为 null，并写明原因，不再只断言键存在。
+    assert summary["release_version"] is None
+    reason = summary["release_version_reason"]
+    assert isinstance(reason, str) and reason
+    assert "发布" in reason
+
+
+def test_artifact_slice_resolves_release_version_from_onto_content_id(tmp_path, monkeypatch):
+    """#575：切片的 release_version 必须能按本体内容身份查到发布版本。"""
+    monkeypatch.setenv("ONTOLOGY_WORKSPACES_ROOT", str(tmp_path / "ws"))
+    monkeypatch.setenv("ONTOLOGY_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+
+    release.create_release(
+        "0.1.1-train",
+        domain="demo",
+        plugin_api="2",
+        onto_path=package / "demo.owl",
+        cq_path=package / "cq_tests.json",
+        package=package,
+    )
+    training_service.training_write(
+        "demo", "round_opened",
+        {"round_id": "R04", "base_content_id": "sha256:base",
+         "result_content_id": "sha256:result"},
+    )
+
+    exported = artifact_repo.export_round(
+        "demo", "R04", onto_path=package / "demo.owl",
+    )
+    summary = exported["slice"]
+    assert summary["release_version"] == "0.1.1-train"
+    assert "release_version_reason" not in summary

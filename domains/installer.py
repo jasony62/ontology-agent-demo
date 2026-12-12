@@ -31,10 +31,17 @@ from config import ConfigError, check_domain_name
 from domains.registry import (
     build_probe_adapter,
     forbidden_host_imports,
+    package_content_hash,
     tree_hash,
 )
 
-__all__ = ["InstallError", "install", "tree_hash", "validate_package"]
+__all__ = [
+    "InstallError",
+    "install",
+    "package_content_hash",
+    "tree_hash",
+    "validate_package",
+]
 
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".git", ".DS_Store", "*.egg-info")
 
@@ -293,8 +300,8 @@ def install(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    # 3) 安装记录
-    checksum = tree_hash(target)
+    # 3) 安装记录（#575：内容哈希排除 releases/、cq_ci/ 等运行期派生物）
+    checksum = package_content_hash(target)
     record = {
         "name": pkg_name,
         "source": str(src_path),

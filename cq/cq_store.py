@@ -180,8 +180,49 @@ def provenance_view(engine, seeded_from) -> dict:
     }
 
 
+def _versions(
+    data: dict,
+    *,
+    default_schema: int = 1,
+    default_content: int = 1,
+) -> tuple[int, int]:
+    """读 CQ 集的两个版本（#561）：格式版本与内容版本互不顶替。
+
+    旧文件只有 `version`，按格式版本读；内容版本缺省为 1。格式升级只改
+    `schema_version`，不连带把 `content_version` 抬高。
+    """
+    raw_schema = data.get("schema_version", data.get("version", default_schema))
+    raw_content = data.get("content_version", default_content)
+    try:
+        schema_version = int(raw_schema)
+    except (TypeError, ValueError):
+        schema_version = default_schema
+    try:
+        content_version = int(raw_content)
+    except (TypeError, ValueError):
+        content_version = default_content
+    return max(1, schema_version), max(1, content_version)
+
+
+def versions_of(data: dict) -> tuple[int, int]:
+    """公开读版本对（#561）：`(schema_version, content_version)`。
+
+    `build_view` / 导出等只读消费方应走这里，避免各自写一份「用 version 兜底」
+    而把格式版本误当内容版本。
+    """
+    return _versions(data if isinstance(data, dict) else {})
+
+
 def empty_set() -> dict:
-    return {"suite": "", "version": 1, "cases": []}
+    # #561：#560 的语义分层落地——`schema_version` 是格式版本，`content_version`
+    # 是内容版本；`version` 仅作为旧读侧兼容别名保留。
+    return {
+        "suite": "",
+        "schema_version": 1,
+        "content_version": 1,
+        "version": 1,
+        "cases": [],
+    }
 
 
 def set_path(ontology_id: str) -> Path:
@@ -789,9 +830,18 @@ def save_set(
     # seed 来自受版本管理的领域包，显式豁免；用户整集导入仍要过门（防后门）。
     if action != "seed":
         _review_gate(previous, cases)
+    previous_schema, previous_content = _versions(previous)
+    schema_version, content_version = _versions(
+        data,
+        default_schema=previous_schema if previous else 1,
+        default_content=previous_content if previous else 1,
+    )
     payload = {
         "suite": str(data.get("suite") or ""),
-        "version": data.get("version", 1),
+        "schema_version": schema_version,
+        "content_version": content_version,
+        # 旧读侧仍读 `version`：别名必须等于格式版本，不能承载内容版本。
+        "version": schema_version,
         "cases": cases,
     }
     if mark_updated:
@@ -854,9 +904,12 @@ class SeedFormatError(ValueError):
 def validate_set_payload(data: dict) -> dict:
     """只校验、不写盘；供播种路径与 `domain install` 复用（#275）。"""
     cases = _validate(data)
+    schema_version, content_version = _versions(data)
     return {
         "suite": str(data.get("suite") or ""),
-        "version": data.get("version", 1),
+        "schema_version": schema_version,
+        "content_version": content_version,
+        "version": schema_version,
         "cases": cases,
     }
 
@@ -873,10 +926,15 @@ def get_set(ontology_id: str, seed_path: Path | None = None) -> dict:
     seeded = _read_json(seed_path) if seed_path is not None else None
     if seeded is not None:
         seeded = dict(seeded)
+        schema_version, content_version = _versions(seeded)
+        seeded["schema_version"] = schema_version
+        seeded["content_version"] = content_version
+        # 兼容旧读侧：`version` 仍是格式版本别名。
+        seeded["version"] = schema_version
         fingerprint = _current_ontology_fingerprint() or {}
         seeded["seeded_from"] = {
             "domain": ontology_id,
-            "seed_version": seeded.get("version", 1),
+            "seed_version": schema_version,
             "seeded_at": _now(),
             # 宿主未注册提供者（例如纯 cq 模块单测）时留空 → 只记「不知道来源」
             "ontology_label": fingerprint.get("label", ""),
@@ -1342,9 +1400,13 @@ def build_view(engine, data: dict) -> dict:
         max(TARGET_QUESTIONS_MIN, round(term_count * TARGET_QUESTIONS_K))
         if term_count else TARGET_QUESTIONS_MIN
     )
+    schema_version, content_version = _versions(data)
     return {
         "suite": data.get("suite") or "",
-        "version": data.get("version", 1),
+        "schema_version": schema_version,
+        "content_version": content_version,
+        # 兼容旧读侧与既有前端：`version` 只代表格式版本。
+        "version": schema_version,
         "updated_at": data.get("updated_at"),
         # #245：播种来源与当前本体的对照（stale 时页面告警 + CQM 不可用）
         "provenance": provenance_view(engine, data.get("seeded_from")),
@@ -1610,4 +1672,5 @@ __all__ = [
     "set_path",
     "update_case",
     "validate_set_payload",
+    "versions_of",
 ]

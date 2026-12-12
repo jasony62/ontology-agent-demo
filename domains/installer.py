@@ -157,6 +157,16 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
         declared_name = getattr(module, "NAME", None)
         if declared_name is not None and not isinstance(declared_name, str):
             raise InstallError(f"NAME 必须是字符串，实际为 {type(declared_name).__name__}")
+
+        # #561：业务版本是可选声明。未声明 = 未纳入版本管理，不报错、不猜。
+        declared_version = getattr(module, "VERSION", None)
+        if declared_version is not None and not isinstance(declared_version, str):
+            raise InstallError(
+                f"VERSION 必须是字符串，实际为 {type(declared_version).__name__}"
+            )
+        version = declared_version.strip() if isinstance(declared_version, str) else None
+        if declared_version is not None and not version:
+            raise InstallError("VERSION 不能是空串；不声明版本请直接删掉该常量")
         if expect_name and declared_name and declared_name != expect_name:
             raise InstallError(
                 f"NAME 不一致：包内声明 {declared_name!r}，安装名 {expect_name!r}"
@@ -210,6 +220,7 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
         return {
             "name": expect_name or declared_name or pkg_dir.name,
             "declared_name": declared_name,
+            "version": version,
             "description": getattr(module, "DESCRIPTION", "") or "",
             "onto_file": onto_rel,
             "guide_version": guide["guide_version"],
@@ -289,6 +300,10 @@ def install(
         "source": str(src_path),
         "installed_at": _utc_now(),
         "checksum": checksum,
+        # #561：安装记录同时写「声明的业务版本」与「内容身份」——
+        # 改一行源码后内容身份变化，声明版本可以不变，两者分别读取。
+        "version": info.get("version"),
+        "content_id": f"sha256:{checksum}",
         "onto_file": info["onto_file"],
         "declared_name": info["declared_name"],
         "description": info["description"],
@@ -305,6 +320,8 @@ def install(
         "target": str(target),
         "source": str(src_path),
         "checksum": checksum,
+        "version": info.get("version"),
+        "content_id": f"sha256:{checksum}",
         "onto_file": info["onto_file"],
         "description": info["description"],
         "capabilities": info["capabilities"],

@@ -7,6 +7,10 @@
 
 ### Added
 
+- **发布清单与版本序列（#563）**：新增 `domains/release.py` 与 `ontologyctl release create|list|show|diff`，在源码侧 `releases/manifest.json`（`ONTOLOGY_RELEASE_MANIFEST` 可覆盖）登记每版的发布版本、`previous` 指针、生成时间、领域包 `PLUGIN_API` 与本体 / 题库 / 领域包三块内容身份（统一 `sha256:...`）。内容身份只记指纹不复制内容；`diff` 按内容身份对照两版，`show` 用当前内容身份反查发布版本（匹配不到如实报「未知」，不猜最近一版）。训练轮 `round_opened` / `round_closed` 新增可选 `base_content_id` / `result_content_id` 版本锚，`training_write` 自动填充、`list_rounds` 暴露；产物仓切片 `slice.json` 增 `round_anchors` 与 `release_version`。跨版本自动切换不做。
+- **cq-test 固定落点与 CI 执行留痕（#562）**：新增 `cq/ci.py` 与 `scripts/run_cq_exports.py`（`ontologyctl cq export-ci`），把带 SPARQL 断言的题导出到 `<领域包>/cq_ci/cq_test.json`，用真实引擎逐条执行，逐题结论写 `<workspaces>/<domain>/cq_ci/<run-id>.json` 结构化留痕。CI 增加导出 / 执行 / 门禁步骤，`scripts/check_cq_guardrails.py` 读真实留痕算「cq-test 纳入 CI 率」。分母只用实际导出的带断言题，无断言题不导出也不计入通过，使用领域工具的题不在本指标覆盖内（文档写明）。
+- **领域包业务版本声明位 `VERSION`（#561）**：包入口常量区新增可选 `VERSION`，与 `NAME` / `PLUGIN_API` 并列；未声明按「未纳入版本管理」处理，不报错、不猜。安装记录同时写声明的 `version` 与内容身份 `content_id`，`domain list` 对未声明版本如实显示「未纳入管理」，改一行源码后内容身份变化、声明版本可不变，二者分别可读。
+- **训练成果固化候选（#564）**：新增 `domains/fixation.py` 与 `ontologyctl domain candidates list|approve|reject`，把本体补丁 / 毕业题 / 导出题三类成果汇总成待确认清单（默认 `data/candidates/`，`ONTOLOGY_CANDIDATES_DIR` 可覆盖），每项带 `base_content_id` / `result_content_id` 内容锚。智能体只能生成候选：采纳本体改进后自动生成源码补丁候选（`_advice_apply`），`ontologyctl cq writeback` 只把**已毕业**题并进种子生成候选。批准是 CLI 人类动作：校验内容身份 → 原子写源码 → 尝试重装；源码在训练期变动、目标种子 `content_version` 更高时直接拒绝并提示人工合并 / 重播，不静默覆盖。产物仓仍只读单向派生。
 - **领域只读诊断 `domain doctor`（#554）**：新增 `ontologyctl domain doctor <pkg>`，只读聚合五项判据——安装记录（`.installed/<name>.json` 的来源与 checksum）、运行态漂移（`domain_drift`，无记录如实报 `unknown`）、契约与能力（宿主 import 扫描 / guide 契约 / FakeEngine 激活探针）、MCP 同步（`GET /api/domains/current/mcp-sync` 的 epoch）、生效版本（`GET /api/health` 的 `content_hash` / `epoch`）。每条输出 `{check, ok, evidence, fix, next_command}`，`ok` 三态 `pass` / `fail` / `unknown`；不写盘、不自动修复、前端零改动。退出码 0 全过 / 1 有失败 / 2 有不可判定项。
 - **六任务闸门 `domain check`（#555）**：新增 `ontologyctl domain check --task T1..T6（可重复）| --all`，逐任务输出 `{task, gate, result, evidence, fix}`，`result` 为 `pass` / `fail` / `manual`；`--all` 不聚合成总分。T2（结构：类 ≥3、个体 ≥8 全可归类、至少一条 OWL 推理公理）与 T3（解析 0 错 + 推理有产物 + 公理抽查非空）机器判定，T5 复用 `validate_package` 并对运行态副本追加真实引擎激活冒烟；T1 / T4 / T6 如实标 `manual`，不伪装 pass。
 - **领域骨架生成器 `domain scaffold`（#557）**：新增 `ontologyctl domain scaffold <name> [--dir 父目录]`，从零生成机制必需项（包入口 / 空本体 / `guide.json` 槽位骨架 / `config.json` / CQ 空集 / 最小 `mcp.py`），不复制 `_minimal` 或 `agent_task` 的任何业务文件。生成在暂存目录完成后依次跑契约、guide 格式、CQ schema 与本体解析自检，通过才原子改名落盘；失败不留半成品。默认落在当前工作区，成功后提示下一条 `domain check --all`。
@@ -16,6 +20,9 @@
 
 ### Changed
 
+- **领域术语分层：四个「版本」不再混用（#560）**：明确四个中文主词——发布版本 `version`（发布者命名、可排序）、内容身份 `content_id`（系统自动算的内容指纹）、契约版本 `PLUGIN_API`（包作者声明、按哪版插件契约编写）、格式版本 `schema_version`（系统指定的文件格式）。四者互不兼任的判据写进 `docs/manual/06-二次开发指南.md`、`skills/domain-dev/SKILL.md`、`skills/domain-authoring/SKILL.md`。本体不再用文件修改时间冒充版本：`config/version.py::ontology_version` 改读发布清单 + 内容身份，`owl:versionInfo` 仅作读取兼容，清单缺失如实报「未知」，不回退 mtime。
+- **CQ 集格式版本与内容版本分开（#561）**：CQ 集新增 `schema_version`（格式版本）与 `content_version`（内容版本），`version` 保留为格式版本兼容别名（旧读侧恒等于 `schema_version`）。旧文件按缺省迁移：只有 `version` 时按格式版本读、内容版本缺省为 1；格式升级只改 `schema_version`，不连带抬高 `content_version`。
+- **本体版本读发布清单 + 内容身份（#561 / #563）**：`GET /api/health` 与 MCP `mcp_status` 的本体版本改由发布清单按内容身份匹配，只读清单与内容身份、不回退 mtime；清单缺失或这一份内容身份不在清单中时如实报「未知」。
 - **技能语义防漂移（#556）**：新增 `scripts/capability_manifest.py`，从 `api/main.py` 的领域路由与 `mcp/mcp_server.py` 的 `/control/*` 路由生成能力事实清单（不手工维护第二份）。技能文档用 `<!-- capability: key=value -->` 声明能力边界，`tests/test_skills.py` 与 manifest 比对，并禁止「MCP 不热切换」「需重启 MCP Server」等已失效表述；失败时指出文件:行号与正确口径。`skills/domain-dev`、`skills/domain-authoring/references/domain-package.md`、`docs/manual/06-二次开发指南.md` 与 `_domain_use` 的提示统一改为「MCP 由 `/control/switch-domain` / `/control/reload-domain` 跟随热切换」。
 - **加载缓存改为按内容判据（#548）**：`load_domain_module` 的缓存键从路径改为 `(path, tree_hash)`，内容变化即隐式重载并清字节码缓存，`domain install --force` 覆盖同一目录后不再跑旧模块；内容不变仍复用模块，避免类对象身份分裂。
 - **请求级领域快照（#550）**：API 的 `ENGINE` / `ADAPTER` 改为 `ContextVar[_RuntimeSnapshot]`，经 `current_engine()` / `current_adapter()` / `current_domain_name()` 读取；慢请求进行中发生领域切换不再读到「新引擎 + 旧适配器」，模式判据与端点数据同源。`DomainManager` 新增 `snapshot()` 与写锁，提交在锁内完成、构造仍在锁外。
@@ -25,6 +32,7 @@
 
 ### Fixed
 
+- **cq-test 纳入 CI 率不再恒为不可用（#562）**：此前该护栏没有独立信号，`available` 恒为 `false`。现由 `<workspaces>/<domain>/cq_ci/<run-id>.json` 真实执行留痕驱动：分母是实际导出的带断言题，分子是 CI 逐条执行通过数；没有留痕或分母为 0 时仍如实不可用，绝不把「导出文件存在」当通过。`cq.metrics` / `training_service` 的护栏目板与 `scripts/check_cq_guardrails.py` 读同一份留痕。
 - **导入 OWL/XML 不再被静默按 RDF/XML 解析（#546）**：Protégé 原生导出的 OWL/XML（根元素 `<Ontology xmlns="http://www.w3.org/2002/07/owl#">`）此前被格式嗅探当成 RDF/XML——声明-only 文件返回 200 但类 / 个体几乎全丢，含公理文件报难以理解的 `Repeat node-elements`。现在上传门禁与 `parse_graph`（reload / 重启路径）都会先做 OWL/XML 根元素探测并直接拒绝，返回 400 提示「检测到 OWL/XML……请用 Protégé 另存为 RDF/XML / Turtle 后再导入」；RDF/XML（含单根节点写法）、Turtle、N-Triples、N3、JSON-LD 的识别与导入行为不变，也不再为被拒文件创建导入工作区。
 
 ## [0.13.1] - 2026-12-08

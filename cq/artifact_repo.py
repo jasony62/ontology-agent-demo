@@ -493,6 +493,24 @@ def _write_slice(
         },
         "regression": regression,
     }
+    # #563：版本锚——从本轮事件取基底 / 结果内容身份；再用本体内容身份
+    # 匹配发布清单，给出这一轮对应的发布版本（匹配不到为 null，不猜）。
+    anchors: dict[str, str] = {}
+    for event in events:
+        content = event.get("content") or {}
+        for key in ("base_content_id", "result_content_id"):
+            value = str(content.get(key) or "")
+            if value:
+                anchors[key] = value
+    summary["round_anchors"] = anchors
+    try:
+        from domains import release
+
+        summary["release_version"] = release.version_for_content_id(
+            "ontology", f"sha256:{onto_hash}" if onto_hash else None,
+        )
+    except Exception:  # noqa: BLE001 —— 发布清单是附加证据
+        summary["release_version"] = None
     _write_json(slice_dir / "slice.json", summary)
     return summary
 

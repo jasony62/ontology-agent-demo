@@ -42,6 +42,7 @@ def compute_metrics(
     audit: list[dict] | None = None,
     metrics_events: list[dict] | None = None,
     guardrails_snapshot: dict | None = None,
+    ci_run: dict | None = None,
 ) -> dict:
     decisions: dict[str, dict] = {}
     feedback: dict[str, list[dict]] = {}
@@ -117,6 +118,7 @@ def compute_metrics(
             metrics_events or [],
             cases or [],
             audit or [],
+            ci_run=ci_run,
         ),
         "sources": {
             "target_questions": view_summary.get("target_questions"),

@@ -4317,11 +4317,77 @@ def _advice_write_summary(saved: dict) -> dict:
     }
 
 
+def _source_ontology_target() -> tuple[Path, Path, str] | None:
+    """运行态领域包的源码本体文件与包目录；导入态 / 无安装记录时返回 None。
+
+    #564：回流的落点是**源码**（`examples/<name>/...`），不是运行态副本。
+    安装记录里的 `source` 指向安装来源；老部署没有记录时如实放弃生成候选，
+    不去猜一个目录。
+    """
+    handle = DOMAINS.current()
+    if handle.is_imported:
+        return None
+    try:
+        from domains.registry import installed_record
+
+        record = installed_record(handle.name) or {}
+    except Exception:  # noqa: BLE001
+        record = {}
+    source = str(record.get("source") or "")
+    if not source:
+        return None
+    source_dir = Path(source)
+    if not source_dir.is_dir():
+        return None
+    relative = str(record.get("onto_file") or "")
+    target = source_dir / relative if relative else Path(handle.onto_path)
+    return source_dir, target, str(handle.name)
+
+
+def _record_ontology_candidate(item: dict, saved: dict) -> dict | None:
+    """采纳后生成源码补丁候选；写盘已成功，候选失败不反悔本次采纳。"""
+    target_info = _source_ontology_target()
+    if not target_info:
+        return None
+    source_dir, target, domain = target_info
+    saved_path = Path(str(saved.get("path") or ""))
+    try:
+        from domains.release import file_content_id
+
+        base_content_id = file_content_id(target)
+        result_content_id = file_content_id(saved_path)
+        content = saved_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    conflict = "" if target.is_file() else f"源码本体不存在：{target}；请先恢复源码"
+    try:
+        from domains import fixation
+
+        return fixation.create(
+            "ontology_patch",
+            source_domain=domain,
+            source_dir=source_dir,
+            target_file=target,
+            base_content_id=base_content_id,
+            target_content_id=base_content_id,
+            result_content_id=result_content_id,
+            summary=f"采纳建议 {item.get('id') or ''}：{item.get('title') or item.get('note') or ''}",
+            payload={"content": content, "mode": "replace"},
+            proposal_id=str(item.get("id") or ""),
+            conflict=conflict,
+        )
+    except Exception:  # noqa: BLE001 —— 候选是附加证据，不阻断已完成的采纳
+        return None
+
+
 def _advice_apply(item: dict):
     """构造采纳回调：预检 → 合并编辑模型 → 复用保存路径写盘 + 备份 + 重建。
 
     导入的本体（只读副本）只允许 `mode=new` 另存；这里不从请求体读 mode，
     因此调用方无法通过参数绕过这条约束。
+
+    #564：非导入模式采纳后同时生成一份源码补丁候选。采纳仍写运行副本，
+    但只有人工批准候选才写源码；未批准时重装会丢失，`domain drift` 会报出。
     """
     def apply() -> dict:
         result = advice_preflight.check(
@@ -4347,7 +4413,12 @@ def _advice_apply(item: dict):
             ))
         except HTTPException as exc:
             raise advice_disposition.ApplyBlocked(str(exc.detail), result) from exc
-        return {"preflight": result, "save": _advice_write_summary(saved)}
+        candidate = None if imported else _record_ontology_candidate(item, saved)
+        return {
+            "preflight": result,
+            "save": _advice_write_summary(saved),
+            "candidate": candidate,
+        }
 
     return apply
 

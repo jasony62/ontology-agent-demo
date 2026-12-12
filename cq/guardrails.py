@@ -8,8 +8,8 @@
   - 毕业留存率 = 1 − 删除时已毕业的题数 ÷ 曾毕业题数；「删除时已毕业」取
     `cq_store.graduated_snapshot`（已分型 + 有断言 + 评估通过 + 未归档，
     不含锚点复核——审计没有本次定位结果），与 CQM 的五条件口径不同；
-  - cq-test 纳入 CI 率：需要「导出过 cq-test」+「有消费方声明 + 执行结果」，
-    当前没有独立信号，恒为不可用。
+  - cq-test 纳入 CI 率：分母是实际导出的带断言题，分子是 CI 逐条执行通过数；
+    没有执行留痕（或分母为 0）时如实不可用，不把「文件存在」当通过。
 
 本模块只读，不写任何事件；REST `/cq/metrics` 与
 `scripts/check_cq_guardrails.py` 共用同一套计算。
@@ -94,13 +94,15 @@ def retention_stats(cases: list[dict], audit: list[dict]) -> dict:
     }
 
 
-def ci_rate() -> dict:
-    """cq-test 纳入 CI 率：没有「导出 + 消费方声明 + 执行结果」三段证据就不出数。"""
-    return {
-        "available": False,
-        "rate": None,
-        "reason": "尚无「导出的 cq-test 被 CI 消费」的声明与执行记录",
-    }
+def ci_rate(run: dict | None = None) -> dict:
+    """cq-test 纳入 CI 率：有执行留痕才出数，分母只用实际导出的题。
+
+    `run` 是 `cq.ci.latest_run()` 的结构；没有留痕时如实 `available=False`，
+    绝不用「导出文件存在」冒充执行通过。
+    """
+    from cq import ci
+
+    return ci.rate_from_run(run)
 
 
 def snapshot(
@@ -110,10 +112,12 @@ def snapshot(
     *,
     window_days: float = WINDOW_DAYS,
     now: datetime | None = None,
+    ci_run: dict | None = None,
 ) -> dict:
     """三项护栏的统一结构：available / rate / counts / reason。"""
     usage = usage_stats(metrics_events, window_days=window_days, now=now)
     retention = retention_stats(cases, audit)
+    ci = ci_rate(ci_run)
 
     def guard(item: dict, reason: str, *, available: bool) -> dict:
         return {
@@ -134,7 +138,7 @@ def snapshot(
             "还没有毕业题样本（先跑评估让题目毕业，或历史里没有已毕业删除记录）",
             available=retention["graduated_total"] > 0,
         ),
-        "cq_test_ci_rate": {**ci_rate(), "counts": {}},
+        "cq_test_ci_rate": ci,
     }
 
 
@@ -155,8 +159,8 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 def snapshot_from_files(workspace_dir: Path) -> dict:
-    """离线快照（CI 门禁用）：只读 `metrics.jsonl` / `cq_set.json` / 审计。"""
-    from cq import cq_store
+    """离线快照（CI 门禁用）：只读 `metrics.jsonl` / `cq_set.json` / 审计 / CI 留痕。"""
+    from cq import ci, cq_store
 
     base = Path(workspace_dir)
     cases = []
@@ -171,6 +175,7 @@ def snapshot_from_files(workspace_dir: Path) -> dict:
         _read_jsonl(base / cq_store.METRICS_FILE),
         cases,
         _read_jsonl(base / cq_store.AUDIT_FILE),
+        ci_run=ci.latest_run(base),
     )
 
 

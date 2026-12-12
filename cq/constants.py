@@ -235,12 +235,18 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "snapshot_ref": (str, False, None),
         "baseline": (str, False, None),
         "note": (str, False, None),
+        # #563：训练版本锚——开轮时的领域包内容身份。
+        "base_content_id": (str, False, None),
+        "result_content_id": (str, False, None),
     },
     "round_closed": {
         "round_id": (str, True, None),
         "outcome": (str, True, ROUND_OUTCOMES),
         "next_round": (str, False, None),
         "note": (str, False, None),
+        # #563：开轮 / 收轮两个锚；源码在训练期间变动时两者不同。
+        "base_content_id": (str, False, None),
+        "result_content_id": (str, False, None),
     },
     # #443：每条验收判据一条事件；criterion 是跨轮稳定的 slug，不是当轮序号。
     "criterion_result": {

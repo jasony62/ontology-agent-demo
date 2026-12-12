@@ -436,14 +436,32 @@ def assertion_summary(regression: dict | None) -> str:
 
 
 # CQ 题目的合法字段（#180/#181）：只保留真正被消费的字段。
-_CASE_FIELDS = {
+# #569：公开为单一字段契约，写入侧（毕业题回写）必须复用，不再各维护一份。
+CASE_FIELDS = frozenset({
     "id", "short_id", "cq", "expected_type", "status", "requirement",
     "regression", "rule", "coverage_cache",
     # #285：审核门控字段；缺省 = 免审（存量题零影响）。
     "review",
     # #437：题目来源，指向顶层 sources[].id；缺省归入隐式 legacy。
     "source_id",
-}
+})
+
+# #569：`build_view` 在事实字段之外附加的派生视图字段。它们可用于展示 /
+# 毕业判定，但**不是**种子事实，写入前必须投影掉。
+DERIVED_CASE_FIELDS = frozenset({
+    "located", "answerable", "graduated", "blockers", "missing",
+    "dispositions", "location", "assertion_summary", "source",
+})
+
+
+def public_case(case: dict) -> dict:
+    """把任意题目对象投影为可写入种子的合法事实字段（#569）。"""
+    return {key: value for key, value in case.items() if key in CASE_FIELDS}
+
+
+def unknown_case_fields(case: dict) -> list[str]:
+    """题目里不属于 `CASE_FIELDS` 的字段，升序返回。"""
+    return sorted(key for key in case if key not in CASE_FIELDS)
 
 # #437：CQ 集来源登记。sources[] 是顶层事实源，题目只存 source_id。
 # kind 复用 advice/requirements.py 的值域，不另造枚举。
@@ -617,9 +635,14 @@ def _validate_case(index: int, case: dict) -> None:
     for key in case:
         if key in _LEGACY_CASE_FIELDS:
             raise ValueError(f"{ref}.{key}：{_LEGACY_CASE_FIELDS[key]}")
-        if key not in _CASE_FIELDS:
+        if key not in CASE_FIELDS:
+            if key in DERIVED_CASE_FIELDS:
+                raise ValueError(
+                    f"{ref}.{key} 是派生视图字段，不是可写入种子的事实字段；"
+                    "请运行 ontologyctl cq repair-seed 迁移存量种子"
+                )
             raise ValueError(
-                f"{ref}.{key} 不是 CQ 字段；允许：{', '.join(sorted(_CASE_FIELDS))}"
+                f"{ref}.{key} 不是 CQ 字段；允许：{', '.join(sorted(CASE_FIELDS))}"
             )
     expected_type = str(case.get("expected_type") or "").strip()
     if expected_type and expected_type not in EXPECTED_TYPE_VALUES:
@@ -914,6 +937,69 @@ def validate_set_payload(data: dict) -> dict:
     }
 
 
+def repair_seed(data: dict) -> tuple[dict, dict[str, list[str]]]:
+    """把存量污染种子迁移为事实字段（#569），返回 `(修复后, 每题被删字段)`。
+
+    只删除**已知派生视图字段**（`DERIVED_CASE_FIELDS`）；遇到其他未知字段
+    不擅自丢弃，直接报错要求人工确认——静默丢字段会让用户误以为成果已固化。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("CQ 集必须是 JSON 对象")
+    cases = data.get("cases")
+    if not isinstance(cases, list):
+        raise ValueError("CQ 集缺少 cases 数组")
+    removed: dict[str, list[str]] = {}
+    projected: list[dict] = []
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            raise ValueError(f"cases[{index}] 必须是对象")
+        extra = unknown_case_fields(case)
+        if extra:
+            not_derived = [key for key in extra if key not in DERIVED_CASE_FIELDS]
+            if not_derived:
+                ref = str(case.get("id") or f"cases[{index}]")
+                raise ValueError(
+                    f"{ref} 含非派生未知字段（不会自动删除）："
+                    f"{', '.join(not_derived)}；请人工确认后处理"
+                )
+            removed[str(case.get("id") or f"cases[{index}]")] = extra
+        projected.append(public_case(case))
+    repaired = {**data, "cases": projected}
+    # 用同一套校验确认迁移结果合法；校验会补齐 expected_type / status 默认值。
+    repaired["cases"] = validate_set_payload(repaired)["cases"]
+    return repaired, removed
+
+
+def repair_seed_file(
+    path: str | os.PathLike,
+    *,
+    dry_run: bool = False,
+) -> dict:
+    """迁移磁盘上的存量污染种子；`dry_run` 只报告不改文件（#569）。"""
+    target = Path(path)
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"读取种子失败：{target}：{exc}") from exc
+    repaired, removed = repair_seed(raw)
+    if removed and not dry_run:
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        try:
+            tmp.write_text(
+                json.dumps(repaired, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return {
+        "path": str(target),
+        "changed": bool(removed),
+        "dry_run": bool(dry_run),
+        "removed": removed,
+    }
+
+
 def get_set(ontology_id: str, seed_path: Path | None = None) -> dict:
     """读当前集；工作区内没有时从领域包 `cq_tests.json` 播种（#245 带来源）。
 
@@ -949,7 +1035,8 @@ def get_set(ontology_id: str, seed_path: Path | None = None) -> dict:
         except ValueError as exc:
             raise SeedFormatError(
                 f"当前领域的题库种子不符合当前格式（{seed_path}）：{exc}。"
-                "请用新版 cq_tests.json 覆盖该文件，或重新安装领域包。"
+                "若提示派生视图字段，运行 ontologyctl cq repair-seed --domain <name> 迁移；"
+                "否则请用新版 cq_tests.json 覆盖该文件，或重新安装领域包。"
             ) from exc
         return seeded
     return empty_set()
@@ -1642,6 +1729,8 @@ def export_junit(run: dict) -> str:
 
 
 __all__ = [
+    "CASE_FIELDS",
+    "DERIVED_CASE_FIELDS",
     "ReviewPendingError",
     "SeedFormatError",
     "add_case",
@@ -1660,10 +1749,14 @@ __all__ = [
     "metrics_path",
     "ontology_fingerprint",
     "provenance_view",
+    "public_case",
     "read_metrics",
     "record_audit",
     "read_set",
     "record_metric",
+    "repair_seed",
+    "repair_seed_file",
+    "unknown_case_fields",
     "set_fingerprint_provider",
     "record_run_cache",
     "runs_dir",

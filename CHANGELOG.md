@@ -33,6 +33,7 @@
 
 ### Fixed
 
+- **毕业题回写不再把派生视图字段写进种子（#569）**：`cq writeback` 之前直接把 `build_view` 的富化题传给候选，`payload.seed.cases` 带上 `located / answerable / graduated / blockers / missing / dispositions / location / assertion_summary / source` 九个派生字段，人工批准后新工作区首次 `get_set` 播种被格式校验拒绝，训练成果无法随包带走。现由 `cq_store` 导出单一字段契约 `CASE_FIELDS` / `public_case()`，`fixation.graduation_candidate` **先做毕业判定、再按白名单投影**；批准写入前再用同一套校验兜底。存量污染种子可用新增的 `ontologyctl cq repair-seed --domain <name> [--dry-run]` 一次性迁移（只删已知派生字段，遇到其他未知字段拒绝并提示人工确认，不静默丢弃）；`get_set` 的 `SeedFormatError` 也提示该迁移命令。
 - **cq-test 纳入 CI 率不再恒为不可用（#562）**：此前该护栏没有独立信号，`available` 恒为 `false`。现由 `<workspaces>/<domain>/cq_ci/<run-id>.json` 真实执行留痕驱动：分母是实际导出的带断言题，分子是 CI 逐条执行通过数；没有留痕或分母为 0 时仍如实不可用，绝不把「导出文件存在」当通过。`cq.metrics` / `training_service` 的护栏目板与 `scripts/check_cq_guardrails.py` 读同一份留痕。
 - **导入 OWL/XML 不再被静默按 RDF/XML 解析（#546）**：Protégé 原生导出的 OWL/XML（根元素 `<Ontology xmlns="http://www.w3.org/2002/07/owl#">`）此前被格式嗅探当成 RDF/XML——声明-only 文件返回 200 但类 / 个体几乎全丢，含公理文件报难以理解的 `Repeat node-elements`。现在上传门禁与 `parse_graph`（reload / 重启路径）都会先做 OWL/XML 根元素探测并直接拒绝，返回 400 提示「检测到 OWL/XML……请用 Protégé 另存为 RDF/XML / Turtle 后再导入」；RDF/XML（含单根节点写法）、Turtle、N-Triples、N3、JSON-LD 的识别与导入行为不变，也不再为被拒文件创建导入工作区。
 

@@ -223,7 +223,13 @@ def main() -> int:
         "docs/manual/README.md",
         "docs/manual/02-推理与查询.md",
     ):
-        for match in re.finditer(r"(\d+) 个端点", read(rel)):
+        matches = list(re.finditer(r"(\d+) 个端点", read(rel)))
+        if not matches:
+            failures.append(
+                f"{rel}: 未找到待校验的端点数字（措辞可能已改，请同步更新本脚本）"
+            )
+            continue
+        for match in matches:
             checked += 1
             got = int(match.group(1))
             if got != endpoint_count:

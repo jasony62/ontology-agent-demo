@@ -135,7 +135,7 @@ npm run build          # 生产构建（typecheck + vite build）
 
 推送 `main`、开 PR 或手动触发时自动运行：
 
-- **CI**（`.github/workflows/ci.yml`）：后端 pytest + 前端 typecheck / vitest / build / docker 构建与冒烟。**PR 只跑 Python 3.12**（快速确认）；完整 3.10 / 3.11 / 3.12 矩阵与 Windows 只在推 `main` 或 `workflow_dispatch` 时跑，PR 需要 Windows 时给它打 `ci-windows` 标签。同一分支连续 push 会取消未完成的旧跑，不会排队重复验证。
+- **CI**（`.github/workflows/ci.yml`）：后端 pytest + 前端 typecheck / vitest / build / docker 构建与冒烟。**PR 只跑 Python 3.12**（快速确认）；完整 3.10 / 3.11 / 3.12 矩阵在推 `main` 或 `workflow_dispatch` 时跑。**Windows job 不自动触发**：PR 需要时给它打 `ci-windows` 标签，或在 `workflow_dispatch` 里勾选 `windows`；推 `main` 不会跑 Windows。同一分支连续 push 会取消未完成的旧跑，不会排队重复验证。
 - **Pages**（`.github/workflows/pages.yml`）：MkDocs 构建《本体上手指南》并部署为在线文档站
 
 攒一批 issue 一起验证：在同一批次分支上逐个提交、先不开 PR（没有 PR 不触发 CI），全部改完再一次 push 并开一个 PR（body 里写多行 `Closes #...`）。

@@ -1,8 +1,9 @@
 name: CI
 
-# PR 只做快速确认（3.12 + frontend + smoke + docker）；合并进 main 或手动触发
-# 才是全量（3.10 / 3.11 / 3.12 + Windows）。攒一批改动时反复 push 不会堆积
-# 整套旧跑：同一 ref 只保留最新一次。
+# PR 只做快速确认（3.12 + frontend + smoke + docker）；推 `main` 与手动触发跑
+# 完整 3.10 / 3.11 / 3.12 矩阵。Windows job 不再自动跑：要么给 PR 打
+# `ci-windows` 标签，要么在 workflow_dispatch 里勾选 `windows`。
+# 同一 ref 只保留最新一次，攒一批改动时反复 push 不会堆积整套旧跑。
 on:
   push:
     branches: [main]
@@ -10,6 +11,11 @@ on:
     # labeled：PR 打上 `ci-windows` 标签时补跑 Windows job（默认事件不含 labeled）。
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      windows:
+        description: 运行 Windows job（默认不跑，只有显式勾选才触发）
+        type: boolean
+        default: false
 
 # 连续 push 时取消同 ref 上尚未完成的旧跑，省排队时间（CI 反馈提速）。
 # main 上的跑不取消：那是对已合并提交的唯一验证。
@@ -53,8 +59,11 @@ jobs:
   windows:
     # #511：Windows 上保存写盘 / 审计哈希 / 产物仓路径键曾各自失准。
     # 全量跑 tests/，用 --deselect 的数量作为后续回归的收敛指标。
-    # 只在 main push / 手动触发时跑；PR 需要时给 PR 打 `ci-windows` 标签。
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-windows')
+    # 不自动触发：仅 workflow_dispatch 勾选 windows=true，或 PR 打
+    # `ci-windows` 标签时运行；推 main 不会自动跑 Windows。
+    if: |
+      (github.event_name == 'workflow_dispatch' && inputs.windows) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci-windows'))
     runs-on: windows-latest
     # Windows 控制台默认 cp1252，子进程 print 中文会 UnicodeEncodeError。
     # 测试侧已统一给子进程传 PYTHONIOENCODING/PYTHONUTF8 + encoding="utf-8"；

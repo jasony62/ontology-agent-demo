@@ -1,0 +1,418 @@
+"""训练成果固化候选（#564）：只生成候选，批准是人的动作。
+
+三条硬边界：
+
+1. 回流落**源码**，不写运行态副本，也不把产物仓当事实源；
+2. 智能体工具面没有「批准」入口；本模块的 `approve` 只由 CLI 人类命令调用；
+3. 内容身份做锚：源码在训练期间变了，候选的 `base_content_id` 与目标文件
+   当前内容身份不同，批准直接拒绝并提示先重播。
+
+候选目录默认 `data/candidates/`（`ONTOLOGY_CANDIDATES_DIR` 可覆盖），
+每个候选一个 JSON 文件。三类候选共用同一份待确认清单：
+
+- `ontology_patch`：采纳本体改进后生成的候选补丁（目标源码 `.owl`）；
+- `cq_graduation`：毕业题回写领域包 `cq_tests.json`；
+- `cq_export`：导出题目作为候选（目标 `cq_ci/cq_test.json`）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+__all__ = [
+    "FixationError",
+    "KINDS",
+    "approve",
+    "candidate_dir",
+    "create",
+    "get",
+    "graduation_candidate",
+    "list_candidates",
+    "reject",
+    "summary",
+]
+
+ROOT = Path(__file__).resolve().parents[1]
+CANDIDATE_ENV = "ONTOLOGY_CANDIDATES_DIR"
+KINDS = ("ontology_patch", "cq_graduation", "cq_export")
+STATUSES = ("pending", "approved", "rejected")
+
+
+class FixationError(ValueError):
+    """候选不可批准 / 已处理 / 内容身份冲突。"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def candidate_dir(path: str | os.PathLike | None = None) -> Path:
+    if path is not None:
+        return Path(path).expanduser()
+    override = os.environ.get(CANDIDATE_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    return ROOT / "data" / "candidates"
+
+
+def _path(candidate_id: str, directory: str | os.PathLike | None = None) -> Path:
+    return candidate_dir(directory) / f"{candidate_id}.json"
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def get(candidate_id: str, *, directory: str | os.PathLike | None = None) -> dict | None:
+    return _read(_path(str(candidate_id), directory))
+
+
+def list_candidates(
+    *,
+    kind: str | None = None,
+    status: str | None = None,
+    directory: str | os.PathLike | None = None,
+) -> list[dict]:
+    base = candidate_dir(directory)
+    if not base.is_dir():
+        return []
+    items: list[dict] = []
+    for path in sorted(base.glob("*.json")):
+        data = _read(path)
+        if not data:
+            continue
+        if kind and str(data.get("kind") or "") != kind:
+            continue
+        if status and str(data.get("status") or "") != status:
+            continue
+        items.append(data)
+    return items
+
+
+def summary(*, directory: str | os.PathLike | None = None) -> dict:
+    """待确认清单：三类候选各自计数；批准 / 拒绝过的也保留可追溯。"""
+    items = list_candidates(directory=directory)
+    by_kind = {kind: 0 for kind in KINDS}
+    by_status = {status: 0 for status in STATUSES}
+    for item in items:
+        kind = str(item.get("kind") or "")
+        status = str(item.get("status") or "pending")
+        if kind in by_kind:
+            by_kind[kind] += 1
+        if status in by_status:
+            by_status[status] += 1
+    return {
+        "total": len(items),
+        "pending": by_status.get("pending", 0),
+        "by_kind": by_kind,
+        "by_status": by_status,
+        "items": items,
+    }
+
+
+def create(
+    kind: str,
+    *,
+    source_domain: str,
+    target_file: str | os.PathLike,
+    base_content_id: str | None,
+    summary: str,
+    payload: dict,
+    round_id: str = "",
+    proposal_id: str = "",
+    target_content_id: str | None = None,
+    result_content_id: str | None = None,
+    conflict: str = "",
+    base_content_version=None,
+    source_dir: str | os.PathLike | None = None,
+    directory: str | os.PathLike | None = None,
+) -> dict:
+    """落一个待确认候选；不写目标源码。"""
+    if kind not in KINDS:
+        raise ValueError(f"未知候选类型：{kind!r}；允许：{' / '.join(KINDS)}")
+    if not isinstance(payload, dict):
+        raise ValueError("候选项 payload 必须是对象")
+    candidate_id = f"c-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+    item = {
+        "id": candidate_id,
+        "kind": kind,
+        "status": "pending",
+        "created_at": _now(),
+        "source_domain": str(source_domain or ""),
+        "source_dir": str(source_dir) if source_dir else "",
+        "round_id": str(round_id or ""),
+        "proposal_id": str(proposal_id or ""),
+        "target_file": str(target_file),
+        "base_content_id": base_content_id,
+        "target_content_id": target_content_id or base_content_id,
+        "base_content_version": base_content_version,
+        "result_content_id": result_content_id,
+        "summary": str(summary or ""),
+        "conflict": str(conflict or ""),
+        "payload": payload,
+        "approved_at": None,
+        "approved_by": None,
+    }
+    _write_json(_path(candidate_id, directory), item)
+    return item
+
+
+def reject(
+    candidate_id: str,
+    *,
+    actor: str = "human",
+    note: str = "",
+    directory: str | os.PathLike | None = None,
+) -> dict:
+    item = get(candidate_id, directory=directory)
+    if item is None:
+        raise FixationError(f"候选不存在：{candidate_id}")
+    if item.get("status") != "pending":
+        raise FixationError(f"候选已处理：{item.get('status')}")
+    item.update({"status": "rejected", "approved_at": _now(), "approved_by": str(actor or "human")})
+    if note:
+        item["note"] = str(note)
+    _write_json(_path(candidate_id, directory), item)
+    return item
+
+
+def _atomic_write_text(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _target_content_id(path: Path) -> str | None:
+    from domains.release import file_content_id
+
+    return file_content_id(path)
+
+
+def _check_anchor(item: dict, target: Path) -> None:
+    if item.get("conflict"):
+        raise FixationError(str(item["conflict"]))
+    expected = item.get("base_content_id")
+    actual = _target_content_id(target)
+    if expected and actual and expected != actual:
+        raise FixationError(
+            "源码在训练期间已变动（候选基于 "
+            f"{expected}，目标现在是 {actual}）。请先重播训练轮，再生成新候选；"
+            "不要用旧候选覆盖新源码。"
+        )
+    if expected and not actual:
+        raise FixationError(f"目标源码不存在：{target}；请先恢复源码再批准")
+
+
+def _apply_ontology(item: dict, target: Path) -> dict:
+    payload = item.get("payload") or {}
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise FixationError("本体候选缺少 payload.content（完整本体文本）")
+    _atomic_write_text(target, content)
+    return {"written": str(target), "kind": "ontology_patch"}
+
+
+def _apply_cq_graduation(item: dict, target: Path) -> dict:
+    payload = item.get("payload") or {}
+    seed = payload.get("seed")
+    if not isinstance(seed, dict):
+        raise FixationError("毕业题候选缺少 payload.seed（完整 cq_tests.json）")
+    try:
+        current = json.loads(target.read_text(encoding="utf-8")) if target.is_file() else {}
+    except ValueError as exc:
+        raise FixationError(f"目标 cq_tests.json 不是合法 JSON：{exc}") from exc
+    base_version = int(item.get("base_content_version") or 0)
+    current_version = int(
+        (current.get("content_version") if isinstance(current, dict) else 0)
+        or (current.get("version") if isinstance(current, dict) else 0)
+        or 0
+    )
+    if current_version > base_version:
+        raise FixationError(
+            f"目标种子内容版本更高（{current_version} > {base_version}）；"
+            "请人工合并，不静默覆盖。"
+        )
+    merged = dict(seed)
+    merged["schema_version"] = int(
+        merged.get("schema_version", merged.get("version", 1)) or 1
+    )
+    merged["content_version"] = max(current_version, base_version) + 1
+    merged["version"] = merged["schema_version"]  # 兼容旧读侧
+    _atomic_write_text(target, json.dumps(merged, ensure_ascii=False, indent=2) + "\n")
+    return {
+        "written": str(target),
+        "kind": "cq_graduation",
+        "content_version": merged["content_version"],
+        "case_ids": [str(case.get("id") or "") for case in merged.get("cases") or []],
+    }
+
+
+def _apply_cq_export(item: dict, target: Path) -> dict:
+    payload = item.get("payload") or {}
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise FixationError("导出题候选缺少 payload.content")
+    _atomic_write_text(target, content)
+    return {"written": str(target), "kind": "cq_export"}
+
+
+def _install_source(item: dict) -> dict | None:
+    """批准后把源码重新装进运行态，让源码与副本对齐。"""
+    source = str(item.get("source_domain") or "")
+    if not source:
+        return None
+    from config import load_config
+    from domains.installer import install
+
+    source_dir = Path(item.get("source_dir") or "")
+    if not source_dir.is_dir():
+        record = None
+        try:
+            from domains.registry import installed_record
+
+            record = installed_record(source)
+        except Exception:  # noqa: BLE001
+            record = None
+        if record and record.get("source"):
+            source_dir = Path(str(record["source"]))
+    if not source_dir.is_dir():
+        return {"installed": False, "reason": "找不到领域包源码目录，未自动重装"}
+    cfg = load_config()
+    result = install(source_dir, root=cfg.root, name=source, force=True)
+    return {"installed": True, "name": source, "target": result.get("target")}
+
+
+def approve(
+    candidate_id: str,
+    *,
+    actor: str = "human",
+    directory: str | os.PathLike | None = None,
+    install: bool = True,
+    verify_seed: bool = False,
+) -> dict:
+    """**人类批准**：校验内容身份 → 原子写源码 → 尝试重装。
+
+    智能体不应调用本函数；没有对应的 MCP 工具，REST 也没有批准端点。
+    """
+    item = get(candidate_id, directory=directory)
+    if item is None:
+        raise FixationError(f"候选不存在：{candidate_id}")
+    if item.get("status") != "pending":
+        raise FixationError(f"候选已处理（{item.get('status')}），不能重复批准")
+    target_text = str(item.get("target_file") or "").strip()
+    if not target_text:
+        raise FixationError("候选缺少目标文件")
+    target = Path(target_text)
+    _check_anchor(item, target)
+
+    kind = str(item.get("kind") or "")
+    if kind == "ontology_patch":
+        applied = _apply_ontology(item, target)
+    elif kind == "cq_graduation":
+        applied = _apply_cq_graduation(item, target)
+    elif kind == "cq_export":
+        applied = _apply_cq_export(item, target)
+    else:
+        raise FixationError(f"未知候选类型：{kind!r}")
+
+    item.update({
+        "status": "approved",
+        "approved_at": _now(),
+        "approved_by": str(actor or "human"),
+        "result_content_id": _target_content_id(target),
+        "apply_result": applied,
+    })
+    _write_json(_path(candidate_id, directory), item)
+    installed = _install_source(item) if install else None
+    verified = None
+    if verify_seed and kind == "cq_graduation" and target.is_file():
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+            verified = [str(case.get("id") or "") for case in data.get("cases") or []]
+        except (OSError, ValueError):
+            verified = None
+    return {"candidate": item, "applied": applied, "installed": installed, "seed_case_ids": verified}
+
+
+def graduation_candidate(
+    *,
+    domain: str,
+    source_dir: str | os.PathLike,
+    seed_path: str | os.PathLike,
+    seed: dict,
+    graduated_cases: list[dict],
+    round_id: str = "",
+    directory: str | os.PathLike | None = None,
+) -> dict:
+    """把毕业题合并进包内种子，生成待确认候选（不写种子）。"""
+    target = Path(seed_path)
+    from domains.release import file_content_id
+
+    current = dict(seed or {})
+    existing_cases = [
+        dict(case) for case in current.get("cases") or [] if isinstance(case, dict)
+    ]
+    by_id = {str(case.get("id") or ""): case for case in existing_cases if case.get("id")}
+    added: list[str] = []
+    for case in graduated_cases:
+        case_id = str(case.get("id") or "")
+        if not case_id:
+            continue
+        # 只回写毕业题；草稿 / 归档由调用方过滤，这里再挡一道。
+        if not case.get("graduated"):
+            continue
+        by_id[case_id] = dict(case)
+        added.append(case_id)
+    merged_cases = [by_id[key] for key in sorted(by_id)]
+    base_version = int(
+        current.get("content_version", current.get("version", 1)) or 1
+    )
+    seed_payload = {
+        **current,
+        "schema_version": int(current.get("schema_version", current.get("version", 1)) or 1),
+        "content_version": base_version + 1,
+        "version": int(current.get("schema_version", current.get("version", 1)) or 1),
+        "cases": merged_cases,
+    }
+    conflict = "" if added else "没有可回写的毕业题"
+    return create(
+        "cq_graduation",
+        source_domain=domain,
+        target_file=target,
+        base_content_id=file_content_id(target),
+        base_content_version=base_version,
+        summary=f"回写 {len(added)} 道毕业题：{'、'.join(added) or '（无）'}",
+        payload={"seed": seed_payload, "case_ids": added},
+        round_id=round_id,
+        conflict=conflict,
+        source_dir=source_dir,
+        directory=directory,
+    )

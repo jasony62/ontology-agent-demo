@@ -22,6 +22,10 @@ from .adapter import (
     create_adapter_ctx,
 )
 
+# 发布版本（#561）：人命名、可排序；与契约版本 PLUGIN_API、格式版本
+# schema_version 不是同一个概念。未声明 = 未纳入版本管理。
+VERSION = "0.1.0"
+
 # 声明按哪一版领域插件 API 编写（P4）。加载器比对主版本，不匹配直接拒绝——
 # 这项声明的意义不是"证明我兼容"，而是让版本冲突在加载时暴露，而不是在
 # 某个请求进来时变成 AttributeError。
@@ -33,6 +37,7 @@ GUIDE_FILE = "guide.json"
 
 __all__ = [
     "NAME",
+    "VERSION",
     "PLUGIN_API",
     "GUIDE_FILE",
     "DESCRIPTION",

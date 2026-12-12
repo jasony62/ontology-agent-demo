@@ -1343,6 +1343,9 @@ def list_rounds(ontology_id: str, *, kind: str = "cq") -> dict:
                 "outcome": "",
                 "next_round": "",
                 "note": "",
+                # #563：训练版本锚（旧事件没有这两个字段时保持空串）。
+                "base_content_id": "",
+                "result_content_id": "",
             }
             order.append(rid)
         entry = seen[rid]
@@ -1350,12 +1353,20 @@ def list_rounds(ontology_id: str, *, kind: str = "cq") -> dict:
         if event.get("event") == "round_opened":
             entry["opened_count"] += 1
             entry["opened_at"] = str(event.get("ts") or "")
+            entry["base_content_id"] = str(content.get("base_content_id") or "")
+            entry["result_content_id"] = str(content.get("result_content_id") or "")
         elif event.get("event") == "round_closed":
             entry["closed_count"] += 1
             entry["closed_at"] = str(event.get("ts") or "")
             entry["outcome"] = str(content.get("outcome") or "")
             entry["next_round"] = str(content.get("next_round") or "")
             entry["note"] = str(content.get("note") or "")
+            entry["result_content_id"] = str(
+                content.get("result_content_id") or entry["result_content_id"]
+            )
+            entry["base_content_id"] = str(
+                content.get("base_content_id") or entry["base_content_id"]
+            )
     rounds = []
     for rid in reversed(order):
         entry = {**seen[rid], "is_current": rid == current}
@@ -1395,6 +1406,37 @@ def case_ids_for_round(ontology_id: str, round_id: str) -> set[str]:
 # ---------------- 证据 / 迭代写入（#197 / #199） ----------------
 
 
+def _fill_round_anchors(ontology_id: str, event: str, payload: dict) -> None:
+    """#563：每轮记录基底 / 结果内容身份，供回流判断源码是否在训练期变动。
+
+    取不到内容身份（导入的工作区 / 非领域目录）时省略字段，不编哈希；已有
+    显式值时不覆盖，调用方可以先写入自己的锚。
+    """
+    try:
+        from domains.release import domain_content_id
+
+        current = domain_content_id(ontology_id)
+    except Exception:  # noqa: BLE001 —— 版本锚是附加证据，不应阻断事件写入
+        current = None
+    if not current:
+        return
+    if event == "round_opened":
+        payload.setdefault("base_content_id", current)
+        payload.setdefault("result_content_id", current)
+        return
+    base = ""
+    round_id = str(payload.get("round_id") or "")
+    for item in reversed(_events(ontology_id)):
+        if item.get("event") != "round_opened":
+            continue
+        content = item.get("content") or {}
+        if str(content.get("round_id") or "") == round_id:
+            base = str(content.get("base_content_id") or content.get("result_content_id") or "")
+            break
+    payload.setdefault("base_content_id", base or current)
+    payload.setdefault("result_content_id", current)
+
+
 def training_write(
     ontology_id: str,
     event: str,
@@ -1413,6 +1455,8 @@ def training_write(
             "决策生命周期事件只能经 cq_decision 提交，不能走通用写工具",
         )
     payload = dict(content or {})
+    if event in {"round_opened", "round_closed"}:
+        _fill_round_anchors(ontology_id, event, payload)
     if event == "open_item_recorded":
         # #504：写侧查重只认「曾登记全量」，含已关闭项。只查当前未关项会漏掉
         # 「关闭后再登记」——这正是 R09 验证过的反例。
@@ -1614,7 +1658,18 @@ def metrics_for(engine, ontology_id: str, seed_path=None, *, round_id: str = "")
         cases=cases,
         audit=audit,
         metrics_events=metrics_events,
+        # #562：纳入率读 CI 执行留痕；没有留痕时如实不可用。
+        ci_run=_ci_run(ontology_id),
     )
+
+
+def _ci_run(ontology_id: str) -> dict | None:
+    try:
+        from cq import ci
+
+        return ci.latest_run(workspaces.workspace_dir(ontology_id))
+    except Exception:  # noqa: BLE001 —— 指标读取不因留痕目录异常而 500
+        return None
 
 
 def request_case_generation(

@@ -64,5 +64,8 @@ docs/_archive/
 
 data/workspaces/
 
+# ---------- 训练成果固化候选（#564：待人类批准的候选，不入库） ----------
+data/candidates/
+
 # ---------- 独立产物仓（#501：运行态单向导出的派生副本，不入库） ----------
 data/artifact_repo/

@@ -1,0 +1,245 @@
+{
+  "schema_version": 2,
+  "content_version": 1,
+  "suite": "agent_task_cq_regression",
+  "source_updated_at": null,
+  "cases": [
+    {
+      "id": "T2-01",
+      "cq": "哪些智能体可以执行「登录模块开发」？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_login_dev> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "dev_agent",
+            "junior_dev"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-02",
+      "cq": "哪些智能体可以执行「登录模块代码审查」？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_login_review> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "dev_agent"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-03",
+      "cq": "哪些智能体可以执行「生产部署发布」？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_deploy> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "deploy_agent"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-04",
+      "cq": "哪些智能体可以整体执行「新功能上线」？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_feature> }",
+        "expect": {
+          "type": "set_exact",
+          "values": []
+        }
+      }
+    },
+    {
+      "id": "T2-05",
+      "cq": "「登录模块测试执行」依赖哪些任务？请包含间接依赖。",
+      "regression": {
+        "query": "SELECT ?dep WHERE { <http://ontology.localhost/agent-task#t_login_test> <http://ontology.localhost/agent-task#depends_on>+ ?dep }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "t_login_review",
+            "t_login_dev",
+            "t_req"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-06",
+      "cq": "「生产部署发布」间接依赖哪些任务？（不含自身与直接前置的测试任务）",
+      "regression": {
+        "query": "SELECT ?dep WHERE { <http://ontology.localhost/agent-task#t_deploy> <http://ontology.localhost/agent-task#depends_on>* ?dep . FILTER(?dep != <http://ontology.localhost/agent-task#t_deploy> && ?dep != <http://ontology.localhost/agent-task#t_login_test>) }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "t_login_review",
+            "t_login_dev",
+            "t_req"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-07",
+      "cq": "「敏感数据报表开发」有什么约束？",
+      "regression": {
+        "query": "SELECT ?c WHERE { <http://ontology.localhost/agent-task#t_compliance_dev> <http://ontology.localhost/agent-task#requires_constraint> ?c }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "creq_default"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-08",
+      "cq": "「敏感数据报表开发」要求的是合规类约束吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_compliance_dev> <http://ontology.localhost/agent-task#requires_constraint> ?c . ?c a <http://ontology.localhost/agent-task#ComplianceRequirement> }",
+        "expect": true
+      }
+    },
+    {
+      "id": "T2-09",
+      "cq": "「登录模块开发」要求合规类约束吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_login_dev> <http://ontology.localhost/agent-task#requires_constraint> ?c . ?c a <http://ontology.localhost/agent-task#ComplianceRequirement> }",
+        "expect": false
+      }
+    },
+    {
+      "id": "T2-10",
+      "cq": "哪些智能体可以整体执行「双模块开发」？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_double_dev> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "dev_agent",
+            "junior_dev"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-11",
+      "cq": "全系统哪些智能体是「已认证」的（CertifiedAgent）？",
+      "regression": {
+        "query": "SELECT ?a WHERE { ?a a <http://ontology.localhost/agent-task#CertifiedAgent> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "deploy_agent",
+            "dev_agent",
+            "req_agent",
+            "test_agent"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-12",
+      "cq": "初级研发Agent 属于哪些业务类别？",
+      "regression": {
+        "query": "SELECT ?t WHERE { <http://ontology.localhost/agent-task#junior_dev> a ?t . FILTER(?t IN (<http://ontology.localhost/agent-task#JuniorDevAgent>, <http://ontology.localhost/agent-task#DevAgent>, <http://ontology.localhost/agent-task#Agent>)) }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "JuniorDevAgent",
+            "DevAgent",
+            "Agent"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-13",
+      "cq": "「敏感数据报表开发」会被归类为合规任务吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_compliance_dev> a <http://ontology.localhost/agent-task#ComplianceTask> }",
+        "expect": true
+      }
+    },
+    {
+      "id": "T2-14",
+      "cq": "哪些智能体可以执行「全栈改造任务」（要求编码与部署双能力）？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_execute> <http://ontology.localhost/agent-task#t_full_stack> }",
+        "expect": {
+          "type": "set_exact",
+          "values": []
+        }
+      }
+    },
+    {
+      "id": "T2-15",
+      "cq": "「新功能上线」由哪些任务组成？",
+      "regression": {
+        "query": "SELECT ?dep WHERE { <http://ontology.localhost/agent-task#t_feature> <http://ontology.localhost/agent-task#composed_of> ?dep }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "t_req",
+            "t_login_dev",
+            "t_login_review",
+            "t_login_test",
+            "t_deploy"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T2-16",
+      "cq": "「新功能上线」需要人工介入吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_feature> <http://ontology.localhost/agent-task#needs_manual_review> true }",
+        "expect": true
+      }
+    },
+    {
+      "id": "T2-17",
+      "cq": "「双模块开发」需要人工介入吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_double_dev> <http://ontology.localhost/agent-task#needs_manual_review> true }",
+        "expect": false
+      }
+    },
+    {
+      "id": "T2-18",
+      "cq": "「敏感数据报表开发」需要双人复核吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_compliance_dev> <http://ontology.localhost/agent-task#needs_second_review> true }",
+        "expect": true
+      }
+    },
+    {
+      "id": "T2-19",
+      "cq": "「登录模块开发」需要双人复核吗？",
+      "regression": {
+        "query": "ASK { <http://ontology.localhost/agent-task#t_login_dev> <http://ontology.localhost/agent-task#needs_second_review> true }",
+        "expect": false
+      }
+    },
+    {
+      "id": "T2-20",
+      "cq": "「敏感数据报表开发」谁可以担责（can_own）？",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/agent-task#can_own> <http://ontology.localhost/agent-task#t_compliance_dev> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "dev_agent"
+          ]
+        }
+      }
+    }
+  ],
+  "note": "只导出带 regression.query 的题；使用领域工具的题不在本指标覆盖内。"
+}

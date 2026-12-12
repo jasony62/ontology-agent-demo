@@ -6,9 +6,12 @@
 版本维度直接失效。
 
 这里做两件事：把「系统发版版本」从 `pyproject.toml` 读出来，以及把「本体版本」
-（`owl:versionInfo` 或文件 mtime）解析成同一个值，供 `api.main`（health /
-OpenAPI）与 `mcp.mcp_server`（`mcp_status`）共用，避免两端各抄一份解析逻辑后
-漂移（#364 / #450）。
+解析成同一个值，供 `api.main`（health / OpenAPI）与 `mcp.mcp_server`
+（`mcp_status`）共用，避免两端各抄一份解析逻辑后漂移（#364 / #450 / #561）。
+
+本体版本按 #560 的语义分层读取：**发布清单 + 内容身份**优先，
+`owl:versionInfo` 只作读取兼容；两者都没有就如实报「未知」——文件修改时间
+（mtime）会随拷贝变化，不再冒充版本。
 
 解析顺序：
 
@@ -25,7 +28,6 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -113,14 +115,24 @@ def project_version() -> str:
 
 
 def ontology_version(graph, onto_path) -> str:
-    """本体版本：优先 `owl:versionInfo`，未配置时回退文件 mtime（REQ-03）。
+    """本体版本：发布清单 + 内容身份优先，`owl:versionInfo` 仅兼容，缺失报未知。
 
     `graph` 是 rdflib 图（`engine.g`），`onto_path` 是当前生效的本体文件。
-    解析口径与 `GET /api/health` 的 `ontology_version` 完全一致（#450）：
-    MCP 的 `mcp_status` 直接复用本函数，不再在 MCP 侧复制一份 mtime 逻辑。
+    解析口径与 `GET /api/health` 的 `ontology_version` 完全一致（#450 / #561）：
+    MCP 的 `mcp_status` 直接复用本函数，不再在 MCP 侧复制一份解析逻辑。
+
+    注意：**不回退 mtime**。文件时间随拷贝变化，不能当版本；清单里没有这
+    份内容身份时如实报「未知」，让调用方知道「这一版没有被发布记录覆盖」。
     """
+    from domains.release import UNKNOWN, ontology_content_id, version_for_content_id
+
+    try:
+        content_id = ontology_content_id(onto_path) if onto_path else None
+        found = version_for_content_id("ontology", content_id)
+        if found:
+            return found
+    except Exception:  # noqa: BLE001 —— 清单损坏不应让 health / MCP 500
+        pass
     for obj in graph.objects(None, OWL.versionInfo):
         return str(obj)
-    return datetime.fromtimestamp(
-        os.path.getmtime(onto_path)
-    ).isoformat(timespec="seconds")
+    return UNKNOWN

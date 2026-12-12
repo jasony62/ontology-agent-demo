@@ -109,8 +109,12 @@ def isolate_artifact_root(tmp_path, monkeypatch):
 
     收轮会自动触发异步导出；不隔离的话测试会往仓库的 `data/artifact_repo/`
     写派生副本，清理时也会与其它测试串味。
+
+    #564：训练成果候选同理——`_advice_apply` 成功采纳会生成源码补丁候选，
+    不隔离就会在仓库 `data/candidates/` 留下测试残留。
     """
     monkeypatch.setenv("ONTOLOGY_ARTIFACT_ROOT", str(tmp_path / "artifact_repo"))
+    monkeypatch.setenv("ONTOLOGY_CANDIDATES_DIR", str(tmp_path / "candidates"))
     yield
     try:
         from cq import artifact_repo

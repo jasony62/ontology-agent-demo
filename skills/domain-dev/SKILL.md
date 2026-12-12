@@ -9,6 +9,19 @@ description: 领域包开发：从模板新建、安装、热切换到脱离宿�
 
 用户要新建领域包、改造示例领域、把领域包装进运行态、或切换当前领域。「换领域 = 提供一个领域包（暴露 `NAME` / `DESCRIPTION` / `create_adapter_ctx`，依赖 `ontology_plugin_sdk`），核心引擎、API、MCP、CLI 无需改动」。
 
+### 版本术语（先说清四个词）
+
+| 中文主词 | 英文原词 | 含义 | 谁生成 |
+|---|---|---|---|
+| 发布版本 | `version` | 可排序的发布序列；领域包入口写 `VERSION`，不写 = 未纳入版本管理 | 发布者 |
+| 内容身份 | `content_id` | 内容指纹（`sha256:...`），判断两份内容是否相同 | 系统自动 |
+| 契约版本 | `PLUGIN_API` | 按哪一版插件契约编写 | 包作者声明 |
+| 格式版本 | `schema_version` | 题库文件按哪套格式编写 | 系统指定 |
+
+四者互不兼任：`VERSION` 不是 `PLUGIN_API`，`PLUGIN_API` 不是领域包版本；CQ 集升级格式只改
+`schema_version`，内容是否变化看 `content_version` / `content_id`；本体版本只读发布清单与内容身份，
+清单缺失如实报「未知」，不把文件修改时间当版本。
+
 ## 2. 前置自检
 
 - 服务能跑（quickstart 断言链全绿）；确认当前领域：`curl -s http://127.0.0.1:8000/api/domains`；
@@ -38,9 +51,10 @@ cd examples/<你的领域名> && ls   # __init__.py  config.json  minimal.owl �
 
 ```python
 NAME = "<你的领域名>"
+VERSION = "0.1.0"                 # 发布版本（可选；不写 = 未纳入版本管理，不报错）
 DESCRIPTION = "一句话领域描述"
 ONTO_FILE = "<name>.owl"          # 包内 .owl 文件名；或留给加载器取包内唯一 .owl
-PLUGIN_API = "1"                  # 建议：显式声明契约版本
+PLUGIN_API = "2"                  # 契约版本：建议显式声明，且与当前 SDK 主版本一致
 
 def create_adapter_ctx(ctx):
     ...                           # 返回适配器；ctx 带包目录/配置/引擎

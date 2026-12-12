@@ -241,6 +241,8 @@ def _scan_dir(scan_root, installed_root) -> list:
 
 
 def _domain_list(args) -> dict:
+    from pathlib import Path
+
     from domains import package_onto_path, package_shapes_path
 
     cfg = _load_cfg(args)
@@ -248,11 +250,23 @@ def _domain_list(args) -> dict:
     items = []
     for name in cfg.installed():
         meta = _installed_meta(cfg.root, name)
+        # #561：版本是可选声明；未声明就如实显示「未纳入管理」，不猜版本。
+        declared_version = meta.get("version") or None
+        content_id = meta.get("content_id")
+        if not content_id:
+            package = Path(cfg.root) / name
+            if package.is_dir():
+                from domains.registry import tree_hash
+
+                content_id = f"sha256:{tree_hash(package)}"
         items.append({
             "name": name,
             "is_default": name == current,
             "source": meta.get("source"),
             "installed_at": meta.get("installed_at"),
+            "version": declared_version or "未纳入管理",
+            "version_declared": bool(declared_version),
+            "content_id": content_id,
             "onto_file": package_onto_path(name, settings=cfg),
             "shapes_file": package_shapes_path(name, settings=cfg),
         })
@@ -598,6 +612,8 @@ def cmd_domain(args) -> dict:
             return _domain_scaffold(args)
         if action == "replay":
             return _domain_replay(args)
+        if action == "candidates":
+            return cmd_candidates(args)
         return {"ok": False, "error": f"不支持的 domain 操作：{action}"}
     except ConfigError as exc:
         return {"ok": False, "error": str(exc)}
@@ -682,6 +698,55 @@ def _add_domain_actions(parser, common) -> None:
     replay.add_argument("--name", default=None, help="领域标识（缺省当前默认领域）")
     replay.add_argument("--to", default=None, help="目标 root（缺省取配置 domains.root）")
 
+    candidates = dsub.add_parser(
+        "candidates", help="训练成果固化候选：list / approve / reject（批准只给人类）",
+        parents=[common],
+    )
+    csub = candidates.add_subparsers(dest="candidates_action", required=True)
+    csub.add_parser("list", help="待确认清单（三类候选汇总）", parents=[common])
+    cap = csub.add_parser("approve", help="人工批准：写源码后尝试重装", parents=[common])
+    cap.add_argument("candidate_id", help="候选 id（c-...）")
+    cap.add_argument("--actor", default="human", help="批准人（写入审计字段）")
+    cap.add_argument("--no-install", action="store_true", help="只写源码，不自动重装")
+    cap.add_argument("--verify-seed", action="store_true", help="毕业题回写后核对种子题目 id")
+    crej = csub.add_parser("reject", help="拒绝候选（不写源码）", parents=[common])
+    crej.add_argument("candidate_id", help="候选 id（c-...）")
+    crej.add_argument("--actor", default="human", help="操作人")
+
+
+def _add_release_actions(parser, common) -> None:
+    rsub = parser.add_subparsers(dest="release_action", required=True)
+    create = rsub.add_parser("create", help="生成一版发布清单（写源码侧清单）", parents=[common])
+    create.add_argument("--version", required=True, help="发布版本（人命名、可排序）")
+    create.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    create.add_argument("--onto", default=None, help="本体文件（缺省包内 ONTO_FILE）")
+    create.add_argument("--cq", default=None, help="题库文件（缺省包内 cq_tests.json）")
+    create.add_argument("--plugin-api", default="", help="插件契约版本（缺省读包声明）")
+    create.add_argument("--previous", default=None, help="上一版版本号（缺省清单最新一版；空串=第一版）")
+    create.add_argument("--manifest", default=None, help="清单路径（缺省 releases/manifest.json）")
+    lst = rsub.add_parser("list", help="列发布序列（只读）", parents=[common])
+    lst.add_argument("--manifest", default=None, help="清单路径")
+    show = rsub.add_parser("show", help="查当前发布状态或指定版本（只读）", parents=[common])
+    show.add_argument("version", nargs="?", default="", help="发布版本；省略查当前状态")
+    show.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    show.add_argument("--onto", default=None, help="本体文件")
+    show.add_argument("--cq", default=None, help="题库文件")
+    show.add_argument("--manifest", default=None, help="清单路径")
+    diff = rsub.add_parser("diff", help="按内容身份对照两版（只读）", parents=[common])
+    diff.add_argument("old", help="旧版本")
+    diff.add_argument("new", help="新版本")
+    diff.add_argument("--manifest", default=None, help="清单路径")
+
+
+def _add_cq_actions(parser, common) -> None:
+    csub = parser.add_subparsers(dest="cq_action", required=True)
+    export = csub.add_parser("export-ci", help="导出固定落点并执行，写 CI 留痕", parents=[common])
+    export.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    export.add_argument("--no-run", action="store_true", help="只导出，不执行")
+    wb = csub.add_parser("writeback", help="生成毕业题回写候选（不写种子）", parents=[common])
+    wb.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
+    wb.add_argument("--source", default=None, help="源码包目录（缺省运行态包目录）")
+
 
 def _artifact_ontology_id(args) -> str:
     explicit = str(getattr(args, "ontology_id", "") or "").strip()
@@ -737,6 +802,247 @@ def cmd_artifact(args) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def _release_paths(args) -> tuple[str, str, str]:
+    from pathlib import Path
+
+    cfg = _load_cfg(args)
+    name = getattr(args, "domain", None) or cfg.effective_default() or ""
+    if not name:
+        raise ValueError("未指定领域，且配置里没有默认领域；请传 --domain <name>")
+    package = Path(cfg.domain_dir(name))
+    onto = getattr(args, "onto", None) or None
+    if not onto:
+        from domains import package_onto_path
+
+        onto = package_onto_path(name, settings=cfg)
+    cq = getattr(args, "cq", None) or str(package / "cq_tests.json")
+    return name, str(onto or ""), str(cq)
+
+
+def _release_create(args) -> dict:
+    from domains import release
+
+    name, onto, cq = _release_paths(args)
+    plugin_api = getattr(args, "plugin_api", "") or ""
+    if not plugin_api:
+        try:
+            from domains.registry import load_domain_module
+
+            plugin_api = str(getattr(load_domain_module(name), "PLUGIN_API", "") or "")
+        except Exception:  # noqa: BLE001 —— 契约版本只是清单字段
+            plugin_api = ""
+    entry = release.create_release(
+        args.version,
+        domain=name,
+        plugin_api=plugin_api,
+        onto_path=onto,
+        cq_path=cq,
+        previous=getattr(args, "previous", None),
+        manifest_path_override=getattr(args, "manifest", None),
+    )
+    return {"ok": True, **entry, "manifest": str(release.manifest_path(getattr(args, "manifest", None)))}
+
+
+def _release_list(args) -> dict:
+    from domains import release
+
+    data = release.load_manifest(getattr(args, "manifest", None))
+    sequence = release.release_sequence(data)
+    return {
+        "ok": True,
+        "manifest": str(release.manifest_path(getattr(args, "manifest", None))),
+        "releases": sequence,
+        "latest": release.latest_release(data),
+    }
+
+
+def _release_show(args) -> dict:
+    from domains import release
+
+    data = release.load_manifest(getattr(args, "manifest", None))
+    version = getattr(args, "version", "") or ""
+    if version:
+        found = None
+        for item in data.get("releases") or []:
+            if str(item.get("version") or "") == version:
+                found = item
+                break
+        if found is None:
+            return {"ok": False, "error": f"发布版本不存在：{version}"}
+        return {"ok": True, "release": found}
+    name, onto, cq = _release_paths(args)
+    return {
+        "ok": True,
+        "status": release.release_status(
+            domain=name, onto_path=onto, cq_path=cq,
+            path=getattr(args, "manifest", None),
+        ),
+    }
+
+
+def _release_diff(args) -> dict:
+    from domains import release
+
+    try:
+        result = release.diff_releases(
+            args.old, args.new, release.load_manifest(getattr(args, "manifest", None))
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, **result}
+
+
+def cmd_release(args) -> dict:
+    action = getattr(args, "release_action", None)
+    try:
+        if action == "create":
+            return _release_create(args)
+        if action == "list":
+            return _release_list(args)
+        if action == "show":
+            return _release_show(args)
+        if action == "diff":
+            return _release_diff(args)
+        return {"ok": False, "error": f"不支持的 release 操作：{action}"}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _cq_workspace(name: str) -> str:
+    root = os.environ.get("ONTOLOGY_WORKSPACES_ROOT", "").strip()
+    base = root or os.path.join(PROJECT_ROOT, "data", "workspaces")
+    return os.path.join(base, name)
+
+
+def _cq_engine(onto: str, package=None):
+    from pathlib import Path
+
+    from reasoner.engine import OntologyEngine
+
+    engine = OntologyEngine(onto)
+    if package is not None:
+        rules = sorted(str(path) for path in (Path(package) / "rules").glob("*.ttl"))
+        if rules:
+            engine.set_rule_paths(rules)
+            engine.reparse()
+    return engine
+
+
+def _cq_export_ci(args) -> dict:
+    from pathlib import Path
+
+    from cq import ci
+
+    cfg = _load_cfg(args)
+    name = getattr(args, "domain", None) or cfg.effective_default() or ""
+    if not name:
+        raise ValueError("未指定领域，且配置里没有默认领域；请传 --domain <name>")
+    package = Path(cfg.domain_dir(name))
+    seed = package / "cq_tests.json"
+    data = ci.read_seed(seed if seed.is_file() else None)
+    exported = ci.export_to_package(package, data)
+    result = {"ok": True, "domain": name, "export": exported, "run": None}
+    if not getattr(args, "no_run", False):
+        from domains import package_onto_path
+
+        onto = package_onto_path(name, settings=cfg)
+        run = ci.run_payload(_cq_engine(onto, package), exported["payload"])
+        path = ci.write_run(_cq_workspace(name), run)
+        result["run"] = {**run, "path": str(path)}
+    return result
+
+
+def _cq_writeback(args) -> dict:
+    import json as _json
+    from pathlib import Path
+
+    from cq import cq_store
+    from domains import fixation, package_onto_path
+
+    cfg = _load_cfg(args)
+    name = getattr(args, "domain", None) or cfg.effective_default() or ""
+    if not name:
+        raise ValueError("未指定领域，且配置里没有默认领域；请传 --domain <name>")
+    package = Path(cfg.domain_dir(name))
+    seed_path = package / "cq_tests.json"
+    seed = {}
+    if seed_path.is_file():
+        seed = _json.loads(seed_path.read_text(encoding="utf-8"))
+    data = cq_store.read_set(name, seed_path if seed_path.is_file() else None)
+    view = cq_store.build_view(
+        _cq_engine(package_onto_path(name, settings=cfg), package), data
+    )
+    candidate = fixation.graduation_candidate(
+        domain=name,
+        source_dir=getattr(args, "source", None) or package,
+        seed_path=seed_path,
+        seed=seed,
+        graduated_cases=[
+            case for case in view.get("cases") or [] if case.get("graduated")
+        ],
+    )
+    return {
+        "ok": True,
+        "candidate": candidate,
+        "summary": fixation.summary(),
+        "next": f"人工确认：ontologyctl domain candidates approve {candidate['id']}",
+    }
+
+
+def cmd_cq(args) -> dict:
+    action = getattr(args, "cq_action", None)
+    try:
+        if action == "export-ci":
+            return _cq_export_ci(args)
+        if action == "writeback":
+            return _cq_writeback(args)
+        return {"ok": False, "error": f"不支持的 cq 操作：{action}"}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _candidates_list(args) -> dict:
+    from domains import fixation
+
+    return {"ok": True, **fixation.summary()}
+
+
+def _candidates_approve(args) -> dict:
+    from domains import fixation
+
+    try:
+        result = fixation.approve(
+            args.candidate_id,
+            actor=getattr(args, "actor", None) or "human",
+            install=not getattr(args, "no_install", False),
+            verify_seed=getattr(args, "verify_seed", False),
+        )
+    except fixation.FixationError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, **result}
+
+
+def _candidates_reject(args) -> dict:
+    from domains import fixation
+
+    try:
+        item = fixation.reject(args.candidate_id, actor=getattr(args, "actor", None) or "human")
+    except fixation.FixationError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "candidate": item}
+
+
+def cmd_candidates(args) -> dict:
+    action = getattr(args, "candidates_action", None)
+    if action == "list":
+        return _candidates_list(args)
+    if action == "approve":
+        return _candidates_approve(args)
+    if action == "reject":
+        return _candidates_reject(args)
+    return {"ok": False, "error": f"不支持的 candidates 操作：{action}"}
+
+
 SUBCOMMANDS = {
     "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测（--json 输出结构化结果）"),
     "reload": (cmd_reload, "API reload + MCP kill -HUP 热重载"),
@@ -744,8 +1050,10 @@ SUBCOMMANDS = {
     "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
     "rollback": (cmd_rollback, "git checkout 本体文件并 reload（可指定 tag）"),
     "log": (cmd_log, "git log（本体相关）+ 服务 changelog + tags"),
-    "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay"),
+    "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay / candidates"),
     "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
+    "release": (cmd_release, "发布清单：create / list / show / diff（版本序列与内容身份）"),
+    "cq": (cmd_cq, "CQ 工程：export-ci（导出并执行）/ writeback（生成毕业题回写候选）"),
 }
 
 
@@ -783,6 +1091,10 @@ def main() -> int:
             _add_domain_actions(p, common)
         if name == "artifact":
             _add_artifact_actions(p, common)
+        if name == "release":
+            _add_release_actions(p, common)
+        if name == "cq":
+            _add_cq_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]

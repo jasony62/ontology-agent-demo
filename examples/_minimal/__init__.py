@@ -24,7 +24,9 @@ CAPABILITIES 只声明 graph_export，其它能力（capability_match 等）明�
 from ontology_plugin_sdk import AdapterBase, PluginContext
 
 NAME = "minimal"
-PLUGIN_API = "2"        # 按哪一版领域插件 API 编写（不写会在兼容窗口内告警加载）
+# 发布版本：人命名、可排序；不写 = 未纳入版本管理（安装记录如实显示，不猜）。
+VERSION = "0.1.0"
+PLUGIN_API = "2"        # 契约版本：按哪一版领域插件 API 编写（不写会在兼容窗口内告警加载）
 DESCRIPTION = "最小领域：1 个类 + 3 个个体 + 0 个业务方法（图谱导出用框架默认实现）"
 ONTO_FILE = "minimal.owl"
 GUIDE_FILE = "guide.json"      # 使用视角说明：加载期契约校验，空槽位也要显式写出

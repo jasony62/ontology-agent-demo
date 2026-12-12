@@ -479,12 +479,15 @@ def test_runtime_status_reports_versions_and_follows_current_onto():
     assert body["ontology_version"] == health["ontology_version"]
 
     # 换域 / 热重载只改 runtime：同一个状态函数再调用时读新引擎与本体。
+    # #561：版本优先按「发布清单 + 内容身份」解析，因此这里用一个不在清单里的
+    # 路径，验证无清单覆盖时仍按本体自身的 `owl:versionInfo` 读（不回退 mtime）。
     graph = Graph()
     graph.add((URIRef("urn:test:onto"), OWL.versionInfo, Literal("R02-test")))
+    other_onto = f"{handle.onto_path}.not-published"
     followed = mcp_server._runtime_status({
         **runtime,
-        "engine": SimpleNamespace(g=graph, onto_path=handle.onto_path),
-        "onto": handle.onto_path,
+        "engine": SimpleNamespace(g=graph, onto_path=other_onto),
+        "onto": other_onto,
     })
     assert followed["system_version"] == body["system_version"]
     assert followed["ontology_version"] == "R02-test"

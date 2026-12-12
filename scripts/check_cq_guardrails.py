@@ -4,7 +4,8 @@
 数据来源与 `GET /api/domains/current/cq/metrics` 完全同源：
   - `metrics.jsonl`：`cq_api_call` / `cq_api_error`（工具报错率）；
   - `cq_set.json` + `cq_set.audit.jsonl`：毕业留存率；
-  - cq-test 纳入 CI 率：无「导出 + 消费方声明 + 执行结果」证据时跳过。
+  - cq-test 纳入 CI 率：读 `<workspace>/cq_ci/<run-id>.json` 的执行留痕；
+    没有留痕或分母为 0 时跳过（不算通过）。
 
 没有数据（干净检出 / 尚未使用 CQ）时全部跳过、退出 0——门禁不算通过，
 只是没有可判的样本；这一点必须与「通过」区分开。
@@ -51,7 +52,12 @@ def _candidate_dirs(workspaces_root: Path, only: str = "") -> list[Path]:
     markers = {cq_store.FILE_NAME, cq_store.METRICS_FILE, cq_store.AUDIT_FILE}
     return sorted(
         path for path in workspaces_root.iterdir()
-        if path.is_dir() and any((path / name).is_file() for name in markers)
+        if path.is_dir() and (
+            any((path / name).is_file() for name in markers)
+            # #562：只有 CI 执行留痕的工作区（无 cq_set.json）也算候选，
+            # 否则干净检出里导出的 cq-test 永远进不了门禁统计。
+            or (path / "cq_ci").is_dir()
+        )
     )
 
 

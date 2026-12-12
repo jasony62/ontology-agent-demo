@@ -35,11 +35,20 @@ jobs:
         run: pip install -r requirements.txt "pytest>=8.0"
       - name: Run tests
         run: python -m pytest tests/ -q
-      # #247：CQ 护栏发布门禁。数据成熟前（干净检出没有任何 CQ 样本）保持
-      # continue-on-error，避免把「无样本」误判为发布失败；有超阈数据时 step 会红。
+      # #562：导出的 cq-test 有固定落点，CI 读取并逐条执行，留痕落到工作区。
+      # 没有断言的题不导出；使用领域工具的题不在本指标覆盖内。
+      # 领域名由 `--package` 目录名推出，workflow 不硬编码领域。
+      - name: CQ export + CI execution
+        run: |
+          python scripts/run_cq_exports.py \
+            --package ./examples/agent_task \
+            --workspace-root /tmp/oat-ci-workspaces \
+            --json
+      # #247 / #562：纳入率现在有执行留痕作数据源；超阈会红。
       - name: CQ guardrails (publish gate)
-        continue-on-error: true
-        run: python scripts/check_cq_guardrails.py
+        run: |
+          python scripts/check_cq_guardrails.py \
+            --workspaces-root /tmp/oat-ci-workspaces
 
   windows:
     # #511：Windows 上保存写盘 / 审计哈希 / 产物仓路径键曾各自失准。

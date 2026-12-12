@@ -737,7 +737,7 @@ def test_mismatched_has_key_warns_but_still_loads(tmp_path, root):
                "'fields': [{'name': 'name'}]}\n"
                "    def __init__(self, engine):\n"
                "        self.engine = engine\n"
-               "        from reasoner.semantic import SemanticConfig\n"
+               "        from ontology_plugin_sdk import SemanticConfig\n"
                "        self.c = SemanticConfig()\n"
                "    def create(self, payload, persist=False):\n"
                "        return {}\n"

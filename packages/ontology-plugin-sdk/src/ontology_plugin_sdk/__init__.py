@@ -119,6 +119,20 @@ from . import cq
 #    `AboxStore.revoke` 参数改名；领域包须同步适配后声明 PLUGIN_API = "2"。
 PLUGIN_API = "2"
 
+# 未声明 `PLUGIN_API` 的历史领域包，等价于按这一版编写（P0–P3 都没写这行）。
+# 它只用于**兼容窗口**内的加载与迁移提示，不是一个可长期依赖的默认值。
+PLUGIN_API_UNDECLARED_COMPAT = "1"
+
+# 仍接受「未声明」的 SDK 主版本窗口。SDK 主版本越过它之后，未声明一律拒绝：
+# 再往后签名可能已经变了，静默按旧版加载只会把版本错位推迟到请求期。
+PLUGIN_API_UNDECLARED_WINDOW = ("1", "2")
+
+
+def undeclared_api_allowed(current: str | None = None) -> bool:
+    """当前 SDK 主版本是否仍接受未声明 `PLUGIN_API` 的领域包（#551）。"""
+    major = str(current or PLUGIN_API).strip().split(".")[0]
+    return major in PLUGIN_API_UNDECLARED_WINDOW
+
 # SDK 自身版本，仅用于诊断输出（不参与兼容性判断）。
 # 与 packages/ontology-plugin-sdk/pyproject.toml 的 version 保持一致：两处都得改，
 # 漏一处就会出现"装的是 1.1.0、对象自称 1.0.0"这种查起来很费劲的错位。
@@ -127,6 +141,9 @@ __version__ = "2.0.0"
 __all__ = [
     # 兼容性
     "PLUGIN_API",
+    "PLUGIN_API_UNDECLARED_COMPAT",
+    "PLUGIN_API_UNDECLARED_WINDOW",
+    "undeclared_api_allowed",
     # 契约
     "AdapterBase",
     "AdapterProtocol",

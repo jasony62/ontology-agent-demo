@@ -225,6 +225,10 @@ class DomainConfig:
     watch_interval: float
     sources: Mapping[str, str]
     servers: Mapping[str, Any]
+    # #549：运行态副本与安装记录不一致时是否阻断加载。默认关闭——
+    # 老部署升级后不应因为备份 / 手工编辑副本就起不来；只在显式开启时
+    # 把「已装那版」当成硬约束。字段放最后并给默认值，保持旧构造调用兼容。
+    require_pristine: bool = False
 
     # ---------- 派生能力 ----------
 
@@ -311,6 +315,10 @@ def load_config(
     watch_interval = _as_positive_float(
         watch.get("interval", 2.0), "domains.watch.interval"
     )
+    # #549：显式开关，默认关闭。打开后运行态副本与安装记录不一致即拒绝加载。
+    require_pristine = _as_bool(
+        domains.get("require_pristine", False), "domains.require_pristine"
+    )
 
     servers = data.get("servers") or {}
     if not isinstance(servers, dict):
@@ -341,4 +349,5 @@ def load_config(
         watch_interval=watch_interval,
         sources=sources,
         servers=servers,
+        require_pristine=require_pristine,
     )

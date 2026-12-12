@@ -9,9 +9,7 @@ MCP Server（mcp/mcp_server.py）是通用出口层，启动时动态加载本�
 adapter 的工厂"——SIGHUP 热重载后新 adapter 自动生效，无需重建 MCPServer。
 """
 
-from mcp.server.mcpserver import MCPServer
-
-from ontology_plugin_sdk import local
+from ontology_plugin_sdk import ToolRegistrar, local
 
 import os
 from rdflib import Graph, Namespace, RDF, URIRef
@@ -150,7 +148,7 @@ def run_shacl_validation(engine) -> dict:
     }
 
 
-def register_tools(server: MCPServer, get_adapter) -> None:
+def register_tools(server: ToolRegistrar, get_adapter) -> None:
     """把本领域的 MCP 工具注册到 server。
 
     get_adapter 为无参工厂：返回当前生效的领域适配器实例（热重载后指向新实例）。

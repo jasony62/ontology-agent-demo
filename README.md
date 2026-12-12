@@ -304,9 +304,10 @@ curl -s -X POST http://127.0.0.1:8000/api/individuals \
 ```
 
 - **领域包契约**（最小必需）：`__init__.py` 暴露 `NAME` / `DESCRIPTION` / `ONTO_FILE` /
-  `create_adapter_ctx(ctx)`，建议加 `PLUGIN_API = "1"`；本体 `*.owl` 由 `ONTO_FILE` 指向
-  （或取包内唯一的 `.owl`）。`adapter.py` / `config.json` / `derivation.json` / `shapes/*.ttl` /
-  `mcp.py` 均可按需省略。
+  `create_adapter_ctx(ctx)`，并声明 `PLUGIN_API = "2"`（未声明在兼容窗口内告警加载，越窗后拒绝）；
+  本体 `*.owl` 由 `ONTO_FILE` 指向（或取包内唯一的 `.owl`）。`adapter.py` / `config.json` /
+  `derivation.json` / `shapes/*.ttl` / `mcp.py` 均可按需省略。领域包只 import `ontology_plugin_sdk`
+  与 `rdflib`；宿主模块 import 在加载期 / 安装期由 AST 扫描拒绝。
 - **运行时装载**：`domains/manager.py` 的 `DomainManager` 持有"当前领域"这一个唯一真相源。
   换领域不是给全局变量重新赋值，而是**先构造新实例、成功后整体替换**（`DomainHandle` 不可变）——
   构造期任何异常都不会动到旧领域。

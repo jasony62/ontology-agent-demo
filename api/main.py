@@ -56,8 +56,11 @@ import shutil
 import tempfile
 import time
 import uuid
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Path as ApiPath, Body, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -212,12 +215,40 @@ _restore_imported_workspace()
 _seed_current_prompts()
 
 
-# 模块级 ENGINE / ADAPTER 是 DOMAINS 的**请求级快照**：
-# 全文件 30 余处读点按普通全局名访问，靠每个请求进来时的一次 _sync_runtime()
-# 对齐。为什么不做成模块级 __getattr__ 动态属性：那依赖 CPython 在
-# LOAD_GLOBAL 未命中时回退调用 module.__getattr__ 的实现细节，而这里需要的是
-# "任何调用方（含 TestClient、脚本 import）都拿到一致的值"。显式同步只多一行，
-# 换来的是不依赖解释器行为。
+# 领域运行态快照（#550）：模块级 ENGINE / ADAPTER 曾是**全局**快照，中间件在
+# 每请求入口对齐。问题是全局只有一个：慢请求进行中发生领域切换，后半段会读到
+# 新领域；判据（in_domain_mode）与数据（ENGINE/ADAPTER）也可能不同源。
+#
+# 现在每个请求在 ContextVar 里持有一份 _RuntimeSnapshot，端点一律经
+# current_engine() / current_adapter() 读取。模块级全局保留为"最近一次同步结果"
+# 的镜像：既有测试会 monkeypatch `M.ENGINE`，_sync_runtime() 检测到镜像被替换
+# 时以镜像为准重建快照，不把测试替身悄悄顶掉。
+@dataclass(frozen=True)
+class _RuntimeSnapshot:
+    engine: Any
+    adapter: Any
+    domain_name: str
+    loaded_at: str
+    domain_mode: bool
+    epoch: str
+
+
+_RUNTIME: ContextVar[_RuntimeSnapshot | None] = ContextVar(
+    "api_runtime_snapshot", default=None
+)
+
+
+def _snapshot_from_view(view) -> _RuntimeSnapshot:
+    return _RuntimeSnapshot(
+        engine=view.engine,
+        adapter=view.adapter,
+        domain_name=view.name,
+        loaded_at=view.loaded_at,
+        domain_mode=view.domain_mode,
+        epoch=view.epoch,
+    )
+
+
 ENGINE = DOMAINS.engine
 ADAPTER = DOMAINS.adapter
 DOMAIN_NAME = DOMAINS.name
@@ -226,7 +257,7 @@ ENGINE_LOADED_AT = DOMAINS.loaded_at
 # #245：CQ 播种时记「来源本体」的身份指纹。cq_store 不 import 引擎，由宿主注册
 # 一个动态取当前领域的 lambda；热切换后无需重新注册。
 cq_store.set_fingerprint_provider(
-    lambda: cq_store.ontology_fingerprint(DOMAINS.engine)
+    lambda: cq_store.ontology_fingerprint(current_engine())
 )
 
 
@@ -234,19 +265,72 @@ _SYNCED_VERSION = -1
 
 
 def _sync_runtime(force: bool = False) -> None:
-    """把模块级快照对齐到 DOMAINS 的当前领域（每次请求进入时调用）。
+    """把模块级镜像与请求快照对齐到 DOMAINS 的当前领域。
 
-    按版本号判断是否需要刷新，而不是无条件覆盖：调用方（含测试）可能
-    临时替换过 ENGINE，无条件覆盖会把这些替换悄悄顶掉。
+    三级判据：
+      1. 版本变了（activate / reload / use_engine）→ 从 DOMAINS 建快照；
+      2. 版本没变但调用方替换过镜像（测试 monkeypatch `M.ENGINE`）→ 以镜像
+         为准重建快照；
+      3. 两者都没变 → 保持现有快照。
     """
     global ENGINE, ADAPTER, DOMAIN_NAME, ENGINE_LOADED_AT, _SYNCED_VERSION
-    if not force and _SYNCED_VERSION == DOMAINS.version:
+    if force or _SYNCED_VERSION != DOMAINS.version:
+        view = DOMAINS.snapshot()
+        ENGINE = view.engine
+        ADAPTER = view.adapter
+        DOMAIN_NAME = view.name
+        ENGINE_LOADED_AT = view.loaded_at
+        _SYNCED_VERSION = view.version
+        _RUNTIME.set(_snapshot_from_view(view))
         return
-    ENGINE = DOMAINS.engine
-    ADAPTER = DOMAINS.adapter
-    DOMAIN_NAME = DOMAINS.name
-    ENGINE_LOADED_AT = DOMAINS.loaded_at
-    _SYNCED_VERSION = DOMAINS.version
+    snap = _RUNTIME.get()
+    if snap is None or snap.engine is not ENGINE or snap.adapter is not ADAPTER:
+        view = DOMAINS.snapshot()
+        _RUNTIME.set(_RuntimeSnapshot(
+            engine=ENGINE,
+            adapter=ADAPTER,
+            domain_name=DOMAIN_NAME,
+            loaded_at=ENGINE_LOADED_AT,
+            domain_mode=view.domain_mode,
+            epoch=view.epoch,
+        ))
+
+
+def _runtime_snapshot() -> _RuntimeSnapshot:
+    """当前请求的领域快照；无请求上下文时退回模块级镜像（脚本 / 单测直接调用）。"""
+    snap = _RUNTIME.get()
+    if snap is not None:
+        return snap
+    return _RuntimeSnapshot(
+        engine=ENGINE,
+        adapter=ADAPTER,
+        domain_name=DOMAIN_NAME,
+        loaded_at=ENGINE_LOADED_AT,
+        domain_mode=DOMAINS.in_domain_mode(),
+        epoch=DOMAINS.epoch,
+    )
+
+
+def current_engine():
+    return _runtime_snapshot().engine
+
+
+def current_adapter():
+    return _runtime_snapshot().adapter
+
+
+def current_domain_name() -> str:
+    return _runtime_snapshot().domain_name
+
+
+def current_loaded_at() -> str:
+    return _runtime_snapshot().loaded_at
+
+
+def _in_domain_mode() -> bool:
+    """与端点数据同源的模式判据（#550）：不再实时读 DOMAINS。"""
+    return _runtime_snapshot().domain_mode
+
 
 # OpenAPI 分组：既是 /docs 的目录，也是工作台「服务能力」面板的数据源。
 # 分组按使用场景而非 HTTP 方法划分——调用方找的是「我要做什么」。
@@ -446,13 +530,18 @@ app.openapi = _openapi_with_field_docs
 
 @app.middleware("http")
 async def _domain_sync_middleware(request, call_next):
-    """每个请求进入时把 ENGINE / ADAPTER 快照对齐到当前领域。
+    """每个请求进入时锁定本请求的领域快照（#550）。
 
-    放在中间件而不是每个端点里，是因为"忘记刷新"这种漏改不会有测试报错，
-    只会表现为"切换领域后某个端点还在用旧领域"——最难查的一类 bug。
+    快照存进 ContextVar 后，请求体内再发生领域切换也不会改变本请求看到的
+    引擎 / 适配器；并发请求各自的快照互不覆盖。放在中间件而不是每个端点里，
+    是因为"忘记刷新"这种漏改不会有测试报错，只会表现为跨领域数据。
     """
     _sync_runtime()
-    return await call_next(request)
+    token = _RUNTIME.set(_runtime_snapshot())
+    try:
+        return await call_next(request)
+    finally:
+        _RUNTIME.reset(token)
 
 
 CQ_API_PREFIX = "/api/domains/current/cq/"
@@ -516,7 +605,7 @@ async def _no_cache_docs_middleware(request, call_next):
 def _uri(name: str):
     if not name:
         raise HTTPException(status_code=400, detail="个体短名不能为空")
-    return ENGINE.NS[name]
+    return current_engine().NS[name]
 
 
 def _require_default_ontology():
@@ -526,7 +615,7 @@ def _require_default_ontology():
     说明本体被覆盖重写过、适配器还指着旧图；反过来路径不同（如另存后
     又切回）也不该误判。实例同一性能同时覆盖这两种情形。
     """
-    if not DOMAINS.in_domain_mode():
+    if not _in_domain_mode():
         raise HTTPException(
             status_code=400,
             detail="当前为通用模式（已加载自定义本体），领域推理仅默认本体可用；"
@@ -550,15 +639,15 @@ def _require_capability(capability: str, hint: str | None = None):
     说过不提供，该给的是 400（未声明）。501 只在"声明了却没实现"时给。
     """
     # 错误文案用对外展示名（导入的本体），不把内部标识 imported 抛给调用方
-    display = getattr(DOMAINS.current(), "display_name", None) or getattr(ADAPTER, "NAME", "?")
-    missing = undeclared_missing(ADAPTER)
+    display = getattr(DOMAINS.current(), "display_name", None) or getattr(current_adapter(), "NAME", "?")
+    missing = undeclared_missing(current_adapter())
     if capability in missing:
         raise HTTPException(
             status_code=501,
             detail=f"当前领域「{display}」未实现契约方法 "
                    f"{capability}；缺失清单：{', '.join(missing)}",
         )
-    if not supports(ADAPTER, capability):
+    if not supports(current_adapter(), capability):
         detail = f"当前领域「{display}」未声明能力 {capability}"
         if hint:
             detail = f"{detail}；{hint}"
@@ -573,10 +662,10 @@ def _require_method(method: str):
     会把端点对所有领域变成 400。这里只做方法存在性检查：服务端能力不足
     （该领域没有实现）→ 501，与契约缺失同一语义，而不是客户端参数错误。
     """
-    if not callable(getattr(ADAPTER, method, None)):
+    if not callable(getattr(current_adapter(), method, None)):
         raise HTTPException(
             status_code=501,
-            detail=f"当前领域「{getattr(ADAPTER, 'NAME', '?')}」未实现 A-box 方法 "
+            detail=f"当前领域「{getattr(current_adapter(), 'NAME', '?')}」未实现 A-box 方法 "
                    f"{method}；该端点仅对提供此方法的领域可用。",
         )
 
@@ -616,9 +705,9 @@ def api_docs():
 def _baseline_hash() -> str:
     """本体基线（核心 .owl + extensions/ 全部文件）内容哈希——两端一致性判据。"""
     files = [DOMAINS.current().onto_path]
-    if ENGINE.extensions_dir and os.path.isdir(ENGINE.extensions_dir):
-        files += [os.path.join(ENGINE.extensions_dir, f)
-                  for f in sorted(os.listdir(ENGINE.extensions_dir))]
+    if current_engine().extensions_dir and os.path.isdir(current_engine().extensions_dir):
+        files += [os.path.join(current_engine().extensions_dir, f)
+                  for f in sorted(os.listdir(current_engine().extensions_dir))]
     h = hashlib.sha256()
     for f in files:
         with open(f, "rb") as fh:
@@ -628,7 +717,7 @@ def _baseline_hash() -> str:
 
 def _ontology_version() -> str:
     """本体版本：与 MCP `mcp_status` 共用同一解析（#450）。"""
-    return ontology_version(ENGINE.g, DOMAINS.current().onto_path)
+    return ontology_version(current_engine().g, DOMAINS.current().onto_path)
 
 
 def _count(method: str) -> int:
@@ -638,7 +727,7 @@ def _count(method: str) -> int:
     agent_task 的领域方法而非契约方法，只声明 graph_export 的最小领域
     没有它们——这不是错误，是"该领域没有这类个体"。
     """
-    fn = getattr(ADAPTER, method, None)
+    fn = getattr(current_adapter(), method, None)
     if not callable(fn):
         return 0
     try:
@@ -649,12 +738,12 @@ def _count(method: str) -> int:
 
 def _class_count(field: str) -> int:
     """按语义配置统计某类个体；领域未配置该类时为 0。"""
-    c = getattr(ADAPTER, "c", None)
+    c = getattr(current_adapter(), "c", None)
     name = getattr(c, field, None)
     if not name:
         return 0
     try:
-        return len(ADAPTER.engine.individuals_of(name))
+        return len(current_adapter().engine.individuals_of(name))
     except Exception:  # noqa: BLE001
         return 0
 
@@ -689,46 +778,54 @@ def health():
     # rules：激活时规则层（rules/*.ttl）的执行报告（领域处理快照的 rules_report）。
     # 领域无规则文件时为 None。哪个文件坏、什么错、是否触顶都从这里能看到。
     rules = getattr(DOMAINS.current(), "rules_report", None)
+    domain_info = DOMAINS.info()
     return {
         "status": "ok",
-        "ontology": os.path.basename(ENGINE.onto_path),
+        "ontology": os.path.basename(current_engine().onto_path),
         # #364：系统版本（发版号，与 git tag / pyproject.toml 一致）与本体版本
         # 分开报。此前 health.version 其实是本体版本，回归记录抄错后无法跨版本比较。
         "system_version": project_version(),
         "ontology_version": _ontology_version(),
-        "loaded_at": ENGINE_LOADED_AT,
-        "reasoner": getattr(ADAPTER, "REASONER_SUMMARY", None) or "OWL 2 RL (owlrl)",
-        "domain": ADAPTER.NAME,
+        "loaded_at": current_loaded_at(),
+        # #549 / #552：正在跑的是哪一版（加载时哈希 + epoch），以及运行态副本
+        # 是否仍与安装记录一致。drift=None 表示没有安装记录，不是"一致"。
+        "content_hash": domain_info.get("content_hash"),
+        "epoch": domain_info.get("epoch"),
+        "drift": domain_info.get("drift"),
+        "checksum": domain_info.get("checksum"),
+        "actual_checksum": domain_info.get("actual_checksum"),
+        "reasoner": getattr(current_adapter(), "REASONER_SUMMARY", None) or "OWL 2 RL (owlrl)",
+        "domain": current_adapter().NAME,
         # P0-0 契约探针：空列表 = 适配器实现了全部框架要求的方法
         "contract": {
-            "missing": undeclared_missing(ADAPTER),
-            "declared": list(getattr(ADAPTER, "CAPABILITIES", []) or []) or None,
+            "missing": undeclared_missing(current_adapter()),
+            "declared": list(getattr(current_adapter(), "CAPABILITIES", []) or []) or None,
             # 声明了却没有落点的能力（加载器本该拒绝；这里再暴露一次，
             # 便于排查运行期手动换上的适配器）
-            "dangling": dangling_capabilities(ADAPTER),
+            "dangling": dangling_capabilities(current_adapter()),
             # 实际可从 POST /api/domains/current/capabilities/query 触达的只读能力：
             # 框架内置 ∪ 领域 QUERY_HANDLERS，再按领域声明过滤。
-            "query_kinds": sorted(k for k in _query_kinds(ADAPTER) if supports(ADAPTER, k)),
+            "query_kinds": sorted(k for k in _query_kinds(current_adapter()) if supports(current_adapter(), k)),
             # 实际可从 POST /api/domains/current/capabilities/apply 触达的变更能力：
             # 框架内置 ∪ 领域 APPLY_HANDLERS，再按领域声明过滤。
-            "apply_kinds": sorted(k for k in _apply_kinds(ADAPTER) if supports(ADAPTER, k)),
+            "apply_kinds": sorted(k for k in _apply_kinds(current_adapter()) if supports(current_adapter(), k)),
             # 实体创建：schema 的类 + 字段名清单。完整形状看
             # GET /api/domains/current/entities/schema（这里只做"有没有、有哪些字段"的快照）
-            "entity_schema": _schema_summary(ADAPTER),
+            "entity_schema": _schema_summary(current_adapter()),
         },
-        "dirty": ADAPTER.change_count > 0,
-        "pending_changes": ADAPTER.change_count,
-        "changelog": ADAPTER.changelog[-5:],
+        "dirty": current_adapter().change_count > 0,
+        "pending_changes": current_adapter().change_count,
+        "changelog": current_adapter().changelog[-5:],
         "agents": _count("agents"),
         "tasks": _count("tasks"),
-        "assignments": len(getattr(ADAPTER, "assignments", None) or {}),
+        "assignments": len(getattr(current_adapter(), "assignments", None) or {}),
         "counts": {
             "agents": _count("agents"),
             "tasks": _count("tasks"),
             "capabilities": _class_count("capability_class"),
             "constraints": _class_count("constraint_class"),
-            "assignments": len(getattr(ADAPTER, "assignments", None) or {}),
-            "inferred_triples": len(ENGINE.g) - len(ENGINE.raw),
+            "assignments": len(getattr(current_adapter(), "assignments", None) or {}),
+            "inferred_triples": len(current_engine().g) - len(current_engine().raw),
         },
         "rules": rules,
     }
@@ -759,7 +856,7 @@ def ontology():
     """
     _require_default_ontology()
     _require_capability("graph_export")
-    return ADAPTER.graph_export()
+    return current_adapter().graph_export()
 
 
 @app.get(
@@ -791,7 +888,7 @@ def ontology_graph_groups():
     """
     _require_default_ontology()
     _require_capability("graph_export")
-    return {"groups": graph_group_members(ADAPTER)}
+    return {"groups": graph_group_members(current_adapter())}
 
 
 # 能力表按副作用拆成两张（读写分离）。
@@ -885,7 +982,7 @@ def _resolve_capability(kind: str, table: dict, endpoint: str,
             status_code=400,
             detail=f"{kind} 是{other_label}，请改用 {other_endpoint}",
         )
-    declared = set(getattr(ADAPTER, "CAPABILITIES", None) or ())
+    declared = set(getattr(current_adapter(), "CAPABILITIES", None) or ())
     supported = sorted(set(table) & declared)
     raise HTTPException(
         status_code=400,
@@ -904,7 +1001,7 @@ def _run_capability(req, table: dict, endpoint: str, other_table: dict,
     )
     _require_capability(req.kind)
     try:
-        return handler(ADAPTER, req)
+        return handler(current_adapter(), req)
     except ValueError as exc:
         # 领域处理器的参数校验失败属于**客户端**错误。不让它冒成 500：
         # 领域包不该为了给个正确的状态码去 import FastAPI。
@@ -1453,16 +1550,16 @@ def domain_guide():
             detail=f"当前领域 {handle.name!r} 的说明文件无法读取：{exc}",
         ) from exc
 
-    query_kinds = sorted(k for k in _query_kinds(ADAPTER) if supports(ADAPTER, k))
-    apply_kinds = sorted(k for k in _apply_kinds(ADAPTER) if supports(ADAPTER, k))
-    declared = _declared_capabilities(ADAPTER)
-    domain_mode = DOMAINS.in_domain_mode()
+    query_kinds = sorted(k for k in _query_kinds(current_adapter()) if supports(current_adapter(), k))
+    apply_kinds = sorted(k for k in _apply_kinds(current_adapter()) if supports(current_adapter(), k))
+    declared = _declared_capabilities(current_adapter())
+    domain_mode = _in_domain_mode()
     examples = _guide_examples(
         guide, query_kinds, apply_kinds, domain_mode=domain_mode
     )
     profile = {k: v for k, v in guide.items() if k != "guide_version"}
     notes = profile["capability_notes"]
-    counts = _runtime_counts(ENGINE)
+    counts = _runtime_counts(current_engine())
     # #139：槽位来自领域声明（能力说明 ∪ 已声明能力），与示例题解耦；
     # 原因 / 下一步由框架按运行态判定，包不自填。
     capability_slots = _capability_slots(
@@ -1491,7 +1588,7 @@ def domain_guide():
     # #539：与 /entities/schema 共用同一份可写判定，guide 不再绕过 create 门禁。
     try:
         entity_schema_view = _entity_schema_view(
-            ADAPTER, handle.display_name or handle.name
+            current_adapter(), handle.display_name or handle.name
         )
     except (TypeError, ValueError):
         # 声明不合法：说明页不能 500，前端拿不到 schema 区块。
@@ -1532,7 +1629,7 @@ def domain_guide():
         )
 
     # #372：与图谱补齐孤立节点共用同一份计算，三个数字同源。
-    isolated = ENGINE.isolated_individuals()
+    isolated = current_engine().isolated_individuals()
 
     return {
         "domain": handle.name,
@@ -1567,12 +1664,12 @@ def domain_guide():
             ],
             "entity_schema": entity_schema_view,
             # 当前对外服务的本体文件（通用模式下是上传/保存的那一份）
-            "ontology": _ontology_basename(ENGINE, handle),
+            "ontology": _ontology_basename(current_engine(), handle),
             # #131：给用户看的原始文件名（去掉上传副本的 uuid 前缀）；
             # 完整落盘名保留在 ontology 里，供排查与下载对账。
             "ontology_display": (
-                workspaces.display_name_for_path(getattr(ENGINE, "onto_path", ""))
-                or display_filename(_ontology_basename(ENGINE, handle))
+                workspaces.display_name_for_path(getattr(current_engine(), "onto_path", ""))
+                or display_filename(_ontology_basename(current_engine(), handle))
             ),
             "mcp": mcp,
             "counts": counts,
@@ -1584,20 +1681,20 @@ def domain_guide():
             },
             # #121：推理新增拆成自反 / 元层 / 业务；单给总数会把 1000 条
             # 「A 等于 A」当成卖点。三层互斥且相加等于 counts.inferred。
-            "inference": ENGINE.inference_breakdown(),
+            "inference": current_engine().inference_breakdown(),
             "rules": _rules_summary(handle.rules_report),
             # #536：包作者声明与系统实测分开——闸门 / 白名单是框架侧事实，
             # 读实际开关与领域包策略文件，不在展示层写死。
             "gates": _gates_summary(handle),
             "policy": _policy_summary(handle.name),
             # #538：01 问对照表的核对结果，按 element 与 profile.paradigm_map 对齐。
-            "paradigm_check": _paradigm_check(profile, ENGINE),
+            "paradigm_check": _paradigm_check(profile, current_engine()),
             # #129：本体体检——分型 / 预期 / 下一步，导入后用户不必读文档
             # 就能知道哪些功能有得看、哪些没得看。
-            "health": _ontology_health(ENGINE, examples),
-            "graph_groups": graph_group_members(ADAPTER),
+            "health": _ontology_health(current_engine(), examples),
+            "graph_groups": graph_group_members(current_adapter()),
             # 示例题参数下拉的真实候选值；框架不解释 params 的键，只提供值域。
-            "individuals": _runtime_individuals(ENGINE),
+            "individuals": _runtime_individuals(current_engine()),
         },
         "reconcile": reconcile,
         # #139：固定槽位视图——02 区按它渲染，题目挂在槽位下，可为空。
@@ -1639,9 +1736,9 @@ def capabilities_query(req: CapabilityQueryRequest):
     _require_default_ontology()
     return _run_capability(
         req,
-        _query_kinds(ADAPTER),
+        _query_kinds(current_adapter()),
         QUERY_ENDPOINT,
-        _apply_kinds(ADAPTER),
+        _apply_kinds(current_adapter()),
         APPLY_ENDPOINT,
         "变更能力",
     )
@@ -1667,18 +1764,18 @@ def simulate_capability(req: SimulationRequest):
     """只读推演：断言图副本上施加改动 → 重推理 → 跑一次只读能力 → 丢弃副本。
 
     #115 的三条硬约束：
-      1. 从**断言图**（ENGINE.raw）起，而不是物化图——否则旧派生标记不会撤回；
+      1. 从**断言图**（current_engine().raw）起，而不是物化图——否则旧派生标记不会撤回；
       2. 编辑必须落在断言谓词上（如 has_risk_level，不是导出的 risk_level）；
       3. 不调用 apply：副本与活图完全隔离，失败 / 并发都不留下脏状态。
     """
     _require_default_ontology()
     capability = req.capability
-    if capability in _apply_kinds(ADAPTER):
+    if capability in _apply_kinds(current_adapter()):
         raise HTTPException(
             status_code=400,
             detail=f"{capability} 是变更能力，不能用于只读推演；推演只接受只读能力",
         )
-    allowed = set(_query_kinds(ADAPTER)) | {"property_values"}
+    allowed = set(_query_kinds(current_adapter())) | {"property_values"}
     if capability not in allowed:
         raise HTTPException(
             status_code=400,
@@ -1699,15 +1796,15 @@ def simulate_capability(req: SimulationRequest):
     params = dict(req.params)
     started = time.perf_counter()
     try:
-        baseline = _run_read_capability(ENGINE, ADAPTER, capability, params)
+        baseline = _run_read_capability(current_engine(), current_adapter(), capability, params)
 
         # 1) 只复制断言图；BNode / 注释 / 公理 / 本体头全部随图保留。
         graph = Graph()
-        for triple in ENGINE.raw:
+        for triple in current_engine().raw:
             graph.add(triple)
-        for prefix, uri in ENGINE.raw.namespaces():
+        for prefix, uri in current_engine().raw.namespaces():
             graph.bind(prefix, uri)
-        _apply_simulation_edits(graph, edits, ENGINE.NS)
+        _apply_simulation_edits(graph, edits, current_engine().NS)
 
         # 2) 副本落临时目录 → 新引擎（owlrl 物化）→ 跑本领域规则 → 新适配器。
         #    临时目录退出即删；活图与 extensions/ 一笔不写。
@@ -1771,9 +1868,9 @@ def capabilities_apply(req: ApplyRequest):
     _require_default_ontology()
     return _run_capability(
         req,
-        _apply_kinds(ADAPTER),
+        _apply_kinds(current_adapter()),
         APPLY_ENDPOINT,
-        _query_kinds(ADAPTER),
+        _query_kinds(current_adapter()),
         QUERY_ENDPOINT,
         "查询能力",
     )
@@ -1900,9 +1997,9 @@ def entity_schema_endpoint():
     _require_default_ontology()
     # 用领域句柄的展示名（导入的本体 / 包声明的 DISPLAY_NAME），
     # 不要把内部标识 imported 抛给调用方。
-    display = getattr(DOMAINS.current(), "display_name", None) or getattr(ADAPTER, "NAME", "当前领域")
+    display = getattr(DOMAINS.current(), "display_name", None) or getattr(current_adapter(), "NAME", "当前领域")
     try:
-        return _entity_schema_view(ADAPTER, display)
+        return _entity_schema_view(current_adapter(), display)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1937,7 +2034,7 @@ def create_entity_endpoint(req: EntityRequest):
              "或查看 GET /api/domains/current/entities/schema 的 available 段。",
     )
     try:
-        return ADAPTER.create(req.payload, persist=req.persist)
+        return current_adapter().create(req.payload, persist=req.persist)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1971,7 +2068,7 @@ def explain():
     """
     _require_default_ontology()
     _require_capability("explain")
-    return ADAPTER.explain()
+    return current_adapter().explain()
 
 
 @app.post(
@@ -1995,7 +2092,7 @@ def consistency():
     """
     _require_default_ontology()
     _require_capability("consistency")
-    return ADAPTER.consistency()
+    return current_adapter().consistency()
 
 
 # ---------------- CRUD（003 批次 REQ-09：删除 / 撤回 / 批量导入） ----------------
@@ -2028,7 +2125,7 @@ def delete_individual(
     _require_default_ontology()
     _require_method("delete_individual")
     try:
-        return ADAPTER.delete_individual(name, persist=persist, cascade=cascade)
+        return current_adapter().delete_individual(name, persist=persist, cascade=cascade)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -2063,7 +2160,7 @@ def sparql_query(req: SparqlRequest):
     """
     reasoning = _reasoning_param(str(req.reasoning))
     try:
-        result = ENGINE.query_sparql(req.sparql, reasoning=reasoning)
+        result = current_engine().query_sparql(req.sparql, reasoning=reasoning)
         return result if isinstance(result, dict) else {"results": result}
     except SparqlTimeoutError as exc:
         raise HTTPException(
@@ -2103,7 +2200,7 @@ def sparql_query_visual(req: QueryVisualRequest):
     """
     reasoning = _reasoning_param(str(req.reasoning))
     try:
-        return ENGINE.query_visual(req.sparql, reasoning=reasoning)
+        return current_engine().query_visual(req.sparql, reasoning=reasoning)
     except SparqlTimeoutError as exc:
         raise HTTPException(
             status_code=408,
@@ -2144,7 +2241,7 @@ def rules_preview(req: RulesPreviewRequest):
     matched = next((path for path in discover_rules() if path.name == name), None)
     if matched is None:
         raise HTTPException(status_code=404, detail=f"规则文件不存在：{name}")
-    report = apply_rules(ENGINE, rules_paths=[matched], dry_run=True)
+    report = apply_rules(current_engine(), rules_paths=[matched], dry_run=True)
     summary = _rules_summary(report) or {}
     return {**summary, "preview": True}
 
@@ -2168,8 +2265,8 @@ def individuals(req: IndividualsRequest):
     多个 IRI 时返回 400 并给出候选完整 IRI（#120），与「类存在但没有个体」
     的空列表区分开。
     """
-    ENGINE.resolve(req.class_name)
-    return {"class": req.class_name, "individuals": ENGINE.individuals(req.class_name)}
+    current_engine().resolve(req.class_name)
+    return {"class": req.class_name, "individuals": current_engine().individuals(req.class_name)}
 
 
 @app.post(
@@ -2189,7 +2286,7 @@ def classes():
     给调用方：每个类返回 name / label / parent（直接父类短名），parent
     为 null 表示顶层类；可据此构造类树。
     """
-    return {"classes": ENGINE.classes()}
+    return {"classes": current_engine().classes()}
 
 
 @app.post(
@@ -2212,8 +2309,8 @@ def types(req: TypesRequest):
     全图唯一后缀），解析不到或短名有歧义返回 400——不能把「名称拼错」
     伪装成「这个个体没有类型」（#120）。
     """
-    ENGINE.resolve(req.individual)
-    return {"individual": req.individual, "types": ENGINE.types_of(req.individual)}
+    current_engine().resolve(req.individual)
+    return {"individual": req.individual, "types": current_engine().types_of(req.individual)}
 
 
 @app.post(
@@ -2234,10 +2331,10 @@ def property_values(req: PropertyRequest):
     给调用方：主体与属性都先做三级解析，解析不到或有歧义返回 400（#120）；
     两者都存在但没有取值时才是空列表。对象属性值会转成个体短名。
     """
-    ENGINE.resolve(req.subject)
-    ENGINE.resolve(req.property)
+    current_engine().resolve(req.subject)
+    current_engine().resolve(req.property)
     return {"subject": req.subject, "property": req.property,
-            "values": ENGINE.property_values(req.subject, req.property)}
+            "values": current_engine().property_values(req.subject, req.property)}
 
 
 @app.post(
@@ -2264,7 +2361,7 @@ def infer():
     为 rdf:type 的具名主语。重复调用通常新增为 0；若图在两次调用之间被修改，
     结果不一定幂等。
     """
-    return ENGINE.infer()
+    return current_engine().infer()
 
 
 @app.post(
@@ -2288,14 +2385,14 @@ def cq_locate(req: CqLocateRequest):
 
     机制是字典匹配 + 模板填空：词表来自当前图的 `rdfs:label` 与枚举值，
     锚点做最长匹配后作为**字符串常量**填入固定查询，不生成查询语句、不调
-    模型。每次调用只读当前 `ENGINE`，所以导入自定义本体后同样可用，不需要
+    模型。每次调用只读当前 `current_engine()`，所以导入自定义本体后同样可用，不需要
     领域适配器，也不受领域模式守卫限制。
 
     三条边界：不判「可答 / 不可答」；结论性字段按语义白名单（可覆盖）；
     不解析 / 不落库 CQ 文件。
     """
     try:
-        return locate_cq(ENGINE, req.cq, conclusion_fields=req.conclusion_fields)
+        return locate_cq(current_engine(), req.cq, conclusion_fields=req.conclusion_fields)
     except SparqlTimeoutError as exc:
         raise HTTPException(
             status_code=408,
@@ -2334,7 +2431,7 @@ def cq_axioms(item: str = Query(..., min_length=1, description="条目短名或�
     图外 IRI 返回 400，条目不存在返回 404，不静默返回空数组。
     """
     try:
-        return item_axioms(ENGINE, item)
+        return item_axioms(current_engine(), item)
     except ItemNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ItemInvalid as exc:
@@ -2508,7 +2605,7 @@ def cq_prompts_preview(req: CqPromptsPreviewRequest):
                 prepared.append({**item, "rule": rule})
         from ontology_plugin_sdk.cq import gen
         guide = gen.guide_cq_generation(
-            prompts=config, engine=ENGINE, requirements=prepared,
+            prompts=config, engine=current_engine(), requirements=prepared,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"出题配置无法预览：{exc}")
@@ -2641,7 +2738,7 @@ def cq_set():
     ontology_id, seed = _cq_identity()
     # #194：pending_decisions / cases[].intent_pending 只在这里合并为视图字段
     return {"ontology_id": ontology_id,
-            **training_service.set_view(ENGINE, ontology_id, seed)}
+            **training_service.set_view(current_engine(), ontology_id, seed)}
 
 
 @app.put(
@@ -2666,7 +2763,7 @@ def cq_set_put(
         saved = cq_store.save_set(ontology_id, payload, round_id=round_id)
     except ValueError as exc:
         raise _cq_http_error(exc)
-    return {"ontology_id": ontology_id, **cq_store.build_view(ENGINE, saved)}
+    return {"ontology_id": ontology_id, **cq_store.build_view(current_engine(), saved)}
 
 
 @app.post(
@@ -2753,8 +2850,8 @@ def cq_export(format: str = Query(
         )
     if format == "markdown":
         data = cq_store.get_set(ontology_id, seed)
-        view = cq_store.build_view(ENGINE, data)
-        pending = training_service.resume(ENGINE, ontology_id, seed)["pending_decisions"]
+        view = cq_store.build_view(current_engine(), data)
+        pending = training_service.resume(current_engine(), ontology_id, seed)["pending_decisions"]
         text = cq_store.export_review_markdown(
             view, cq_lifecycle.delivery_verdict(view), pending_decisions=pending,
         )
@@ -2869,7 +2966,7 @@ def cq_add_case(
         actor_type=actor_type, actor=actor, round_id=round_id,
     )
     data = cq_store.get_set(ontology_id)
-    return {"case": item, **cq_store.build_view(ENGINE, data)}
+    return {"case": item, **cq_store.build_view(current_engine(), data)}
 
 
 @app.patch(
@@ -2913,7 +3010,7 @@ def cq_update_case(
             actor_type=actor_type, actor=actor, round_id=round_id,
         )
     data = cq_store.get_set(ontology_id)
-    return {"case": item, **cq_store.build_view(ENGINE, data)}
+    return {"case": item, **cq_store.build_view(current_engine(), data)}
 
 
 @app.post(
@@ -2949,7 +3046,7 @@ def cq_dispose_case(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     data = cq_store.get_set(ontology_id)
-    return {"disposition": result, **cq_store.build_view(ENGINE, data)}
+    return {"disposition": result, **cq_store.build_view(current_engine(), data)}
 
 
 @app.delete(
@@ -2978,7 +3075,7 @@ def cq_delete_case(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     data = cq_store.get_set(ontology_id)
-    return {"deleted": removed, **cq_store.build_view(ENGINE, data)}
+    return {"deleted": removed, **cq_store.build_view(current_engine(), data)}
 
 
 @app.get(
@@ -3034,7 +3131,7 @@ def cq_regression_run(payload: dict | None = Body(None)):
         if not cases:
             raise HTTPException(status_code=400, detail=f"来源 {source_id!r} 下没有可评估的题目")
     previous = cq_store.list_runs(ontology_id, limit=1)
-    run = cq_runner.run_suite(ENGINE, cases, suite=str(data.get("suite") or ""))
+    run = cq_runner.run_suite(current_engine(), cases, suite=str(data.get("suite") or ""))
     run["actor_type"] = actor_type
     run["actor"] = actor
     # #446：run 与同轮 regression_run 事件同值；不传就不写该键。
@@ -3089,7 +3186,7 @@ def cq_regression_run_case(
     )
     if case is None:
         raise HTTPException(status_code=404, detail=f"题目不存在：{case_id}")
-    result = cq_runner.run_case(ENGINE, case)
+    result = cq_runner.run_case(current_engine(), case)
     review = case.get("review") if isinstance(case.get("review"), dict) else {}
     excluded = (
         bool(review.get("required"))
@@ -3142,7 +3239,7 @@ def cq_regression_explain_case(
     )
     if case is None:
         raise HTTPException(status_code=404, detail=f"题目不存在：{case_id}")
-    return cq_runner.explain_case(ENGINE, case, expect_override=expect)
+    return cq_runner.explain_case(current_engine(), case, expect_override=expect)
 
 
 @app.get(
@@ -3184,7 +3281,7 @@ def cq_mention_coverage(round: str = Query("", description="可选轮次过滤�
         case_ids = (
             training_service.case_ids_for_round(ontology_id, round_id) if round_id else None
         )
-        result = cq_coverage.coverage(ENGINE, ontology_id, seed, case_ids=case_ids)
+        result = cq_coverage.coverage(current_engine(), ontology_id, seed, case_ids=case_ids)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ontology_id": ontology_id, "round_id": round_id or "", **result}
@@ -3203,7 +3300,7 @@ def cq_metrics(round: str = Query("", description="可选轮次过滤；空 = �
     ontology_id, seed = _cq_identity()
     try:
         result = training_service.metrics_for(
-            ENGINE, ontology_id, seed, round_id=round,
+            current_engine(), ontology_id, seed, round_id=round,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3299,7 +3396,7 @@ def cq_resume(
     ontology_id, seed = _cq_identity()
     try:
         result = training_service.resume(
-            ENGINE, ontology_id, seed, depth=depth, since=since,
+            current_engine(), ontology_id, seed, depth=depth, since=since,
             kinds=[item for item in kinds.split(",") if item.strip()] or None,
             limit=limit, round_id=round,
         )
@@ -3335,7 +3432,7 @@ def cq_case_events(
     items = list(reversed(result["items"]))
     # #219：议程是读时推导、尚未物化的当前待决，也应在题卷里可见。
     agenda_item = next(
-        (item for item in cq_agenda.build_agenda(ENGINE, ontology_id, seed)
+        (item for item in cq_agenda.build_agenda(current_engine(), ontology_id, seed)
          if item.get("case_id") == case_id),
         None,
     )
@@ -3493,11 +3590,11 @@ def cq_artifacts_export(req: CqArtifactExportRequest):
         if str(req.round_id or "").strip():
             result = artifact_repo.export_round(
                 ontology_id, req.round_id,
-                onto_path=str(ENGINE.onto_path), trigger="manual",
+                onto_path=str(current_engine().onto_path), trigger="manual",
             )
         else:
             result = artifact_repo.export_all(
-                ontology_id, onto_path=str(ENGINE.onto_path), trigger="manual",
+                ontology_id, onto_path=str(current_engine().onto_path), trigger="manual",
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3723,17 +3820,17 @@ def session_graph_apply(request: Request, payload: dict | None = Body(None)):
     actor_type, actor, actor_source = _actor_from_body(body, request)
     ontology_id, _ = _cq_identity()
     try:
-        ops, replace, subjects = session_graph.normalize(ENGINE, body)
+        ops, replace, subjects = session_graph.normalize(current_engine(), body)
         stats = session_graph.apply(
-            ENGINE, ops, replace=replace, replace_subjects=subjects,
+            current_engine(), ops, replace=replace, replace_subjects=subjects,
         )
     except session_graph.SessionGraphError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
+    batch_hash = session_graph.canonical_hash(session_graph.batch_graph(current_engine(), ops))
     record_count = len(subjects)
     applied_at = session_graph.now()
-    ENGINE.session_batch = {
+    current_engine().session_batch = {
         "batch_hash": batch_hash,
         "record_count": record_count,
         "replace": replace,
@@ -3800,9 +3897,9 @@ def session_graph_clear(
         query_actor or body_actor or "web",
     )
     ontology_id, _ = _cq_identity()
-    previous = getattr(ENGINE, "session_batch", None) or {}
-    stats = session_graph.clear(ENGINE)
-    ENGINE.session_batch = None
+    previous = getattr(current_engine(), "session_batch", None) or {}
+    stats = session_graph.clear(current_engine())
+    current_engine().session_batch = None
     session_graph.record_audit(
         ontology_id, "session_graph_clear", actor_type=actor_type, actor=actor,
         actor_source=actor_source,
@@ -3877,14 +3974,14 @@ def judgement_run(request: Request, payload: dict | None = Body(None)):
     if records:
         _require_imported_session()
         try:
-            ops, _, subjects = session_graph.normalize(ENGINE, {"records": records})
-            stats = session_graph.apply(ENGINE, ops)
+            ops, _, subjects = session_graph.normalize(current_engine(), {"records": records})
+            stats = session_graph.apply(current_engine(), ops)
         except session_graph.SessionGraphError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        last_batch_hash = session_graph.canonical_hash(session_graph.batch_graph(ENGINE, ops))
+        last_batch_hash = session_graph.canonical_hash(session_graph.batch_graph(current_engine(), ops))
         record_count = len(subjects)
         applied_at = session_graph.now()
-        ENGINE.session_batch = {
+        current_engine().session_batch = {
             "batch_hash": last_batch_hash,
             "record_count": record_count,
             "applied_at": applied_at,
@@ -3896,7 +3993,7 @@ def judgement_run(request: Request, payload: dict | None = Body(None)):
         )
         hash_scope = "batch"
     else:
-        session = getattr(ENGINE, "session_batch", None)
+        session = getattr(current_engine(), "session_batch", None)
         if session:
             last_batch_hash = str(session.get("batch_hash") or "") or None
             record_count = int(session.get("record_count") or 0)
@@ -3906,10 +4003,10 @@ def judgement_run(request: Request, payload: dict | None = Body(None)):
             hash_scope = "graph"
     # #411 P2 / #416 R5：哈希覆盖实际查询的那张图——none=断言图，owlrl=闭包；
     # 最后一批另存 last_batch_hash，不能用它冒充判定范围的哈希。
-    judged_graph = ENGINE.g if reasoning == "owlrl" else ENGINE.asserted
+    judged_graph = current_engine().g if reasoning == "owlrl" else current_engine().asserted
     batch_hash = session_graph.canonical_hash(judged_graph)
 
-    results, outcome = judgement.run_checks(ENGINE, checks, reasoning=reasoning)
+    results, outcome = judgement.run_checks(current_engine(), checks, reasoning=reasoning)
     ran_at = session_graph.now()
     run = judgement.build_run(
         run_id=judgement.run_id(ran_at),
@@ -3978,7 +4075,7 @@ def judgement_runs(
 )
 def materialized():
     """物化 diff：断言图（源文件 + 会话断言）+ 推理新增图 + 统计。"""
-    return ENGINE.materialized()
+    return current_engine().materialized()
 
 
 @app.get(
@@ -4009,7 +4106,7 @@ def ontology_proof(
     _uri(s)
     _uri(p)
     _uri(o)
-    return build_proof(ENGINE, s, p, o)
+    return build_proof(current_engine(), s, p, o)
 
 
 @app.get(
@@ -4035,9 +4132,9 @@ def ontology_source():
     `format` / `media_type` / `extension` 让「原样备份」下载对得上实际格式。
     """
     try:
-        filename = Path(ENGINE.onto_path).name
-        fmt = getattr(ENGINE, "source_format", None) or rdf_format.detect_file_format(
-            ENGINE.onto_path
+        filename = Path(current_engine().onto_path).name
+        fmt = getattr(current_engine(), "source_format", None) or rdf_format.detect_file_format(
+            current_engine().onto_path
         )
         meta = rdf_format.format_meta(fmt)
         # #132：filename 保留完整落盘名（排查对账）；display_name 去掉上传副本的
@@ -4045,19 +4142,19 @@ def ontology_source():
         return {
             "filename": filename,
             "display_name": (
-                workspaces.display_name_for_path(str(ENGINE.onto_path))
+                workspaces.display_name_for_path(str(current_engine().onto_path))
                 or display_filename(filename)
             ),
             "format": fmt,
             "media_type": meta["media_type"],
             "extension": meta["extension"],
-            "content": ENGINE.source_xml(),
+            "content": current_engine().source_xml(),
         }
     except FileNotFoundError:
         raise HTTPException(
             status_code=404,
             detail=(
-                f"当前本体文件不存在：{ENGINE.onto_path}。"
+                f"当前本体文件不存在：{current_engine().onto_path}。"
                 "请重新加载本体（POST /api/ontology/load）或重启服务恢复默认本体。"
             ),
         )
@@ -4089,30 +4186,30 @@ def describe_ontology(req: DescribeRequest):
     def _case_insensitive_subject() -> set:
         # 只认 IRI：物化图里可能混入以字面量作主语的泛化三元组，不能当候选。
         return {
-            candidate for candidate in ENGINE.g.subjects()
+            candidate for candidate in current_engine().g.subjects()
             if isinstance(candidate, URIRef) and local(candidate).lower() == key
         }
 
     try:
-        subject = URIRef(ENGINE.resolve(req.iri))
+        subject = URIRef(current_engine().resolve(req.iri))
     except NameResolutionError:
         matches = _case_insensitive_subject()
         if len(matches) != 1:
             raise
         subject = next(iter(matches))
     else:
-        if subject not in set(ENGINE.g.subjects()):
+        if subject not in set(current_engine().g.subjects()):
             matches = _case_insensitive_subject()
             if len(matches) == 1:
                 subject = next(iter(matches))
     graph = Graph()
     # 与 OWL 源码一致的 RDF/XML：沿用原图的命名空间前缀，避免出现 ns1/ns2。
-    for prefix, namespace in ENGINE.g.namespaces():
+    for prefix, namespace in current_engine().g.namespaces():
         graph.bind(prefix or "", namespace, replace=True)
-    for triple in ENGINE.g.triples((subject, None, None)):
+    for triple in current_engine().g.triples((subject, None, None)):
         graph.add(triple)
     if req.include_as_object:
-        for triple in ENGINE.g.triples((None, None, subject)):
+        for triple in current_engine().g.triples((None, None, subject)):
             graph.add(triple)
 
     triples = []
@@ -4162,7 +4259,7 @@ def export_ontology(format: str = Query(
 )):
     """导出推理后完整本体（含物化三元组）。format: turtle / rdfxml / n3。"""
     try:
-        content = ENGINE.export_graph(format)
+        content = current_engine().export_graph(format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     # media / 后缀按 format 如实映射：n3 不是 RDF/XML，之前归到 application/rdf+xml
@@ -4217,16 +4314,16 @@ def _advice_apply(item: dict):
     """
     def apply() -> dict:
         result = advice_preflight.check(
-            ENGINE, item.get("diff") or {},
+            current_engine(), item.get("diff") or {},
             domain=_advice_gate_domain(), source=item.get("source"),
         )
         if not result.get("ok"):
             raise advice_disposition.ApplyBlocked(
                 result.get("next") or "预检未通过，未写盘。", result,
             )
-        model = advice_diff.merge(ENGINE, item.get("diff") or {})
+        model = advice_diff.merge(current_engine(), item.get("diff") or {})
         imported = DOMAINS.current().is_imported
-        filename = f"{Path(getattr(ENGINE, 'onto_path', 'ontology')).stem}-improved.owl"
+        filename = f"{Path(getattr(current_engine(), 'onto_path', 'ontology')).stem}-improved.owl"
         try:
             saved = save_ontology(SaveOntologyRequest(
                 model=model,
@@ -4268,7 +4365,7 @@ def advice_context_endpoint():
     if isinstance(guide, dict):
         examples = [item for item in guide.get("examples") or [] if isinstance(item, dict)]
     try:
-        return advice_context.context(ENGINE, examples, handle.name)
+        return advice_context.context(current_engine(), examples, handle.name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"建议上下文无法读取：{exc}")
 
@@ -4597,7 +4694,7 @@ def advice_preflight_run(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     result = advice_preflight.check(
-        ENGINE, item.get("diff") or {},
+        current_engine(), item.get("diff") or {},
         domain=_advice_gate_domain(), source=item.get("source"),
     )
     try:
@@ -4746,7 +4843,7 @@ def advice_round_close(req: AdviceRoundCloseRequest, request: Request):
 )
 def edit_model():
     """当前本体 → 结构化编辑模型 JSON（任意 OWL 可提取，默认本体完整可编辑）。"""
-    return ENGINE.edit_model()
+    return current_engine().edit_model()
 
 
 def _record_save_audit(ontology_id: str, *, context: str, **fields) -> bool:
@@ -4835,10 +4932,10 @@ def save_ontology(req: SaveOntologyRequest):
     domain = str(DOMAINS.current().name)
     before_handle = DOMAINS.current()
     previous_current = workspaces.get_current()
-    before_path = Path(ENGINE.onto_path) if req.mode == "overwrite" else None
+    before_path = Path(current_engine().onto_path) if req.mode == "overwrite" else None
     before_hash = ontology_audit.sha256_file(before_path)
     try:
-        before_summary = ontology_audit.model_summary(ENGINE.edit_model())
+        before_summary = ontology_audit.model_summary(current_engine().edit_model())
     except Exception:  # noqa: BLE001 —— 摘要失败不阻断保存
         before_summary = {}
     try:
@@ -4914,9 +5011,9 @@ def _save_ontology_impl(req: SaveOntologyRequest):
             detail="导入的本体是只读副本，不能覆盖原文件；请用「生成新本体文件」另存后再使用。",
         )
     try:
-        content = ENGINE.model_to_rdf(req.model.model_dump())
-        dropped_axioms = list(getattr(ENGINE, "last_dropped_axioms", []) or [])
-        inverse_impact = getattr(ENGINE, "last_inverse_impact", None) or {
+        content = current_engine().model_to_rdf(req.model.model_dump())
+        dropped_axioms = list(getattr(current_engine(), "last_dropped_axioms", []) or [])
+        inverse_impact = getattr(current_engine(), "last_inverse_impact", None) or {
             "removed_pairs": [], "inferred_triples": 0,
         }
     except ValueError as exc:
@@ -4926,7 +5023,7 @@ def _save_ontology_impl(req: SaveOntologyRequest):
     workspace_meta: dict | None = None
     workspace_created = False
     if req.mode == "overwrite":
-        target = Path(ENGINE.onto_path)
+        target = Path(current_engine().onto_path)
     else:
         raw_name = os.path.basename(req.filename or "")
         if not raw_name.lower().endswith((".owl", ".rdf", ".xml")):
@@ -5165,8 +5262,17 @@ def reload_domain():
         raise HTTPException(status_code=400, detail=f"领域重载失败（旧领域保持可用）：{exc}")
     # #317：重载不重播种已存在的工作区配置；仅在文件缺失时补种子。
     _seed_current_prompts(handle)
+    # #548：L2 只重载 API 侧不够——MCP 也是独立进程，必须显式通知它重载
+    # 领域代码，否则页面说明变了而工具行为还是旧的。MCP 不可达不阻断重载。
+    # 「导入的本体」没有包代码可重执行，其等价动作是让 MCP 重新绑定当前
+    # 导入工作区（switch-domain imported），否则会继续读旧工作区的 source.owl。
+    follow = (
+        _mcp_follow(handle.name)
+        if handle.is_imported
+        else _mcp_follow(handle.name, reload=True)
+    )
     return {"status": "ok", "domain": handle.name, "loaded_at": handle.loaded_at,
-            "triples": len(handle.engine.g)}
+            "triples": len(handle.engine.g), "epoch": handle.epoch, **follow}
 
 
 @app.get(
@@ -5219,7 +5325,7 @@ def activate_domain(name: str = ApiPath(..., description="已安装领域包名�
     _seed_cq_prompts(handle.name)
     return {"status": "ok", "domain": handle.name, "loaded_at": handle.loaded_at,
             "capabilities": handle.capabilities, "triples": len(handle.engine.g),
-            **_mcp_follow(handle.name)}
+            "epoch": handle.epoch, **_mcp_follow(handle.name)}
 
 
 # ---------------- 导入工作区与清除（#276） ----------------
@@ -5323,8 +5429,15 @@ def _mcp_http(path: str, *, method: str = "GET", payload: dict | None = None,
 
 
 def _mcp_sync_view() -> dict:
-    """#277 R9：MCP 实际领域 vs API 当前领域（只读聚合）。"""
-    api_domain = DOMAINS.current().name
+    """#277 R9 / #552：MCP 实际领域 vs API 当前领域（只读聚合）。
+
+    判据优先用 epoch（`domain:content_hash`）：同包重载后领域名相同、内容
+    不同，只比名字会报「已同步」，恰好把最需要看见的版本错位藏起来。
+    旧 MCP 没上报 epoch 时退回按领域名比较，保持兼容。
+    """
+    handle = DOMAINS.current()
+    api_domain = handle.name
+    api_epoch = handle.epoch
     try:
         status = _mcp_http("/control/status")
     except Exception as exc:  # noqa: BLE001 —— 进程没起 / 网络不通都按「未运行」处理
@@ -5333,12 +5446,27 @@ def _mcp_sync_view() -> dict:
             "reason": f"MCP 服务未运行或不可达：{exc}",
         }
     mcp_domain = str(status.get("domain") or "")
-    synced = mcp_domain == api_domain
+    mcp_epoch = status.get("epoch")
+    if api_epoch and mcp_epoch:
+        synced = mcp_epoch == api_epoch
+    else:
+        synced = mcp_domain == api_domain
+    if synced:
+        reason = None
+    elif api_epoch and mcp_epoch:
+        reason = (
+            f"MCP epoch 与 API 不一致：MCP={mcp_epoch}，API={api_epoch}"
+            f"（领域名 {api_domain}）"
+        )
+    else:
+        reason = f"MCP 仍是 {mcp_domain or '未知'}，API 当前是 {api_domain}"
     return {
         "running": True,
         "synced": synced,
         "api_domain": api_domain,
         "mcp_domain": mcp_domain,
+        "api_epoch": api_epoch,
+        "mcp_epoch": mcp_epoch,
         "tools": status.get("tools"),
         "domain_tools": status.get("domain_tools"),
         "generic_tools": status.get("generic_tools"),
@@ -5347,15 +5475,20 @@ def _mcp_sync_view() -> dict:
         # #438：MCP 以 --domain imported 启动但无导入态本体时降级到默认领域。
         "degraded": bool(status.get("degraded")),
         "degraded_reason": status.get("degraded_reason"),
-        "reason": None if synced else f"MCP 仍是 {mcp_domain or '未知'}，API 当前是 {api_domain}",
+        "reason": reason,
     }
 
 
-def _mcp_follow(domain: str) -> dict:
-    """#277 R7/R8：切换领域后通知 MCP；不可达不影响领域切换本身。"""
+def _mcp_follow(domain: str, *, reload: bool = False) -> dict:
+    """#277 R7/R8 / #548：切换或重载领域后通知 MCP；不可达不影响领域切换本身。
+
+    `reload=True` 走 `/control/reload-domain`（L2 同包重载）：领域名没变，
+    但代码内容变了，必须让 MCP 重新执行包代码，而不是按同名短路。
+    """
+    path = "/control/reload-domain" if reload else "/control/switch-domain"
+    payload = None if reload else {"domain": domain}
     try:
-        _mcp_http("/control/switch-domain", method="POST",
-                  payload={"domain": domain}, timeout=10.0)
+        _mcp_http(path, method="POST", payload=payload or {}, timeout=10.0)
         return {"mcp_synced": True}
     except Exception as exc:  # noqa: BLE001 —— MCP 是下游，失败只做告警
         return {"mcp_synced": False, "mcp_error": f"MCP 未同步：{exc}"}
@@ -5598,20 +5731,20 @@ def ontology_status():
     """
     imported = DOMAINS.current().is_imported
     return {
-        "ontology": os.path.basename(ENGINE.onto_path),
+        "ontology": os.path.basename(current_engine().onto_path),
         "mode": (
-            "imported" if imported and DOMAINS.in_domain_mode()
-            else "default" if DOMAINS.in_domain_mode()
+            "imported" if imported and _in_domain_mode()
+            else "default" if _in_domain_mode()
             else "generic"
         ),
-        "extensions_dir": ENGINE.extensions_dir,
+        "extensions_dir": current_engine().extensions_dir,
         "baseline_file_hash": _baseline_hash(),
-        "dirty": ADAPTER.change_count > 0,
-        "pending_changes": ADAPTER.change_count,
-        "changelog": ADAPTER.changelog[-5:],
-        "last_commit": ADAPTER.last_commit,
-        "assignments": len(getattr(ADAPTER, "assignments", None) or {}),
-        "loaded_at": ENGINE_LOADED_AT,
+        "dirty": current_adapter().change_count > 0,
+        "pending_changes": current_adapter().change_count,
+        "changelog": current_adapter().changelog[-5:],
+        "last_commit": current_adapter().last_commit,
+        "assignments": len(getattr(current_adapter(), "assignments", None) or {}),
+        "loaded_at": current_loaded_at(),
     }
 
 

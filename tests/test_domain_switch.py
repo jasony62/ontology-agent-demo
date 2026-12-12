@@ -465,3 +465,158 @@ def test_onto_playground_guide_has_runnable_examples(switched_api):
         "kind": "activation_check", "params": {"package": "wip_bad_package"},
     }).json()
     assert len(live["missing"]) == 2
+
+
+# ---------------------------------------------------------------- #549 漂移
+
+
+def _install_with_record(root, name="agent_task"):
+    """把示例包复制进 tmp root，并写一份与副本一致的安装记录。"""
+    import shutil as _shutil
+    from domains.registry import tree_hash
+
+    pkg = root / name
+    _shutil.copytree(
+        os.path.join(REPO, "examples", name), pkg,
+        ignore=_shutil.ignore_patterns("__pycache__", "*.pyc", "extensions"),
+    )
+    (pkg / "extensions").mkdir(exist_ok=True)
+    record_dir = root / ".installed"
+    record_dir.mkdir()
+    (record_dir / f"{name}.json").write_text(json.dumps({
+        "name": name, "checksum": tree_hash(pkg),
+    }), encoding="utf-8")
+    return pkg
+
+
+def test_domain_info_reports_drift_and_hashes(tmp_path):
+    """#549：手工改运行态副本后，/api/domains 的当前项带 drift=true 与两份哈希。"""
+    from domains.registry import tree_hash
+
+    root = tmp_path / "domains"
+    root.mkdir()
+    pkg = _install_with_record(root)
+    mgr = DomainManager(_settings(root))
+    mgr.activate("agent_task")
+
+    info = mgr.info()
+    assert info["drift"] is False
+    assert info["checksum"] == tree_hash(pkg)
+    assert info["actual_checksum"] == info["checksum"]
+    assert info["epoch"].startswith("agent_task:")
+
+    (pkg / "tampered.txt").write_text("改过", encoding="utf-8")
+    info = mgr.info()
+    assert info["drift"] is True
+    assert info["actual_checksum"] != info["checksum"]
+
+
+def test_drift_is_none_without_install_record(tmp_path):
+    """#549：没有安装记录 ≠ 漂移；老部署 / 临时副本不误报。"""
+    root = tmp_path / "domains"
+    root.mkdir()
+    import shutil as _shutil
+
+    _shutil.copytree(
+        os.path.join(REPO, "examples", "agent_task"), root / "agent_task",
+        ignore=_shutil.ignore_patterns("__pycache__", "*.pyc", "extensions"),
+    )
+    mgr = DomainManager(_settings(root))
+    mgr.activate("agent_task")
+    info = mgr.info()
+    assert info["drift"] is None
+    assert info["checksum"] is None
+
+
+def test_require_pristine_blocks_drifted_package(tmp_path):
+    """#549：显式打开 require_pristine 后，漂移副本拒绝加载；默认不阻断。"""
+    root = tmp_path / "domains"
+    root.mkdir()
+    pkg = _install_with_record(root)
+    (pkg / "tampered.txt").write_text("改过", encoding="utf-8")
+
+    strict = DomainConfig(
+        root=root, default="agent_task", watch_enabled=False,
+        watch_interval=0.0, sources={}, servers={}, require_pristine=True,
+    )
+    mgr = DomainManager(strict)
+    with pytest.raises(DomainContractError, match="require_pristine"):
+        mgr.activate("agent_task")
+
+
+def test_api_domains_and_health_expose_drift(isolated_api):
+    """#549 / #552：/api/domains 与 /api/health 都能回答「跑的是不是装进去那版」。"""
+    from domains.registry import tree_hash
+
+    root, name, pkg = isolated_api.root, isolated_api.name, isolated_api.package
+    (root / ".installed").mkdir(exist_ok=True)
+    (root / ".installed" / f"{name}.json").write_text(
+        json.dumps({"name": name, "checksum": tree_hash(pkg)}), encoding="utf-8"
+    )
+    body = isolated_api.client.get("/api/domains").json()
+    assert body["drift"] is False
+    assert body["checksum"] == body["actual_checksum"]
+    assert body["epoch"].startswith(f"{name}:")
+
+    (pkg / "tampered.txt").write_text("改过", encoding="utf-8")
+    body = isolated_api.client.get("/api/domains").json()
+    assert body["drift"] is True
+    health = isolated_api.client.get("/api/health").json()
+    assert health["drift"] is True
+    assert health["epoch"].startswith(f"{name}:")
+
+
+# ---------------------------------------------------------------- #550 请求级快照
+
+
+def test_request_snapshot_isolated_from_manager_swap(isolated_api):
+    """#550：在途请求的 ContextVar 快照不会被另一次运行态切换改写。
+
+    用一个线程模拟慢请求：它先固定本请求的快照，主线程随后把管理器切到
+    另一个引擎；慢请求恢复后读到的仍应是旧领域，而不是「新引擎 + 旧适配器」。
+    """
+    import threading
+
+    M = isolated_api.module
+    manager = isolated_api.manager
+    old_engine = manager.engine
+    old_adapter = manager.adapter
+    ready = threading.Event()
+    proceed = threading.Event()
+    result: dict = {}
+
+    def slow_request():
+        snapshot = M._RuntimeSnapshot(
+            engine=old_engine, adapter=old_adapter,
+            domain_name=manager.name, loaded_at=manager.loaded_at,
+            domain_mode=True, epoch=manager.epoch,
+        )
+        token = M._RUNTIME.set(snapshot)
+        try:
+            ready.set()
+            proceed.wait(5)
+            result["engine"] = M.current_engine()
+            result["adapter"] = M.current_adapter()
+            result["mode"] = M._in_domain_mode()
+        finally:
+            M._RUNTIME.reset(token)
+
+    worker = threading.Thread(target=slow_request)
+    worker.start()
+    assert ready.wait(5)
+
+    fake_engine = object()
+    manager.use_engine(fake_engine)
+    M._sync_runtime(force=True)
+    try:
+        assert M.current_engine() is fake_engine
+        assert M._in_domain_mode() is False
+    finally:
+        proceed.set()
+        worker.join(5)
+        manager.restore_domain_engine()
+        M._sync_runtime(force=True)
+
+    assert result["engine"] is old_engine
+    assert result["adapter"] is old_adapter
+    assert result["mode"] is True

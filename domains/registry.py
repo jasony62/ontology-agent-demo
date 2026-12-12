@@ -36,6 +36,8 @@ CAPABILITIES 的三态语义（P1-1 起强制校验）：
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -55,9 +57,14 @@ from config import ConfigError, DomainConfig, check_domain_name, load_config
 __all__ = [
     "DomainContractError",
     "DomainNotFoundError",
+    "build_probe_adapter",
     "default_onto_path",
+    "domain_drift",
+    "file_content_hash",
+    "forbidden_host_imports",
     "get_config",
     "has_key_consistency_warnings",
+    "installed_record",
     "list_domains",
     "load_domain",
     "load_domain_guide",
@@ -65,10 +72,18 @@ __all__ = [
     "package_onto_path",
     "package_shapes_path",
     "refresh_config",
+    "tree_hash",
 ]
 
 _MODULE_PREFIX = "domains"
 _cached_config: DomainConfig | None = None
+
+# 领域包只允许依赖 `ontology-plugin-sdk`（与标准库 / rdflib）。这些是宿主的
+# 顶层模块名：领域包一旦 `from reasoner...` / `from mcp.server...`，它就不再
+# 能独立发布，换宿主实现还得跟着改。加载期用 AST 扫描拦下，比等运行时
+# ImportError 更早，也比代码评审更可靠。
+_HOST_MODULES = frozenset({"api", "config", "cq", "domains", "mcp", "reasoner", "scripts"})
+_INSTALLED_RECORD_DIR = ".installed"
 
 
 class DomainNotFoundError(ConfigError):
@@ -147,6 +162,139 @@ def _drop_bytecode_cache(pkg_dir: Path) -> None:
         shutil.rmtree(cache, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- 内容哈希 / 漂移
+#
+# 同一份判据同时服务三件事（#548 / #549 / #552）：
+#   - 加载缓存键：内容变了就重新执行包代码，不再依赖人工 reload=True；
+#   - 安装记录漂移：运行态副本是否仍是 `domain install` 写进去的那一版；
+#   - 跨进程 epoch：API 与 MCP 是否跑在同一份包内容上（同名不同版本可分辨）。
+# 因此哈希算法只在这里定义一次，安装器与运行时都从这里取。
+
+
+def file_content_hash(path: str | Path) -> str:
+    """单文件内容哈希（导入的本体用：没有包目录可遍历）。"""
+    digest = hashlib.sha256()
+    digest.update(Path(path).read_bytes())
+    return digest.hexdigest()
+
+
+def tree_hash(path: str | Path) -> str:
+    """目录内容哈希（相对路径 + 内容，忽略 `__pycache__`）。
+
+    以「相对路径 + 内容」而不是 mtime 参与：`domain install --force` 覆盖同一
+    目录后 mtime 可能恰好相同，而内容已经换了——按时间判断会留下旧版本。
+    """
+    root = Path(path)
+    digest = hashlib.sha256()
+    for file in sorted(p for p in root.rglob("*") if p.is_file()):
+        if "__pycache__" in file.parts or file.suffix in {".pyc", ".pyo"}:
+            continue
+        digest.update(file.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(file.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def installed_record(
+    name: str,
+    *,
+    settings: DomainConfig | None = None,
+    root: str | Path | None = None,
+) -> dict | None:
+    """读取 `<root>/.installed/<name>.json`；没有记录时返回 None。
+
+    无记录与「记录存在但不一致」是两回事：前者说明这个副本不是本安装器写进去
+    的（老部署 / 手工拷贝 / 测试临时目录），不能据此报警；后者才是漂移。
+    """
+    base = (
+        Path(root).expanduser().resolve()
+        if root is not None
+        else (settings or get_config()).root
+    )
+    record_path = base / _INSTALLED_RECORD_DIR / f"{check_domain_name(name)}.json"
+    try:
+        data = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def domain_drift(
+    name: str,
+    *,
+    settings: DomainConfig | None = None,
+    root: str | Path | None = None,
+) -> dict:
+    """运行态副本与安装记录是否一致。
+
+    返回 `{drift, checksum, actual_checksum}`：
+      - `drift=True`  记录中的 checksum 与当前目录 tree_hash 不同；
+      - `drift=False` 一致；
+      - `drift=None`  没有安装记录，**不判定为漂移**（老部署不该一升级就报错）。
+
+    这只是可观测性判据；是否阻断由 `domains.require_pristine` 决定。
+    """
+    pkg_dir = _package_dir(name, settings, root)
+    actual = tree_hash(pkg_dir) if pkg_dir.is_dir() else None
+    expected = (installed_record(name, settings=settings, root=root) or {}).get("checksum")
+    drift = None if not expected or actual is None else actual != expected
+    return {"drift": drift, "checksum": expected, "actual_checksum": actual}
+
+
+def forbidden_host_imports(pkg_dir: str | Path) -> list[dict]:
+    """扫描领域包源码里的宿主模块 import（#552 的边界判据）。
+
+    只认 AST 里的真实 import，不做字符串匹配：领域包常用 `"from reasoner..."` 
+    作为文档示例，字符串不该让它装不上。相对导入（`from .adapter import`）是
+    包内引用，天然放行。
+
+    返回 `[{file, module, line}]`；空列表表示边界干净。
+    """
+    root = Path(pkg_dir)
+    found: list[dict] = []
+    for file in sorted(root.rglob("*.py")):
+        if "__pycache__" in file.parts:
+            continue
+        try:
+            tree = ast.parse(file.read_text(encoding="utf-8"), filename=str(file))
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module.split(".")[0]]
+            for module in names:
+                if module in _HOST_MODULES:
+                    found.append({
+                        "file": file.relative_to(root).as_posix(),
+                        "module": module,
+                        "line": getattr(node, "lineno", 0),
+                    })
+    return found
+
+
+def build_probe_adapter(name: str, module: ModuleType):
+    """在 `FakeEngine` 上构造一次适配器并跑完整契约校验（#551）。
+
+    安装器用它把「能装」与「能换」拉到同一强度：缺契约方法、dangling 能力、
+    读写表同名、非法 ENTITY_SCHEMA 都在安装阶段暴露，而不是等激活时才失败。
+
+    依赖真实图的两项检查（`owl:hasKey` 一致性）在 FakeEngine 的空图上自然
+    空转——这正是它可以当探针的原因，不是缺陷。适配器构造必须无 IO 副作用，
+    这是 `PluginContext` 契约的一部分。
+    """
+    from ontology_plugin_sdk import FakeEngine, PluginContext
+
+    engine = FakeEngine()
+    adapter = module.create_adapter_ctx(PluginContext.for_module(module, engine))
+    _validate_capability_agreement(name, module, adapter)
+    _validate_adapter(name, adapter)
+    return adapter
+
+
 def _package_dir(name: str, settings: DomainConfig | None, root: str | Path | None) -> Path:
     if root is not None:
         base = Path(root).expanduser().resolve()
@@ -186,18 +334,27 @@ def load_domain_module(
         )
 
     full = _module_name(name)
+    current_hash = tree_hash(pkg_dir)
 
     existing = sys.modules.get(full)
     if existing is not None and not reload:
         existing_file = getattr(existing, "__file__", None)
-        if existing_file and Path(existing_file).resolve() == init_py.resolve():
+        if (
+            existing_file
+            and Path(existing_file).resolve() == init_py.resolve()
+            and getattr(existing, "__tree_hash__", None) == current_hash
+        ):
             return existing
+        # 路径相同但内容变了（`domain install --force` / 手工改文件）：
+        # 按内容判据隐式重载。否则进程会一直跑上一版代码。
+        reload = True
 
     _ensure_parent_package()
     snapshot = _snapshot(full)
     _purge(full)
     if reload:
-        # 只对 reload 清缓存：首次加载时 pyc 是有效的，删了每次启动都多编译一遍
+        # reload 才清缓存：内容变了但大小 / mtime 可能没变，旧 pyc 会骗过
+        # CPython。首次加载时 pyc 仍然有效，不必每次启动都多编译一遍。
         _drop_bytecode_cache(pkg_dir)
 
     spec = importlib.util.spec_from_file_location(
@@ -218,6 +375,8 @@ def load_domain_module(
         _restore(snapshot)
         raise
 
+    # 记录加载时内容指纹：#548 的缓存键 / #552 的 epoch 都从这里取。
+    module.__tree_hash__ = current_hash
     return module
 
 
@@ -229,12 +388,12 @@ def _api_major(value) -> str:
 
 
 def _validate_api_version(name: str, module: ModuleType) -> None:
-    """领域包声明的 `PLUGIN_API` 主版本必须与当前 SDK 兼容（P4）。
+    """领域包声明的 `PLUGIN_API` 主版本必须与当前 SDK 兼容（P4 / #551）。
 
     三态，与 `CAPABILITIES` 的处理方式同构：
-      - 未声明 → 视为按**当前** SDK 主版本编写。P0–P3 的历史领域包没写
-        这一行，加了校验就让它们启动失败是不可接受的——兼容性不能靠
-        "补一行声明"来假装达成；
+      - 未声明 → 历史包（P0–P3）。在兼容窗口内按 `PLUGIN_API_UNDECLARED_COMPAT`
+        等价加载并告警；窗口之外拒绝，并给出迁移提示。不能永久静默放行：
+        下一次 SDK 破坏性升级时，这批包会在请求期以 AttributeError 暴露；
       - 声明与当前主版本一致（如当前 "2" 时声明 "2" / "2.x"）→ 通过；
       - 声明其它主版本 → 拒绝。
 
@@ -242,11 +401,32 @@ def _validate_api_version(name: str, module: ModuleType) -> None:
     继续加载只会在某个请求进来时以 AttributeError / TypeError 暴露，
     那时离"版本不匹配"这个根因已经很远，而且现场是生产流量。
     """
-    from ontology_plugin_sdk import PLUGIN_API, __version__
+    from ontology_plugin_sdk import (
+        PLUGIN_API,
+        PLUGIN_API_UNDECLARED_COMPAT,
+        __version__,
+        undeclared_api_allowed,
+    )
 
     declared = getattr(module, "PLUGIN_API", None)
     if declared is None:
-        return
+        if undeclared_api_allowed():
+            warnings.warn(
+                f"领域包 {name!r} 未声明 PLUGIN_API，按 {PLUGIN_API_UNDECLARED_COMPAT!r} "
+                f"兼容加载；当前 SDK（{PLUGIN_API}，ontology-plugin-sdk {__version__}）"
+                f"仍接受未声明。请在包内补一行 `PLUGIN_API = {PLUGIN_API!r}`，"
+                f"下一次 SDK 主版本升级后未声明将被拒绝。",
+                UserWarning,
+                stacklevel=2,
+            )
+            return
+        raise DomainContractError(
+            f"领域包 {name!r} 未声明 PLUGIN_API；当前 SDK（{PLUGIN_API}，"
+            f"ontology-plugin-sdk {__version__}）已不再接受未声明（历史包等价于 "
+            f"{PLUGIN_API_UNDECLARED_COMPAT!r}）。迁移步骤：按当前 SDK 发布说明核对 "
+            f"签名 / 已移除符号，改完后在 __init__.py 声明 "
+            f"`PLUGIN_API = {PLUGIN_API!r}` 再加载。"
+        )
     if _api_major(declared) != _api_major(PLUGIN_API):
         raise DomainContractError(
             f"领域包 {name!r} 声明 PLUGIN_API={declared!r}，"
@@ -261,6 +441,20 @@ def _validate_contract(name: str, module: ModuleType) -> None:
         raise DomainContractError(
             f"领域包 {name!r} 未提供 create_adapter_ctx(ctx)，"
             f"模块 {getattr(module, '__name__', '?')} 不满足最小契约"
+        )
+    # #552：领域包只允许依赖 SDK。宿主模块 import 在加载期拦截，而不是等
+    # 某台机器上 `import mcp` 恰好解析到别的实现时才炸。
+    pkg_dir = Path(module.__file__).resolve().parent
+    bad_imports = forbidden_host_imports(pkg_dir)
+    if bad_imports:
+        shown = ", ".join(
+            f"{item['file']}:{item['line']} → {item['module']}"
+            for item in bad_imports[:5]
+        )
+        raise DomainContractError(
+            f"领域包 {name!r} 引用了宿主模块（只允许 ontology_plugin_sdk / 标准库 / rdflib）："
+            f"{shown}。请改用 SDK 门面（如 ToolRegistrar、PluginContext）或把宿主逻辑"
+            f"留在框架侧；领域包需要能独立发布。"
         )
     # 说明文件是契约的一部分，必须在"构建新包"阶段校验（不是页面渲染时）：
     # 切换是"先装好再换"，校验挂了也不会触碰原运行态。
@@ -331,8 +525,28 @@ def load_domain(name: str, engine, config=None, *, settings: DomainConfig | None
 
     ctx = PluginContext.for_module(module, engine, config)
     adapter = module.create_adapter_ctx(ctx)
+    _validate_capability_agreement(name, module, adapter)
     _validate_adapter(name, adapter)
     return adapter
+
+
+def _validate_capability_agreement(name: str, module: ModuleType, adapter) -> None:
+    """模块级与适配器级 `CAPABILITIES` 都声明时必须一致（#551）。
+
+    允许两处写就会各自演进：列表报模块那份、门禁按适配器那份执行，两边
+    说的不是同一个领域。只声明一处是合法的（历史上两种写法都存在），
+    同时声明且不同则拒绝——修法明确：把其中一处改成另一处，或删掉重复。
+    """
+    module_caps = getattr(module, "CAPABILITIES", None)
+    adapter_caps = getattr(adapter, "CAPABILITIES", None)
+    if module_caps is None or adapter_caps is None:
+        return
+    if list(module_caps) != list(adapter_caps):
+        raise DomainContractError(
+            f"领域包 {name!r} 的能力声明不一致：模块 CAPABILITIES="
+            f"{list(module_caps)!r}，适配器 CAPABILITIES={list(adapter_caps)!r}。"
+            f"列表与端点门禁必须读同一份声明；请保留一处，或让两处完全相同。"
+        )
 
 
 def _validate_adapter(name: str, adapter) -> None:
@@ -495,6 +709,10 @@ def list_domains(*, settings: DomainConfig | None = None) -> list[dict]:
 
     单个包加载失败不拖垮整体：该条带 error 字段，其余照常返回
     （线上排查时"哪个领域坏了"比"整张列表拿不到"有用得多）。
+
+    #551：能力清单从**适配器实例**读，而不是模块属性。端点门禁（`supports`）
+    读的就是实例属性；此前列表读模块、门禁读实例，`examples/agent_task`
+    实际按 8 项能力执行，列表却报「全量」。同一个概念只能有一份运行时数据。
     """
     cfg = settings or get_config()
     out: list[dict] = []
@@ -504,8 +722,9 @@ def list_domains(*, settings: DomainConfig | None = None) -> list[dict]:
             module = load_domain_module(entry, settings=cfg)
             item["name"] = getattr(module, "NAME", entry)
             item["description"] = getattr(module, "DESCRIPTION", "")
+            adapter = build_probe_adapter(entry, module)
             item["capabilities"] = list(
-                getattr(module, "CAPABILITIES", [])
+                getattr(adapter, "CAPABILITIES", None) or ()
             ) or None
         except Exception as exc:  # noqa: BLE001 —— 单个包坏了不应影响枚举
             item["error"] = f"{type(exc).__name__}: {exc}"

@@ -84,6 +84,7 @@ from config import load_config
 from config.version import ontology_version, project_version
 from cq import cq_store
 from domains import load_domain, load_domain_module, package_onto_path
+from domains.registry import file_content_hash, tree_hash
 from mcp.server.mcpserver import MCPServer
 
 # 本地受控语义策略与调用护栏（mcp/policy.py、mcp/tool_guard.py）。注：仓库的 mcp/ 目录
@@ -122,6 +123,11 @@ class _ToolNameGuard:
 
     此前重复装饰器只在启动日志里留一句 "Tool already exists"，最终哪个
     描述生效取决于 SDK 实现——这类 merge 残留应该在注册时暴露。
+
+    #552：这里只暴露 `tool`，**不做属性转发**。以前 `__getattr__` 把
+    `_server` 的全部属性透传给领域包，"最小注册面"只是纸面约定；领域包能
+    顺手拿到 `remove_tool` 之类的框架内部方法，换 MCP 实现就断。领域需要
+    的新能力应该先加到 SDK 的 `ToolRegistrar` 协议里。
     """
 
     def __init__(self, server):
@@ -136,9 +142,6 @@ class _ToolNameGuard:
             self._names.add(name)
             return self._server.tool(*args, **kwargs)(fn)
         return deco
-
-    def __getattr__(self, name):
-        return getattr(self._server, name)
 
 
 def build_server(get_engine, get_adapter, domain_name: str, description: str,
@@ -211,22 +214,47 @@ def register_domain_tools(server, domain_name: str, get_adapter) -> set[str]:
     return set(guard._names)
 
 
+def _content_hash(imported: bool, onto: str, mod) -> str | None:
+    """加载时内容指纹（#552）：安装领域取包目录 tree_hash，导入本体取源文件哈希。
+
+    必须在**加载时**计算并存入 runtime，而不是在 `/control/status` 里现算：
+    状态查询只能回答"磁盘现在是什么"，回答不了"正在跑的是哪一版"。
+    """
+    try:
+        if imported:
+            return file_content_hash(onto) if onto and os.path.isfile(onto) else None
+        package_file = getattr(mod, "__file__", None)
+        if not package_file:
+            return None
+        return tree_hash(Path(package_file).resolve().parent)
+    except OSError:
+        return None
+
+
 def _runtime_status(runtime: dict) -> dict:
     """运行时自省快照：mcp_status / `/control/status` 与换域回执共用。
 
     #450：补 `system_version` / `ontology_version`，与 `GET /api/health` 同名同义。
     每次调用都从 `runtime` 现读引擎与本体路径，因此换域、热重载后自然跟随
     当前本体；`system_version` 取发版号，不随本体变化。
+
+    #552：`epoch = domain:content_hash`，跨进程同步判据用它替代领域名。
     """
     server = runtime.get("server")
     tools = _tool_names(server) if server is not None else set()
     engine = runtime["engine"]
     onto_path = runtime.get("onto") or getattr(engine, "onto_path", "")
+    content_hash = runtime.get("content_hash")
     return {
         "domain": runtime["domain"],
         "source": "imported" if runtime["imported"] else "installed",
         "adapter": getattr(runtime["adapter"], "NAME", runtime["domain"]),
         "installed": runtime["settings"].installed(),
+        "content_hash": content_hash,
+        "epoch": (
+            f"{runtime['domain']}:{content_hash}"
+            if content_hash else runtime["domain"]
+        ),
         "domain_tools": len(runtime["domain_tools"]),
         "generic_tools": len(runtime["generic_tools"]),
         "extra_tools": len(runtime["extra_tools"]),
@@ -583,8 +611,17 @@ def combined_http_app(servers: dict[str, MCPServer], *, host: str = "127.0.0.1",
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
             return JSONResponse({"ok": True, **result})
 
+        async def _reload_endpoint(_request):
+            try:
+                result = control["reload"]()
+            except Exception as exc:  # noqa: BLE001 —— MCP 侧失败原样回报给 API
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return JSONResponse({"ok": True, **result})
+
         routes.append(Route("/control/status", _status_endpoint, methods=["GET"]))
         routes.append(Route("/control/switch-domain", _switch_endpoint, methods=["POST"]))
+        # #548：L2 同包重载。领域名不变、代码变了，必须让 MCP 真正重读包代码。
+        routes.append(Route("/control/reload-domain", _reload_endpoint, methods=["POST"]))
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
@@ -765,6 +802,7 @@ def main() -> int:
         "description": description,
         "settings": settings,
         "loaded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "content_hash": None,       # #552：加载时内容指纹，状态查询不重算
         "engine": engine0,
         "adapter": adapter0,
         "server": None,
@@ -781,7 +819,12 @@ def main() -> int:
 
     if engine0 is None:
         runtime["engine"], runtime["adapter"] = load_target(
-            onto_path, domain_mod, False, domain_name, settings,
+            onto_path, domain_mod, imported_mode, domain_name, settings,
+        )
+        runtime["content_hash"] = _content_hash(imported_mode, onto_path, domain_mod)
+    else:
+        runtime["content_hash"] = _content_hash(
+            imported_mode, onto_path, domain_mod
         )
 
     def get_engine() -> OntologyEngine:
@@ -827,27 +870,55 @@ def main() -> int:
             examples = []
         return ontology_id, runtime["domain"], examples
 
-    def _reload(trigger: str) -> bool:
-        """重建引擎 + 适配器（核心 + extensions/）；失败保持旧状态。SIGHUP / 文件监听共用。
+    def _reload(trigger: str, *, force_code: bool = False,
+                raise_on_error: bool = False) -> bool:
+        """重建引擎 + 适配器；失败保持旧状态。SIGHUP / 文件监听 / 控制面共用。
 
         显式传 None（而非旧引擎的 extensions_dir）让 OntologyEngine.__init__ 总是重新
         检测 extensions/ 目录（issue #6）：MCP 启动后新建的增量目录，热重载即生效，
         无需重启进程（与 API 端 reload 行为一致）。
+
+        `force_code=True` 时显式重执行领域包代码（L2）；`raise_on_error=True`
+        供 `/control/reload-domain` 把失败原因原样回报给 API。
         """
         try:
+            mod = runtime["mod"]
+            if not runtime["imported"] and force_code:
+                # 重执行后必须用**新模块**建适配器；否则 L2 只是把同一个旧类
+                # 再实例化一遍，改 `adapter.py` 不会生效（#548 的核心症状）。
+                mod = load_domain_module(
+                    runtime["domain"], settings=runtime["settings"], reload=True
+                )
             new_engine, new_adapter = load_target(
-                runtime["onto"], runtime["mod"], runtime["imported"],
+                runtime["onto"], mod, runtime["imported"],
                 runtime["domain"], runtime["settings"],
             )
         except Exception as exc:
             print(f"[{trigger}] 重载失败（保持旧状态）: {exc}", file=sys.stderr, flush=True)
+            if raise_on_error:
+                raise
             return False
+        runtime["mod"] = mod
         runtime["engine"], runtime["adapter"] = new_engine, new_adapter
+        runtime["content_hash"] = _content_hash(
+            runtime["imported"], runtime["onto"], mod
+        )
+        runtime["loaded_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         print(f"[{trigger}] 本体已热重载：{len(new_engine.g)} 三元组，"
               f"{len(set(new_engine.g.subjects()) | set(new_engine.g.objects()))} 节点，"
               f"extensions_dir={new_engine.extensions_dir}",
               file=sys.stderr, flush=True)
         return True
+
+    def _reload_domain_control() -> dict:
+        """`/control/reload-domain`（#548 L2）：重执行领域代码并重挂工具。"""
+        with switch_lock:
+            if not _reload("reload-domain", force_code=True, raise_on_error=True):
+                raise RuntimeError("领域重载失败（保持旧状态）")
+            _reregister_tools()
+            print(f"[reload-domain] 已重载 {_label()}（{runtime['domain']}）："
+                  f"工具 {_status()['tools']} 个", file=sys.stderr, flush=True)
+            return _status()
 
     def _label() -> str:
         adapter = runtime["adapter"]
@@ -870,13 +941,16 @@ def main() -> int:
             pass
 
     def _switch_domain(target: str) -> dict:
-        """#277 R1：换域 = 重建引擎/适配器 + 重挂工具；失败回滚到旧状态。"""
+        """#277 R1：换域 = 重建引擎/适配器 + 重挂工具；失败回滚到旧状态。
+
+        #548：目标等于当前领域时**不再短路**。同名不代表同内容——包被
+        `install --force` 覆盖后，调同步接口必须真的重读代码；短路的代价是
+        两处状态页都显示「正常」，只有工具行为还是旧的。
+        """
         target = str(target or "").strip()
         if not target:
             raise ValueError("domain 不能为空")
         with switch_lock:
-            if (not runtime["imported"]) and target == runtime["domain"]:
-                return _status()
             snapshot = dict(runtime)
             try:
                 if target == "imported":
@@ -888,6 +962,7 @@ def main() -> int:
                         raise ValueError(
                             f"领域 {target!r} 未安装；可切换：{', '.join(installed) or '无'}"
                         )
+                    # 内容哈希变了就隐式重载（registry 的缓存判据），同名同内容则复用。
                     mod = load_domain_module(target, settings=settings)
                     onto = package_onto_path(target, settings=settings)
                     if not onto:
@@ -899,6 +974,7 @@ def main() -> int:
                     engine=engine, adapter=adapter,
                     description=getattr(mod, "DESCRIPTION", ""),
                     loaded_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    content_hash=_content_hash(imported, onto, mod),
                     degraded_reason=None,
                 )
                 _reregister_tools()
@@ -921,17 +997,52 @@ def main() -> int:
     except (AttributeError, ValueError):
         pass  # SIGHUP 不可用平台；事件循环内 add_signal_handler 会再次尝试并给出日志
 
-    # 文件监听热重载（REQ-01.2 双通道）：本体文件（核心 owl + extensions/）变化即重载。
+    # 文件监听热重载（REQ-01.2 双通道）：三类指纹分别对应三种动作。
     # 环境无关（信号在部分运行环境被抑制），改文件即生效。
     if args.watch:
+        def _stat_sig(paths):
+            return [
+                (str(p), os.path.getmtime(p), os.path.getsize(p))
+                for p in paths if os.path.exists(p)
+            ]
+
+        def _package_dir() -> Path | None:
+            if runtime["imported"]:
+                return None
+            package_file = getattr(runtime["mod"], "__file__", None)
+            return Path(package_file).resolve().parent if package_file else None
+
         def _fingerprint():
-            paths = [runtime["onto"]]
+            # engine：核心本体 + extensions/（L1，重建引擎）
+            engine_paths = [runtime["onto"]]
             ext = runtime["engine"].extensions_dir
             if ext and os.path.isdir(ext):
-                paths += sorted(
+                engine_paths += sorted(
                     os.path.join(ext, f) for f in os.listdir(ext)
                     if f.endswith((".ttl", ".owl", ".rdf", ".xml")))
-            return [(p, os.path.getmtime(p), os.path.getsize(p)) for p in paths if os.path.exists(p)]
+            # code：领域包 .py / config.json / derivation.json / rules/*.ttl（L2）
+            # guide：guide.json（只重读说明，不重建引擎）
+            code_paths: list = []
+            guide_paths: list = []
+            pkg = _package_dir()
+            if pkg is not None:
+                code_paths += sorted(p for p in pkg.rglob("*.py")
+                                     if "__pycache__" not in p.parts)
+                for name in ("config.json", "derivation.json"):
+                    candidate = pkg / name
+                    if candidate.is_file():
+                        code_paths.append(candidate)
+                rules_dir = pkg / "rules"
+                if rules_dir.is_dir():
+                    code_paths += sorted(rules_dir.glob("*.ttl"))
+                guide = pkg / "guide.json"
+                if guide.is_file():
+                    guide_paths.append(guide)
+            return (
+                _stat_sig(engine_paths),
+                _stat_sig(code_paths),
+                _stat_sig(guide_paths),
+            )
 
         def _watch_loop():
             seen = _fingerprint()
@@ -941,12 +1052,26 @@ def main() -> int:
                     cur = _fingerprint()
                 except OSError:
                     continue
-                if cur != seen:
-                    seen = cur
+                if cur == seen:
+                    continue
+                engine_changed = cur[0] != seen[0]
+                code_changed = cur[1] != seen[1]
+                guide_changed = cur[2] != seen[2]
+                seen = cur
+                if code_changed:
+                    # L2：重执行包代码，并按新的 mcp.py 重挂工具（新增/删除工具也能生效）
+                    if _reload("watch", force_code=True):
+                        _reregister_tools()
+                elif engine_changed:
                     _reload("watch")
+                elif guide_changed:
+                    # 说明页按请求现读（load_domain_guide），无需重建引擎。
+                    print("[watch] 说明文件 guide.json 已更新；说明按请求现读，"
+                          "无需重载引擎", file=sys.stderr, flush=True)
 
         threading.Thread(target=_watch_loop, daemon=True).start()
-        print(f"[info] 文件监听热重载已启动（间隔 {args.watch_interval}s；核心本体 + extensions/）",
+        print(f"[info] 文件监听热重载已启动（间隔 {args.watch_interval}s；"
+              "核心本体 + extensions/ + 领域代码 / 说明）",
               file=sys.stderr, flush=True)
 
     ontology_server = build_server(
@@ -990,7 +1115,8 @@ def main() -> int:
             {"/mcp/ontology": ontology_server, "/mcp/cq": cq_server},
             host=args.host,
             aliases={"/mcp": "/mcp/ontology"},   # 旧客户端兼容
-            control={"status": _status, "switch": _switch_domain},
+            control={"status": _status, "switch": _switch_domain,
+                     "reload": _reload_domain_control},
         )
         print(f"[info] 本体推理 MCP Server（{label}）已启动（streamable-http，单进程双端点）: "
               f"http://{args.host}:{args.port}/mcp/ontology 与 /mcp/cq"

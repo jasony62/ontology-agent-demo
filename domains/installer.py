@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
@@ -29,6 +28,11 @@ from pathlib import Path
 from types import ModuleType
 
 from config import ConfigError, check_domain_name
+from domains.registry import (
+    build_probe_adapter,
+    forbidden_host_imports,
+    tree_hash,
+)
 
 __all__ = ["InstallError", "install", "tree_hash", "validate_package"]
 
@@ -158,6 +162,29 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
                 f"NAME 不一致：包内声明 {declared_name!r}，安装名 {expect_name!r}"
             )
 
+        # #552：领域包只许依赖 SDK；宿主 import 装机前就拦。
+        bad_imports = forbidden_host_imports(pkg_dir)
+        if bad_imports:
+            shown = ", ".join(
+                f"{item['file']}:{item['line']} → {item['module']}"
+                for item in bad_imports[:5]
+            )
+            raise InstallError(
+                f"领域包 {pkg_dir.name!r} 引用了宿主模块：{shown}。"
+                "领域包只允许 ontology_plugin_sdk / 标准库 / rdflib，请改用 SDK 门面。"
+            )
+
+        # #551：安装成功的包必须能被激活。用 FakeEngine 构造一次适配器并跑
+        # 与加载器相同的契约校验；「能装不能换」的包在这里就被拦下。
+        try:
+            probe = build_probe_adapter(
+                expect_name or declared_name or pkg_dir.name, module
+            )
+        except ConfigError as exc:
+            raise InstallError(
+                f"领域包 {pkg_dir.name!r} 无法通过激活期契约校验（能装不能换）：{exc}"
+            ) from exc
+
         onto = getattr(module, "ONTO_FILE", None)
         onto_rel = _check_onto_file(pkg_dir, onto, "ONTO_FILE") if onto else None
 
@@ -187,27 +214,18 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
             "onto_file": onto_rel,
             "guide_version": guide["guide_version"],
             "display_name": guide["display_name"],
-            "capabilities": list(getattr(module, "CAPABILITIES", []) or []) or None,
+            # #551：与 list_domains / 端点门禁同源——优先读实例声明。
+            "capabilities": list(
+                getattr(probe, "CAPABILITIES", None)
+                or getattr(module, "CAPABILITIES", [])
+                or []
+            ) or None,
         }
     finally:
         _purge_probe(module)
 
 
 # ---------------------------------------------------------------- 工具
-
-
-def tree_hash(path: Path) -> str:
-    """目录内容哈希（相对路径 + 内容，忽略 __pycache__）。"""
-    root = Path(path)
-    digest = hashlib.sha256()
-    for file in sorted(p for p in root.rglob("*") if p.is_file()):
-        if "__pycache__" in file.parts or file.suffix in {".pyc", ".pyo"}:
-            continue
-        digest.update(file.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(file.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def _utc_now() -> str:

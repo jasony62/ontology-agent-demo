@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **领域运行态可自证「跑的是哪一版」（#549 / #552）**：`/api/domains` 与 `/api/health` 现在给出 `content_hash`（加载时包目录 `tree_hash`，导入本体为源文件哈希）、`epoch`（`<domain>:<content_hash>`）与 `drift` / `checksum` / `actual_checksum`。`drift` 三态：`true` 运行态副本与安装记录不一致、`false` 一致、`null` 没有安装记录（老部署不误报）。默认只观测；`config/domain.json` 设 `domains.require_pristine = true` 后，漂移副本会拒绝加载。MCP `/control/status` 同步返回 `content_hash` / `epoch`，`/api/domains/current/mcp-sync` 优先按 epoch 判定同步，旧 MCP 无 epoch 时退回领域名。
+- **MCP L2 重载端点（#548）**：新增 `/control/reload-domain`，`POST /api/domains/reload` 成功后调用它，让 MCP 真正重执行领域代码并重挂工具；同名切换不再短路（包被 `install --force` 覆盖后，调同步接口也会重读）。
+
+### Changed
+
+- **加载缓存改为按内容判据（#548）**：`load_domain_module` 的缓存键从路径改为 `(path, tree_hash)`，内容变化即隐式重载并清字节码缓存，`domain install --force` 覆盖同一目录后不再跑旧模块；内容不变仍复用模块，避免类对象身份分裂。
+- **请求级领域快照（#550）**：API 的 `ENGINE` / `ADAPTER` 改为 `ContextVar[_RuntimeSnapshot]`，经 `current_engine()` / `current_adapter()` / `current_domain_name()` 读取；慢请求进行中发生领域切换不再读到「新引擎 + 旧适配器」，模式判据与端点数据同源。`DomainManager` 新增 `snapshot()` 与写锁，提交在锁内完成、构造仍在锁外。
+- **能力声明与安装校验对齐（#551）**：`list_domains()` 从适配器实例读能力（此前读模块、门禁读实例，`agent_task` 列表报错）；模块与适配器都声明 `CAPABILITIES` 时必须一致，否则加载 / 安装拒绝。安装期用 `FakeEngine` 构造探针适配器并跑完整契约校验，缺契约方法 / dangling 能力 / 读写表同名 / 非法 `ENTITY_SCHEMA` 在安装阶段失败，不再「能装不能换」。
+- **领域包边界收口（#552）**：加载期与安装期用 AST 扫描包内 `.py`，拒绝 `reasoner` / `mcp` / `domains` / `api` / `config` / `cq` / `scripts` 等宿主模块 import（文档字符串不算，相对导入放行）；MCP 工具注册面只暴露 SDK 的 `ToolRegistrar.tool`，删除 `_ToolNameGuard` 的属性转发。
+- **未声明 `PLUGIN_API` 改为显式兼容窗口（#551）**：SDK 新增 `PLUGIN_API_UNDECLARED_COMPAT` / `PLUGIN_API_UNDECLARED_WINDOW` / `undeclared_api_allowed()`；未声明在窗口内加载并告警，越窗后拒绝并给迁移提示；显式声明不匹配主版本仍拒绝。
+
 ### Fixed
 
 - **导入 OWL/XML 不再被静默按 RDF/XML 解析（#546）**：Protégé 原生导出的 OWL/XML（根元素 `<Ontology xmlns="http://www.w3.org/2002/07/owl#">`）此前被格式嗅探当成 RDF/XML——声明-only 文件返回 200 但类 / 个体几乎全丢，含公理文件报难以理解的 `Repeat node-elements`。现在上传门禁与 `parse_graph`（reload / 重启路径）都会先做 OWL/XML 根元素探测并直接拒绝，返回 400 提示「检测到 OWL/XML……请用 Protégé 另存为 RDF/XML / Turtle 后再导入」；RDF/XML（含单根节点写法）、Turtle、N-Triples、N3、JSON-LD 的识别与导入行为不变，也不再为被拒文件创建导入工作区。

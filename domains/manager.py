@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -38,14 +39,17 @@ from domains.registry import (
     DomainNotFoundError,
     _package_dir,
     _purge,
+    domain_drift,
+    file_content_hash,
     get_config,
     load_domain,
     load_domain_guide,
     load_domain_module,
     package_onto_path,
+    tree_hash,
 )
 
-__all__ = ["DomainHandle", "DomainManager", "IMPORTED_DOMAIN_NAME"]
+__all__ = ["DomainHandle", "DomainManager", "DomainSnapshot", "IMPORTED_DOMAIN_NAME"]
 
 # 框架内置「导入的本体」领域的内部标识。它不是磁盘上的包，`installed()`
 # 不会列出它；对外的展示名来自 domains.imported.DISPLAY_NAME。
@@ -97,10 +101,20 @@ class DomainHandle:
     # 两者都在**构建期**校验过，前端只认同一份响应形状。
     guide_override: dict | None = None
     loaded_at: str = field(default_factory=_now)
+    # 加载时内容指纹（#549 / #552）：安装领域为包目录 tree_hash，导入本体为
+    # 源文件哈希。必须在**加载时**记录，而不是状态查询时重算——重算只能说明
+    # "磁盘现在是什么"，回答不了"正在跑的是哪一版"。epoch 由它与领域名组成，
+    # 让同名不同版本在跨进程同步判定里可分辨。
+    content_hash: str | None = None
 
     @property
     def description(self) -> str:
         return getattr(self.module, "DESCRIPTION", "") or ""
+
+    @property
+    def epoch(self) -> str:
+        """跨进程同步判据：`domain:content_hash`（无哈希时退回领域名）。"""
+        return f"{self.name}:{self.content_hash}" if self.content_hash else self.name
 
     @property
     def is_imported(self) -> bool:
@@ -149,6 +163,8 @@ class DomainHandle:
             "loaded_at": self.loaded_at,
             "capabilities": self.capabilities,
             "triples": len(self.engine.g),
+            "content_hash": self.content_hash,
+            "epoch": self.epoch,
         }
         if self.rules_report is not None:
             out["rules"] = {
@@ -158,6 +174,28 @@ class DomainHandle:
                 "elapsed_ms": self.rules_report.get("elapsed_ms"),
             }
         return out
+
+
+@dataclass(frozen=True)
+class DomainSnapshot:
+    """`snapshot()` 的一次性读取结果：判据与数据来自同一个临界区。
+
+    #550 的根因是"判据读 `DOMAINS` 实时状态、端点读另一个快照"。把领域名、
+    引擎、适配器、模式判定放在同一次加锁读取里，调用方就无需分别取五个
+    属性（那五次读取之间可能恰好发生一次切换）。
+    """
+
+    name: str
+    engine: Any
+    adapter: Any
+    loaded_at: str
+    content_hash: str | None
+    domain_mode: bool
+    version: int
+
+    @property
+    def epoch(self) -> str:
+        return f"{self.name}:{self.content_hash}" if self.content_hash else self.name
 
 
 class DomainManager:
@@ -171,6 +209,10 @@ class DomainManager:
     "加载自定义本体 → 通用模式"就是这种状态）。于是"是否处于领域模式"
     这个判据可以精确表达为 `_engine is _current.engine`——比此前比较
     字符串路径可靠：路径相同而实例不同（本体被覆盖重写）也能分辨出来。
+
+    写锁（#550）：`activate` / `reload` / `_commit` 串行化提交；领域构造仍在
+    锁外完成。读路径通过 `snapshot()` 取一份一致视图，不逐字段读——逐字段读
+    正好会把一次切换拆成"新领域名 + 旧适配器"。
     """
 
     def __init__(
@@ -185,6 +227,7 @@ class DomainManager:
         self._current: DomainHandle | None = None
         self._engine: Any = None
         self._version = 0          # 每次运行态变化 +1：调用方据此判断快照是否过期
+        self._write_lock = threading.RLock()
         if eager:
             self.current()
 
@@ -243,6 +286,31 @@ class DomainManager:
     def loaded_at(self) -> str:
         return self.current().loaded_at
 
+    def snapshot(self) -> DomainSnapshot:
+        """一次加锁读取完整运行态（#550）。
+
+        `current()` 可能触发首次激活，放在锁外；真正的字段读取在锁内完成，
+        保证 `_current` / `_engine` / `_version` 来自同一个提交。
+        """
+        self.current()
+        with self._write_lock:
+            cur = self._current
+            engine = self._engine if self._engine is not None else cur.engine
+            return DomainSnapshot(
+                name=cur.name,
+                engine=engine,
+                adapter=cur.adapter,
+                loaded_at=cur.loaded_at,
+                content_hash=cur.content_hash,
+                domain_mode=self._engine is cur.engine,
+                version=self._version,
+            )
+
+    @property
+    def epoch(self) -> str:
+        """当前领域的跨进程同步 epoch（`domain:content_hash`）。"""
+        return self.current().epoch
+
     @property
     def version(self) -> int:
         """运行态版本号：activate / reload / use_engine 都会让它 +1。
@@ -255,8 +323,23 @@ class DomainManager:
 
     def in_domain_mode(self) -> bool:
         """当前引擎是否就是当前领域绑定的那个（False = 通用模式）。"""
-        cur = self._current
-        return cur is not None and self._engine is cur.engine
+        return self.snapshot().domain_mode
+
+    def drift(self, name: str | None = None) -> dict:
+        """当前（或指定）领域运行态副本与安装记录的差异（#549）。
+
+        「导入的本体」没有安装记录，也不该有：返回 `drift=None` 并把加载时
+        文件哈希放进 `actual_checksum`，让调用方知道"无记录"而不是"一致"。
+        """
+        cur = self.current()
+        target = name or cur.name
+        if cur.is_imported and target == cur.name:
+            return {
+                "drift": None,
+                "checksum": None,
+                "actual_checksum": cur.content_hash,
+            }
+        return domain_drift(target, settings=self.settings, root=self._root)
 
     def info(self) -> dict:
         """`/api/domains` 与 `/api/health` 共用的领域状态描述。"""
@@ -268,6 +351,9 @@ class DomainManager:
             "mode": "domain" if self.in_domain_mode() else "generic",
         }
         out.update(cur.info())
+        # #549：漂移是对**当前副本**的实时判断，不缓存在句柄上——磁盘被改过
+        # 之后，下一次查询就该看见。
+        out.update(self.drift(cur.name))
         return out
 
     # ------------------------------------------------------------ 切换
@@ -297,13 +383,21 @@ class DomainManager:
         _validate_adapter(imported_mod.NAME, adapter)
         # 生成期校验（失败即整包拒绝）；不降级成半个说明页。
         guide = imported_mod.build_guide(engine, filename=filename)
+        onto_path = getattr(engine, "onto_path", "") or ""
+        content_hash = None
+        try:
+            if onto_path and Path(onto_path).is_file():
+                content_hash = file_content_hash(onto_path)
+        except OSError:
+            content_hash = None
         handle = DomainHandle(
             name=imported_mod.NAME,
             module=imported_mod,
             engine=engine,
             adapter=adapter,
-            onto_path=getattr(engine, "onto_path", "") or "",
+            onto_path=onto_path,
             guide_override=guide,
+            content_hash=content_hash,
         )
         self._commit(handle)
         return handle
@@ -371,6 +465,7 @@ class DomainManager:
                 engine, filename=Path(engine.onto_path).name
             )
         rules_report = self._run_domain_rules(cur.name, engine, materialize_ms)
+        pkg_dir = _package_dir(cur.name, self.settings, self._root)
         handle = DomainHandle(
             name=cur.name,
             module=cur.module,
@@ -378,6 +473,7 @@ class DomainManager:
             adapter=load_domain(cur.name, engine, settings=self.settings),
             onto_path=engine.onto_path,
             rules_report=rules_report,
+            content_hash=tree_hash(pkg_dir) if pkg_dir.is_dir() else None,
         )
         self._commit(handle, purge_old=False)
         return handle
@@ -389,14 +485,16 @@ class DomainManager:
         说明页因此会出现混血响应。HTTP 端点已改用 `activate_imported()`；
         保留本方法只为进程内兼容 / 测试，不应再从用户动作里调用。
         """
-        self._engine = engine
-        self._sync_engine_singleton(engine)
-        self._version += 1
+        with self._write_lock:
+            self._engine = engine
+            self._sync_engine_singleton(engine)
+            self._version += 1
 
     def restore_domain_engine(self) -> None:
         """退出通用模式：把对外引擎指回当前领域绑定的那个。"""
-        self._engine = self.current().engine
-        self._version += 1
+        with self._write_lock:
+            self._engine = self.current().engine
+            self._version += 1
 
     # ------------------------------------------------------------ 内部
 
@@ -457,6 +555,16 @@ class DomainManager:
         这一步抛任何异常，调用方的旧领域都毫发无损——原子性的全部保障
         就在于"构造与提交分离"。
         """
+        # #549：显式开启 require_pristine 时，运行态副本必须与安装记录一致。
+        # 默认关闭——老部署 / 手工拷贝的副本不该因为一条告警起不来。
+        if self.settings.require_pristine:
+            drift = domain_drift(name, settings=self.settings, root=self._root)
+            if drift["drift"] is True:
+                raise DomainContractError(
+                    f"领域包 {name!r} 的运行态副本与安装记录不一致（require_pristine 已开启）："
+                    f"期望 checksum={drift['checksum']}，实际 {drift['actual_checksum']}。"
+                    f"请重新安装该领域，或关闭 domains.require_pristine 后再试。"
+                )
         module = load_domain_module(
             name, settings=self.settings, root=self._root, reload=reload
         )
@@ -490,19 +598,25 @@ class DomainManager:
             name=name, module=module, engine=engine,
             adapter=adapter, onto_path=onto_path,
             rules_report=rules_report,
+            content_hash=tree_hash(_package_dir(name, self.settings, self._root)),
         )
 
     def _commit(self, handle: DomainHandle, *, purge_old: bool = True) -> None:
-        """提交：同步引擎单例 → 清理旧模块 → 替换当前句柄。"""
-        old = self._current
-        self._sync_engine_singleton(handle.engine)
-        if purge_old and old is not None and old.name != handle.name:
-            # 跨包切换才清理：同包重载时旧模块就是新模块的前身，清了会让
-            # 外部持有的旧类对象变成孤儿（isinstance 判断静默失效）
-            _purge(f"domains.{old.name}")
-        self._current = handle
-        self._engine = handle.engine
-        self._version += 1
+        """提交：同步引擎单例 → 清理旧模块 → 替换当前句柄。
+
+        整段在写锁内完成（#550）：`snapshot()` 的读取也取同一把锁，因此
+        读者要么看到完整的旧句柄，要么看到完整的新句柄，不会拼出半个领域。
+        """
+        with self._write_lock:
+            old = self._current
+            self._sync_engine_singleton(handle.engine)
+            if purge_old and old is not None and old.name != handle.name:
+                # 跨包切换才清理：同包重载时旧模块就是新模块的前身，清了会让
+                # 外部持有的旧类对象变成孤儿（isinstance 判断静默失效）
+                _purge(f"domains.{old.name}")
+            self._engine = handle.engine
+            self._current = handle
+            self._version += 1
 
     def _sync_engine_singleton(self, engine) -> None:
         """把引擎挂到 `reasoner.engine._engine`（通用端点的单例来源）。

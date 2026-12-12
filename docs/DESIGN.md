@@ -305,7 +305,7 @@ domains/<name>/
 ├── config.json            # 领域语义配置（semantic 块）
 ├── guide.json             # 使用视角说明（契约必填：定位 / 覆盖 / 能力用途 / 示例题 / 接入；加载期校验）
 ├── derivation.json        # 推导链配置（templates + derivations 块）
-├── mcp.py                 # 领域 MCP 工具注册（register_tools(server, adapter)）
+├── mcp.py                 # 领域 MCP 工具注册（register_tools(server: ToolRegistrar, get_adapter)）
 └── <name>_ontology.owl    # 本体定义（Protege 可编辑）
 ```
 
@@ -338,18 +338,24 @@ class MyAdapter:
 ### 5.3 MCP 工具约定（`mcp.py`，可选但有则被自动加载）
 
 ```python
-from mcp.server.mcpserver import MCPServer
+from ontology_plugin_sdk import ToolRegistrar   # 只暴露 .tool()；不 import 宿主 mcp 模块
 
-def register_tools(server: MCPServer, adapter) -> None:
-    """把本领域的 MCP 工具注册到 server（@server.tool 在此装饰）。"""
+def register_tools(server: ToolRegistrar, get_adapter) -> None:
+    """把本领域的 MCP 工具注册到 server（@server.tool 在此装饰）。
+
+    get_adapter 是无参工厂：热重载后闭包自动指向新适配器，不必重建 Server。
+    """
     @server.tool(description="...")
     def my_query(task: str) -> dict:
-        return adapter.my_query(adapter.NS[task])
+        return get_adapter().my_query(get_adapter().NS[task])
 ```
 
 - 领域工具 = 适配器查询方法的一层薄包装（参数短名 → URIRef → 调适配器）；
+- **领域包只 import `ontology_plugin_sdk`**：`ToolRegistrar` 是注册面的全部，不会再透传
+  `remove_tool` 之类的框架内部方法；加载期 / 安装期用 AST 扫描拒绝一切宿主 import
+  （`reasoner` / `mcp` / `domains` / `api` / `config` / `cq` / `scripts`），文档字符串里的同名行不算；
 - `mcp/mcp_server.py` 是**通用出口层**：启动时 `--domain` 加载领域包 → 取 `ONTO_FILE`
-  建引擎 → `load_domain` 建适配器 → `importlib` 动态调用 `mcp.register_tools(server, adapter)`；
+  建引擎 → `load_domain` 建适配器 → `importlib` 动态调用 `mcp.register_tools(server, get_adapter)`；
 - 换领域 = 换 `--domain`，领域工具自动切换，MCP 出口零改动。
 
 ### 5.4 本体文件（.owl）

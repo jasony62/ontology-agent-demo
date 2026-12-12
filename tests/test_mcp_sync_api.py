@@ -21,7 +21,9 @@ client = TestClient(M.app)
 
 class _FakeMcp(BaseHTTPRequestHandler):
     switched: list[str] = []
+    reloaded: list[str] = []
     domain = "agent_task"
+    epoch: str | None = None
 
     def log_message(self, *args):  # noqa: D401 - 静默测试输出
         return
@@ -36,17 +38,24 @@ class _FakeMcp(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 约定
         if self.path == "/control/status":
-            self._write({
+            payload = {
                 "domain": type(self).domain,
                 "source": "installed",
                 "tools": 25,
                 "domain_tools": 10,
                 "loaded_at": "2026-11-16T22:00:00",
-            })
+            }
+            if type(self).epoch is not None:
+                payload["epoch"] = type(self).epoch
+            self._write(payload)
         else:
             self._write({"error": "not found"}, status=404)
 
     def do_POST(self):  # noqa: N802
+        if self.path == "/control/reload-domain":
+            type(self).reloaded.append(type(self).domain)
+            self._write({"ok": True, "domain": type(self).domain, "tools": 25})
+            return
         if self.path != "/control/switch-domain":
             self._write({"ok": False, "error": "not found"}, status=404)
             return
@@ -67,7 +76,9 @@ def fake_mcp(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     _FakeMcp.switched = []
+    _FakeMcp.reloaded = []
     _FakeMcp.domain = "agent_task"
+    _FakeMcp.epoch = None
     monkeypatch.setenv("ONTOLOGY_MCP_URL", f"http://127.0.0.1:{server.server_port}")
     try:
         yield
@@ -115,6 +126,38 @@ def test_manual_sync_endpoint(fake_mcp):
     assert body["mcp_synced"] is True
     assert body["synced"] is True
     assert _FakeMcp.switched[-1] == body["api_domain"]
+
+
+# ---------------------------------------------------------------- #548 / #552 epoch
+
+
+def test_domain_reload_notifies_mcp_reload_endpoint(fake_mcp):
+    """#548：L2 重载必须通知 MCP 走 /control/reload-domain，而不是只同步同名。"""
+    response = client.post("/api/domains/reload")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mcp_synced"] is True
+    assert _FakeMcp.reloaded[-1] == body["domain"]
+    assert body["epoch"] == M.DOMAINS.current().epoch
+
+
+def test_mcp_sync_compares_epoch_not_only_name(fake_mcp):
+    """#552：两侧都有 epoch 时按内容判同步，同名不同版本必须报未同步。"""
+    _FakeMcp.domain = M.DOMAINS.current().name
+    _FakeMcp.epoch = "agent_task:0000000000000000"
+    body = client.get("/api/domains/current/mcp-sync").json()
+    assert body["synced"] is False
+    assert body["api_epoch"] and body["mcp_epoch"]
+    assert body["api_epoch"] != body["mcp_epoch"]
+    assert "epoch" in body["reason"]
+
+
+def test_mcp_sync_matching_epoch_is_synced(fake_mcp):
+    _FakeMcp.domain = M.DOMAINS.current().name
+    _FakeMcp.epoch = M.DOMAINS.current().epoch
+    body = client.get("/api/domains/current/mcp-sync").json()
+    assert body["synced"] is True
+    assert body["reason"] is None
 
 # ---------------------------------------------------------------- #424 删除工作区后 MCP 跟随
 

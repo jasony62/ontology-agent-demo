@@ -31,8 +31,12 @@ def make_pkg(parent, name="src_pkg", *, creator=True, extra_init="", files=None,
     lines.append("DESCRIPTION = 'demo 领域'")
     if creator:
         lines += [
+            "class _Adapter:",
+            "    CAPABILITIES = ()",
+            "",
+            "",
             "def create_adapter_ctx(ctx):",
-            "    return {}",
+            "    return _Adapter()",
         ]
     lines.append(extra_init)
     (pkg / "__init__.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -191,6 +195,65 @@ def test_missing_create_adapter_ctx(tmp_path):
     with pytest.raises(InstallError, match="create_adapter_ctx"):
         install(src, root=root)
     assert not (root / "p").exists()
+
+
+def _write_adapter_pkg(src: Path, body: str) -> None:
+    (src / "__init__.py").write_text(
+        "NAME = 'p'\nDESCRIPTION = '探针'\n" + body + "\n", encoding="utf-8"
+    )
+
+
+def test_install_rejects_adapter_missing_contract(tmp_path):
+    """#551：安装成功必须能被激活——缺契约方法在安装期就失败。"""
+    src = make_pkg(tmp_path / "examples", "p", creator=False)
+    _write_adapter_pkg(
+        src,
+        "def create_adapter_ctx(ctx):\n    return object()",
+    )
+    with pytest.raises(InstallError, match="契约校验|缺"):
+        install(src, root=tmp_path / "domains")
+    assert not (tmp_path / "domains" / "p").exists()
+
+
+def test_install_rejects_dangling_capability(tmp_path):
+    """#551：声明了能力却没有落点，不能装进去再等激活失败。"""
+    src = make_pkg(tmp_path / "examples", "p", creator=False)
+    _write_adapter_pkg(
+        src,
+        "class _Adapter:\n"
+        "    CAPABILITIES = ('diagnose',)\n\n"
+        "def create_adapter_ctx(ctx):\n"
+        "    return _Adapter()",
+    )
+    with pytest.raises(InstallError, match="无法到达|诊断|diagnose"):
+        install(src, root=tmp_path / "domains")
+
+
+def test_install_rejects_capability_disagreement(tmp_path):
+    """#551：模块与适配器都声明能力且不一致 → 两处各说各话，拒绝安装。"""
+    src = make_pkg(tmp_path / "examples", "p", creator=False)
+    _write_adapter_pkg(
+        src,
+        "CAPABILITIES = ('explain',)\n\n"
+        "class _Adapter:\n"
+        "    CAPABILITIES = ('graph_export',)\n"
+        "    def explain(self):\n"
+        "        return {}\n"
+        "    def graph_export(self):\n"
+        "        return {}\n\n"
+        "def create_adapter_ctx(ctx):\n"
+        "    return _Adapter()",
+    )
+    with pytest.raises(InstallError, match="能力声明不一致"):
+        install(src, root=tmp_path / "domains")
+
+
+def test_install_rejects_host_import(tmp_path):
+    """#552：领域包 import 宿主模块 → 装机前拒绝。"""
+    src = make_pkg(tmp_path / "examples", "p", extra_init="from reasoner.engine import local")
+    with pytest.raises(InstallError, match="宿主模块"):
+        install(src, root=tmp_path / "domains")
+    assert not (tmp_path / "domains" / "p").exists()
 
 
 def test_broken_import(tmp_path):

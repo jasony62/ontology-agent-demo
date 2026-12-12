@@ -156,6 +156,37 @@ def test_reload_picks_up_changes(tmp_path, root):
     assert sys.modules["domains.probe"] is second
 
 
+def test_content_change_reloads_without_explicit_flag(tmp_path, root):
+    """#548：覆盖同一目录后，不再靠人工 reload=True 才生效。
+
+    `domain install --force` 会重写包内容而路径不变。缓存若只比路径，
+    进程会一直跑旧代码；现在缓存键包含内容哈希。
+    """
+    pkg = _make_pkg(root, "probe", sub_value=1)
+    cfg = _settings(tmp_path, root)
+
+    first = load_domain_module("probe", settings=cfg)
+    assert first.VALUE == 1
+
+    (pkg / "sub.py").write_text("VALUE = 2\n", encoding="utf-8")
+    second = load_domain_module("probe", settings=cfg)   # 不带 reload=True
+
+    assert second is not first
+    assert second.VALUE == 2
+    assert sys.modules["domains.probe"] is second
+
+
+def test_unchanged_content_still_reuses_module(tmp_path, root):
+    """内容哈希未变时仍复用模块——避免每次加载都分裂类对象身份。"""
+    _make_pkg(root, "probe", sub_value=5)
+    cfg = _settings(tmp_path, root)
+
+    first = load_domain_module("probe", settings=cfg)
+    second = load_domain_module("probe", settings=cfg)
+    assert second is first
+    assert getattr(second, "__tree_hash__", None)
+
+
 def test_reload_ignores_stale_bytecode(tmp_path, root):
     """同尺寸改动 + 同 mtime 秒，reload 仍必须读到新代码。
 
@@ -269,9 +300,12 @@ def test_list_domains_enumerates_installed(tmp_path, root):
 
     assert names == ["good", "nocreator"]
     assert items[0]["name"] == "good"
+    assert items[0]["capabilities"] is None      # 零能力领域：显式 ()
     assert "领域" in items[0]["description"]
-    # 缺 create_adapter_ctx 只影响 load_domain，不影响枚举
-    assert "error" not in items[1]
+    # #551：列表与激活使用同一强度——缺 create_adapter_ctx 的包能被枚举到，
+    # 但必须标 error，不能再报成「可加载」。
+    assert "error" in items[1]
+    assert "create_adapter_ctx" in items[1]["error"]
 
 
 def test_list_domains_reports_broken_package(tmp_path, root):

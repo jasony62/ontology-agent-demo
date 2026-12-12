@@ -35,7 +35,17 @@ python scripts/ontologyctl.py domain install --from ../my-domain --name finance_
 `domains.default` 为 `null` 时：本目录下恰好一个已安装领域则自动选用，
 零个或多个则要求显式指定。
 
-## 安装记录
+## 安装记录与漂移
 
-每次安装会在 `domains/.installed/<name>.json` 写入来源、时间与内容哈希，
-用于判断本地副本是否被改动过。
+每次安装会在 `domains/.installed/<name>.json` 写入来源、时间与内容哈希（包目录
+`tree_hash`：相对路径 + 内容，忽略 `__pycache__`）。`extensions/` 也在包目录里，
+所以 `persist=true` 写入的增量同样会改变哈希——它确实是运行态副本的一部分。
+
+- `GET /api/domains` 与 `GET /api/health` 会拿安装记录里的 `checksum` 与当前磁盘
+  `tree_hash` 比对，给出 `drift`：`true` 表示运行态副本已被改动、`false` 表示一致、
+  `null` 表示没有安装记录（老部署 / 手工拷贝的临时目录，不误报为漂移）。
+- 默认只观测、**不阻断**加载。若希望漂移即拒绝启动（例如生产环境要求只跑安装过的版本），
+  在 `config/domain.json` 设 `domains.require_pristine = true`；此时加载被改过的副本会
+  直接失败，提示重新安装或关闭该开关。
+- 同一个 `tree_hash` 也是跨进程同步判据 `epoch = <domain>:<content_hash>`：API 与 MCP
+  据此判断是否跑在同一份包内容上，避免「同名不同版本」被误判为已同步。

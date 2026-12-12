@@ -294,6 +294,14 @@ def test_plugin_api_compatible_major_loads(tmp_path):
     assert load_domain("probe", sdk.FakeEngine(), settings=_settings(root)) is not None
 
 
+def test_undeclared_api_window_is_explicit():
+    """#551：未声明兼容是**窗口**而不是永久默认；越过窗口必须拒绝。"""
+    assert sdk.undeclared_api_allowed("2") is True
+    assert sdk.undeclared_api_allowed(sdk.PLUGIN_API) is True
+    assert sdk.undeclared_api_allowed("3") is False
+    assert sdk.PLUGIN_API_UNDECLARED_COMPAT == "1"
+
+
 def test_example_domains_declare_plugin_api():
     """示例领域包都应显式声明，给新领域一个照抄的样子。"""
     for name in ("agent_task", "_minimal"):

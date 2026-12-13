@@ -14,6 +14,10 @@
 - **规则类固化通道与 `domain export`（#595）**：`fixation.KINDS` 新增 `rule_patch`，目标为 `rules/*.ttl` / `rules/manifest.json` / `adapter.py`，按全文替换写盘，锚点校验与本体补丁相同；采纳回调按保存路径分流（`.owl` → `ontology_patch`，规则路径 → `rule_patch`），一次多文件变更生成多个单文件候选，半状态由 `rules check` 兜住。新增 `ontologyctl domain export --name NAME --to DIR [--force]`：只读整包另存到 `<DIR>/<NAME>/`（排除 `__pycache__` / `*.pyc` / `.git` 等，导出包可直接 `domain install --from`），必须显式给 `--to`、已存在需 `--force`，不修改安装记录 / 默认领域 / 运行态副本；`backups/domains/` 仍是应急回滚通道，两者分工不同。
 - **题集例类字段 `case_kind`（#597）**：CQ 题集新增可选字段 `case_kind`（`positive` / `negative` / `boundary`，正例 / 反例 / 边界例），非法值写入时 400 并列出合法值；缺省不注入默认值，存量题零影响。`rules coverage` 的推断改名为 `infer_case_kind`，优先级为显式 `case_kind` → `rule` 文本提示 → `expected_type` / `expect`；边界例进入「规则 × 例类」矩阵，`all_three` 与 `no_boundary` 随之变化。题集含 `case_kind` 时输出不再带 `boundary_inferrable`；老包（无该字段）输出逐字不变，仍带 `boundary_inferrable: false`。
 
+### Fixed
+
+- **发布版本反查按内容身份联合匹配（#598）**：`release_status` / `ontologyctl release show` 不再只比本体内容身份——按当前**能取到**的内容身份块（本体 + 题库 + 领域包）联合匹配。同一份本体对应多版（题库或领域包不同）时如实报 `available: false`、`version: "未知"`、`ambiguous: true`、`candidates: [...]`，`reason` 说明无法唯一判定，不再静默报成最新一版；输出新增 `matched_by` 标明实际用哪几块匹配。领域包 / 题库身份取不到时只按已有块匹配，命中多版同样报歧义；三块齐全且只命中一版时行为不变。`/api/health` 的 `ontology_version`（本体语义）与 `system_version` 行为不变。
+
 ## [0.13.3] - 2026-12-13
 
 ### Added

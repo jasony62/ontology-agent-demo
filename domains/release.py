@@ -36,6 +36,7 @@ from pathlib import Path
 __all__ = [
     "CONTENT_PREFIX",
     "DOMAIN_SCOPE",
+    "MATCH_KINDS",
     "PACKAGE_LEDGER_DIR",
     "PACKAGE_LEDGER_NAME",
     "SYSTEM_SCOPE",
@@ -56,6 +57,7 @@ __all__ = [
     "release_for_content_id",
     "release_sequence",
     "release_status",
+    "releases_matching_content",
     "save_manifest",
     "tree_content_id",
     "version_for_content_id",
@@ -358,6 +360,37 @@ def version_for_content_id(
     return str(found.get("version")) if found else None
 
 
+MATCH_KINDS = ("ontology", "cq", "domain")
+
+
+def releases_matching_content(
+    content_ids: dict,
+    manifest: dict | None = None,
+    *,
+    domain: str = "",
+) -> tuple[list[dict], list[str]]:
+    """按当前内容身份联合匹配发布，返回 ``(候选列表, 参与匹配的块)``。
+
+    #598：只比较**当前能取到**的内容身份块，缺一块时不假装匹配；同一份本体
+    对应多版（题库 / 领域包不同）时返回多个候选，由调用方如实报「无法唯一
+    判定」，而不是静默取最新一版。块齐全时就是「本体 + 题库 + 领域包」三者
+    全等的联合匹配。
+    """
+    wanted = {kind: _with_prefix(content_ids.get(kind)) for kind in MATCH_KINDS}
+    kinds = [kind for kind in MATCH_KINDS if wanted[kind]]
+    if not kinds:
+        return [], []
+    candidates = [
+        item
+        for item in release_sequence(_resolve_manifest(manifest, domain))
+        if all(
+            _with_prefix((item.get("content_ids") or {}).get(kind)) == wanted[kind]
+            for kind in kinds
+        )
+    ]
+    return candidates, kinds
+
+
 def _rules_coverage(package: Path | None, domain: str) -> dict:
     """#594：发布账本里的规则覆盖快照（软记录，失败只降级不改发布）。
 
@@ -569,6 +602,11 @@ def release_status(
     """当前发布状态：发布版本 + 三块内容身份；清单缺失如实报「未知」。
 
     默认读 `domain` / `package` 定位到的领域包内账本，不再依赖根单例。
+
+    #598：反查按**当前能取到的内容身份块联合匹配**（本体 + 题库 + 领域包）。
+    同一份本体对应多版时不再静默取最新一版，而是 ``ambiguous=True``、
+    ``version="未知"``、``candidates`` 列出全部命中版本，``reason`` 说明无法
+    唯一判定；只有一块能取到时只按这一块匹配，命中多版同样报歧义。
     """
     data = load_manifest(path, domain=domain, package=package)
     latest = latest_release(data)
@@ -576,8 +614,27 @@ def release_status(
     if package is not None:
         # 外部包 / 显式包定位时，领域内容身份按这个包算，而不是运行态同名单例。
         content_ids["domain"] = _domain_tree_id(package)
-    matched = release_for_content_id("ontology", content_ids.get("ontology"), data)
+    candidates, kinds = releases_matching_content(content_ids, data)
+    # 同一份内容重复发布（两次发布内容身份完全相同）不算歧义：内容既然一样，
+    # 取最新一版不会把「另一份内容」报成这一版；只有候选的**内容身份不同**
+    # 才说明无法唯一判定（#598）。
+    signatures = {
+        tuple(_with_prefix((item.get("content_ids") or {}).get(kind)) for kind in MATCH_KINDS)
+        for item in candidates
+    }
+    ambiguous = len(signatures) > 1
+    matched = candidates[0] if candidates and not ambiguous else None
     available = matched is not None
+    reason = None
+    if ambiguous:
+        versions = " / ".join(str(item.get("version")) for item in candidates)
+        reason = (
+            "本体相同、题库/领域包不同，无法唯一判定发布版本"
+            if kinds == ["ontology"]
+            else f"当前内容身份命中多个发布：{versions}，无法唯一判定发布版本"
+        )
+    elif not available:
+        reason = "当前内容身份不在发布清单中；发布清单缺失或尚未记录这一版"
     return {
         "available": available,
         "version": str(matched.get("version")) if matched else UNKNOWN,
@@ -586,8 +643,10 @@ def release_status(
             latest and matched and str(latest.get("version")) == str(matched.get("version"))
         ),
         "content_ids": content_ids,
+        # #598：让调用方分辨「三块全等」与「仅部分块相等」，以及命中多版。
+        "matched_by": kinds if available else [],
+        "ambiguous": ambiguous,
+        "candidates": [str(item.get("version")) for item in candidates] if ambiguous else [],
         "release": matched,
-        "reason": None if available else (
-            "当前本体内容身份不在发布清单中；发布清单缺失或尚未记录这一版"
-        ),
+        "reason": reason,
     }

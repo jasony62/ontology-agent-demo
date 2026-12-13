@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 from cq import artifact_repo, training_service
@@ -181,19 +182,108 @@ def test_root_manifest_is_system_index_without_domain_content_ids(tmp_path):
     assert data.get("domain") == ""
 
 
-def test_example_ledger_keeps_history_and_matches_current_content():
-    """#567：原有两条历史记录随示例包下沉，不静默丢弃；当前内容仍能反查。"""
-    ledger = release.load_manifest(package=ROOT / "examples" / "agent_task")
+def test_example_ledger_distinguishes_releases_by_domain_content_id():
+    """#567/#598：两条历史记录随示例包下沉；同本体、同题库的两版只能靠领域包身份区分。"""
+    package = ROOT / "examples" / "agent_task"
+    ledger = release.load_manifest(package=package)
     versions = [item["version"] for item in release.release_sequence(ledger)]
     assert versions == ["0.14.0", "0.13.1"]
-    package = ROOT / "examples" / "agent_task"
+
+    entries = {item["version"]: item for item in ledger["releases"]}
+    assert len({item["content_ids"]["ontology"] for item in ledger["releases"]}) == 1
+    assert len({item["content_ids"]["cq"] for item in ledger["releases"]}) == 1
+    for version, entry in entries.items():
+        found = release.release_for_content_id(
+            "domain", entry["content_ids"]["domain"], ledger,
+        )
+        assert found["version"] == version
+
     status = release.release_status(
         package=package,
         onto_path=package / "agent_task_ontology.owl",
         cq_path=package / "cq_tests.json",
     )
-    assert status["available"] is True
-    assert status["version"] == "0.14.0"
+    # 示例包内容在 0.14.0 之后发生过改动（如 #590 登记 rules/manifest.json），
+    # 三块联合匹配不到任何一版时如实报「未知」，不因本体相同就报成最新一版。
+    assert status["available"] is False
+    assert status["version"] == release.UNKNOWN
+    assert status["matches_latest"] is False
+    assert status["ambiguous"] is False
+
+
+def _two_version_ledger(tmp_path, monkeypatch):
+    """同一本体 + 同一题库、只有领域包内容不同的两版（#598 受控实验）。"""
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+    onto = package / "demo.owl"
+    cq = package / "cq_tests.json"
+
+    first = release.create_release(
+        "1.0.0", domain="demo", onto_path=onto, cq_path=cq,
+    )
+    # 留存 v1 的包内容副本：v1.1.0 发布后仍要能按 v1 内容反查到 v1.0.0。
+    v1_package = tmp_path / "v1"
+    shutil.copytree(package, v1_package, ignore=shutil.ignore_patterns("releases"))
+
+    (package / "__init__.py").write_text('NAME = "demo"\nBUILD = 2\n', encoding="utf-8")
+    second = release.create_release(
+        "1.1.0", domain="demo", onto_path=onto, cq_path=cq,
+    )
+    ledger = release.manifest_path(domain="demo")
+    status_v1 = release.release_status(
+        domain="", package=v1_package,
+        onto_path=v1_package / "demo.owl", cq_path=v1_package / "cq_tests.json",
+        path=ledger,
+    )
+    return onto, cq, first, status_v1, second, ledger
+
+
+def test_status_joins_ontology_cq_and_domain_content_ids(tmp_path, monkeypatch):
+    """#598：三块内容身份联合匹配，同本体不同领域包不再被报成最新一版。"""
+    onto, cq, first, status_v1, second, _ledger = _two_version_ledger(
+        tmp_path, monkeypatch,
+    )
+
+    assert first["content_ids"]["ontology"] == second["content_ids"]["ontology"]
+    assert first["content_ids"]["cq"] == second["content_ids"]["cq"]
+    assert first["content_ids"]["domain"] != second["content_ids"]["domain"]
+
+    assert status_v1["available"] is True
+    assert status_v1["version"] == "1.0.0"
+    assert status_v1["matches_latest"] is False
+    assert status_v1["ambiguous"] is False
+    assert status_v1["matched_by"] == ["ontology", "cq", "domain"]
+
+    status_v2 = release.release_status(domain="demo", onto_path=onto, cq_path=cq)
+    assert status_v2["version"] == "1.1.0"
+    assert status_v2["matches_latest"] is True
+
+
+def test_same_ontology_without_domain_identity_is_ambiguous(tmp_path, monkeypatch):
+    """领域包身份取不到时只剩本体 + 题库匹配，命中多版如实报歧义，不猜最新。"""
+    onto, cq, *_rest, ledger = _two_version_ledger(tmp_path, monkeypatch)
+
+    status = release.release_status(domain="", onto_path=onto, cq_path=cq, path=ledger)
+
+    assert status["available"] is False
+    assert status["version"] == release.UNKNOWN
+    assert status["matches_latest"] is False
+    assert status["ambiguous"] is True
+    assert status["candidates"] == ["1.1.0", "1.0.0"]
+    assert status["matched_by"] == []
+    assert "无法唯一判定" in status["reason"]
+
+
+def test_ontology_only_match_reports_same_ontology_reason(tmp_path, monkeypatch):
+    """只有本体可匹配且命中多版时，reason 说明「本体相同、题库/领域包不同」。"""
+    onto, _cq, *_rest, ledger = _two_version_ledger(tmp_path, monkeypatch)
+
+    status = release.release_status(domain="", onto_path=onto, cq_path=None, path=ledger)
+
+    assert status["ambiguous"] is True
+    assert status["version"] == release.UNKNOWN
+    assert "本体相同、题库/领域包不同" in status["reason"]
 
 
 def test_training_round_exposes_content_anchors(tmp_path, monkeypatch):

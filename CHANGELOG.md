@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CLI 能力发现与通用调用（#583）**：`query.py` 新增三个子命令——`capabilities`（当前领域的 `query_kinds` / `apply_kinds` / 槽位状态；HTTP 读 `GET /api/domains/current/guide`，本地读 `QUERY_HANDLERS` / `APPLY_HANDLERS`，本地拿不到槽位说明时 `slots=null` 而不是假装等价）、`schema`（实体字段 / 类型 / 必填 / `creatable`）、`call --kind <k> --params '<json>' [--apply] [--persist]`（通用能力入口，读走 `capabilities/query`、写走 `capabilities/apply`）。13 个旧子命令保留为薄封装，与 `call` 走同一套分发；`--domain` 与服务端当前领域不一致时自动走本地并说明，`--http` 下报 `DOMAIN_MISMATCH`（退 5），不再用另一个领域的结果冒充。`--domain` 写错位置时错误信息提示「需前置」。
+- **`query.py` 异常按类型收敛（#583）**：未知 kind / 能力走错通道（读端点收到写能力）失败为 `UNSUPPORTED_KIND`（退 5），`error` 里列出可用能力；4xx 不回退、5xx 退 1；`--params` 非法 JSON 为 `INVALID_ARGUMENT`（退 5）；stderr 不再输出裸 traceback。
+
 ### Changed
 
 - **CLI 输出与错误契约统一（#584）**：`ontologyctl.py`、`query.py`、`capability_manifest.py` 默认输出**紧凑单行 JSON**，`--pretty` / `-p` 才缩进；`--json` 降为兼容别名（与默认等价）。失败一律写 stdout 一个 JSON `{"ok":false,"error_code":…,"error":…,"fix":…,"hint":…,"http_status":…,"channel":…}`，`fix` 是可复制执行的一行命令；未捕获异常收敛为 `INTERNAL`（`--debug` 才打印栈），argparse 用法错误改退 **5** 并输出同一形状。`error_code` 采用 9 值闭集（`ENV_UNREACHABLE` / `HTTP_REJECTED` / `DOMAIN_NOT_FOUND` / `UNSUPPORTED_KIND` / `NOT_FOUND` / `INVALID_ARGUMENT` / `CONFLICT` / `UNDECIDABLE` / `INTERNAL`），退出码统一为 0 成功 / 1 判定失败 / 2 不可判定 / 3 环境不可达 / 4 就绪不一致 / 5 调用方错误。

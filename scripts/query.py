@@ -19,6 +19,12 @@
     python query.py property      --subject dev_agent --property has_capability
     python query.py infer
 
+能力发现与通用调用（B：换领域不再靠猜）:
+    python query.py capabilities                      # 当前领域能做什么（kind + 槽位状态）
+    python query.py schema                            # 新建实体该填哪些字段
+    python query.py call --kind <k> --params '<json>' # 通用只读能力入口
+    python query.py call --kind assign --params '{"task":"t","agent":"a"}' --apply  # 变更能力
+
 通道选择:
     默认先走 HTTP（DOUBAO_API_BASE，默认 http://127.0.0.1:8000），**只有连不上**时
     才回退内嵌引擎（结果里 `channel` 标记实际通道）；服务端 4xx/5xx 不回退。
@@ -55,7 +61,14 @@ LEGACY_KINDS = (
 GENERIC_KINDS = (
     "query-sparql", "individuals", "classes", "types", "property", "infer",
 )
-KNOWN_KINDS = LEGACY_KINDS + GENERIC_KINDS
+# 能力发现与通用调用（#583 B）。
+CLI_KINDS = ("capabilities", "schema", "call")
+KNOWN_KINDS = LEGACY_KINDS + GENERIC_KINDS + CLI_KINDS
+
+# B1：能力清单是 CLI 契约，只投影固定字段——guide 增字段不自动透出。
+CAPABILITY_HINT = (
+    "调用：query.py call --kind <k> --params '<json>'；实体字段：query.py schema"
+)
 
 
 class DomainMismatch(Exception):
@@ -81,13 +94,41 @@ def _http_call(method: str, path: str, payload: dict | None = None) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _server_domain() -> str | None:
-    """读服务端当前领域；连不上或服务端报错都返回 None（由后续调用决定走向）。"""
+def _health() -> dict | None:
+    """服务端 health body；连不上返回 None（调用方决定走向）。"""
     try:
-        body = _http_call("GET", "/api/health")
+        return _http_call("GET", "/api/health")
     except Exception:  # noqa: BLE001 —— 探活失败不阻塞主请求的错误分类
         return None
+
+
+def _server_domain() -> str | None:
+    """读服务端当前领域；连不上或服务端报错都返回 None（由后续调用决定走向）。"""
+    body = _health()
+    if not body:
+        return None
     return str(body.get("domain") or "") or None
+
+
+class _CapabilityRequest:
+    """与框架 `CapabilityQueryRequest` 同形的轻量请求（只 `.kind` / `.params`）。
+
+    CLI 本地通道不引入 FastAPI / pydantic：处理器只读这两个属性，与框架一致。
+    """
+
+    def __init__(self, kind: str, params: dict):
+        self.kind = kind
+        self.params = params
+
+
+def _http_capability(kind: str, params: dict, *, apply: bool,
+                     persist: bool = False) -> dict:
+    """HTTP 能力入口：读走 capabilities/query，写走 capabilities/apply。"""
+    payload = {"kind": kind, "params": params}
+    if apply:
+        payload["persist"] = bool(persist)
+        return _http_call("POST", "/api/domains/current/capabilities/apply", payload)
+    return _http_call("POST", "/api/domains/current/capabilities/query", payload)
 
 
 def http_query(kind: str, args) -> dict:
@@ -98,13 +139,13 @@ def http_query(kind: str, args) -> dict:
     if kind == "explain":
         return _http_call("POST", "/api/domains/current/explain")
     if kind in ("capability_match", "orchestrate"):
-        # 只读能力只需 task；顶层不再有 task / agent，能力参数一律进 params。
-        payload = {"kind": kind, "params": {"task": args.task}}
-        return _http_call("POST", "/api/domains/current/capabilities/query", payload)
+        # 旧子命令是薄封装：组 payload 后交给同一个能力入口。
+        return _http_capability(kind, {"task": args.task}, apply=False)
     if kind == "assign":
         # 写端点与读端点物理分离：assign 会改图，走 capabilities/apply。
-        payload = {"kind": kind, "params": {"task": args.task, "agent": args.agent}}
-        return _http_call("POST", "/api/domains/current/capabilities/apply", payload)
+        return _http_capability(
+            kind, {"task": args.task, "agent": args.agent}, apply=True,
+        )
     if kind in ("create", "classify"):
         # 通用实体创建：payload 的形状由领域 ENTITY_SCHEMA 声明，
         # CLI 这几个开关只是 agent_task 这一种领域的便利包装。
@@ -159,28 +200,213 @@ def _adapter():
     return _manager().adapter
 
 
+def _local_capability(kind: str, params: dict, *, apply: bool) -> dict:
+    """本地能力分派（与服务端同一套签名）。
+
+    依次尝试：
+      1. 领域注册的 `QUERY_HANDLERS` / `APPLY_HANDLERS`（签名 `(adapter, request)`）；
+      2. 适配器上的同名方法（`consistency` / `explain` / `graph_export` / `create`
+         这类框架 / 领域动作没有注册处理器）——无参调用，stderr 标注「已降级」；
+      3. 都没有 → 带可用清单的 `ValueError`（入口转 `UNSUPPORTED_KIND`，退 5）。
+    """
+    from ontology_plugin_sdk.protocol import apply_handlers, query_handlers
+
+    ad = _adapter()
+    query_table = query_handlers(ad)
+    apply_table = apply_handlers(ad)
+
+    if apply:
+        if kind in query_table and kind not in apply_table:
+            raise ValueError(
+                f"{kind} 是只读能力，请去掉 --apply（或改用 capabilities/query）"
+            )
+        table = apply_table
+    else:
+        if kind in apply_table and kind not in query_table:
+            raise ValueError(
+                f"{kind} 是变更能力，请加 --apply（或改用 capabilities/apply）"
+            )
+        table = query_table
+
+    handler = table.get(kind)
+    if handler is not None:
+        return handler(ad, _CapabilityRequest(kind, params))
+
+    method = getattr(ad, kind, None)
+    if callable(method):
+        print(
+            f"[info] {kind} 未注册处理器，已按同名方法调用（params 作为单参传入）",
+            file=sys.stderr,
+        )
+        result = method(params) if params else method()
+        return result
+
+    declared = getattr(ad, "CAPABILITIES", None)
+    available = sorted(set(table) | set(declared or ()))
+    label = "变更" if apply else "只读"
+    raise ValueError(
+        f"不支持的能力名: {kind}；本地{label}可用：{available or '（无）'}"
+    )
+
+
+def _capabilities_http() -> dict:
+    """B1 HTTP：从 `GET /api/domains/current/guide` 取能力，只投影固定字段。"""
+    guide = _http_call("GET", "/api/domains/current/guide")
+    runtime = guide.get("runtime") or {}
+    slots = [
+        {
+            "capability": item.get("capability"),
+            "state": item.get("state"),
+            "reason": item.get("reason"),
+            "note": item.get("note"),
+        }
+        for item in (guide.get("capability_slots") or [])
+        if isinstance(item, dict)
+    ]
+    contract = (_health() or {}).get("contract") or {}
+    return {
+        "ok": True,
+        "source": "http",
+        "domain": guide.get("domain"),
+        "mode": guide.get("mode"),
+        "query_kinds": list(runtime.get("query_kinds") or []),
+        "apply_kinds": list(runtime.get("apply_kinds") or []),
+        "slots": slots,
+        "dangling": list(contract.get("dangling") or []),
+        "hint": CAPABILITY_HINT,
+    }
+
+
+def _capabilities_local(domain_name: str | None) -> dict:
+    """B1 本地：读处理器表；拿不到状态与说明就明说 `slots=null`，不编。"""
+    from ontology_plugin_sdk.protocol import (
+        apply_handlers,
+        dangling_capabilities,
+        query_handlers,
+    )
+
+    ad = _adapter()
+    return {
+        "ok": True,
+        "source": "local",
+        "domain": domain_name,
+        "mode": "domain",
+        "query_kinds": sorted(query_handlers(ad)),
+        "apply_kinds": sorted(apply_handlers(ad)),
+        "slots": None,
+        "dangling": dangling_capabilities(ad),
+        "hint": CAPABILITY_HINT,
+    }
+
+
+def _schema_http() -> dict:
+    """B2 HTTP：转发 `GET /api/domains/current/entities/schema`。"""
+    result = _http_call("GET", "/api/domains/current/entities/schema")
+    if isinstance(result, dict):
+        result.setdefault("source", "http")
+    return result
+
+
+def _schema_local(domain_name: str | None) -> dict:
+    """B2 本地：校验 `adapter.ENTITY_SCHEMA` 后输出字段形状。"""
+    from ontology_plugin_sdk.protocol import (
+        entity_schema,
+        supports,
+        validate_entity_schema,
+    )
+
+    ad = _adapter()
+    raw = entity_schema(ad)
+    if raw is None:
+        return {
+            "creatable": False,
+            "source": "local",
+            "domain": domain_name,
+            "reason": {
+                "code": "no_entity_schema",
+                "message": "当前领域未声明 ENTITY_SCHEMA，不提供通用创建",
+                "why": "字段形状属于领域；没有声明就无法给出可校验的字段。",
+            },
+        }
+    schema = validate_entity_schema(raw)
+    return {
+        "creatable": supports(ad, "create"),
+        "source": "local",
+        "domain": domain_name,
+        **schema,
+    }
+
+
+def _parse_params(raw: str | None) -> dict:
+    """解析 `--params`（JSON 对象，缺省空字典）。"""
+    import json
+
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"--params 不是合法 JSON：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"--params 应为 JSON 对象，实际 {type(data).__name__}；"
+            '例如 --params \'{"task":"t_login_dev"}\''
+        )
+    return data
+
+
+def _call_http(args) -> dict:
+    """B3 HTTP：`call` 走读 / 写能力端点；`--persist` 只对变更通道有意义。"""
+    params = _parse_params(args.params)
+    if args.persist and not args.apply:
+        raise ValueError("--persist 只能与 --apply 一起使用")
+    if args.apply:
+        print(
+            "[info] 变更通道会改图，不保证幂等；--persist 才落盘",
+            file=sys.stderr,
+        )
+    return _http_capability(
+        args.cap_kind, params, apply=args.apply, persist=args.persist,
+    )
+
+
+def _call_local(args) -> dict:
+    """B3 本地：走领域处理器表；`--persist` 由领域处理器决定（只提示）。"""
+    params = _parse_params(args.params)
+    if args.persist and not args.apply:
+        raise ValueError("--persist 只能与 --apply 一起使用")
+    if args.apply:
+        print("[info] 变更通道会改图，不保证幂等", file=sys.stderr)
+    if args.persist:
+        print(
+            "[info] --persist 仅在 HTTP 变更通道生效；本地落盘由领域处理器决定",
+            file=sys.stderr,
+        )
+    return _local_capability(args.cap_kind, params, apply=args.apply)
+
+
 def local_query(kind: str, args) -> dict:
     eng = _engine()
-    ad = _adapter()
-    if kind == "capability_match":
-        return ad.capability_match(ad.NS[args.task])
-    if kind == "orchestrate":
-        return ad.orchestrate(ad.NS[args.task])
+    if kind in ("capability_match", "orchestrate"):
+        return _local_capability(kind, {"task": args.task}, apply=False)
     if kind == "assign":
-        return ad.assign(ad.NS[args.task], ad.NS[args.agent])
+        return _local_capability(
+            kind, {"task": args.task, "agent": args.agent}, apply=True,
+        )
     if kind in ("create", "classify"):
-        return ad.create({
+        return _local_capability("create", {
             "name": args.name,
             "capabilities": args.capabilities,
             "constraints": args.constraints,
             "risk_level": args.risk,
-        })
+        }, apply=True)
     if kind == "consistency":
-        return ad.consistency()
+        return _local_capability("consistency", {}, apply=False)
     if kind == "explain":
-        return ad.explain()
+        return _local_capability("explain", {}, apply=False)
     if kind == "ontology":
-        return ad.graph_export()
+        return _local_capability("graph_export", {}, apply=False)
     # 通用接口（L1）
     if kind == "query-sparql":
         result = eng.query_sparql(args.sparql)
@@ -211,6 +437,28 @@ def _local_domain(requested: str | None) -> str | None:
     return getattr(handle, "name", requested)
 
 
+def _http_mode(kind: str, args) -> dict:
+    """按子命令选择 HTTP 走向（能力发现 / schema / 通用调用 / 旧子命令）。"""
+    if kind == "capabilities":
+        return _capabilities_http()
+    if kind == "schema":
+        return _schema_http()
+    if kind == "call":
+        return _call_http(args)
+    return http_query(kind, args)
+
+
+def _local_mode(kind: str, args, domain_name: str | None) -> dict:
+    """按子命令选择本地走向；能力发现 / schema 明说「拿不到状态」。"""
+    if kind == "capabilities":
+        return _capabilities_local(domain_name)
+    if kind == "schema":
+        return _schema_local(domain_name)
+    if kind == "call":
+        return _call_local(args)
+    return local_query(kind, args)
+
+
 def _run(args) -> tuple[dict, str | None, str]:
     """执行一次查询，返回 `(result, domain, channel)`。
 
@@ -224,13 +472,13 @@ def _run(args) -> tuple[dict, str | None, str]:
 
     if args.local:
         domain_name = _local_domain(args.domain)
-        return local_query(kind, args), domain_name, "local"
+        return _local_mode(kind, args, domain_name), domain_name, "local"
 
     if args.http:
         server = _server_domain()
         if args.domain and server and server != args.domain:
             raise DomainMismatch(args.domain, server)
-        return http_query(kind, args), args.domain or server, "http"
+        return _http_mode(kind, args), args.domain or server, "http"
 
     # 自动：服务在跑就先问服务端当前是谁，避免「拿 A 的结果贴 B 的标签」。
     server = _server_domain()
@@ -239,15 +487,17 @@ def _run(args) -> tuple[dict, str | None, str]:
             f"[info] 服务当前领域为 {server}，已按 {args.domain} 走本地引擎",
             file=sys.stderr,
         )
-        return local_query(kind, args), _local_domain(args.domain), "local"
+        domain_name = _local_domain(args.domain)
+        return _local_mode(kind, args, domain_name), domain_name, "local"
 
     try:
-        return http_query(kind, args), args.domain or server, "http"
+        return _http_mode(kind, args), args.domain or server, "http"
     except urllib.error.HTTPError:
         raise                     # 服务端明确拒绝：不回退
     except (urllib.error.URLError, ConnectionError) as exc:
         print(f"[info] HTTP 通道不可用（{exc}），回退内嵌引擎", file=sys.stderr)
-        return local_query(kind, args), _local_domain(args.domain), "local"
+        domain_name = _local_domain(args.domain)
+        return _local_mode(kind, args, domain_name), domain_name, "local"
 
 
 def _failure_for_http(exc: urllib.error.HTTPError) -> dict:
@@ -347,6 +597,28 @@ def main() -> int:
 
     sub.add_parser("infer", parents=[common], help="重新执行推理并返回统计")
 
+    # 能力发现与通用调用（#583 B）
+    sub.add_parser(
+        "capabilities", parents=[common],
+        help="当前领域能做什么（query_kinds / apply_kinds / 槽位状态）",
+    )
+    sub.add_parser(
+        "schema", parents=[common],
+        help="当前领域的实体字段形状（新建实体该填什么）",
+    )
+    p = sub.add_parser(
+        "call", parents=[common],
+        help="通用能力入口：按 --kind 调只读 / 变更能力",
+    )
+    p.add_argument("--kind", dest="cap_kind", required=True,
+                   help="能力名；可用值见 query.py capabilities")
+    p.add_argument("--params", default="{}",
+                   help="能力参数 JSON（缺省 {}），键名由当前能力定义")
+    p.add_argument("--apply", action="store_true",
+                   help="走变更通道（会改图，不保证幂等）")
+    p.add_argument("--persist", action="store_true",
+                   help="变更落盘（仅 HTTP --apply 生效；需与 --apply 同用）")
+
     args = parser.parse_args()
 
     domain_name = getattr(args, "domain", None)
@@ -394,8 +666,23 @@ def main() -> int:
             )
         elif isinstance(exc, ValueError):
             message = str(exc)
-            code = "UNSUPPORTED_KIND" if "未知查询类型" in message else "INVALID_ARGUMENT"
-            payload = cli_contract.fail(code, message, fix="python scripts/query.py --help")
+            if (
+                "未知查询类型" in message
+                or "不支持的能力名" in message
+                or "是变更能力" in message
+                or "是只读能力" in message
+            ):
+                payload = cli_contract.fail(
+                    "UNSUPPORTED_KIND",
+                    message,
+                    fix="python scripts/query.py capabilities",
+                    hint="先查当前领域可用能力，再换 --kind 或换领域",
+                )
+            else:
+                payload = cli_contract.fail(
+                    "INVALID_ARGUMENT", message,
+                    fix="python scripts/query.py --help",
+                )
         else:
             if args.debug:
                 traceback.print_exc()

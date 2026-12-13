@@ -297,3 +297,35 @@ def test_install_warns_when_overwrite_downgrades_runtime(ctl, tmp_path):
     assert "releases/" in second["warning"] and "cq_ci/" in second["warning"]
     assert second["content_downgrade"]["seed_version"] == {"target": 2, "source": 1}
     assert second["content_downgrade"]["backup"] in second["warning"]
+
+
+def test_uninstall_same_microsecond_gets_unique_backup(ctl, runtime, tmp_path, monkeypatch):
+    """#579：install + uninstall 落在同一微秒也不撞目录，不覆盖已有备份。"""
+    from datetime import datetime as real_datetime
+
+    import domains.installer as installer_mod
+
+    class FrozenDatetime:
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(2026, 12, 13, 9, 39, 47, 123456, tzinfo=tz)
+
+    monkeypatch.setattr(installer_mod, "datetime", FrozenDatetime)
+
+    backups = tmp_path / "backups" / "domains"
+    # 同时占住「秒级」与「微秒级」两种备份名：无论唯一化是否生效都要撞上。
+    second_taken = backups / "minimal-20261213-093947"
+    second_taken.mkdir(parents=True)
+    (second_taken / "keep.txt").write_text("second-precision", encoding="utf-8")
+    taken = backups / "minimal-20261213-093947-123456"
+    taken.mkdir()
+    (taken / "keep.txt").write_text("previous", encoding="utf-8")
+
+    r = ctl._domain_uninstall(_args(name="minimal", to=str(runtime), force=False))
+
+    assert r["ok"] is True
+    assert Path(r["backup"]).name == "minimal-20261213-093947-123456-2"
+    # 已有备份原样保留，新备份内容正确。
+    assert (taken / "keep.txt").read_text(encoding="utf-8") == "previous"
+    assert (second_taken / "keep.txt").read_text(encoding="utf-8") == "second-precision"
+    assert (Path(r["backup"]) / "__init__.py").is_file()

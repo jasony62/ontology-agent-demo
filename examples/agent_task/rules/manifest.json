@@ -1,0 +1,86 @@
+{
+  "manifest_version": 1,
+  "rules": [
+    {
+      "id": "R1",
+      "title": "能力全覆盖：任务要求的每项能力都具备 ⇒ 可执行",
+      "home": "rules",
+      "ref": "R1_capability_coverage.ttl",
+      "produces": ["demo:can_execute"],
+      "depends_on": [],
+      "status": "active"
+    },
+    {
+      "id": "R2",
+      "title": "复合任务委派：子任务全部可执行 ⇒ 可执行复合任务",
+      "home": "rules",
+      "ref": "R2_complex_task_delegation.ttl",
+      "produces": ["demo:can_execute"],
+      "depends_on": ["R1"],
+      "status": "active"
+    },
+    {
+      "id": "R2a",
+      "title": "认证有效期：持证且未过期 ⇒ cert_valid",
+      "home": "rules",
+      "ref": "R2a_certificate_validity.ttl",
+      "produces": ["demo:cert_valid"],
+      "depends_on": [],
+      "status": "active"
+    },
+    {
+      "id": "R2b",
+      "title": "能担责判定：可执行 + 约束满足 + 子任务可担责 ⇒ can_own",
+      "home": "rules",
+      "ref": "R2b_can_own.ttl",
+      "produces": ["demo:can_own"],
+      "depends_on": ["R1", "R2a"],
+      "status": "active"
+    },
+    {
+      "id": "R3",
+      "title": "依赖传递：depends_on 闭包由 owlrl 物化",
+      "home": "owl",
+      "ref": "demo:depends_on#owl:TransitiveProperty",
+      "produces": ["demo:depends_on"],
+      "depends_on": [],
+      "status": "active"
+    },
+    {
+      "id": "R4",
+      "title": "合规冲突：任务要求合规认证、Agent 未认证 ⇒ 冲突",
+      "home": "adapter",
+      "ref": "AgentTaskAdapter._compliance_conflict",
+      "produces": [],
+      "depends_on": ["R2b"],
+      "status": "active"
+    },
+    {
+      "id": "R5",
+      "title": "高风险无人可整体执行 ⇒ 需人工介入",
+      "home": "rules",
+      "ref": "R5_high_risk_manual.ttl",
+      "produces": ["demo:needs_manual_review"],
+      "depends_on": ["R2"],
+      "status": "active"
+    },
+    {
+      "id": "R6",
+      "title": "高风险单片任务强制双人复核 ⇒ needs_second_review",
+      "home": "rules",
+      "ref": "R6_high_risk_second_review.ttl",
+      "produces": ["demo:needs_second_review"],
+      "depends_on": [],
+      "status": "active"
+    },
+    {
+      "id": "R6a",
+      "title": "双人复核候选：有效认证且非执行者 ⇒ can_review",
+      "home": "rules",
+      "ref": "R6a_can_review.ttl",
+      "produces": ["demo:can_review"],
+      "depends_on": ["R2a", "R6"],
+      "status": "active"
+    }
+  ]
+}

@@ -39,7 +39,7 @@ EXIT_LEGEND = (
 
 # C3：错误码是闭集。新增错误先想清楚它属于哪一类：
 #   环境 / 服务端拒绝 / 领域不存在 / 能力名不认识 / 对象不存在 /
-#   参数写错 / 冲突 / 无法判定 / 内部错误。
+#   参数写错 / 冲突 / 就绪不一致 / 无法判定 / 内部错误。
 ERROR_CODES = frozenset({
     "ENV_UNREACHABLE",
     "HTTP_REJECTED",
@@ -48,6 +48,7 @@ ERROR_CODES = frozenset({
     "NOT_FOUND",
     "INVALID_ARGUMENT",
     "CONFLICT",
+    "INCONSISTENT",
     "UNDECIDABLE",
     "INTERNAL",
 })
@@ -59,6 +60,7 @@ EXIT_BY_ERROR_CODE = {
     "NOT_FOUND": EXIT_FAIL,
     "INVALID_ARGUMENT": EXIT_USAGE,
     "CONFLICT": EXIT_FAIL,
+    "INCONSISTENT": EXIT_INCONSISTENT,
     "UNDECIDABLE": EXIT_UNDECIDABLE,
     "INTERNAL": EXIT_FAIL,
 }

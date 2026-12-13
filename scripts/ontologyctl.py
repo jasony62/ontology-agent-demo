@@ -2099,6 +2099,130 @@ def _advice_show(args) -> dict:
     return result
 
 
+def _add_rules_actions(parser, common) -> None:
+    parser.description = (
+        "规则登记与覆盖对账（只读）：check 核验包内 rules/manifest.json，"
+        "coverage 输出「规则 × 例类」矩阵与两套覆盖口径。"
+    )
+    rsub = parser.add_subparsers(dest="rules_action", required=True)
+    check = rsub.add_parser(
+        "check", parents=[common],
+        help="四查 manifest：声明 vs 文件 / ref 落点 / produces 定义 / 依赖顺序",
+    )
+    check.add_argument("--domain", dest="name", default=None,
+                       help="领域名（缺省当前默认领域）")
+    cov = rsub.add_parser(
+        "coverage", parents=[common],
+        help="规则 × 例类矩阵、覆盖口径与缺口（默认不判达标）",
+    )
+    cov.add_argument("--domain", dest="name", default=None,
+                     help="领域名（缺省当前默认领域）")
+    cov.add_argument(
+        "--min-coverage", dest="min_coverage", default=None,
+        help="达标阈值，形如 any_positive=0.8 / all_three=1.0（缺省不判达标）",
+    )
+
+
+def _rules_target(args):
+    """解析 rules 命令的领域：显式 ``--domain`` 或当前默认领域。
+
+    无默认领域 → ``exit 3``（环境没配好，不是参数写错）；未安装 → 交给
+    ``_run_read_command`` 归到 ``DOMAIN_NOT_FOUND``（5）。
+    """
+    from pathlib import Path
+
+    from domains.registry import DomainNotFoundError
+
+    cfg = _load_cfg(args)
+    name = getattr(args, "name", None) or cfg.effective_default()
+    if not name:
+        return None, None
+    pkg = Path(cfg.root) / str(name)
+    if not pkg.is_dir():
+        raise DomainNotFoundError(
+            f"未安装：{name}（{pkg}）；先 `domain install` 或 `domain use <name>`"
+        )
+    return str(name), pkg.resolve()
+
+
+def _rules_coverage(pkg, name: str, args) -> dict:
+    from domains import rules_manifest
+
+    result = rules_manifest.coverage(pkg, domain=name)
+    spec = getattr(args, "min_coverage", None)
+    if spec is None:
+        return result
+
+    key, sep, raw = str(spec).partition("=")
+    key = key.strip()
+    if not sep or key not in ("any_positive", "all_three"):
+        raise ValueError(
+            "--min-coverage 应形如 any_positive=0.8 / all_three=1.0"
+            "（口径只有 any_positive / all_three）"
+        )
+    try:
+        required = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"--min-coverage 的阈值不是数字：{raw!r}") from exc
+    if not 0.0 <= required <= 1.0:
+        raise ValueError("--min-coverage 阈值必须在 0 与 1 之间（含边界）")
+
+    actual = float(result["coverage"][key]["ratio"])
+    met = actual >= required
+    result["min_coverage"] = {
+        "metric": key,
+        "required": required,
+        "actual": actual,
+        "met": met,
+    }
+    if not met:
+        result["ok"] = False
+        result["exit_code"] = cli_contract.EXIT_FAIL
+        result["hint"] = "覆盖未达标：先补题集再跑；缺哪条规则看 gaps"
+    return result
+
+
+def _rules_dispatch(args) -> dict:
+    from domains import rules_manifest
+
+    name, pkg = _rules_target(args)
+    if name is None:
+        return {
+            **cli_contract.fail(
+                "ENV_UNREACHABLE",
+                "未指定领域，且配置里没有默认领域",
+                fix="python scripts/ontologyctl.py domain use <name>",
+                hint="先安装领域包，或用 --domain 指定",
+            ),
+            "exit_code": cli_contract.EXIT_ENV_UNREACHABLE,
+        }
+    if args.rules_action == "check":
+        result = rules_manifest.check(pkg, domain=name)
+        if not result["ok"]:
+            result.update({
+                "error_code": "INCONSISTENT",
+                "exit_code": cli_contract.EXIT_FAIL,
+                "fix": "python scripts/ontologyctl.py rules check --domain " + name,
+                "hint": "清单与文件不一致：修 manifest 或补规则文件；"
+                        "coverage 仍可运行（结果仅供参考）",
+            })
+        return result
+    if args.rules_action == "coverage":
+        return _rules_coverage(pkg, name, args)
+    return cli_contract.fail(
+        "UNSUPPORTED_KIND",
+        f"不支持的 rules 操作：{args.rules_action}",
+        fix="python scripts/ontologyctl.py rules --help",
+    )
+
+
+def cmd_rules(args) -> dict:
+    return _run_read_command(
+        "python scripts/ontologyctl.py rules --help",
+        _rules_dispatch, args,
+    )
+
+
 def cmd_advice(args) -> dict:
     return _run_read_command(
         "python scripts/ontologyctl.py advice --help",
@@ -2203,6 +2327,7 @@ SUBCOMMANDS = {
     "release": (cmd_release, "发布账本：create / list / show / diff（领域包内）/ system（系统索引）"),
     "cq": (cmd_cq, "CQ 工程：cases 读 / regression 单题跑 / export-ci / writeback / repair-seed（后三者是工程留痕与迁移，不是人判定）"),
     "advice": (cmd_advice, "改进建议：list / show（只读；提交与处置走工作台或 MCP）"),
+    "rules": (cmd_rules, "规则登记与覆盖对账，只读：check 核验 manifest / coverage 出覆盖矩阵"),
 }
 
 
@@ -2262,6 +2387,8 @@ def main() -> int:
             _add_cq_actions(p, common)
         if name == "advice":
             _add_advice_actions(p, common)
+        if name == "rules":
+            _add_rules_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]

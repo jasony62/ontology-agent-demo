@@ -203,10 +203,11 @@ def test_error_code_closed_set_and_exit_mapping():
     sys.path.insert(0, str(SCRIPTS))
     import cli_contract
 
-    assert len(cli_contract.ERROR_CODES) == 9
+    assert len(cli_contract.ERROR_CODES) == 10
     assert cli_contract.exit_code({"ok": False, "error_code": "ENV_UNREACHABLE"}) == 3
     assert cli_contract.exit_code({"ok": False, "error_code": "UNSUPPORTED_KIND"}) == 5
     assert cli_contract.exit_code({"ok": False, "error_code": "NOT_FOUND"}) == 1
+    assert cli_contract.exit_code({"ok": False, "error_code": "INCONSISTENT"}) == 4
     assert cli_contract.exit_code({"exit_code": 4}) == 4
     with pytest.raises(ValueError):
         cli_contract.fail("NOT_A_CODE", "x")

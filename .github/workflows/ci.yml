@@ -1,8 +1,9 @@
 name: CI
 
-# PR 只做快速确认（3.12 + frontend + smoke + docker）；推 `main` 与手动触发跑
-# 完整 3.10 / 3.11 / 3.12 矩阵。Windows job 不再自动跑：要么给 PR 打
-# `ci-windows` 标签，要么在 workflow_dispatch 里勾选 `windows`。
+# PR 与推 `main` 都只跑 3.12（快速确认）；完整 3.10 / 3.11 / 3.12 兼容性矩阵
+# 只在 workflow_dispatch 手动触发时跑——每次合并都跑三份 pytest 太慢，按需验证。
+# Windows job 同样不自动跑：要么给 PR 打 `ci-windows` 标签，要么在
+# workflow_dispatch 里勾选 `windows`。
 # 同一 ref 只保留最新一次，攒一批改动时反复 push 不会堆积整套旧跑。
 on:
   push:
@@ -29,8 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PR 只验证一个解释器；main push 与手动触发仍跑完整矩阵。
-        python-version: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["3.10", "3.11", "3.12"]') || fromJSON('["3.12"]') }}
+        # PR 与 main push 只验证 3.12；完整版本矩阵只在手动触发时跑。
+        python-version: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["3.10", "3.11", "3.12"]') || fromJSON('["3.12"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}

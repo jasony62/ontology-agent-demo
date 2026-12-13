@@ -215,3 +215,34 @@ def test_cli_verdict_check_empty_ok_and_offender_fails(tmp_path):
     assert body["ok"] is False
     assert body["error_code"] == "INCONSISTENT"
     assert body["offenders"][0]["result"] == "maybe"
+
+
+# ---------------------------------------------------------------- T4 分派（#602）
+
+
+def test_dispatch_buckets_keep_verifiable_out_of_unified_verdicts():
+    assert V.VERIFIABLE not in V.UNIFIED_VERDICTS
+    assert V.DISPATCH_BUCKETS == ("verifiable", "evidence", "undecided", "unknown")
+    assert set(V.DISPATCH_BUCKETS[1:]) <= set(V.UNIFIED_VERDICTS)
+
+
+@pytest.mark.parametrize(
+    "expect, verdict, detail, kind",
+    [
+        (True, "verifiable", "", "bool"),
+        (3, "verifiable", "", "int"),
+        ({"type": "boolean", "value": True}, "verifiable", "", "boolean"),
+        ({"type": "exists"}, "verifiable", "", "exists"),
+        ({"type": "count", "value": 2}, "verifiable", "", "count"),
+        ({"type": "values", "values": ["a"]}, "verifiable", "", "values"),
+        ({"type": "set_exact", "values": ["a"]}, "verifiable", "", "set_exact"),
+        ({"type": "contains", "values": ["a"]}, "verifiable", "", "contains"),
+        ({"type": "max_rows", "value": 0}, "unknown", "unsupported_operator", "max_rows"),
+        (None, "unknown", "no_expect", None),
+        ({}, "unknown", "no_expect", None),
+        ("whatever", "unknown", "no_expect", None),
+    ],
+)
+def test_expect_dispatch_follows_judge_sparql(expect, verdict, detail, kind):
+    assert V.expect_dispatch(expect) == (verdict, detail)
+    assert V.expect_kind(expect) == kind

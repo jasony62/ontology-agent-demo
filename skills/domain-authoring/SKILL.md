@@ -39,11 +39,11 @@ description: 从零新建领域包：为新业务领域完成选域、TBox/ABox 
 | **T1 领域选型** | 三判据：概念边界清晰度 / 可推理规则密度（四原型至少命中三类）/ 业务锚点强度；避开与示例领域同构。产出《领域规格书》：类清单+关系清单+拟验证规则+明确"不建"范围 | `domain check --task T1`（manual：业务语义需人判断） |
 | **T2 结构设计** | 类层次 ≥3；公理 ≥1 属性链+≥1 传递+≥1 等价类+≥1 对逆属性；个体 ≥8 全可归类；中文标签只写 .owl 的 rdfs:label（唯一事实源）；**预写验证断言**：每条规则的正/反/边界例（个体短名+预期结论），设计期定死验收 | `domain check --task T2` |
 | **T3 本体构建** | RDF/XML `.owl` 独立命名空间（xml:base + "#"）；构建即冒烟：rdflib 解析 0 错 → 推理 → 四类公理产物各抽查 1 条再继续 | `domain check --task T3` |
-| **T4 推理验证** | 物化 diff（复用 `engine.raw`/`engine.g` 双图与 `materialized()`，不自建）；逐规则跑三例，**采集真实输出供报告引用**（不凭记忆写结论） | `domain check --task T4`（manual：逐规则三例需人判断） |
+| **T4 推理验证** | 物化 diff（复用 `engine.raw`/`engine.g` 双图与 `materialized()`，不自建）；逐规则跑三例，**采集真实输出供报告引用**（不凭记忆写结论） | `domain check --task T4`（manual：逐规则 / 逐判据项分派为「可判 / 只出示 / 待人裁定 / 测不了」，人只认 `human_review`） |
 | **T5 领域包接入** | 按最小契约打包（见 references/domain-package.md）→ 安装（staging 契约校验）→ L3 激活验证（失败 400 且旧领域继续服务）→ 三轨验证：①pytest 镜像上游测试结构 ②全量回归零破坏 ③MCP stdio 真实子进程全链路 | `domain check --task T5` |
 | **T6 总结回流** | 与示例领域结构对照表（证明同型）；偏差如实记录；模板沉淀供下个领域复用 | `domain check --task T6`（manual：对照与记录需人判断） |
 
-六个 gate 的判断标准以命令输出为准，技能正文只讲「怎么做到」。`domain check --all` 逐任务输出 `{task, gate, result, evidence, fix}`，`result` 为 `pass` / `fail` / `manual`；不聚合成一个总分（六项独立才好定位）。`manual` 是「需人判断」，既不算通过也不算失败，别伪造 pass。
+六个 gate 的判断标准以命令输出为准，技能正文只讲「怎么做到」。`domain check --all` 逐任务输出 `{task, gate, result, evidence, fix}`，`result` 为 `pass` / `fail` / `manual`；不聚合成一个总分（六项独立才好定位）。`manual` 是「需人判断」，既不算通过也不算失败，别伪造 pass。T4 的 `manual` 带四桶分派（`evidence.summary` 的 `verifiable` / `evidence` / `undecided` / `unknown`）：`verifiable` 是「可判但未跑」，先用 `cq regression` 跑出 pass/fail；人只裁定 `human_review` 列出的项。`fix` 里的「可判 N（未跑）」就是这个数，别读成已通过。
 起步不从样例复制业务内容：`domain scaffold <name> [--dir PATH]` 生成最小可运行骨架（包入口 / 空本体 / guide 槽位 / config / CQ 空集 / mcp 骨架），生成后自带契约与格式自检；随后按 T1→T6 填本业务判断。装完 / 改完用 `domain doctor <name>` 一次性核对安装记录、漂移、契约、MCP 同步与生效版本。
 
 ### 规则设计：四原型 × 三执行层（选型矩阵）

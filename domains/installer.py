@@ -31,6 +31,7 @@ from types import ModuleType
 
 from config import ConfigError, check_domain_name
 from domains.registry import (
+    PACKAGE_DERIVED_DIRS,
     build_probe_adapter,
     forbidden_host_imports,
     package_content_hash,
@@ -271,8 +272,8 @@ def unique_backup_path(root: str | Path, name: str) -> Path:
 
 
 # #577：重装是整体替换；覆盖前先采集「运行副本是不是比源包更新」的信号。
-# 只用于回报，不改变 `--force` 的覆盖语义。
-_DERIVED_SIGNAL_DIRS = ("releases", "cq_ci")
+# 只用于回报，不改变 `--force` 的覆盖语义。派生物清单与漂移判据是同一份口径
+# （#575 的 `registry.PACKAGE_DERIVED_DIRS`），这里不再另写一份。
 
 
 def _seed_content_version(package: Path) -> int | None:
@@ -298,9 +299,9 @@ def _content_downgrade(target: Path, source: Path) -> dict | None:
     """
     target_version = _seed_content_version(target)
     source_version = _seed_content_version(source)
-    source_dirs = {item for item in _DERIVED_SIGNAL_DIRS if (source / item).is_dir()}
+    source_dirs = {item for item in PACKAGE_DERIVED_DIRS if (source / item).is_dir()}
     dropped = [
-        item for item in _DERIVED_SIGNAL_DIRS
+        item for item in PACKAGE_DERIVED_DIRS
         if (target / item).is_dir() and item not in source_dirs
     ]
     newer_seed = (target_version or 0) > (source_version or 0)

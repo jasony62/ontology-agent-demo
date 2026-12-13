@@ -496,3 +496,43 @@ def test_tree_hash_stable_across_copies(tmp_path):
     root = tmp_path / "domains"
     install(src, root=root)
     assert tree_hash(src) == tree_hash(root / "p")
+
+
+def test_derived_signal_dirs_are_registry_constant():
+    """#581：降级信号与漂移判据共用 registry 的唯一派生物口径。"""
+    from domains import installer, registry
+
+    assert installer.PACKAGE_DERIVED_DIRS is registry.PACKAGE_DERIVED_DIRS
+    assert registry.PACKAGE_DERIVED_DIRS == ("releases", "cq_ci")
+
+
+def test_same_version_with_derived_on_both_sides_reports_no_downgrade(tmp_path):
+    """同版本且源包也有派生物：不算降级。"""
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    install(src, root=root)
+    _write_seed(src, 1)
+    _write_seed(root / "p", 1)
+    _add_derived(src)
+    _add_derived(root / "p")
+
+    result = install(src, root=root, force=True)
+
+    assert result["content_downgrade"] is None
+
+
+def test_same_version_dropping_derived_dirs_reports_downgrade(tmp_path):
+    """同版本但运行副本有派生物、源包没有：按降级报，目录集合来自共用口径。"""
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    install(src, root=root)
+    _write_seed(src, 1)
+    _write_seed(root / "p", 1)
+    _add_derived(root / "p")
+
+    result = install(src, root=root, force=True)
+
+    downgrade = result["content_downgrade"]
+    assert downgrade["seed_version"] == {"target": 1, "source": 1}
+    assert downgrade["dropped_dirs"] == ["releases", "cq_ci"]
+    assert Path(downgrade["backup"]).is_dir()

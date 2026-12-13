@@ -10,6 +10,7 @@ import argparse
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +38,15 @@ class _Cfg:
 
     def effective_default(self):
         return self._default
+
+    def installed(self):
+        root = Path(self.root)
+        if not root.is_dir():
+            return []
+        return sorted(
+            p.name for p in root.iterdir()
+            if p.is_dir() and (p / "__init__.py").is_file()
+        )
 
 
 @pytest.fixture
@@ -72,6 +82,7 @@ def _args(**kw):
     return argparse.Namespace(
         rules_action=kw.pop("rules_action", "check"),
         name=kw.pop("name", None),
+        src=kw.pop("src", None),
         min_coverage=kw.pop("min_coverage", None),
         pretty=False,
         **kw,
@@ -116,8 +127,58 @@ def test_no_default_domain_is_exit_3(ctl, cfg, runtime):
     result = ctl.cmd_rules(_args())
 
     assert ctl.cli_contract.exit_code(result) == 3
-    assert result["error_code"] == "ENV_UNREACHABLE"
-    assert "--domain" in result["hint"]
+    # #593：错误码统一为 DOMAIN_NOT_FOUND，提示 domain list；退出码仍按 #590 为 3。
+    assert result["error_code"] == "DOMAIN_NOT_FOUND"
+    assert "domain list" in result["fix"]
+
+
+def test_from_resolves_source_package_not_default(ctl, cfg):
+    """`--from` 必须解析到给定目录，不能回落到已安装的默认领域。"""
+    result = ctl.cmd_rules(_args(src=str(AGENT_TASK)))
+
+    assert ctl.cli_contract.exit_code(result) == 0
+    assert Path(result["package"]) == AGENT_TASK.resolve()
+
+
+def test_from_missing_dir_reports_path(ctl, cfg, tmp_path):
+    missing = tmp_path / "not_here"
+    result = ctl.cmd_rules(_args(src=str(missing)))
+
+    assert ctl.cli_contract.exit_code(result) == 5
+    assert result["error_code"] == "DOMAIN_NOT_FOUND"
+    assert "not_here" in result["error"]
+
+
+def test_core_api_is_importable_and_matches_cli(ctl, cfg):
+    from domains import rules_catalog
+
+    core = rules_catalog.check_rules(AGENT_TASK, domain="agent_task")
+    cli = ctl.cmd_rules(_args(src=str(AGENT_TASK)))
+
+    # CLI 只做薄封装：成功结果与核心函数逐字段一致。
+    assert cli == core
+    assert core["counts"] == {"declared": 9, "files": 7, "cases_refs": 8}
+    # 旧导入路径仍可用（#590 已发布的调用名）。
+    from domains import rules_manifest
+
+    assert rules_manifest.check(AGENT_TASK)["counts"] == core["counts"]
+
+
+def test_core_api_does_not_load_domain_module():
+    code = (
+        "import sys\n"
+        f"import sys as _s; _s.path.insert(0, {str(ROOT)!r})\n"
+        "from domains.rules_catalog import check_rules, coverage_rules\n"
+        f"check_rules({str(AGENT_TASK)!r})\n"
+        f"coverage_rules({str(AGENT_TASK)!r})\n"
+        "print('domains.agent_task' in sys.modules)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True, text=True, timeout=120, cwd=str(ROOT),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "False"
 
 
 # ---------------------------------------------------------------- coverage

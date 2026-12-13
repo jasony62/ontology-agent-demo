@@ -2111,12 +2111,16 @@ def _add_rules_actions(parser, common) -> None:
     )
     check.add_argument("--domain", dest="name", default=None,
                        help="领域名（缺省当前默认领域）")
+    check.add_argument("--from", dest="src", default=None,
+                       help="领域包目录（只读；优先于 --domain，不必先安装）")
     cov = rsub.add_parser(
         "coverage", parents=[common],
         help="规则 × 例类矩阵、覆盖口径与缺口（默认不判达标）",
     )
     cov.add_argument("--domain", dest="name", default=None,
                      help="领域名（缺省当前默认领域）")
+    cov.add_argument("--from", dest="src", default=None,
+                     help="领域包目录（只读；优先于 --domain，不必先安装）")
     cov.add_argument(
         "--min-coverage", dest="min_coverage", default=None,
         help="达标阈值，形如 any_positive=0.8 / all_three=1.0（缺省不判达标）",
@@ -2124,31 +2128,25 @@ def _add_rules_actions(parser, common) -> None:
 
 
 def _rules_target(args):
-    """解析 rules 命令的领域：显式 ``--domain`` 或当前默认领域。
+    """解析 rules 命令的领域：``--from`` 目录优先，其次 ``--domain`` / 当前默认。
 
-    无默认领域 → ``exit 3``（环境没配好，不是参数写错）；未安装 → 交给
-    ``_run_read_command`` 归到 ``DOMAIN_NOT_FOUND``（5）。
+    复用 ``_resolve_domain_target(prefer_src=True)``，与 ``domain check`` 同一套
+    路径解析；无默认领域时保留 #590 的退出码 3（环境没配好），但错误码统一为
+    ``DOMAIN_NOT_FOUND`` 并指向 ``domain list``。
     """
-    from pathlib import Path
-
     from domains.registry import DomainNotFoundError
 
-    cfg = _load_cfg(args)
-    name = getattr(args, "name", None) or cfg.effective_default()
-    if not name:
-        return None, None
-    pkg = Path(cfg.root) / str(name)
-    if not pkg.is_dir():
-        raise DomainNotFoundError(
-            f"未安装：{name}（{pkg}）；先 `domain install` 或 `domain use <name>`"
-        )
-    return str(name), pkg.resolve()
+    try:
+        name, pkg, _cfg = _resolve_domain_target(args, prefer_src=True)
+    except ValueError as exc:
+        raise DomainNotFoundError(str(exc)) from exc
+    return name, pkg
 
 
 def _rules_coverage(pkg, name: str, args) -> dict:
-    from domains import rules_manifest
+    from domains import rules_catalog
 
-    result = rules_manifest.coverage(pkg, domain=name)
+    result = rules_catalog.coverage_rules(pkg, domain=name)
     spec = getattr(args, "min_coverage", None)
     if spec is None:
         return result
@@ -2183,26 +2181,30 @@ def _rules_coverage(pkg, name: str, args) -> dict:
 
 
 def _rules_dispatch(args) -> dict:
-    from domains import rules_manifest
+    from domains import rules_catalog
+    from domains.registry import DomainNotFoundError
 
-    name, pkg = _rules_target(args)
-    if name is None:
-        return {
-            **cli_contract.fail(
-                "ENV_UNREACHABLE",
-                "未指定领域，且配置里没有默认领域",
-                fix="python scripts/ontologyctl.py domain use <name>",
-                hint="先安装领域包，或用 --domain 指定",
-            ),
-            "exit_code": cli_contract.EXIT_ENV_UNREACHABLE,
-        }
+    try:
+        name, pkg = _rules_target(args)
+    except DomainNotFoundError as exc:
+        if "未指定领域" in str(exc):
+            return {
+                **cli_contract.fail(
+                    "DOMAIN_NOT_FOUND", str(exc),
+                    fix="python scripts/ontologyctl.py domain list",
+                    hint="先安装领域包，或用 --domain / --from 指定",
+                ),
+                # #590 约定：缺省领域不可用是环境问题，退 3。
+                "exit_code": cli_contract.EXIT_ENV_UNREACHABLE,
+            }
+        raise
     if args.rules_action == "check":
-        result = rules_manifest.check(pkg, domain=name)
+        result = rules_catalog.check_rules(pkg, domain=name)
         if not result["ok"]:
             result.update({
                 "error_code": "INCONSISTENT",
                 "exit_code": cli_contract.EXIT_FAIL,
-                "fix": "python scripts/ontologyctl.py rules check --domain " + name,
+                "fix": "python scripts/ontologyctl.py rules check --from " + str(pkg),
                 "hint": "清单与文件不一致：修 manifest 或补规则文件；"
                         "coverage 仍可运行（结果仅供参考）",
             })

@@ -40,6 +40,8 @@ from domains.registry import (
 
 __all__ = [
     "InstallError",
+    "check_rules_manifest",
+    "export_package",
     "install",
     "package_content_hash",
     "tree_hash",
@@ -314,6 +316,49 @@ def _content_downgrade(target: Path, source: Path) -> dict | None:
     }
 
 
+# ---------------------------------------------------------------- 规则清单
+
+
+def check_rules_manifest(pkg_dir: str | os.PathLike) -> dict:
+    """#594：装机前核验 ``rules/manifest.json``，返回可直接进结果的结构。
+
+    降级语义与 ``rules check`` 一致：**无清单的老包照装、只带 warn**；清单存在
+    但不合法（含缺规则文件）由调用方拒绝安装。校验只发生在装机入口，不挂
+    运行态加载路径——manifest 不进热重载签名，装机查一次够了。
+    """
+    from domains import rules_catalog
+
+    package = Path(pkg_dir)
+    try:
+        report = rules_catalog.check_rules(package)
+    except rules_catalog.ManifestError as exc:
+        return {
+            "present": True,
+            "ok": False,
+            "warning": None,
+            "error": str(exc),
+            "counts": None,
+            "diffs": [{"kind": "bad_manifest", "rule": None, "detail": str(exc)}],
+        }
+    if not report["manifest"]["present"]:
+        return {
+            "present": False,
+            "ok": True,
+            "warning": "包内无 rules/manifest.json（老包），跳过规则清单校验",
+            "error": None,
+            "counts": report["counts"],
+            "diffs": [],
+        }
+    return {
+        "present": True,
+        "ok": bool(report["ok"]),
+        "warning": None,
+        "error": None,
+        "counts": report["counts"],
+        "diffs": report["diffs"],
+    }
+
+
 # ---------------------------------------------------------------- 安装
 
 
@@ -345,10 +390,21 @@ def install(
 
     backup_path: Path | None = None
     content_downgrade: dict | None = None
+    rules_manifest: dict | None = None
     try:
         shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
         # 2) 复制后再校验一次：防止复制过程中的损坏，并确保拷贝的是可加载的副本
         validate_package(staging, expect_name=name)
+        # 2.5) #594：规则清单一致性 —— 有清单且不合法就拒绝装机（含缺规则
+        #      文件）；无清单的老包照装并带 warn。挂在 install 的校验段，
+        #      不塞进 validate_package（后者保持领域无关）。
+        rules_manifest = check_rules_manifest(staging)
+        if not rules_manifest["ok"]:
+            detail = "；".join(
+                f"{d.get('rule') or '-'}: {d.get('detail')}"
+                for d in rules_manifest["diffs"]
+            ) or rules_manifest.get("error") or "未知差异"
+            raise InstallError(f"规则清单与规则文件不一致，拒绝安装：{detail}")
         # 3) 兜底清一遍字节码：_probe_import 已禁用写 pyc，但"安装产物里没有
         #    __pycache__"是安装器的对外承诺，不该只靠上游一处小心翼翼来维持
         for cache in staging.rglob("__pycache__"):
@@ -405,4 +461,65 @@ def install(
         "replaced": backup_path is not None,
         # #577：无降级也保留键（值为 None），返回结构稳定。
         "content_downgrade": content_downgrade,
+        # #594：无清单也保留键（present=false + warning）。
+        "rules_manifest": rules_manifest,
+    }
+
+
+# ---------------------------------------------------------------- 导出
+
+
+def export_package(
+    src: str | os.PathLike,
+    to: str | os.PathLike,
+    *,
+    name: str | None = None,
+    force: bool = False,
+) -> dict:
+    """#595：把包整包另存到 ``<to>/<name>``，纯只读、不回写用户源。
+
+    与 ``install`` 的区别：这是**用户主动带走**的交付通道，不做契约校验、不改
+    安装记录、不碰运行态副本；``install --force`` 自动生成的 ``backups/`` 仍是
+    应急回滚通道，两者分工不同。``to`` 必须由调用方显式给出，绝不默认写回
+    安装记录的 ``source``。
+    """
+    src_path = Path(src).expanduser().resolve()
+    to_path = Path(to).expanduser().resolve()
+    pkg_name = check_domain_name(name or src_path.name)
+    if not src_path.is_dir():
+        raise InstallError(f"源包不存在或不是目录：{src_path}")
+
+    target = to_path / pkg_name
+    if target.exists() and not force:
+        raise InstallError(
+            f"目标已存在：{target}（确实要覆盖请加 --force）"
+        )
+
+    to_path.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    staging = to_path / f".{pkg_name}.export-{token}"
+    previous = to_path / f".{pkg_name}.old-{token}"
+    try:
+        shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
+        replaced = target.exists()
+        if replaced:
+            os.replace(target, previous)   # 先移走，失败还能还原
+        try:
+            os.replace(staging, target)
+        except Exception:
+            if replaced and previous.exists():
+                os.replace(previous, target)
+            raise
+        if replaced:
+            shutil.rmtree(previous, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return {
+        "exported": True,
+        "name": pkg_name,
+        "source": str(src_path),
+        "target": str(target),
+        "replaced": replaced,
     }

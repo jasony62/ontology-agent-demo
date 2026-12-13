@@ -536,3 +536,84 @@ def test_same_version_dropping_derived_dirs_reports_downgrade(tmp_path):
     assert downgrade["seed_version"] == {"target": 1, "source": 1}
     assert downgrade["dropped_dirs"] == ["releases", "cq_ci"]
     assert Path(downgrade["backup"]).is_dir()
+
+
+# ---------------- 规则清单（#594） ----------------
+
+_RULE_TTL = """\
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix demo: <http://example.org/demo#> .
+demo:{id}_rule a sh:SPARQLRule .
+"""
+
+
+def _rules(files: dict | None = None, *, rules: tuple[str, ...] = ("R1",)) -> dict:
+    manifest = {
+        "manifest_version": 1,
+        "rules": [
+            {
+                "id": rid,
+                "title": f"规则 {rid}",
+                "home": "rules",
+                "ref": f"{rid}_rule.ttl",
+                "produces": [],
+                "depends_on": [],
+                "status": "active",
+            }
+            for rid in rules
+        ],
+    }
+    payload = {
+        "rules/manifest.json": json.dumps(manifest, ensure_ascii=False),
+        **{
+            f"rules/{rid}_rule.ttl": _RULE_TTL.format(id=rid)
+            for rid in rules
+        },
+    }
+    payload.update(files or {})
+    return payload
+
+
+def test_install_without_rules_manifest_warns_but_succeeds(tmp_path):
+    """老包没有 rules/manifest.json：照装，结果里带一条 warn。"""
+    src = make_pkg(tmp_path / "src", "p")
+    result = install(src, root=tmp_path / "domains")
+
+    assert result["installed"] is True
+    assert result["rules_manifest"]["present"] is False
+    assert result["rules_manifest"]["ok"] is True
+    assert "manifest" in result["rules_manifest"]["warning"]
+
+
+def test_install_with_valid_rules_manifest(tmp_path):
+    src = make_pkg(tmp_path / "src", "p", files=_rules())
+    result = install(src, root=tmp_path / "domains")
+
+    assert result["rules_manifest"]["present"] is True
+    assert result["rules_manifest"]["ok"] is True
+    assert result["rules_manifest"]["warning"] is None
+    assert result["rules_manifest"]["counts"]["declared"] == 1
+
+
+def test_install_rejects_inconsistent_rules_manifest(tmp_path):
+    """清单声明了规则、文件却没有：按 missing 语义拒绝装机，不落半成品。"""
+    src = make_pkg(tmp_path / "src", "p", files=_rules())
+    (src / "rules" / "R1_rule.ttl").unlink()
+    root = tmp_path / "domains"
+
+    with pytest.raises(InstallError, match="规则清单"):
+        install(src, root=root)
+
+    assert not (root / "p").exists()
+    assert not list((root / ".staging").glob("*"))
+
+
+def test_install_rejects_broken_rules_manifest(tmp_path):
+    """清单本身解析不了：拒绝安装，并报出具体错误。"""
+    src = make_pkg(
+        tmp_path / "src", "p",
+        files={"rules/manifest.json": "{not json"},
+    )
+
+    with pytest.raises(InstallError, match="规则清单"):
+        install(src, root=tmp_path / "domains")

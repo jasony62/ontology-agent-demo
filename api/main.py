@@ -4348,13 +4348,59 @@ def _source_ontology_target() -> tuple[Path, Path, str] | None:
     return source_dir, target, str(handle.name)
 
 
-def _record_ontology_candidate(item: dict, saved: dict) -> dict | None:
-    """采纳后生成源码补丁候选；写盘已成功，候选失败不反悔本次采纳。"""
+def _runtime_package_dir() -> Path | None:
+    """当前运行态领域包目录；拿不到就退回本体文件所在目录。"""
+    handle = DOMAINS.current()
+    try:
+        from config import load_config
+
+        return load_config().domain_dir(handle.name)
+    except Exception:  # noqa: BLE001 —— 只做路径分流，拿不到就不猜
+        onto = str(getattr(current_engine(), "onto_path", "") or "")
+        return Path(onto).parent if onto else None
+
+
+def _candidate_kind(saved_path: Path, package_dir: Path | None) -> tuple[str, Path | None]:
+    """#595：按保存路径分流候选类型。
+
+    `.owl` → 本体补丁；运行态包内的 `rules/*` 或 `adapter.py` → 规则补丁。
+    其余路径不猜，返回 ``("", None)``。规则补丁的第二个返回值是相对包目录的
+    路径，调用方据此映射到源码目录。
+    """
+    if saved_path.suffix.lower() == ".owl":
+        return "ontology_patch", None
+    if package_dir is None:
+        return "", None
+    try:
+        relative = saved_path.resolve().relative_to(package_dir.resolve())
+    except (OSError, ValueError):
+        return "", None
+    if relative.parts and relative.parts[0] == "rules":
+        return "rule_patch", relative
+    if relative.parts == ("adapter.py",):
+        return "rule_patch", relative
+    return "", None
+
+
+def _record_source_candidate(item: dict, saved: dict) -> dict | None:
+    """采纳后生成源码补丁候选；写盘已成功，候选失败不反悔本次采纳。
+
+    #595：落点按保存路径分流——本体改动生成 `ontology_patch`，落在
+    `rules/*.ttl` / `rules/manifest.json` / `adapter.py` 的改动生成 `rule_patch`
+    （全文替换，锚点校验与本体补丁相同）。
+    """
     target_info = _source_ontology_target()
     if not target_info:
         return None
-    source_dir, target, domain = target_info
+    source_dir, onto_target, domain = target_info
     saved_path = Path(str(saved.get("path") or ""))
+    kind, relative = _candidate_kind(saved_path, _runtime_package_dir())
+    if not kind:
+        return None
+    if kind == "rule_patch" and relative is not None:
+        target = source_dir / relative
+    else:
+        target = onto_target
     try:
         from domains.release import file_content_id
 
@@ -4363,12 +4409,13 @@ def _record_ontology_candidate(item: dict, saved: dict) -> dict | None:
         content = saved_path.read_text(encoding="utf-8")
     except OSError:
         return None
-    conflict = "" if target.is_file() else f"源码本体不存在：{target}；请先恢复源码"
+    label = "规则源码" if kind == "rule_patch" else "源码本体"
+    conflict = "" if target.is_file() else f"{label}不存在：{target}；请先恢复源码"
     try:
         from domains import fixation
 
         return fixation.create(
-            "ontology_patch",
+            kind,
             source_domain=domain,
             source_dir=source_dir,
             target_file=target,
@@ -4417,7 +4464,7 @@ def _advice_apply(item: dict):
             ))
         except HTTPException as exc:
             raise advice_disposition.ApplyBlocked(str(exc.detail), result) from exc
-        candidate = None if imported else _record_ontology_candidate(item, saved)
+        candidate = None if imported else _record_source_candidate(item, saved)
         return {
             "preflight": result,
             "save": _advice_write_summary(saved),

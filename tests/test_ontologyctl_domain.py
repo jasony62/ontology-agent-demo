@@ -329,3 +329,91 @@ def test_uninstall_same_microsecond_gets_unique_backup(ctl, runtime, tmp_path, m
     assert (taken / "keep.txt").read_text(encoding="utf-8") == "previous"
     assert (second_taken / "keep.txt").read_text(encoding="utf-8") == "second-precision"
     assert (Path(r["backup"]) / "__init__.py").is_file()
+
+
+# ---------------------------------------------------------------- export（#595）
+
+
+def test_export_copies_package_and_leaves_runtime_untouched(ctl, runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+    record_dir = runtime / ".installed"
+    record_dir.mkdir()
+    record = record_dir / "minimal.json"
+    record.write_text(json.dumps({"source": "/somewhere/minimal"}), encoding="utf-8")
+    before = sorted(p.relative_to(runtime).as_posix() for p in runtime.rglob("*"))
+    out = tmp_path / "takeout"
+
+    result = ctl._domain_export(_args(name="minimal", export_to=str(out), force=False))
+
+    assert result["ok"] is True
+    exported = out / "minimal"
+    assert result["target"] == str(exported.resolve())
+    assert (exported / "__init__.py").is_file()
+    assert (exported / "guide.json").is_file()
+    assert not (exported / "__pycache__").exists()
+    # 运行态副本原样：export 不写回、不搬走、不改安装记录。
+    after = sorted(p.relative_to(runtime).as_posix() for p in runtime.rglob("*"))
+    assert after == before
+    assert record.read_text(encoding="utf-8") == json.dumps({"source": "/somewhere/minimal"})
+
+
+def test_exported_package_can_be_installed(ctl, runtime, tmp_path, monkeypatch):
+    from domains.installer import install
+
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+    out = tmp_path / "takeout"
+    ctl._domain_export(_args(name="minimal", export_to=str(out), force=False))
+
+    installed = install(out / "minimal", root=tmp_path / "other")
+
+    assert installed["installed"] is True
+    assert installed["name"] == "minimal"
+
+
+def test_export_refuses_existing_target_without_force(ctl, runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+    out = tmp_path / "takeout"
+    existing = out / "minimal"
+    existing.mkdir(parents=True)
+    (existing / "keep.txt").write_text("mine", encoding="utf-8")
+
+    result = ctl._domain_export(_args(name="minimal", export_to=str(out), force=False))
+
+    assert result["ok"] is False
+    assert result["error_code"] == "CONFLICT"
+    assert "--force" in result["fix"]
+    assert (existing / "keep.txt").read_text(encoding="utf-8") == "mine"
+    assert not (existing / "__init__.py").exists()
+
+
+def test_export_force_replaces_existing_target(ctl, runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+    out = tmp_path / "takeout"
+    existing = out / "minimal"
+    existing.mkdir(parents=True)
+    (existing / "keep.txt").write_text("mine", encoding="utf-8")
+
+    result = ctl._domain_export(_args(name="minimal", export_to=str(out), force=True))
+
+    assert result["ok"] is True
+    assert result["replaced"] is True
+    assert not (existing / "keep.txt").exists()
+    assert (existing / "__init__.py").is_file()
+
+
+def test_export_requires_explicit_to(ctl, runtime, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+
+    result = ctl._domain_export(_args(name="minimal", export_to=None, force=False))
+
+    assert result["ok"] is False
+    assert result["error_code"] == "INVALID_ARGUMENT"
+
+
+def test_export_unknown_domain(ctl, runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+
+    result = ctl._domain_export(_args(name="nope", export_to=str(tmp_path), force=False))
+
+    assert result["ok"] is False
+    assert result["error_code"] == "DOMAIN_NOT_FOUND"

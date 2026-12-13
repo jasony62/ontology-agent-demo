@@ -707,3 +707,23 @@ def test_advice_validate_reports_requirement_warnings_without_changing_ok(ws):
     assert result["ok"] is True
     assert any("疑似违反" in item for item in result["warnings"])
     assert result["requirements"]["total"] >= 1
+
+
+def test_source_candidate_kind_routes_by_saved_path(tmp_path):
+    """#595：采纳回调按保存路径分流——.owl 走本体补丁，rules/* 与 adapter.py 走规则补丁。"""
+    package = tmp_path / "pkg"
+    package.mkdir()
+
+    assert M._candidate_kind(package / "demo.owl", package) == ("ontology_patch", None)
+    assert M._candidate_kind(package / "rules" / "R1_rule.ttl", package) == (
+        "rule_patch", Path("rules", "R1_rule.ttl"),
+    )
+    assert M._candidate_kind(package / "rules" / "manifest.json", package) == (
+        "rule_patch", Path("rules", "manifest.json"),
+    )
+    assert M._candidate_kind(package / "adapter.py", package) == (
+        "rule_patch", Path("adapter.py"),
+    )
+    # 不认识的路径不猜，避免把任意保存当成规则补丁。
+    assert M._candidate_kind(package / "notes.txt", package) == ("", None)
+    assert M._candidate_kind(tmp_path / "outside" / "R1.ttl", package) == ("", None)

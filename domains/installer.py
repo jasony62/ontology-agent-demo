@@ -40,6 +40,7 @@ __all__ = [
     "install",
     "package_content_hash",
     "tree_hash",
+    "unique_backup_path",
     "validate_package",
 ]
 
@@ -250,6 +251,23 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def unique_backup_path(root: str | Path, name: str) -> Path:
+    """备份目录的唯一落点：`<root>/<name>-<YYYYmmdd-HHMMSS>-<micro>`。
+
+    同一微秒内再次备份时追加可读序号（`-2`、`-3`），**绝不覆盖已有备份**
+    （#579：备份目录名是用户会去看、会复制路径的东西，用序号不用随机串）。
+    """
+    backup_root = Path(root)
+    backup_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    candidate = backup_root / f"{name}-{stamp}"
+    suffix = 1
+    while candidate.exists():
+        suffix += 1
+        candidate = backup_root / f"{name}-{stamp}-{suffix}"
+    return candidate
+
+
 # #577：重装是整体替换；覆盖前先采集「运行副本是不是比源包更新」的信号。
 # 只用于回报，不改变 `--force` 的覆盖语义。
 _DERIVED_SIGNAL_DIRS = ("releases", "cq_ci")
@@ -337,8 +355,8 @@ def install(
             # #577：趁 target 还在，先判断这次覆盖是不是把更新的运行副本换成旧版。
             content_downgrade = _content_downgrade(target, staging)
             backup_root = Path(backup_dir) if backup_dir else (root_path.parent / "backups" / "domains")
-            backup_root.mkdir(parents=True, exist_ok=True)
-            backup_path = backup_root / f"{pkg_name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            # #579：同一秒 / 同一微秒内连续覆盖要各留一份，备份名唯一化。
+            backup_path = unique_backup_path(backup_root, pkg_name)
             os.replace(target, backup_path)   # 原子移走旧版本，不删除
             if content_downgrade is not None:
                 content_downgrade["backup"] = str(backup_path)

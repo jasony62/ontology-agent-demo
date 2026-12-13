@@ -284,6 +284,8 @@ def _domain_uninstall(args) -> dict:
     import shutil
     from pathlib import Path
 
+    from domains.installer import unique_backup_path
+
     cfg = _load_cfg(args)
     name = args.name
     pkg = Path(cfg.root) / name
@@ -296,9 +298,8 @@ def _domain_uninstall(args) -> dict:
                       "请先 `domain use <其他领域>`，或加 --force 确认。"),
         }
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = Path(PROJECT_ROOT) / "backups" / "domains" / f"{name}-{stamp}"
-    backup.parent.mkdir(parents=True, exist_ok=True)
+    # #579：与 install 共用唯一化命名——同一秒内 install + uninstall 不会撞目录。
+    backup = unique_backup_path(Path(PROJECT_ROOT) / "backups" / "domains", name)
     shutil.move(str(pkg), str(backup))
     meta = Path(cfg.root) / ".installed" / f"{name}.json"
     if meta.is_file():

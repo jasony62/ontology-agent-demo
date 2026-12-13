@@ -255,6 +255,69 @@ def test_force_reinstall_from_running_copy_reports_no_downgrade(tmp_path):
     assert json.loads((target / "cq_tests.json").read_text(encoding="utf-8"))["content_version"] == 2
 
 
+# ---------------- #579：备份目录唯一化 ----------------
+
+
+def _freeze_installer_clock(monkeypatch):
+    """把 installer 的时钟钉在同一微秒，复现「连续重装」的命名冲突。"""
+    from datetime import datetime as real_datetime
+
+    import domains.installer as installer_mod
+
+    class FrozenDatetime:
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(2026, 12, 13, 9, 39, 47, 123456, tzinfo=tz)
+
+    monkeypatch.setattr(installer_mod, "datetime", FrozenDatetime)
+
+
+def test_force_install_same_microsecond_keeps_both_backups(tmp_path, monkeypatch):
+    """同一微秒内连续两次 --force：不崩，两份备份都在，内容各自正确。"""
+    _freeze_installer_clock(monkeypatch)
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    assert install(src, root=root)["backup"] is None
+
+    (src / "v.txt").write_text("v1", encoding="utf-8")
+    first = install(src, root=root, force=True)
+
+    _write_seed(root / "p", 2)
+    _write_seed(src, 1)
+    (src / "v.txt").write_text("v2", encoding="utf-8")
+    second = install(src, root=root, force=True)
+
+    b1, b2 = Path(first["backup"]), Path(second["backup"])
+    assert b1.is_dir() and b2.is_dir()
+    assert b1 != b2
+    assert b2.name == f"{b1.name}-2"
+    # 各自备份的是被覆盖前的运行副本。
+    assert not (b1 / "v.txt").exists()
+    assert (b2 / "v.txt").read_text(encoding="utf-8") == "v1"
+    assert json.loads((b2 / "cq_tests.json").read_text(encoding="utf-8"))["content_version"] == 2
+    # #577 契约：降级信号指向同一份真实备份。
+    assert second["content_downgrade"]["backup"] == str(b2)
+    assert Path(second["content_downgrade"]["backup"]).is_dir()
+
+
+def test_explicit_backup_dir_also_gets_unique_names(tmp_path, monkeypatch):
+    """显式 `backup_dir` 与默认路径共用同一套唯一化。"""
+    _freeze_installer_clock(monkeypatch)
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    backups = tmp_path / "my-backups"
+    install(src, root=root)
+
+    first = install(src, root=root, force=True, backup_dir=backups)
+    second = install(src, root=root, force=True, backup_dir=backups)
+
+    b1, b2 = Path(first["backup"]), Path(second["backup"])
+    assert b1.parent == backups
+    assert b2.parent == backups
+    assert b1.is_dir() and b2.is_dir()
+    assert b1 != b2
+
+
 # ---------------- 校验失败：都不该落盘 ----------------
 
 

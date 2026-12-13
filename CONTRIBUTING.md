@@ -30,7 +30,7 @@
 └── .github/workflows/   # ci.yml（后端+前端双 job）/ pages.yml（指南部署）
 ```
 
-技术栈：Python 3.10–3.12（owlready2 / owlrl / rdflib / FastAPI）+ Node 20（React 19 / Vite / TypeScript / Cytoscape）。
+技术栈：Python 3.10–3.12（owlready2 / owlrl / rdflib / FastAPI）+ Node 24（React 19 / Vite / TypeScript / Cytoscape）。
 
 ## 2. 本地开发环境
 

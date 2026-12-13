@@ -5,8 +5,10 @@
       目标位置；任何一步失败都清掉 staging，不会留下半成品。
     - **ONTO_FILE 必须在包内**：`ONTO_FILE = "../../etc/passwd"` 能把包外文件
       带进来，安装前用 resolve + relative_to 拒绝。
-    - **覆盖前先备份**：force 时把旧版本整体移到 backups/domains/<name>-<ts>/，
-      而不是删除——装错了还能拿回来。
+    - **覆盖前先备份**：force 时把旧版本整体移到
+      backups/domains/<name>-<YYYYmmdd-HHMMSS>-<micro>/，而不是删除——装错了还能
+      拿回来。备份名由 unique_backup_path() 生成，极短时间内连续重装（同一微秒）
+      会追加 -2、-3 后缀，不覆盖前一份。
     - **写安装记录**：root/.installed/<name>.json 保存来源、时间、内容哈希，
       供后续 list / 升级检测。
 

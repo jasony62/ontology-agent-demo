@@ -168,6 +168,93 @@ def test_force_backs_up_old_version(tmp_path):
     assert (root / "p" / "extra.txt").is_file()          # 目标里是新版本
 
 
+# ---------------- #577：覆盖降级信号 ----------------
+
+
+def _write_seed(pkg: Path, version: int) -> None:
+    (pkg / "cq_tests.json").write_text(json.dumps({
+        "schema_version": 1,
+        "content_version": version,
+        "cases": [],
+    }, ensure_ascii=False), encoding="utf-8")
+
+
+def _add_derived(pkg: Path) -> None:
+    (pkg / "releases").mkdir()
+    (pkg / "releases" / "manifest.json").write_text("{}", encoding="utf-8")
+    (pkg / "cq_ci").mkdir()
+    (pkg / "cq_ci" / "cq_test.json").write_text("{}", encoding="utf-8")
+
+
+def test_force_install_reports_content_downgrade(tmp_path):
+    """运行副本题库 v2 + 派生物，源包 v1：必须报降级并给出真实备份路径。"""
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    install(src, root=root)
+    target = root / "p"
+    _write_seed(target, 2)
+    _add_derived(target)
+    _write_seed(src, 1)
+
+    result = install(src, root=root, force=True)
+
+    downgrade = result["content_downgrade"]
+    assert downgrade["seed_version"] == {"target": 2, "source": 1}
+    assert downgrade["dropped_dirs"] == ["releases", "cq_ci"]
+    assert downgrade["backup"] == result["backup"]
+    backup = Path(downgrade["backup"])
+    assert backup.is_dir()
+    # 备份里保留的是被覆盖的 v2 副本（成果可恢复）。
+    assert json.loads((backup / "cq_tests.json").read_text(encoding="utf-8"))["content_version"] == 2
+    assert (backup / "releases").is_dir()
+    assert (backup / "cq_ci").is_dir()
+    # 运行副本确实被源包整体替换。
+    assert json.loads((target / "cq_tests.json").read_text(encoding="utf-8"))["content_version"] == 1
+    assert not (target / "releases").exists()
+
+
+def test_force_install_upgrade_reports_no_downgrade(tmp_path):
+    """目标 v1、源 v2（且源有派生物）：正常升级不报。"""
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    install(src, root=root)
+    _write_seed(root / "p", 1)
+    _write_seed(src, 2)
+    _add_derived(src)
+
+    result = install(src, root=root, force=True)
+
+    assert result["content_downgrade"] is None
+    assert result["replaced"] is True
+
+
+def test_first_install_reports_no_downgrade(tmp_path):
+    """首次安装没有「被覆盖的更新副本」，键存在且为 null。"""
+    src = make_pkg(tmp_path / "examples", "p")
+
+    result = install(src, root=tmp_path / "domains")
+
+    assert "content_downgrade" in result
+    assert result["content_downgrade"] is None
+
+
+def test_force_reinstall_from_running_copy_reports_no_downgrade(tmp_path):
+    """从运行副本自身重装：派生物与题库都保留，不误报降级。"""
+    src = make_pkg(tmp_path / "examples", "p")
+    root = tmp_path / "domains"
+    install(src, root=root)
+    target = root / "p"
+    _write_seed(target, 2)
+    _add_derived(target)
+
+    result = install(target, root=root, force=True)
+
+    assert result["content_downgrade"] is None
+    assert (target / "releases").is_dir()
+    assert (target / "cq_ci").is_dir()
+    assert json.loads((target / "cq_tests.json").read_text(encoding="utf-8"))["content_version"] == 2
+
+
 # ---------------- 校验失败：都不该落盘 ----------------
 
 

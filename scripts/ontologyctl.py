@@ -362,6 +362,29 @@ def _domain_use(args) -> dict:
     }
 
 
+def _downgrade_warning(name: str, downgrade: dict) -> str:
+    """把 `content_downgrade` 渲染成一句可读提示（CLI 结果最前方）。"""
+    seed = downgrade.get("seed_version") or {}
+    target, source = seed.get("target"), seed.get("source")
+    if isinstance(target, int) and isinstance(source, int) and target > source:
+        head = f"运行副本的题库版本 v{target} 高于源包 v{source}，重装后已回退为 v{source}"
+    elif isinstance(target, int) and source is None:
+        head = f"运行副本的题库版本 v{target}，源包没有题库，重装后题库会消失"
+    else:
+        head = "运行副本里有源包没有的派生物，重装后会被移除"
+    parts = [head]
+    dropped = downgrade.get("dropped_dirs") or []
+    if dropped:
+        parts.append("被移除的目录：" + "、".join(f"{item}/" for item in dropped))
+    backup = downgrade.get("backup")
+    if backup:
+        parts.append(
+            f"旧内容完整备份在 {backup}，如需保留请先从备份恢复 cq_tests.json "
+            "与 releases/、cq_ci/"
+        )
+    return f"领域 {name}：" + "；".join(parts)
+
+
 def _domain_install(args) -> dict:
     """安装领域包；首次安装时自动写默认领域，避免多领域歧义。"""
     from config import ConfigError
@@ -373,6 +396,14 @@ def _domain_install(args) -> dict:
         result = install(args.src, root=cfg.root, name=args.name, force=args.force)
     except ConfigError as exc:
         return {"ok": False, "error": str(exc)}
+    # #577：覆盖前检测到运行副本更新（题库版本或派生物）时，把可读提示放最前，
+    # 不改变 `--force` 的覆盖结果。
+    downgrade = result.get("content_downgrade")
+    if downgrade:
+        result = {
+            "warning": _downgrade_warning(result.get("name") or "", downgrade),
+            **result,
+        }
     result.setdefault("ok", True)
 
     # 仅"首次安装 + 没写过 default + 未显式指定 --to"时自动落默认：

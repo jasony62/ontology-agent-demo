@@ -8,11 +8,13 @@
    当前内容身份不同，批准直接拒绝并提示先重播。
 
 候选目录默认 `data/candidates/`（`ONTOLOGY_CANDIDATES_DIR` 可覆盖），
-每个候选一个 JSON 文件。三类候选共用同一份待确认清单：
+每个候选一个 JSON 文件。四类候选共用同一份待确认清单：
 
 - `ontology_patch`：采纳本体改进后生成的候选补丁（目标源码 `.owl`）；
 - `cq_graduation`：毕业题回写领域包 `cq_tests.json`；
-- `cq_export`：导出题目作为候选（目标 `cq_ci/cq_test.json`）。
+- `cq_export`：导出题目作为候选（目标 `cq_ci/cq_test.json`）；
+- `rule_patch`：规则类改动（目标 `rules/*.ttl` / `rules/manifest.json` /
+  `adapter.py`），全文替换，锚点校验与本体补丁相同（#595）。
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ __all__ = [
 
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE_ENV = "ONTOLOGY_CANDIDATES_DIR"
-KINDS = ("ontology_patch", "cq_graduation", "cq_export")
+KINDS = ("ontology_patch", "cq_graduation", "cq_export", "rule_patch")
 STATUSES = ("pending", "approved", "rejected")
 
 
@@ -112,7 +114,7 @@ def list_candidates(
 
 
 def summary(*, directory: str | os.PathLike | None = None) -> dict:
-    """待确认清单：三类候选各自计数；批准 / 拒绝过的也保留可追溯。"""
+    """待确认清单：四类候选各自计数；批准 / 拒绝过的也保留可追溯。"""
     items = list_candidates(directory=directory)
     by_kind = {kind: 0 for kind in KINDS}
     by_status = {status: 0 for status in STATUSES}
@@ -240,6 +242,23 @@ def _apply_ontology(item: dict, target: Path) -> dict:
     return {"written": str(target), "kind": "ontology_patch"}
 
 
+def _apply_rule_patch(item: dict, target: Path) -> dict:
+    """规则类改动：``rules/*.ttl`` / ``rules/manifest.json`` / ``adapter.py``。
+
+    与本体补丁同一形状（``{"content": ..., "mode": "replace"}``），锚点校验
+    由 ``_check_anchor`` 统一处理；一次变更涉及多文件时生成多个单文件候选，
+    半状态交给 ``rules check`` 兜住（#595）。
+    """
+    payload = item.get("payload") or {}
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise FixationError(
+            "规则候选缺少 payload.content（完整规则文件 / adapter.py 文本）"
+        )
+    _atomic_write_text(target, content)
+    return {"written": str(target), "kind": "rule_patch"}
+
+
 def _apply_cq_graduation(item: dict, target: Path) -> dict:
     payload = item.get("payload") or {}
     seed = payload.get("seed")
@@ -360,6 +379,8 @@ def approve(
         applied = _apply_cq_graduation(item, target)
     elif kind == "cq_export":
         applied = _apply_cq_export(item, target)
+    elif kind == "rule_patch":
+        applied = _apply_rule_patch(item, target)
     else:
         raise FixationError(f"未知候选类型：{kind!r}")
 

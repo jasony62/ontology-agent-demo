@@ -41,6 +41,7 @@ from domains.registry import (
 __all__ = [
     "InstallError",
     "check_rules_manifest",
+    "export_package",
     "install",
     "package_content_hash",
     "tree_hash",
@@ -462,4 +463,63 @@ def install(
         "content_downgrade": content_downgrade,
         # #594：无清单也保留键（present=false + warning）。
         "rules_manifest": rules_manifest,
+    }
+
+
+# ---------------------------------------------------------------- 导出
+
+
+def export_package(
+    src: str | os.PathLike,
+    to: str | os.PathLike,
+    *,
+    name: str | None = None,
+    force: bool = False,
+) -> dict:
+    """#595：把包整包另存到 ``<to>/<name>``，纯只读、不回写用户源。
+
+    与 ``install`` 的区别：这是**用户主动带走**的交付通道，不做契约校验、不改
+    安装记录、不碰运行态副本；``install --force`` 自动生成的 ``backups/`` 仍是
+    应急回滚通道，两者分工不同。``to`` 必须由调用方显式给出，绝不默认写回
+    安装记录的 ``source``。
+    """
+    src_path = Path(src).expanduser().resolve()
+    to_path = Path(to).expanduser().resolve()
+    pkg_name = check_domain_name(name or src_path.name)
+    if not src_path.is_dir():
+        raise InstallError(f"源包不存在或不是目录：{src_path}")
+
+    target = to_path / pkg_name
+    if target.exists() and not force:
+        raise InstallError(
+            f"目标已存在：{target}（确实要覆盖请加 --force）"
+        )
+
+    to_path.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    staging = to_path / f".{pkg_name}.export-{token}"
+    previous = to_path / f".{pkg_name}.old-{token}"
+    try:
+        shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
+        replaced = target.exists()
+        if replaced:
+            os.replace(target, previous)   # 先移走，失败还能还原
+        try:
+            os.replace(staging, target)
+        except Exception:
+            if replaced and previous.exists():
+                os.replace(previous, target)
+            raise
+        if replaced:
+            shutil.rmtree(previous, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return {
+        "exported": True,
+        "name": pkg_name,
+        "source": str(src_path),
+        "target": str(target),
+        "replaced": replaced,
     }

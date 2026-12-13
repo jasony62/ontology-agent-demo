@@ -784,8 +784,50 @@ def _domain_replay(args) -> dict:
     return {**result, "exit_code": 0 if result.get("ok") else 1}
 
 
+def _domain_export(args) -> dict:
+    """#595：只读整包导出，产出 ``<to>/<name>/``。
+
+    三条边界写死：必须显式 ``--to``（绝不默认写回安装记录的 ``source``）；
+    目标已存在要 ``--force``；不修改安装记录 / 默认领域 / 运行态副本。
+    """
+    from config import ConfigError
+    from domains.installer import export_package
+
+    try:
+        name, pkg_dir, cfg = _resolve_domain_target(args)
+    except ValueError as exc:
+        return cli_contract.fail(
+            "DOMAIN_NOT_FOUND", str(exc),
+            fix="python scripts/ontologyctl.py domain list",
+        )
+    destination = getattr(args, "export_to", None)
+    if not destination:
+        return cli_contract.fail(
+            "INVALID_ARGUMENT",
+            "--to 是必填项：export 不会默认写回安装来源",
+            fix=f"python scripts/ontologyctl.py domain export --name {name} --to <dir>",
+        )
+    try:
+        result = export_package(
+            pkg_dir, destination, name=name,
+            force=bool(getattr(args, "force", False)),
+        )
+    except ConfigError as exc:
+        exists = "已存在" in str(exc)
+        return cli_contract.fail(
+            "CONFLICT" if exists else "INVALID_ARGUMENT",
+            str(exc),
+            fix=(
+                f"python scripts/ontologyctl.py domain export --name {name} "
+                f"--to {destination} --force"
+            ),
+        )
+    result.update({"ok": True, "root": str(cfg.root)})
+    return result
+
+
 def cmd_domain(args) -> dict:
-    """领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay。"""
+    """领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay / export。"""
     from config import ConfigError
 
     action = getattr(args, "domain_action", None)
@@ -808,6 +850,8 @@ def cmd_domain(args) -> dict:
             return _domain_scaffold(args)
         if action == "replay":
             return _domain_replay(args)
+        if action == "export":
+            return _domain_export(args)
         if action == "candidates":
             return cmd_candidates(args)
         return cli_contract.fail(
@@ -903,7 +947,7 @@ def _add_domain_actions(parser, common) -> None:
         parents=[common],
     )
     csub = candidates.add_subparsers(dest="candidates_action", required=True)
-    csub.add_parser("list", help="待确认清单（三类候选汇总）", parents=[common])
+    csub.add_parser("list", help="待确认清单（四类候选汇总）", parents=[common])
     cap = csub.add_parser("approve", help="人工批准：写源码后尝试重装", parents=[common])
     cap.add_argument("candidate_id", help="候选 id（c-...）")
     cap.add_argument("--actor", default="human", help="批准人（写入审计字段）")
@@ -912,6 +956,17 @@ def _add_domain_actions(parser, common) -> None:
     crej = csub.add_parser("reject", help="拒绝候选（不写源码）", parents=[common])
     crej.add_argument("candidate_id", help="候选 id（c-...）")
     crej.add_argument("--actor", default="human", help="操作人")
+
+    export = dsub.add_parser(
+        "export", help="只读导出运行态副本（另存带走，不回写用户源）", parents=[common]
+    )
+    export.add_argument("--name", required=True, help="已安装的领域名")
+    # dest 不能叫 to：`_load_cfg` 用 args.to 表示运行态 root，而这里的 --to
+    # 是导出目的地；混用会让导出目标被误当成另一个运行态 root。
+    export.add_argument("--to", dest="export_to", required=True,
+                        help="导出父目录，产出 <to>/<name>/")
+    export.add_argument("--force", action="store_true",
+                        help="目标已存在时覆盖（先暂存，失败不毁旧目录）")
 
 
 def _add_release_actions(parser, common) -> None:

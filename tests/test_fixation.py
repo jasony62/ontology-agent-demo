@@ -88,7 +88,7 @@ def test_graduation_candidate_only_merges_graduated_cases(tmp_path):
     assert "Q3" not in result["seed_case_ids"]
 
 
-def test_candidate_summary_groups_three_kinds(tmp_path):
+def test_candidate_summary_groups_four_kinds(tmp_path):
     directory = tmp_path / "candidates"
     for kind in fixation.KINDS:
         target = tmp_path / f"{kind}.txt"
@@ -103,12 +103,74 @@ def test_candidate_summary_groups_three_kinds(tmp_path):
             directory=directory,
         )
     summary = fixation.summary(directory=directory)
-    assert summary["pending"] == 3
+    assert summary["pending"] == 4
     assert summary["by_kind"] == {
         "ontology_patch": 1,
         "cq_graduation": 1,
         "cq_export": 1,
+        "rule_patch": 1,
     }
+
+
+# ---------------------------------------------------------------- rule_patch（#595）
+
+
+def _rule_candidate(tmp_path, *, content: str = "new-rule\n"):
+    target = tmp_path / "source" / "rules" / "R2a_cert.ttl"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("old-rule\n", encoding="utf-8")
+    return fixation.create(
+        "rule_patch",
+        source_domain="demo",
+        source_dir=tmp_path / "source",
+        target_file=target,
+        base_content_id=file_content_id(target),
+        target_content_id=file_content_id(target),
+        summary="补一条有效期边界",
+        payload={"content": content, "mode": "replace"},
+        directory=tmp_path / "candidates",
+    ), target
+
+
+def test_rule_patch_is_a_candidate_until_approved(tmp_path):
+    item, target = _rule_candidate(tmp_path)
+    assert item["kind"] == "rule_patch"
+    assert target.read_text(encoding="utf-8") == "old-rule\n"
+
+    result = fixation.approve(
+        item["id"], directory=tmp_path / "candidates", install=False,
+    )
+
+    assert target.read_text(encoding="utf-8") == "new-rule\n"
+    assert result["applied"]["kind"] == "rule_patch"
+    assert result["candidate"]["status"] == "approved"
+
+
+def test_rule_patch_anchor_conflict_rejects_approval(tmp_path):
+    item, target = _rule_candidate(tmp_path)
+    target.write_text("rule-changed-during-training\n", encoding="utf-8")
+
+    with pytest.raises(fixation.FixationError, match="重播"):
+        fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
+    assert target.read_text(encoding="utf-8") == "rule-changed-during-training\n"
+
+
+def test_rule_patch_requires_content(tmp_path):
+    target = tmp_path / "source" / "rules" / "R1.ttl"
+    target.parent.mkdir(parents=True)
+    target.write_text("old\n", encoding="utf-8")
+    item = fixation.create(
+        "rule_patch",
+        source_domain="demo",
+        target_file=target,
+        base_content_id=file_content_id(target),
+        summary="空候选",
+        payload={"content": "   "},
+        directory=tmp_path / "candidates",
+    )
+
+    with pytest.raises(fixation.FixationError, match="payload.content"):
+        fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
 
 
 def test_approve_passes_downgrade_signal_when_reinstall_falls_back_to_record(tmp_path, monkeypatch):

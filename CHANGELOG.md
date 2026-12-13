@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-13
+
 ### Added
 
 - **发布清单与版本序列（#563）**：新增 `domains/release.py` 与 `ontologyctl release create|list|show|diff`，在源码侧 `releases/manifest.json`（`ONTOLOGY_RELEASE_MANIFEST` 可覆盖）登记每版的发布版本、`previous` 指针、生成时间、领域包 `PLUGIN_API` 与本体 / 题库 / 领域包三块内容身份（统一 `sha256:...`）。内容身份只记指纹不复制内容；`diff` 按内容身份对照两版，`show` 用当前内容身份反查发布版本（匹配不到如实报「未知」，不猜最近一版）。训练轮 `round_opened` / `round_closed` 新增可选 `base_content_id` / `result_content_id` 版本锚，`training_write` 自动填充、`list_rounds` 暴露；产物仓切片 `slice.json` 增 `round_anchors` 与 `release_version`。跨版本自动切换不做。

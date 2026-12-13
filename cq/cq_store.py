@@ -440,6 +440,8 @@ def assertion_summary(regression: dict | None) -> str:
 CASE_FIELDS = frozenset({
     "id", "short_id", "cq", "expected_type", "status", "requirement",
     "regression", "rule", "coverage_cache",
+    # #597：例类（positive / negative / boundary）；缺省回退题型 / 断言推断。
+    "case_kind",
     # #285：审核门控字段；缺省 = 免审（存量题零影响）。
     "review",
     # #437：题目来源，指向顶层 sources[].id；缺省归入隐式 legacy。
@@ -651,6 +653,19 @@ def _validate_case(index: int, case: dict) -> None:
             f"合法值：{' / '.join(EXPECTED_TYPE_VALUES)}"
         )
     case["expected_type"] = expected_type or EXPECTED_TYPE_UNKNOWN
+    case_kind = str(case.get("case_kind") or "").strip()
+    if case_kind:
+        # #597：枚举只有一处来源（rules coverage 的矩阵列），这里不另造常量。
+        from domains.rules_catalog import CASE_KINDS
+
+        if case_kind not in CASE_KINDS:
+            raise ValueError(
+                f"{ref}.case_kind 非法：{case_kind!r}；"
+                f"合法值：{' / '.join(CASE_KINDS)}"
+            )
+    else:
+        # 缺省不注入默认值：存量题与「没写例类」的题零影响，由 coverage 推断。
+        case.pop("case_kind", None)
     status = str(case.get("status") or "").strip()
     if status and status not in STATUS_CONTRACT_VALUES:
         raise ValueError(

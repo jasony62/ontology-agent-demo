@@ -220,17 +220,30 @@ def test_normalize_negative_hint():
         ({"regression": {"expect": {"type": "set_exact", "values": []}}}, "negative"),
         ({"regression": {"expect": True}}, "positive"),
         ({"regression": {"expect": {"type": "set_exact", "values": ["x"]}}}, "positive"),
+        # #597：显式 case_kind 优先，非法值按「没写」继续回退推断。
+        ({"case_kind": "boundary"}, "boundary"),
+        ({"case_kind": "positive", "expected_type": "negative"}, "positive"),
+        ({"case_kind": "edge", "expected_type": "negative"}, "negative"),
         ({"regression": {}}, "unknown"),
         ({}, "unknown"),
     ],
 )
-def test_infer_example_kind(case, expected):
-    assert M.infer_example_kind(case) == expected
+def test_infer_case_kind(case, expected):
+    assert M.infer_case_kind(case) == expected
 
 
 def test_explicit_hint_wins():
     case = {"regression": {"expect": {"values": ["x"]}}}
-    assert M.infer_example_kind(case, "negative") == "negative"
+    assert M.infer_case_kind(case, "negative") == "negative"
+
+
+def test_explicit_case_kind_wins_over_hint():
+    """题集字段比 free-text 提示更可信：rule 写「反例」但声明 boundary 就按 boundary。"""
+    assert M.infer_case_kind({"case_kind": "boundary"}, "negative") == "boundary"
+
+
+def test_boundary_hint_counts():
+    assert M.infer_case_kind({}, "boundary") == "boundary"
 
 
 # ---------------------------------------------------------------- 覆盖对账
@@ -301,3 +314,55 @@ def test_coverage_counts_missing_rule_as_not_covered(pkg):
     r6a = next(row for row in report["matrix"] if row["id"] == "R6a")
     assert r6a["missing"] is True
     assert r6a["positive"] == r6a["negative"] == r6a["boundary"] == 0
+
+
+# ---------------------------------------------------------------- 例类字段（#597）
+
+
+def _append_case(pkg: Path, case: dict) -> None:
+    path = pkg / "cq_tests.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["cases"].append(case)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_explicit_case_kind_enters_boundary_column(pkg):
+    """#597：显式 boundary 进矩阵，all_three 随之变化，且不再输出「测不了」标记。"""
+    _append_case(pkg, {
+        "id": "T-B1", "cq": "边界题", "rule": "R1 边界", "case_kind": "boundary",
+    })
+
+    report = M.coverage(pkg)
+
+    r1 = next(row for row in report["matrix"] if row["id"] == "R1")
+    assert (r1["positive"], r1["negative"], r1["boundary"]) == (3, 2, 1)
+    assert report["coverage"]["all_three"] == {
+        "covered": 1, "total": 9, "ratio": 0.111,
+    }
+    assert "R1" not in report["gaps"]["no_boundary"]
+    # 含 case_kind 的题集：边界例已是显式数据，不保留「推断不出来」的标记。
+    assert "boundary_inferrable" not in report
+
+
+def test_case_kind_field_overrides_text_hint(pkg):
+    """rule 文本写「反例」，但声明 boundary：矩阵按声明计。"""
+    _append_case(pkg, {
+        "id": "T-B2", "cq": "边界题", "rule": "R5 反例", "case_kind": "boundary",
+    })
+
+    report = M.coverage(pkg)
+
+    r5 = next(row for row in report["matrix"] if row["id"] == "R5")
+    assert (r5["negative"], r5["boundary"]) == (1, 1)
+
+
+def test_legacy_cases_keep_boundary_inferrable_false(pkg):
+    """老包（无 case_kind）逐字兼容：矩阵不变、仍带 boundary_inferrable: false。"""
+    report = M.coverage(pkg)
+
+    assert report["boundary_inferrable"] is False
+    assert report["coverage"]["any_positive"]["ratio"] == 0.778
+    assert report["coverage"]["all_three"]["ratio"] == 0.0
+    assert report["gaps"]["no_boundary"] == [
+        "R1", "R2", "R2a", "R2b", "R3", "R4", "R5", "R6", "R6a",
+    ]

@@ -557,17 +557,21 @@ CQ_SUMMARY = {
     "by_type": {"retrieval": 20},
     "located": 18,
     "answerable": 16,
-    "gap": 4,
+    "gap": 2,
 }
 
 
-def _cq_http_body() -> dict:
+def _cq_http_body_with(cases: list[dict], summary: dict) -> dict:
     return {
         "ontology_id": "agent_task",
         "suite": "agent_task",
-        "summary": CQ_SUMMARY,
-        "cases": _http_cases(),
+        "summary": summary,
+        "cases": cases,
     }
+
+
+def _cq_http_body() -> dict:
+    return _cq_http_body_with(_http_cases(), CQ_SUMMARY)
 
 
 def _cq_local_env(tmp_path: Path, cases: list[dict]) -> dict[str, str]:
@@ -658,6 +662,8 @@ def test_585_cases_local_derived_fields_are_null(tmp_path):
     first = out["cases"][0]
     assert first["located"] is None and first["answerable"] is None
     assert first["cq"] == "问题 1"
+    # 有数据时不该多一行噪声：空集提示只属于空集。
+    assert "hint" not in out
 
 
 def test_585_cases_local_reads_imported_workspace(tmp_path):
@@ -904,9 +910,11 @@ def test_585_advice_list_local_filters_and_limits(tmp_path):
     out = _json(pending.stdout)
     assert out["channel"] == "local" and out["returned"] == 1
     assert out["proposals"][0]["id"] == "P1"
+    assert "hint" not in out
 
     assert approved.returncode == 0
-    assert _json(approved.stdout)["returned"] == 0
+    # 过滤成空 ≠ 本地没有资产：不该冒充空集提示。
+    assert "hint" not in _json(approved.stdout)
 
     assert limited.returncode == 0
     assert _json(limited.stdout)["truncated"] is False
@@ -941,6 +949,8 @@ def test_585_advice_show_local(tmp_path):
     assert out["proposal"]["id"] == "P1"
     assert out["proposal"]["title"] == "补一条公理"
     assert "actions" in out
+    # 只读入口：动作归属要说清楚，别让智能体去找不存在的 CLI 处置参数。
+    assert "工作台" in out["hint"] and "MCP" in out["hint"]
 
 
 def test_585_advice_show_request_id_is_not_found():
@@ -965,3 +975,118 @@ def test_585_read_commands_emit_single_json_object(tmp_path):
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip().startswith("{")
         _json(proc.stdout)          # 一行一个 JSON，没有裸 print 混入
+
+
+# ---------------------------------------------------------------- #585 输出自证
+#
+# 空集可以返回 ok:true，但必须说清「哪份身份为空」，且不得把用户再送回同一通道；
+# --answerable 与 counts.gap 是两个口径（结论有无 / 证据有无），不能读成一个。
+
+
+def test_585_local_empty_cases_list_self_explains(tmp_path):
+    env = _cq_local_env(tmp_path, [])
+    proc = _run("ontologyctl.py", "cq", "cases", "list", "--local", env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["total"] == 0 and out["returned"] == 0
+    assert out["ontology_id"] in out["hint"]
+    assert "cq_set.json" in out["hint"]
+    assert "cq cases list 查可用题目 id" not in out["hint"]
+
+
+def test_585_local_empty_case_show_points_at_the_copies(tmp_path):
+    env = _cq_local_env(tmp_path, [])
+    proc = _run("ontologyctl.py", "cq", "cases", "show", "T2-01", "--local",
+                env_extra=env)
+
+    assert proc.returncode == 1
+    out = _json(proc.stdout)
+    assert out["error_code"] == "NOT_FOUND"
+    assert "cq_set.json" in out["hint"]
+    # 空存储下「用 cq cases list 查 id」会绕回同一通道的另一个空集。
+    assert "用 cq cases list 查可用题目 id" not in out["hint"]
+    assert "HTTP" in out["hint"]
+
+
+def test_585_local_empty_advice_list_self_explains(tmp_path):
+    env = _cq_local_env(tmp_path, [])
+    proc = _run("ontologyctl.py", "advice", "list", "--local", env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["returned"] == 0
+    assert out["ontology_id"] in out["hint"]
+    assert "ontology_proposals.json" in out["hint"]
+
+
+def test_585_local_empty_advice_show_points_at_the_copies(tmp_path):
+    env = _cq_local_env(tmp_path, [])
+    proc = _run("ontologyctl.py", "advice", "show", "P1", "--local", env_extra=env)
+
+    assert proc.returncode == 1
+    out = _json(proc.stdout)
+    assert out["error_code"] == "NOT_FOUND"
+    assert "ontology_proposals.json" in out["hint"]
+    assert "HTTP" in out["hint"]
+
+
+def test_585_unlocated_filter_matches_gap():
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        proc = _run("ontologyctl.py", "cq", "cases", "list", "--unlocated",
+                    api_base=f"http://127.0.0.1:{stub.port}")
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["returned"] == out["counts"]["gap"] == 2
+    assert all(item["located"] is False for item in out["cases"])
+    assert out["counts"] == CQ_SUMMARY            # 过滤不裁元信息
+
+
+def test_585_unlocated_local_is_invalid_argument(tmp_path):
+    env = _cq_local_env(tmp_path, _http_cases())
+    proc = _run("ontologyctl.py", "cq", "cases", "list", "--local", "--unlocated",
+                env_extra=env)
+
+    assert proc.returncode == 5
+    out = _json(proc.stdout)
+    assert out["error_code"] == "INVALID_ARGUMENT"
+    assert "--unlocated" in out["error"]
+    assert "--local" in out["error"]
+
+
+def test_585_answerable_no_without_conclusions_explains_gap_is_other():
+    cases = [{**_http_cases()[index], "answerable": False} for index in range(4)]
+    summary = {"total": 4, "located": 4, "answerable": 0, "gap": 0}
+    with _Stub({CQ_URL: (200, _cq_http_body_with(cases, summary))}) as stub:
+        proc = _run("ontologyctl.py", "cq", "cases", "list", "--answerable", "no",
+                    api_base=f"http://127.0.0.1:{stub.port}")
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["returned"] == 4
+    assert "coverage_cache.conclusion" in out["hint"]
+    assert "--unlocated" in out["hint"]
+
+
+def test_585_answerable_mixed_data_keeps_true_cases():
+    cases = [
+        {**_http_cases()[0], "id": "A1", "answerable": True},
+        {**_http_cases()[1], "id": "A2", "answerable": True},
+        {**_http_cases()[2], "id": "A3", "answerable": False},
+        {**_http_cases()[3], "id": "A4", "answerable": False},
+    ]
+    summary = {"total": 4, "located": 4, "answerable": 2, "gap": 0}
+    with _Stub({CQ_URL: (200, _cq_http_body_with(cases, summary))}) as stub:
+        base = f"http://127.0.0.1:{stub.port}"
+        yes = _run("ontologyctl.py", "cq", "cases", "list", "--answerable", "yes",
+                   api_base=base)
+        no = _run("ontologyctl.py", "cq", "cases", "list", "--answerable", "no",
+                  api_base=base)
+
+    assert yes.returncode == 0 and no.returncode == 0
+    yes_out, no_out = _json(yes.stdout), _json(no.stdout)
+    assert [item["id"] for item in yes_out["cases"]] == ["A1", "A2"]
+    assert [item["id"] for item in no_out["cases"]] == ["A3", "A4"]
+    # 有结论时不该给「尚无结论」的提示。
+    assert "hint" not in yes_out and "hint" not in no_out

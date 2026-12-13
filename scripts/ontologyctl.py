@@ -987,7 +987,12 @@ def _add_cq_actions(parser, common) -> None:
     cl.add_argument("--type", dest="expected_type", default="",
                     help="按题型过滤：retrieval / derived / counting / negative / unknown")
     cl.add_argument("--answerable", choices=("yes", "no"), default=None,
-                    help="按可答性过滤（需要派生视图；--local 不可用）")
+                    help="按「是否已有结论」过滤（coverage_cache.conclusion > 0；"
+                         "--local 不可用）。注意：counts.gap 是「未定位题数」"
+                         "（located=false），不是本参数")
+    cl.add_argument("--unlocated", action="store_true",
+                    help="只列未定位题（located=false，即 counts.gap 那几题；"
+                         "需要派生视图；--local 不可用）")
     cl.add_argument("--limit", type=_nonneg_int, default=None,
                     help="最多返回多少条（缺省 20；0 = 不限）")
     cl.add_argument(
@@ -1638,16 +1643,22 @@ def _cq_case_filters(args, *, local: bool) -> dict:
             f"--type 非法：{expected_type!r}；只接受 {' / '.join(EXPECTED_TYPE_VALUES)}"
         )
     answerable = getattr(args, "answerable", None)
-    if answerable is not None and local:
-        raise ValueError(
-            "--answerable 需要派生视图（located / answerable），--local 不可得；"
-            "去掉 --local 再按可答性过滤"
-        )
+    unlocated = bool(getattr(args, "unlocated", False))
+    for option, used in (
+        ("--answerable", answerable is not None),
+        ("--unlocated", unlocated),
+    ):
+        if used and local:
+            raise ValueError(
+                f"{option} 需要派生视图（located / answerable），--local 不可得；"
+                "去掉 --local 再过滤"
+            )
     return {
         "status": status,
         "review": review,
         "expected_type": expected_type,
         "answerable": None if answerable is None else answerable == "yes",
+        "unlocated": unlocated,
     }
 
 
@@ -1659,7 +1670,8 @@ def _case_review_state(item: dict) -> str:
 
 
 def _filter_cases(records: list[dict], *, status: str, review: str,
-                  expected_type: str, answerable: bool | None) -> list[dict]:
+                  expected_type: str, answerable: bool | None,
+                  unlocated: bool = False) -> list[dict]:
     matched = []
     for item in records:
         if status and str(item.get("status") or "") != status:
@@ -1670,6 +1682,9 @@ def _filter_cases(records: list[dict], *, status: str, review: str,
             continue
         # `is not`：本地派生字段为 None，不能与 False 混淆。
         if answerable is not None and item.get("answerable") is not answerable:
+            continue
+        # 同上：`is False` 才是「服务端明确说未定位」，None（--local）不该被放进来。
+        if unlocated and item.get("located") is not False:
             continue
         matched.append(item)
     return matched
@@ -1716,7 +1731,7 @@ def _cq_cases_list(args) -> dict:
         available=CQ_CASE_AVAILABLE,
     )
     page, meta = cli_contract.paginate(picked, getattr(args, "limit", None))
-    return {
+    result = {
         "ok": True,
         "channel": channel,
         "ontology_id": ontology_id,
@@ -1726,6 +1741,21 @@ def _cq_cases_list(args) -> dict:
         **meta,
         "cases": page,
     }
+    # 空集是事实，但必须说明是哪份身份为空：否则 `total:0` 与「题集本来就空」
+    # 无法区分，而 ENV_UNREACHABLE 的 hint 恰恰指引用户改用 --local。
+    if local and not records:
+        result["hint"] = (
+            f"本地 CQ 集为空：存储身份 {ontology_id} 下没有 cq_set.json（或其中没有题目）。"
+            "导入态尚未建题时属正常；若预期有题，确认 HTTP 服务与 --local 指向同一副本"
+            "（data/workspaces/_current.json 与服务的 cwd）。"
+        )
+    elif filters["answerable"] is not None and counts.get("answerable") == 0:
+        # 两个口径被读成一个：answerable=结论有无，counts.gap=定位有无。
+        result["hint"] = (
+            "全部题目尚无结论（coverage_cache.conclusion 全 0），"
+            "所以 --answerable 两侧都是这个结果；要抓未定位题请用 --unlocated"
+        )
+    return result
 
 
 def _cq_cases_show(args) -> dict:
@@ -1755,6 +1785,14 @@ def _cq_cases_show(args) -> dict:
         (item for item in records if str(item.get("id") or "") == case_id), None,
     )
     if match is None:
+        if local and not records:
+            # 空存储时「用 cq cases list 查 id」会绕回同一通道的另一个空集。
+            return _case_not_found(
+                case_id, channel=channel,
+                hint=f"本地存储身份 {ontology_id} 下没有 cq_set.json（或其中没有题目），"
+                     "不是 id 写错；"
+                     "换 HTTP 通道或确认两份副本是否一致",
+            )
         return _case_not_found(case_id, channel=channel)
     picked, fields = cli_contract.select_fields(
         [match], getattr(args, "fields", ""), CQ_CASE_SHOW_FIELDS,
@@ -1771,11 +1809,12 @@ def _cq_cases_show(args) -> dict:
 
 
 def _case_not_found(case_id: str, *, channel: str,
-                    http_status: int | None = None, detail: str = "") -> dict:
+                    http_status: int | None = None, detail: str = "",
+                    hint: str = "") -> dict:
     return cli_contract.fail(
         "NOT_FOUND", detail or f"题目不存在：{case_id}",
         fix="python scripts/ontologyctl.py cq cases list",
-        hint="用 cq cases list 查可用题目 id",
+        hint=hint or "用 cq cases list 查可用题目 id",
         http_status=http_status, channel=channel,
     )
 
@@ -1927,7 +1966,8 @@ def _advice_local_identity() -> tuple[object, str]:
 
 def _advice_list(args) -> dict:
     filters = _advice_filters(args)
-    if getattr(args, "local", False):
+    local = bool(getattr(args, "local", False))
+    if local:
         from advice import store as advice_store
 
         _handle, ontology_id = _advice_local_identity()
@@ -1968,15 +2008,24 @@ def _advice_list(args) -> dict:
         result["requests"] = list(body.get("requests") or [])
     if body.get("updated_at") is not None:
         result["updated_at"] = body.get("updated_at")
+    if local and not (body.get("counts") or {}).get("total"):
+        # counts.total 是过滤前总数：过滤成空是正常结果，不冒充「本地没有资产」。
+        result["hint"] = (
+            f"本地建议资产为空：存储身份 {ontology_id} 下没有 ontology_proposals.json（或其中没有建议）。"
+            "导入态尚未提建议时属正常；若预期有建议，确认 HTTP 服务与 --local 指向同一副本"
+            "（data/workspaces/_current.json 与服务的 cwd）。"
+        )
     return result
 
 
 def _advice_not_found(proposal_id: str, message: str, *, channel: str,
-                      http_status: int | None = None) -> dict:
+                      http_status: int | None = None, hint: str = "") -> dict:
     return cli_contract.fail(
         "NOT_FOUND", message or f"改进建议不存在：{proposal_id}",
         fix="python scripts/ontologyctl.py advice list",
-        hint="建议 id 用 advice list 查；请求单 id 请用 advice list --request-status pending",
+        hint=hint or (
+            "建议 id 用 advice list 查；请求单 id 请用 advice list --request-status pending"
+        ),
         http_status=http_status, channel=channel,
     )
 
@@ -1985,7 +2034,8 @@ def _advice_show(args) -> dict:
     proposal_id = str(getattr(args, "proposal_id", "") or "").strip()
     if not proposal_id:
         raise ValueError("请给出建议 id（如 P1）")
-    if getattr(args, "local", False):
+    local = bool(getattr(args, "local", False))
+    if local:
         from advice import disposition as advice_disposition
         from advice import store as advice_store
 
@@ -1993,7 +2043,15 @@ def _advice_show(args) -> dict:
         try:
             data = advice_store.detail(ontology_id, proposal_id)
         except ValueError as exc:
-            return _advice_not_found(proposal_id, str(exc), channel="local")
+            hint = ""
+            if not (advice_store.read(ontology_id).get("proposals") or []):
+                hint = (
+                    f"本地存储身份 {ontology_id} 下没有 ontology_proposals.json（或其中没有建议），"
+                    "不是 id 写错；换 HTTP 通道或确认两份副本是否一致"
+                )
+            return _advice_not_found(
+                proposal_id, str(exc), channel="local", hint=hint,
+            )
         body = {
             **data,
             "actions": advice_disposition.actions_for(data.get("proposal") or {}),
@@ -2036,6 +2094,8 @@ def _advice_show(args) -> dict:
     }
     if "actions" in body:
         result["actions"] = body["actions"]
+        # 四动作是给工作台 / MCP 的；CLI 没有处置入口，别让智能体继续找。
+        result["hint"] = "处置动作（采纳 / 退回 / 拒绝 / 暂缓）走工作台或 MCP，CLI 只读"
     return result
 
 

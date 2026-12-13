@@ -15,9 +15,10 @@
 回写会改变 ``domain`` content_id），不导入领域模块（``adapter`` 用 AST 解析——
 导入会连带构造引擎）。
 
-题集没有「例的类型」字段，只能从 ``expected_type`` / ``expect`` 推断正/反例；
-边界例推断不出来，输出恒带 ``boundary_inferrable: false``——「测不了」不能
-被读成「确实是 0」。
+题集可用 ``case_kind`` 显式声明例类（``positive`` / ``negative`` / ``boundary``）；
+未声明时从 ``rule`` 文本提示与 ``expected_type`` / ``expect`` 推断正/反例。题集含
+``case_kind`` 时边界例进入矩阵，输出不再带 ``boundary_inferrable``；老包（无该字段）
+仍带 ``boundary_inferrable: false``——「测不了」不能被读成「确实是 0」（#597）。
 """
 
 from __future__ import annotations
@@ -474,12 +475,17 @@ def normalize_rule(raw, ids: Iterable[str]) -> tuple[str | None, str | None, str
     return matched, hint, rest
 
 
-def infer_example_kind(case: dict, hint: str | None = None) -> str:
-    """推断例类：positive / negative / unknown。
+def infer_case_kind(case: dict, hint: str | None = None) -> str:
+    """推断例类：positive / negative / boundary / unknown。
 
-    边界例推断不出来，恒不参与（矩阵里 boundary 恒 0）。
+    优先级（#597）：题集显式 ``case_kind`` → ``rule`` 文本提示 → ``expected_type``
+    / ``regression.expect`` 推断。显式值非法时按「没写」处理，继续回退推断——
+    写入侧已在 ``cq_store`` 拦非法值，这里不再重复报错。
     """
-    if hint in ("positive", "negative"):
+    declared = str(case.get("case_kind") or "").strip()
+    if declared in CASE_KINDS:
+        return declared
+    if hint in CASE_KINDS:
         return hint
     expect = (case.get("regression") or {}).get("expect")
     if case.get("expected_type") == "negative":
@@ -531,8 +537,8 @@ def _matrix_rows(rules: list[dict], case_list: list[dict],
         if row is None:
             unclassified.append({"case": case.get("id"), "raw": raw})
             continue
-        kind = infer_example_kind(case, hint)
-        if kind in ("positive", "negative"):
+        kind = infer_case_kind(case, hint)
+        if kind in CASE_KINDS:
             row[kind] += 1
     return list(rows.values()), normalized, unclassified
 
@@ -592,14 +598,15 @@ def coverage_rules(pkg_dir: str | Path, *, domain: str | None = None,
             if row["positive"] + row["negative"] + row["boundary"] > 0
             and row["negative"] == 0
         ],
-        "no_boundary": [row["id"] for row in matrix],
+        "no_boundary": [
+            row["id"] for row in matrix if row["boundary"] == 0
+        ],
     }
-    return {
+    payload = {
         "ok": True,
         "domain": domain,
         "package": str(pkg_dir),
         "manifest_inconsistent": not report["ok"],
-        "boundary_inferrable": False,
         "coverage": {
             "any_positive": {
                 "covered": any_positive,
@@ -617,6 +624,11 @@ def coverage_rules(pkg_dir: str | Path, *, domain: str | None = None,
         "normalized": normalized,
         "unclassified": unclassified,
     }
+    # #597：题集显式声明过 case_kind 时，边界例已可读，不再保留「测不了」标记；
+    # 老包（无该字段）保持原输出，逐字兼容。
+    if not any(str(case.get("case_kind") or "").strip() for case in case_list):
+        payload["boundary_inferrable"] = False
+    return payload
 
 
 __all__ = [
@@ -629,7 +641,7 @@ __all__ = [
     "onto_path",
     "load_manifest",
     "normalize_rule",
-    "infer_example_kind",
+    "infer_case_kind",
     "check_rules",
     "coverage_rules",
     # #590 旧名保留，避免已发布调用方断掉。

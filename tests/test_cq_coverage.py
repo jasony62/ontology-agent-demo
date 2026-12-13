@@ -86,3 +86,28 @@ def test_coverage_rest_endpoint(ws):
     assert body["ontology_id"] == "agent_task"
     assert body["summary"]["cases"] == 3
     assert body["uncovered"]
+
+
+# ---------------------------------------------------------------- 例类字段（#597）
+
+
+def test_case_kind_is_a_valid_seed_field():
+    payload = cq_store.validate_set_payload({
+        "cases": [{"id": "C1", "cq": "边界题", "case_kind": "boundary"}],
+    })
+    assert payload["cases"][0]["case_kind"] == "boundary"
+
+
+def test_case_kind_illegal_value_is_rejected():
+    with pytest.raises(ValueError, match="case_kind.*positive / negative / boundary"):
+        cq_store.validate_set_payload({
+            "cases": [{"id": "C1", "cq": "边界题", "case_kind": "edge"}],
+        })
+
+
+def test_case_kind_absent_is_not_injected():
+    """缺省不注入默认值：没写例类的题保持原样，由 coverage 推断。"""
+    payload = cq_store.validate_set_payload({
+        "cases": [{"id": "C1", "cq": "普通题"}],
+    })
+    assert "case_kind" not in payload["cases"][0]

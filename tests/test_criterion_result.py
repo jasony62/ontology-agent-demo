@@ -1,4 +1,4 @@
-"""验收判据核对（#443）：criterion_result 事件、slug / 五值结论与跨轮聚合。"""
+"""验收判据核对（#443 / #601）：criterion_result 事件、slug / 七值结论与跨轮聚合。"""
 
 from __future__ import annotations
 
@@ -56,12 +56,46 @@ def test_six_criterion_results_are_returned_with_results(ws):
 
 
 def test_invalid_result_is_rejected_without_writing(ws):
-    """验收 2：result 五值封闭，maybe 返回 invalid_event 且不落盘。"""
+    """验收 2：result 七值封闭，maybe 返回 invalid_event 且不落盘。"""
     before = len(read_events("agent_task"))
     with pytest.raises(training_service.TrainingError) as exc:
         _write("judge-separation", "maybe")
     assert exc.value.code == "invalid_event"
-    assert "pass / fail / deferred / unverified / not_applicable" in str(exc.value)
+    message = str(exc.value)
+    for value in (
+        "pass", "fail", "deferred", "unverified", "not_applicable",
+        "evidence", "undecided",
+    ):
+        assert value in message
+    assert len(read_events("agent_task")) == before
+
+
+def test_evidence_and_undecided_are_writable(ws):
+    """#601：统一结论新增的两个顶层态可写入；读侧不经推断。"""
+    _write("judge-separation", "evidence", note="只出示原始输出")
+    _write("human-triage", "undecided", note="待人裁定")
+
+    items = {item["content"]["criterion"]: item for item in _items()}
+    assert items["judge-separation"]["content"]["result"] == "evidence"
+    assert items["judge-separation"]["verdict"] == "evidence"
+    assert items["human-triage"]["content"]["result"] == "undecided"
+    assert items["human-triage"]["verdict"] == "undecided"
+
+
+def test_result_detail_is_validated(ws):
+    """#601：result_detail 可选，值域是 unknown 的三类子原因。"""
+    _write("judge-separation", "unverified", result_detail="unverified")
+    assert _items()[0]["content"]["result_detail"] == "unverified"
+
+    with pytest.raises(training_service.TrainingError, match="result_detail"):
+        _write("judge-separation", "unverified", result_detail="looked-ok")
+
+
+def test_unified_unknown_is_not_writable(ws):
+    """统一态 unknown 是读侧投影值，不是写入枚举：写 `unknown` 仍被拒。"""
+    before = len(read_events("agent_task"))
+    with pytest.raises(training_service.TrainingError, match="result"):
+        _write("judge-separation", "unknown")
     assert len(read_events("agent_task")) == before
 
 

@@ -31,6 +31,7 @@ from typing import Any, Iterable, Mapping, Sequence
 __all__ = [
     "ACTION_STATUSES",
     "CRITERION_RESULTS",
+    "CRITERION_UNKNOWN_DETAILS",
     "DEFAULT_ENUMS",
     "DECISION_BASES",
     "DECISION_CONCLUSIONS",
@@ -69,7 +70,15 @@ DECISION_BASES = ("self", "expert")
 FEEDBACK_SOURCES = ("direct", "agent_relay")
 ACTION_STATUSES = ("done", "failed", "cancelled")
 ROUND_OUTCOMES = ("closed", "abandoned", "carried")
-CRITERION_RESULTS = ("pass", "fail", "deferred", "unverified", "not_applicable")
+# #601：判据事件是**写入侧**枚举，七个值都继续接受；`evidence` / `undecided` 是
+# 统一结论类型学新增的两种顶层结论，`deferred` / `unverified` / `not_applicable`
+# 保留为 `unknown` 的子原因（读侧写进 `result_detail`）。旧值不删，存量事件不改写。
+CRITERION_RESULTS = (
+    "pass", "fail", "deferred", "unverified", "not_applicable",
+    "evidence", "undecided",
+)
+# `unknown` 的三类子原因：做了但证不了 / 不适用 / 本轮不采集（#601）。
+CRITERION_UNKNOWN_DETAILS = ("deferred", "unverified", "not_applicable")
 OPEN_ITEM_KINDS = ("verification", "issue", "improvement")
 
 DEFAULT_ENUMS: dict[str, tuple[str, ...]] = {
@@ -169,6 +178,8 @@ EVENT_SHAPES: dict[str, dict[str, FieldSpec]] = {
         "round_id": (str, True, None),
         "criterion": (str, True, None),
         "result": (str, True, CRITERION_RESULTS),
+        # #601：`unknown` 的子原因（deferred / unverified / not_applicable），可选。
+        "result_detail": (str, False, CRITERION_UNKNOWN_DETAILS),
         "evidence_ref": (str, False, None),
         "note": (str, False, None),
     },

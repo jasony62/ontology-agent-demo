@@ -79,8 +79,11 @@ ROUND_OUTCOMES = _process.ROUND_OUTCOMES
 ROUND_UNASSIGNED = "__unassigned__"
 ROUND_RESERVED_IDS = frozenset({ROUND_UNASSIGNED})
 
-# 验收判据结论（#443）：deferred = 本轮不采集，unverified = 做了但证不了。
+# 验收判据结论（#443 / #601）：写入侧七值封闭。deferred = 本轮不采集，
+# unverified = 做了但证不了，not_applicable = 不适用；三者读侧归一到统一态
+# `unknown`，子原因记入 `result_detail`。新增 evidence（只出示）/ undecided（待人裁定）。
 CRITERION_RESULTS = _process.CRITERION_RESULTS
+CRITERION_UNKNOWN_DETAILS = _process.CRITERION_UNKNOWN_DETAILS
 
 # 未关项类别（#485）：验证 / 已提 issue / 流程改进。
 OPEN_ITEM_KINDS = _process.OPEN_ITEM_KINDS
@@ -249,10 +252,12 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "result_content_id": (str, False, None),
     },
     # #443：每条验收判据一条事件；criterion 是跨轮稳定的 slug，不是当轮序号。
+    # #601：result_detail 记录 unknown 的子原因（deferred / unverified / not_applicable）。
     "criterion_result": {
         "round_id": (str, True, None),
         "criterion": (str, True, None),
         "result": (str, True, CRITERION_RESULTS),
+        "result_detail": (str, False, CRITERION_UNKNOWN_DETAILS),
         "evidence_ref": (str, False, None),
         "note": (str, False, None),
     },

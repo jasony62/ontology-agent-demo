@@ -82,6 +82,7 @@ from . import process
 from .process import (
     ACTION_STATUSES,
     CRITERION_RESULTS,
+    CRITERION_UNKNOWN_DETAILS,
     DEFAULT_ENUMS,
     DECISION_BASES,
     DECISION_CONCLUSIONS,
@@ -211,6 +212,7 @@ __all__ = [
     "ACTION_STATUSES",
     "ROUND_OUTCOMES",
     "CRITERION_RESULTS",
+    "CRITERION_UNKNOWN_DETAILS",
     "OPEN_ITEM_KINDS",
     "normalize_event",
     "event_kind",

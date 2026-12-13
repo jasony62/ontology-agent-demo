@@ -421,10 +421,11 @@ def _task_t5(pkg_dir: Path, info: dict | None, *, name: str | None,
         )
         return _result("T5", "pass", evidence)
     try:
-        from domains.registry import load_domain
-        from reasoner.engine import OntologyEngine
+        from domains.registry import engine_for_domain, load_domain
 
-        engine = OntologyEngine(str(pkg_dir / onto_rel))
+        engine = engine_for_domain(
+            target, pkg_dir / onto_rel, package_dir=pkg_dir,
+        )
         adapter = load_domain(target, engine, settings=settings)
     except Exception as exc:  # noqa: BLE001
         return _result("T5", "fail", {

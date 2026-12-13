@@ -332,7 +332,8 @@ def _run_query_timed(g, sparql: str, first_ms, total_ms, consume=_consume_query)
 class OntologyEngine:
     """通用本体引擎：加载 / 推理 / 查询 / 写图原语，与本体定义无关。"""
 
-    def __init__(self, onto_path: str | None = None, extensions_dir: str | None = None, ns: str | None = None):
+    def __init__(self, onto_path: str | None = None, extensions_dir: str | None = None,
+                 ns: str | None = None, graph_hook=None):
         # 缺省值在调用时取模块常量，而不是在 def 时冻结：
         # 运行期切换领域（或测试里重定向运行态 root）才能生效
         onto_path = onto_path or ONTO_PATH
@@ -361,6 +362,13 @@ class OntologyEngine:
         # 本领域包目录显式登记；reparse() 会按它重放（见 set_rule_paths）
         self._rule_paths: list[str] = []
 
+        # #606：运行时夹具注入钩子（解析后、owlrl 物化前调用）。
+        # 钩子只接收一张空的临时图，防止夹具写进 raw（源文件快照）后
+        # 被持久化 / 导出；`fixtures_applied` 是本轮实际注入的记录。
+        self._graph_hook = graph_hook
+        self._fixture_triples: set[tuple] = set()
+        self.fixtures_applied: list[dict] = []
+
         # 会话级临时图（#406 / #412）：额外断言按主体分桶保存，重建时
         # `raw + 全部断言 + expand`。只在进程内，reload 即清。
         self.session_assertions: dict[str, set[tuple]] = {}
@@ -373,7 +381,49 @@ class OntologyEngine:
         )
 
         # L1：OWL 2 RL 推理（属性链、传递闭包、子类/等价类分类）
+        # #606：夹具必须在物化之前进图，才能参与等价类与规则推导。
+        self.asserted = self._apply_fixtures(self.g, self.asserted, raw=self.raw, ns=self.NS)
         owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(self.g)
+
+    def _apply_fixtures(self, graph: Graph, asserted: Graph, *, raw: Graph | None = None,
+                        ns: Namespace | None = None) -> Graph:
+        """把运行时夹具注入内存图，返回含夹具的断言图（#606）。
+
+        调用点固定在 owlrl 物化之前。夹具只进 `graph`（物化图）和返回值
+        `asserted`（推理前的中间态）；`raw` 始终不含夹具，因此保存 / 导出
+        包不会把临时个体写回本体。传入的钩子往一张临时图里写三元组，
+        引擎负责合并，避免钩子误改 `raw`。
+
+        重复调用（reparse / reload）会先移除上一轮夹具再按当天日期重建，
+        重载 / 重建不会叠加两天的夹具断言（重放规则时旧派生边仍按 OWL RL
+        的单调语义保留，需要彻底重算请走 `reload` / `rebuild_graph`）。
+        """
+        raw = self.raw if raw is None else raw
+        ns = self.NS if ns is None else ns
+        for triple in self._fixture_triples:
+            graph.remove(triple)
+            if asserted is not raw:
+                asserted.remove(triple)
+        self._fixture_triples = set()
+        self.fixtures_applied = []
+        if self._graph_hook is None:
+            return asserted
+        fixture_graph = Graph()
+        applied = self._graph_hook(fixture_graph, ns) or []
+        triples = set(fixture_graph)
+        self._fixture_triples = triples
+        self.fixtures_applied = [dict(item) for item in applied if isinstance(item, dict)]
+        if not triples:
+            return asserted
+        if asserted is raw:
+            # 没有会话断言时 asserted 复用 raw；夹具不能污染 raw，改为新图。
+            asserted = Graph()
+            for triple in raw:
+                asserted.add(triple)
+        for triple in triples:
+            graph.add(triple)
+            asserted.add(triple)
+        return asserted
 
     def _parse_sources(self, g: Graph, *, core_text: str | None = None,
                        core_format: str | None = None) -> None:
@@ -418,11 +468,13 @@ class OntologyEngine:
         new_format = rdf_format.detect_format(core_text, os.path.basename(self.onto_path))
         self._parse_sources(new_raw, core_text=core_text, core_format=new_format)
         self._parse_sources(new_g, core_text=core_text, core_format=new_format)
-        owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(new_g)
         new_ns = Namespace(resolve_ns(self.onto_path, new_raw, use_xml_base=self.extensions_dir is None))
+        # #606：重载也要按当天重新注入夹具（跨日后证书日期才跟得上）。
+        new_asserted = self._apply_fixtures(new_g, new_raw, raw=new_raw, ns=new_ns)
+        owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(new_g)
         # 全部成功 → 原子切换
         self.raw, self.g, self.NS = new_raw, new_g, new_ns
-        self.asserted = new_raw
+        self.asserted = new_asserted
         self.source_format = new_format
         # 重载是从源文件回到基线：会话断言 / 最后一批元数据一并失效，
         # 否则「清空 = 重载基线」之后还会残留旧批次哈希。
@@ -781,6 +833,7 @@ class OntologyEngine:
         重放沿用 apply_rules 的失败语义（单文件错误隔离在该文件报告里，
         整体不抛）；规则执行报告以加载流水线挂到领域快照的那份为准。
         """
+        self.asserted = self._apply_fixtures(self.g, self.asserted)
         owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(self.g)
         if self._rule_paths:
             from reasoner.rules import apply_rules   # 延迟导入：避免模块加载环

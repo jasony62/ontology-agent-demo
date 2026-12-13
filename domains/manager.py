@@ -40,6 +40,7 @@ from domains.registry import (
     _package_dir,
     _purge,
     domain_drift,
+    engine_for_domain,
     file_content_hash,
     get_config,
     load_domain,
@@ -432,10 +433,18 @@ class DomainManager:
 
         started = time.perf_counter()
         try:
-            new_engine = OntologyEngine(
-                onto_path=cur.onto_path,
-                extensions_dir=cur.engine.extensions_dir,
-            )
+            if cur.is_imported:
+                new_engine = OntologyEngine(
+                    onto_path=cur.onto_path,
+                    extensions_dir=cur.engine.extensions_dir,
+                )
+            else:
+                # #606：静态领域重载同样重新注入当天夹具。
+                new_engine = engine_for_domain(
+                    cur.name, cur.onto_path,
+                    package_dir=_package_dir(cur.name, self.settings, self._root),
+                    extensions_dir=cur.engine.extensions_dir,
+                )
         except Exception as exc:
             raise DomainContractError(f"重载失败（旧状态保持可用）：{exc}") from exc
         if cur.is_imported:
@@ -581,10 +590,12 @@ class DomainManager:
                 f"领域包 {name!r} 未声明本体文件：{ddir} 下既没有 config.json 的 "
                 f"onto_file，也没有唯一的 *.owl"
             )
-        from reasoner.engine import OntologyEngine   # 延迟导入：见文件头说明
-
         started = time.perf_counter()
-        engine = OntologyEngine(onto_path=onto_path, extensions_dir=None)
+        engine = engine_for_domain(
+            name, onto_path,
+            package_dir=_package_dir(name, self.settings, self._root),
+            extensions_dir=None,
+        )
         materialize_ms = (time.perf_counter() - started) * 1000.0
 
         rules_report = self._run_domain_rules(name, engine, materialize_ms)

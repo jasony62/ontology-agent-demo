@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CQ 运行时夹具 `fixtures`（#606）**：题集顶层新增可选字段 `fixtures`（缺省为空，老包逐字不变），目前唯一类型 `valid_until_today`——按执行当天 UTC 日期生成临时证书 + 持有者三元组，边界例不再依赖写死的 `valid_until`。新增 `cq/cq_fixtures.py` 负责校验与生成；引擎新增 `graph_hook`，在解析本体后、owlrl 物化前注入，夹具只进内存图（不写回本体、不参与 `domain export`），`reload` / 重建按当天重新生成。API / MCP / CLI / CI / 测试统一走 `domains.registry.engine_for_domain`；回归结果在真的注入时带 `fixtures_applied`（id + 注入日期），无夹具时不出现该字段。`rules coverage` 口径不变。
+
 ## [0.13.4] - 2026-12-13
 
 ### Added

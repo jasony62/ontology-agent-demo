@@ -84,7 +84,11 @@ from config import load_config
 from config.version import ontology_version, project_version
 from cq import cq_store
 from domains import load_domain, load_domain_module, package_onto_path
-from domains.registry import file_content_hash, package_content_hash
+from domains.registry import (
+    engine_for_domain,
+    file_content_hash,
+    package_content_hash,
+)
 from mcp.server.mcpserver import MCPServer
 
 # 本地受控语义策略与调用护栏（mcp/policy.py、mcp/tool_guard.py）。注：仓库的 mcp/ 目录
@@ -672,10 +676,15 @@ def _run_http_app(app, host: str, port: int, on_sighup):
 
 def load_target(onto: str, mod, imported: bool, name: str, settings) -> tuple:
     """按目标领域重建引擎 + 适配器（规则层与 API 激活流水线同序）。"""
-    engine = OntologyEngine(onto_path=onto, extensions_dir=None)
     if imported:
         # 导入的本体没有领域包 / 规则目录：只读通用适配器，不重新物化
+        engine = OntologyEngine(onto_path=onto, extensions_dir=None)
         return engine, mod.ImportedOntologyAdapter(engine)
+    # #606：静态领域走统一构造助手，题集 fixtures 在物化前注入；
+    # 显式给出包目录，避免 MCP 与 API 读到不同副本的夹具。
+    engine = engine_for_domain(
+        name, onto, package_dir=os.path.dirname(mod.__file__), extensions_dir=None,
+    )
     # 规则层在加载路径上：owlrl 物化 → rules/*.ttl → 适配器构造。
     # 显式传本领域包的规则目录（不走默认发现），避免读到别的包。
     rules_dir = os.path.join(os.path.dirname(mod.__file__), "rules")

@@ -25,9 +25,20 @@ def _bank() -> dict:
 
 
 def _engine() -> OntologyEngine:
-    """独立 engine（反例不污染真实本体，每用例全新实例）。"""
-    engine = OntologyEngine(mod.ONTO_FILE)
-    rules_dir = Path(mod.__file__).parent / "rules"
+    """独立 engine（反例不污染真实本体，每用例全新实例）。
+
+    #606：走统一构造助手，题集 `fixtures` 在物化前注入；没有 fixtures 的
+    老包结果与改动前一致。
+    """
+    from domains.registry import engine_for_domain
+
+    package = Path(mod.__file__).parent
+    engine = engine_for_domain(
+        mod.NAME if hasattr(mod, "NAME") else package.name,
+        mod.ONTO_FILE,
+        package_dir=package,
+    )
+    rules_dir = package / "rules"
     apply_rules(engine, sorted(rules_dir.glob("*.ttl")))
     return engine
 

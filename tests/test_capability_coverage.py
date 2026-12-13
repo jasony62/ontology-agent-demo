@@ -33,8 +33,17 @@ def _rule_paths() -> list[Path]:
 
 
 def _pipeline_engine() -> OntologyEngine:
-    """激活流水线同序：owlrl 物化 → R1 → R2 → R5 → R6，并登记重放清单。"""
-    e = OntologyEngine(ONTO_PATH)
+    """激活流水线同序：owlrl 物化 → R1 → R2 → R5 → R6，并登记重放清单。
+
+    #606：走统一构造助手，题集 `fixtures` 在物化前注入（老包无夹具时不变）。
+    """
+    from domains.registry import engine_for_domain
+
+    module = domain_module()
+    package = Path(module.__file__).parent
+    e = engine_for_domain(
+        module.NAME, ONTO_PATH, package_dir=package,
+    )
     paths = _rule_paths()
     apply_rules(e, paths)
     e.set_rule_paths(paths)

@@ -522,3 +522,446 @@ def test_583_http_domain_mismatch_refuses_to_impersonate(tmp_path):
     assert "DOMAIN_MISMATCH" in out["error"]
     assert out["exit_code"] == 5
     assert "Traceback" not in proc.stderr
+
+
+# ================================================================ #585 验收
+#
+# 三组只读命令：cq cases list/show、cq regression run、advice list/show。
+# HTTP 用桩服务；--local 用临时领域根 + 临时工作区根，绝不写运行态。
+
+CQ_URL = "/api/domains/current/cq/set"
+ADVICE_URL = "/api/domains/current/advice"
+
+
+def _http_cases() -> list[dict]:
+    cases = []
+    for index in range(1, 21):
+        cases.append({
+            "id": f"Q{index:02d}",
+            "short_id": f"Q{index:02d}",
+            "cq": f"问题 {index}",
+            "rule": "R1",
+            "expected_type": "retrieval",
+            "status": "active" if index <= 18 else "draft",
+            "review": {"required": False},
+            "regression": {"query": "ASK { ?s ?p ?o }", "expect": True},
+            "located": index <= 18,
+            "answerable": index <= 16,
+        })
+    return cases
+
+
+CQ_SUMMARY = {
+    "total": 20,
+    "by_status": {"active": 18, "draft": 2},
+    "by_type": {"retrieval": 20},
+    "located": 18,
+    "answerable": 16,
+    "gap": 4,
+}
+
+
+def _cq_http_body() -> dict:
+    return {
+        "ontology_id": "agent_task",
+        "suite": "agent_task",
+        "summary": CQ_SUMMARY,
+        "cases": _http_cases(),
+    }
+
+
+def _cq_local_env(tmp_path: Path, cases: list[dict]) -> dict[str, str]:
+    """临时领域根 + 临时工作区根：--local 读这里，不碰 data/。"""
+    import shutil
+
+    domains = tmp_path / "domains"
+    shutil.copytree(
+        ROOT / "examples" / "agent_task",
+        domains / "agent_task",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    workspace = tmp_path / "workspaces" / "agent_task"
+    workspace.mkdir(parents=True)
+    (workspace / "cq_set.json").write_text(
+        json.dumps({"suite": "agent_task", "cases": cases}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return {
+        "ONTOLOGY_DOMAINS_ROOT": str(domains),
+        "ONTOLOGY_DOMAIN": "agent_task",
+        "ONTOLOGY_WORKSPACES_ROOT": str(tmp_path / "workspaces"),
+    }
+
+
+def test_585_cases_list_http_defaults_and_pagination():
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        base = f"http://127.0.0.1:{stub.port}"
+        full = _run("ontologyctl.py", "cq", "cases", "list", api_base=base)
+        limited = _run("ontologyctl.py", "cq", "cases", "list", "--limit", "5",
+                       api_base=base)
+
+    assert full.returncode == 0
+    out = _json(full.stdout)
+    assert out["channel"] == "http" and out["derived"] is True
+    assert out["total"] == 20 and out["returned"] == 20 and out["truncated"] is False
+    assert out["counts"] == CQ_SUMMARY
+    assert set(out["cases"][0]) == {
+        "id", "short_id", "status", "cq", "rule", "located", "answerable",
+    }
+
+    assert limited.returncode == 0
+    page = _json(limited.stdout)
+    assert page["total"] == 20 and page["returned"] == 5 and page["truncated"] is True
+
+
+def test_585_fields_projection_and_unknown_field_exits_5():
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        base = f"http://127.0.0.1:{stub.port}"
+        picked = _run("ontologyctl.py", "cq", "cases", "list", "--fields", "id,cq",
+                      "--limit", "1", api_base=base)
+        bad = _run("ontologyctl.py", "cq", "cases", "list", "--fields", "id,nope",
+                   api_base=base)
+
+    assert picked.returncode == 0
+    out = _json(picked.stdout)
+    assert out["total"] == 20 and out["returned"] == 1      # 元信息不被裁
+    assert set(out["cases"][0]) == {"id", "cq"}
+
+    assert bad.returncode == 5
+    err = _json(bad.stdout)
+    assert err["error_code"] == "INVALID_ARGUMENT"
+    assert "可用字段" in err["error"]
+    assert "located" in err["error"]
+
+
+def test_585_answerable_filter_keeps_counts_from_set_summary():
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        proc = _run("ontologyctl.py", "cq", "cases", "list", "--answerable", "no",
+                    api_base=f"http://127.0.0.1:{stub.port}")
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["returned"] == 4 and out["total"] == 4
+    assert all(item["answerable"] is False for item in out["cases"])
+    assert out["counts"] == CQ_SUMMARY
+
+
+def test_585_cases_local_derived_fields_are_null(tmp_path):
+    env = _cq_local_env(tmp_path, _http_cases())
+    proc = _run("ontologyctl.py", "cq", "cases", "list", "--local",
+                env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["channel"] == "local" and out["derived"] is False
+    assert out["total"] == 20
+    first = out["cases"][0]
+    assert first["located"] is None and first["answerable"] is None
+    assert first["cq"] == "问题 1"
+
+
+def test_585_cases_local_reads_imported_workspace(tmp_path):
+    """导入态用工作区 id 存题：按 domain.name 拼路径会读到空集。"""
+    import shutil
+
+    domains = tmp_path / "domains"
+    shutil.copytree(
+        ROOT / "examples" / "agent_task", domains / "agent_task",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    workspace_id = "ws-imported"
+    workspace = tmp_path / "workspaces" / workspace_id
+    workspace.mkdir(parents=True)
+    (workspace / "meta.json").write_text(
+        json.dumps({"id": workspace_id, "mode": "imported"}), encoding="utf-8",
+    )
+    (workspace / "cq_set.json").write_text(
+        json.dumps({"suite": "w", "cases": [{"id": "W01", "cq": "导入题",
+                                             "status": "active"}]},
+                    ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (tmp_path / "workspaces" / "_current.json").write_text(
+        json.dumps({"current_id": workspace_id, "mode": "imported"}),
+        encoding="utf-8",
+    )
+    env = {
+        "ONTOLOGY_DOMAINS_ROOT": str(domains),
+        "ONTOLOGY_DOMAIN": "agent_task",
+        "ONTOLOGY_WORKSPACES_ROOT": str(tmp_path / "workspaces"),
+    }
+    proc = _run("ontologyctl.py", "cq", "cases", "list", "--local", env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["ontology_id"] == workspace_id
+    assert [item["id"] for item in out["cases"]] == ["W01"]
+
+
+def test_585_cases_local_answerable_filter_is_invalid(tmp_path):
+    env = _cq_local_env(tmp_path, _http_cases())
+    proc = _run("ontologyctl.py", "cq", "cases", "list", "--local",
+                "--answerable", "no", env_extra=env)
+
+    assert proc.returncode == 5
+    out = _json(proc.stdout)
+    assert out["error_code"] == "INVALID_ARGUMENT"
+    assert "--answerable" in out["error"]
+
+
+def test_585_cases_show_http_matches_local(tmp_path):
+    env = _cq_local_env(tmp_path, _http_cases())
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        served = _run("ontologyctl.py", "cq", "cases", "show", "Q03",
+                      api_base=f"http://127.0.0.1:{stub.port}")
+    local = _run("ontologyctl.py", "cq", "cases", "show", "Q03", "--local",
+                 env_extra=env)
+
+    assert served.returncode == 0 and local.returncode == 0
+    http_case = _json(served.stdout)["case"]
+    local_case = _json(local.stdout)["case"]
+    for key in ("cq", "rule", "regression"):
+        assert http_case[key] == local_case[key]
+    assert local_case["located"] is None
+    assert _json(served.stdout)["derived"] is True
+    assert _json(local.stdout)["derived"] is False
+
+
+def test_585_cases_show_unknown_id_is_not_found():
+    with _Stub({CQ_URL: (200, _cq_http_body())}) as stub:
+        proc = _run("ontologyctl.py", "cq", "cases", "show", "Q99",
+                    api_base=f"http://127.0.0.1:{stub.port}")
+
+    assert proc.returncode == 1
+    out = _json(proc.stdout)
+    assert out["error_code"] == "NOT_FOUND" and out["http_status"] is None
+    assert "cq cases list" in out["fix"]
+
+
+CQ_STATE_CASES = {
+    "pass": {"query": "ASK { ?s ?p ?o }", "expect": True},
+    "fail": {"query": "ASK { ?s ?p ?o }", "expect": False},
+    "not_tested": None,
+    "cannot_tell": {"query": "SELECT ?s WHERE {", "expect": True},
+}
+
+
+@pytest.mark.parametrize("state,expected_exit", [
+    ("pass", 0), ("fail", 1), ("not_tested", 2), ("cannot_tell", 2),
+])
+def test_585_regression_state_to_exit_code(tmp_path, state, expected_exit):
+    case = {
+        "id": "Q01", "cq": "测试题", "status": "active", "rule": "R1",
+        "review": {"required": False},
+    }
+    if CQ_STATE_CASES[state] is not None:
+        case["regression"] = CQ_STATE_CASES[state]
+    env = _cq_local_env(tmp_path, [case])
+    proc = _run("ontologyctl.py", "cq", "regression", "run", "--case", "Q01",
+                "--local", env_extra=env)
+
+    assert proc.returncode == expected_exit
+    out = _json(proc.stdout)
+    assert out["state"] == state and out["exit_code"] == expected_exit
+    if state == "pass":
+        assert out["ok"] is True and out["error_code"] is None
+    if state == "fail":
+        assert out["ok"] is False and out["error_code"] is None
+        assert "expect" in out["hint"] or "detail" in out["hint"]
+    if state in ("not_tested", "cannot_tell"):
+        assert out["ok"] is False and out["error_code"] == "UNDECIDABLE"
+
+
+def test_585_regression_rejected_case_is_flagged(tmp_path):
+    case = {
+        "id": "Q01", "cq": "测试题", "status": "draft",
+        "review": {"required": True, "state": "rejected", "by": "human",
+                   "at": "2026-12-13"},
+        "regression": {"query": "ASK { ?s ?p ?o }", "expect": True},
+    }
+    env = _cq_local_env(tmp_path, [case])
+    proc = _run("ontologyctl.py", "cq", "regression", "run", "--case", "Q01",
+                "--local", env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["excluded_from_formal"] is True
+    assert "正式回归会排除" in out["excluded_reason"]
+
+
+def test_585_regression_http_pass_and_missing_case():
+    body = {"id": "Q03", "state": "pass", "detail": {"expect": True, "actual": True}}
+    routes = {
+        "/api/domains/current/cq/cases/Q03/regression/run": (200, body),
+    }
+    with _Stub(routes) as stub:
+        base = f"http://127.0.0.1:{stub.port}"
+        passed = _run("ontologyctl.py", "cq", "regression", "run", "--case", "Q03",
+                      api_base=base)
+        missing = _run("ontologyctl.py", "cq", "regression", "run", "--case", "Q99",
+                       api_base=base)
+
+    assert passed.returncode == 0
+    out = _json(passed.stdout)
+    assert out["state"] == "pass" and out["channel"] == "http"
+
+    assert missing.returncode == 1
+    out = _json(missing.stdout)
+    assert out["error_code"] == "NOT_FOUND" and out["http_status"] == 404
+
+
+def test_585_regression_service_down_exits_3():
+    proc = _run(
+        "ontologyctl.py", "cq", "regression", "run", "--case", "Q03",
+        api_base=f"http://127.0.0.1:{_free_port()}",
+    )
+
+    assert proc.returncode == 3
+    out = _json(proc.stdout)
+    assert out["error_code"] == "ENV_UNREACHABLE"
+    assert "make run" in out["fix"]
+
+
+ADVICE_PROPOSAL = {
+    "id": "P1",
+    "title": "补一条公理",
+    "category": "axiom",
+    "review": "pending",
+    "status": "draft",
+    "preflight": {"ok": False, "checked_at": "2026-12-13T00:00:00+00:00"},
+    "updated_at": "2026-12-13T00:00:00+00:00",
+}
+
+
+def _advice_view_body() -> dict:
+    return {
+        "ontology_id": "agent_task",
+        "counts": {"none": 0, "pending": 1, "approved": 0, "rejected": 0,
+                   "total": 1, "applied": 0,
+                   "requests": {"pending": 1, "answered": 0, "withdrawn": 0,
+                                "total": 1}},
+        "proposals": [ADVICE_PROPOSAL],
+        "requests": [{"id": "R01", "title": "请求单", "status": "pending"}],
+        "updated_at": "2026-12-13T00:00:00+00:00",
+    }
+
+
+def _advice_local_env(tmp_path: Path) -> dict[str, str]:
+    import shutil
+
+    domains = tmp_path / "domains"
+    shutil.copytree(
+        ROOT / "examples" / "agent_task", domains / "agent_task",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    workspace = tmp_path / "workspaces" / "agent_task"
+    workspace.mkdir(parents=True)
+    (workspace / "ontology_proposals.json").write_text(
+        json.dumps({
+            "version": 1, "next_seq": 2, "next_request_seq": 2,
+            "proposals": [ADVICE_PROPOSAL],
+            "requests": [{"id": "R01", "title": "请求单", "status": "pending",
+                          "created_at": "2026-12-13T00:00:00+00:00"}],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return {
+        "ONTOLOGY_DOMAINS_ROOT": str(domains),
+        "ONTOLOGY_DOMAIN": "agent_task",
+        "ONTOLOGY_WORKSPACES_ROOT": str(tmp_path / "workspaces"),
+    }
+
+
+def test_585_advice_list_http_defaults_and_no_requests():
+    with _Stub({ADVICE_URL: (200, _advice_view_body())}) as stub:
+        base = f"http://127.0.0.1:{stub.port}"
+        full = _run("ontologyctl.py", "advice", "list", api_base=base)
+        quiet = _run("ontologyctl.py", "advice", "list", "--no-requests",
+                     api_base=base)
+
+    assert full.returncode == 0
+    out = _json(full.stdout)
+    assert out["total"] == 1 and out["returned"] == 1 and out["truncated"] is False
+    assert set(out["proposals"][0]) == {
+        "id", "title", "category", "review", "status", "preflight_ok", "updated_at",
+    }
+    assert out["requests"][0]["id"] == "R01"
+
+    assert quiet.returncode == 0
+    assert "requests" not in _json(quiet.stdout)
+
+
+def test_585_advice_list_local_filters_and_limits(tmp_path):
+    env = _advice_local_env(tmp_path)
+    pending = _run("ontologyctl.py", "advice", "list", "--review", "pending",
+                   "--local", env_extra=env)
+    approved = _run("ontologyctl.py", "advice", "list", "--review", "approved",
+                    "--local", env_extra=env)
+    limited = _run("ontologyctl.py", "advice", "list", "--limit", "0",
+                   "--local", env_extra=env)
+
+    assert pending.returncode == 0
+    out = _json(pending.stdout)
+    assert out["channel"] == "local" and out["returned"] == 1
+    assert out["proposals"][0]["id"] == "P1"
+
+    assert approved.returncode == 0
+    assert _json(approved.stdout)["returned"] == 0
+
+    assert limited.returncode == 0
+    assert _json(limited.stdout)["truncated"] is False
+
+
+def test_585_advice_show_local_matches_http(tmp_path):
+    proposal = dict(ADVICE_PROPOSAL)
+    proposal["events"] = []
+    body = {"ontology_id": "agent_task", "proposal": proposal, "actions": []}
+    env = _advice_local_env(tmp_path)
+    with _Stub({f"{ADVICE_URL}/P1": (200, body)}) as stub:
+        served = _run("ontologyctl.py", "advice", "show", "P1",
+                      api_base=f"http://127.0.0.1:{stub.port}")
+    local = _run("ontologyctl.py", "advice", "show", "P1", "--local", env_extra=env)
+
+    assert served.returncode == 0 and local.returncode == 0
+    http_out = _json(served.stdout)
+    local_out = _json(local.stdout)
+    assert http_out["channel"] == "http" and local_out["channel"] == "local"
+    for key in ("id", "title", "category", "review", "status"):
+        assert http_out["proposal"][key] == local_out["proposal"][key]
+    assert local_out["proposal"]["id"] == "P1"
+
+
+def test_585_advice_show_local(tmp_path):
+    env = _advice_local_env(tmp_path)
+    proc = _run("ontologyctl.py", "advice", "show", "P1", "--local", env_extra=env)
+
+    assert proc.returncode == 0
+    out = _json(proc.stdout)
+    assert out["channel"] == "local"
+    assert out["proposal"]["id"] == "P1"
+    assert out["proposal"]["title"] == "补一条公理"
+    assert "actions" in out
+
+
+def test_585_advice_show_request_id_is_not_found():
+    detail = "改进建议不存在：R01"
+    with _Stub({f"{ADVICE_URL}/R01": (400, {"detail": detail})}) as stub:
+        proc = _run("ontologyctl.py", "advice", "show", "R01",
+                    api_base=f"http://127.0.0.1:{stub.port}")
+
+    assert proc.returncode == 1
+    out = _json(proc.stdout)
+    assert out["error_code"] == "NOT_FOUND"
+    assert "advice list --request-status pending" in out["hint"]
+
+
+def test_585_read_commands_emit_single_json_object(tmp_path):
+    env = _advice_local_env(tmp_path)
+    for argv in (
+        ("cq", "cases", "list", "--local"),
+        ("advice", "list", "--local"),
+    ):
+        proc = _run("ontologyctl.py", *argv, env_extra=env)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip().startswith("{")
+        _json(proc.stdout)          # 一行一个 JSON，没有裸 print 混入

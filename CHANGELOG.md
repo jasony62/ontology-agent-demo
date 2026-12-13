@@ -9,6 +9,7 @@
 
 - **CLI 能力发现与通用调用（#583）**：`query.py` 新增三个子命令——`capabilities`（当前领域的 `query_kinds` / `apply_kinds` / 槽位状态；HTTP 读 `GET /api/domains/current/guide`，本地读 `QUERY_HANDLERS` / `APPLY_HANDLERS`，本地拿不到槽位说明时 `slots=null` 而不是假装等价）、`schema`（实体字段 / 类型 / 必填 / `creatable`）、`call --kind <k> --params '<json>' [--apply] [--persist]`（通用能力入口，读走 `capabilities/query`、写走 `capabilities/apply`）。13 个旧子命令保留为薄封装，与 `call` 走同一套分发；`--domain` 与服务端当前领域不一致时自动走本地并说明，`--http` 下报 `DOMAIN_MISMATCH`（退 5），不再用另一个领域的结果冒充。`--domain` 写错位置时错误信息提示「需前置」。
 - **`query.py` 异常按类型收敛（#583）**：未知 kind / 能力走错通道（读端点收到写能力）失败为 `UNSUPPORTED_KIND`（退 5），`error` 里列出可用能力；4xx 不回退、5xx 退 1；`--params` 非法 JSON 为 `INVALID_ARGUMENT`（退 5）；stderr 不再输出裸 traceback。
+- **CQ 与改进建议只读命令（#585）**：`ontologyctl.py` 新增三组面向智能体的只读入口——`cq cases list` / `show`（HTTP 读 `GET /cq/set` 后过滤，`--local` 读本机 `cq_store.get_set`；默认 7 字段，`--limit` 缺省 20、`0` 不限，恒带 `total/returned/truncated`，未知 `--fields` 退 5）、`cq regression run --case <id>`（HTTP `POST /cq/cases/{id}/regression/run`，`--local` 复用 `cq_runner.run_case`；四态退出码 pass=0 / fail=1 / not_tested·cannot_tell=2 / 服务不可达=3，不写 `runs/`、不算覆盖率）、`advice list` / `show`（四个过滤参数原样透传，默认返回请求任务单，`--no-requests` 可关；未知建议 id 为 `NOT_FOUND`）。`--local` 显式标 `derived:false`，CQ 的 `located` / `answerable` 置 `null` 而非删键。建题、处置、审批、建议提交仍不进 CLI。
 
 ### Changed
 

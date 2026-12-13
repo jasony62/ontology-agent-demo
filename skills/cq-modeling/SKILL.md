@@ -92,6 +92,16 @@ description: CQ 建模工位链：出题指令、质检、TBox 草稿、分级�
 
 断言：通过 X/Y + 失败清单（每条附期望 vs 实际对照与按 rule 的退化定位 hint）。**题库为空时 total=0、coverage_real=0，不返回假成功；旧格式题标 not_tested。**
 
+没有 MCP / 只想跑一题时，用 CLI 只读入口（不写 `runs/`、不算覆盖率）：
+
+```bash
+.venv/bin/python scripts/ontologyctl.py cq cases list --limit 5          # 列题（默认 7 字段）
+.venv/bin/python scripts/ontologyctl.py cq cases show Q03 --pretty       # 看单题（含 regression / review）
+.venv/bin/python scripts/ontologyctl.py cq regression run --case Q03     # 0 通过 / 1 判定失败 / 2 不可判定
+```
+
+断言：`cq regression run` 退 2 表示「没写断言或无法判定」，不是「本体错了」；`--local` 的 `located/answerable` 为 `null`（`derived=false`）。建题、处置、审批仍走 MCP 或工作台。
+
 ### 3.6 训练过程线上化
 
 - **会话启动 / 状态不明**：先调 `cq_resume`（不要自己拼上下文）；返回摘要、待决、待跟进、熔断、缺口与下一步。

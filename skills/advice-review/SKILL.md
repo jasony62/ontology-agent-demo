@@ -23,6 +23,10 @@ description: 建议审核工位：人审本体改进建议的读、预检、处�
 ```bash
 curl -s http://127.0.0.1:8000/api/domains/current/advice
 curl -s http://127.0.0.1:8000/api/domains/current/advice/<proposal_id>
+
+# CLI 只读入口（不依赖服务加 --local；提交与处置仍走界面或 MCP）
+.venv/bin/python scripts/ontologyctl.py advice list --review pending --pretty
+.venv/bin/python scripts/ontologyctl.py advice show P1 --pretty
 ```
 
 断言：列表给出待审 / 已落地计数、待办卡与可用动作；详情给出 diff、来源、事件流、最近一次预检与后端下发的可用动作。先读来源与 diff，不要直接点采纳。

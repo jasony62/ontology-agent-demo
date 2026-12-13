@@ -951,6 +951,10 @@ def _add_release_actions(parser, common) -> None:
 
 
 def _add_cq_actions(parser, common) -> None:
+    parser.description = (
+        "CQ 工程：cases / regression 是只读与单题调试；建题、处置、审批走工作台或 MCP。"
+        "export-ci / writeback / repair-seed 写的是工程留痕与迁移产物，不是人判定。"
+    )
     csub = parser.add_subparsers(dest="cq_action", required=True)
     export = csub.add_parser("export-ci", help="导出固定落点并执行，写 CI 留痕", parents=[common])
     export.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
@@ -964,6 +968,93 @@ def _add_cq_actions(parser, common) -> None:
     )
     rep.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
     rep.add_argument("--dry-run", action="store_true", help="只报告将删除的字段，不改文件")
+
+    cases = csub.add_parser(
+        "cases", help="读题库：list / show（只读；不建题、不处置）",
+        description=(
+            "只读：列题 / 看单题。建题、处置、审批走工作台或 MCP。"
+            "--local 读本机 CQ 集（不依赖服务），派生字段 located / answerable 为 null。"
+        ),
+    )
+    cases_sub = cases.add_subparsers(dest="cases_action", required=True)
+    cl = cases_sub.add_parser(
+        "list", parents=[common],
+        help="列出题目（默认字段：id,short_id,status,cq,rule,located,answerable）",
+    )
+    cl.add_argument("--status", default="", help="按状态过滤：active / draft / archived")
+    cl.add_argument("--review", default="",
+                    help="按审核态过滤：none / pending / approved / rejected")
+    cl.add_argument("--type", dest="expected_type", default="",
+                    help="按题型过滤：retrieval / derived / counting / negative / unknown")
+    cl.add_argument("--answerable", choices=("yes", "no"), default=None,
+                    help="按可答性过滤（需要派生视图；--local 不可用）")
+    cl.add_argument("--limit", type=_nonneg_int, default=None,
+                    help="最多返回多少条（缺省 20；0 = 不限）")
+    cl.add_argument(
+        "--fields", default="",
+        help="逗号分隔字段；all = 全字段；缺省 id,short_id,status,cq,rule,located,answerable",
+    )
+    cl.add_argument("--local", action="store_true",
+                    help="读本机 CQ 集（不依赖服务；派生字段为 null）")
+    cs = cases_sub.add_parser(
+        "show", parents=[common], help="查看单题（默认含 regression / review）",
+    )
+    cs.add_argument("case_id", help="题目 id（如 Q03）")
+    cs.add_argument(
+        "--fields", default="",
+        help="逗号分隔字段；all = 全字段；"
+             "缺省 id,short_id,status,cq,rule,located,answerable,regression,review",
+    )
+    cs.add_argument("--local", action="store_true", help="读本机 CQ 集（不依赖服务）")
+
+    reg = csub.add_parser(
+        "regression", help="单题回归：run（不写 runs/、不算覆盖率）",
+        description=(
+            "单题回归（调试）：不写 runs/、不算覆盖率、不产生回归事件，"
+            "也不更新最近回归缓存。全量正式评估仍走 cq export-ci 或 MCP cq_regression。"
+        ),
+    )
+    reg_sub = reg.add_subparsers(dest="regression_action", required=True)
+    rr = reg_sub.add_parser(
+        "run", parents=[common],
+        help="跑单题回归（pass=0 / fail=1 / 不可判定=2）",
+    )
+    rr.add_argument("--case", dest="case_id", required=True, help="题目 id（如 Q03）")
+    rr.add_argument("--local", action="store_true", help="用本机引擎执行（不依赖服务）")
+
+
+def _add_advice_actions(parser, common) -> None:
+    parser.description = (
+        "改进建议只读入口：list / show。提交、预检、处置、审批走工作台或 MCP——"
+        "CLI 的 actor 是自报字符串，写动作会让「人审核」失去含义。"
+    )
+    asub = parser.add_subparsers(dest="advice_action", required=True)
+    lst = asub.add_parser(
+        "list", parents=[common],
+        help="列出改进建议（默认字段：id,title,category,review,status,preflight_ok,updated_at）",
+    )
+    lst.add_argument("--review", default="",
+                     help="按审核态过滤：none / pending / approved / rejected")
+    lst.add_argument("--status", default="", help="按运营态过滤：draft / applied / archived")
+    lst.add_argument("--category", default="",
+                     help="按类别过滤：axiom / terminology / instance / hygiene / other")
+    lst.add_argument("--request-status", dest="request_status", default="",
+                     help="按请求状态过滤：pending / answered / withdrawn（缺省 pending + answered）")
+    lst.add_argument("--no-requests", action="store_true",
+                     help="不返回请求任务单（默认返回）")
+    lst.add_argument("--limit", type=_nonneg_int, default=None,
+                     help="最多返回多少条（缺省 20；0 = 不限）")
+    lst.add_argument(
+        "--fields", default="",
+        help="逗号分隔字段；all = 全字段；"
+             "缺省 id,title,category,review,status,preflight_ok,updated_at",
+    )
+    lst.add_argument("--local", action="store_true", help="读本机建议资产（不依赖服务）")
+    show = asub.add_parser("show", parents=[common], help="查看单条建议（默认全字段）")
+    show.add_argument("proposal_id", help="建议 id（如 P1）")
+    show.add_argument("--fields", default="",
+                      help="逗号分隔字段；all = 全字段（缺省全字段）")
+    show.add_argument("--local", action="store_true", help="读本机建议资产（不依赖服务）")
 
 
 def _artifact_ontology_id(args) -> str:
@@ -1375,8 +1466,598 @@ def _cq_repair_seed(args) -> dict:
     return {"ok": True, "domain": name, **result}
 
 
+# ---------------------------------------------------------------- 只读命令（#585）
+#
+# 为什么 CLI 只有读与单题跑：CLI 的 `actor` 是自报字符串，建题 / 处置 /
+# 审批 / 建议提交一旦开放，「人审核」就退化成「任何脚本自称是人」。
+# 现有 `export-ci` / `writeback` / `repair-seed` 写的是工程留痕、毕业候选
+# 与迁移产物，不是人做出的判定，不在禁令内。
+
+CQ_CASE_FIELDS = ("id", "short_id", "status", "cq", "rule", "located", "answerable")
+CQ_CASE_SHOW_FIELDS = CQ_CASE_FIELDS + ("regression", "review")
+# `/cq/set` 每题 19 字段（含派生视图）；--fields 的合法清单以此为准，
+# 本地通道缺的派生字段以 null 补齐，不删键。
+CQ_CASE_AVAILABLE = (
+    "id", "short_id", "cq", "expected_type", "status", "requirement",
+    "regression", "rule", "coverage_cache", "review", "source_id",
+    "located", "answerable", "graduated", "blockers", "missing",
+    "dispositions", "location", "assertion_summary", "source", "intent_pending",
+)
+ADVICE_FIELDS = (
+    "id", "title", "category", "review", "status", "preflight_ok", "updated_at",
+)
+ADVICE_AVAILABLE = (
+    "id", "title", "category", "category_label", "review", "status", "revision",
+    "created_by", "created_at", "updated_at", "round_id", "request_id", "why",
+    "expected", "risk", "preflight_ok", "preflight_at",
+)
+# 四态 → 退出码（#585）：not_tested / cannot_tell 归 2，不归 1——
+# 「断言缺失」不是「本体错了」，混成 1 会让 CI 把「没写断言」报成「回归失败」。
+CQ_STATE_EXIT = {"pass": 0, "fail": 1, "not_tested": 2, "cannot_tell": 2}
+
+
+def _nonneg_int(value: str) -> int:
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"需要非负整数，收到 {value!r}")
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"需要非负整数（0 = 不限），收到 {value!r}")
+    return number
+
+
+def _is_domain_missing(exc: BaseException) -> bool:
+    try:
+        from domains.registry import DomainNotFoundError
+    except Exception:  # noqa: BLE001 —— 导入失败不该掩盖原始异常
+        return False
+    return isinstance(exc, DomainNotFoundError)
+
+
+def _run_read_command(fix: str, fn, args) -> dict:
+    """只读命令的异常收敛：参数错误 → 5；本机缺领域 → 5；其余交给入口。"""
+    try:
+        return fn(args)
+    except ValueError as exc:
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
+    except Exception as exc:  # noqa: BLE001
+        if _is_domain_missing(exc):
+            return cli_contract.fail(
+                "DOMAIN_NOT_FOUND", str(exc),
+                fix="python scripts/ontologyctl.py domain use <name>",
+                hint="本机没有可用的默认领域包：先安装，或用 domain use 指定",
+            )
+        raise
+
+
+def _http_failure(resp: dict, *, fix: str, hint: str | None = None,
+                  not_found_terms: tuple[str, ...] = ()) -> dict:
+    """把 `_http` 失败响应转成契约失败形状（区分不可达 / 不存在 / 4xx / 5xx）。"""
+    status = int(resp.get("status") or 0)
+    detail = _resp_error(resp)
+    if status == 0:
+        return cli_contract.fail(
+            "ENV_UNREACHABLE", detail, fix="make run",
+            hint="服务不可达：检查 make run 或 DOUBAO_API_BASE；只读本地数据可加 --local",
+        )
+    if status == 404 or any(term and term in detail for term in not_found_terms):
+        return cli_contract.fail(
+            "NOT_FOUND", detail, fix=fix, hint=hint,
+            http_status=status, channel="http",
+        )
+    code = "HTTP_REJECTED" if status >= 500 else "INVALID_ARGUMENT"
+    return cli_contract.fail(
+        code, detail, fix=fix, hint=hint, http_status=status, channel="http",
+    )
+
+
+def _local_handle():
+    """本机当前领域句柄（与服务端同一套解析：配置 → 默认领域）。"""
+    from domains.manager import DomainManager
+
+    return DomainManager().current()
+
+
+def _cq_local_identity():
+    """与 `api/main.py:_cq_identity` 同源：领域名 + 包内 cq_tests.json。
+
+    自己拼路径的后果很具体：导入态会读到空集——导入的本体用工作区 id 存题。
+    """
+    from pathlib import Path
+
+    from cq import cq_store
+
+    handle = _local_handle()
+    module_file = getattr(handle.module, "__file__", None)
+    seed = Path(module_file).parent / "cq_tests.json" if module_file else None
+    return handle, cq_store.identity_for(handle.name, seed)
+
+
+def _local_case_records(data: dict) -> list[dict]:
+    """把存储里的原始题补成与视图同形的记录（派生字段显式置 null）。"""
+    from cq import cq_store
+
+    records: list[dict] = []
+    for index, case in enumerate(data.get("cases") or []):
+        if not isinstance(case, dict):
+            continue
+        records.append({
+            **case,
+            "short_id": str(case.get("short_id") or cq_store.short_id_for(index + 1)),
+            # 与 build_view 同一归一化口径，不另造词表。
+            "status": cq_store._display_status(case.get("status")),
+            "expected_type": cq_store._display_expected_type(case.get("expected_type")),
+            "source_id": str(case.get("source_id") or "legacy"),
+            # 本地不跑定位 / 缓存判定：字段在、值为 null，不删键。
+            "located": None,
+            "answerable": None,
+        })
+    return records
+
+
+def _local_case_counts(records: list[dict]) -> dict:
+    by_status: dict[str, int] = {}
+    by_type: dict[str, int] = {}
+    for item in records:
+        status = str(item.get("status") or "unset")
+        by_status[status] = by_status.get(status, 0) + 1
+        expected = str(item.get("expected_type") or "unknown")
+        by_type[expected] = by_type.get(expected, 0) + 1
+    return {
+        "total": len(records),
+        "by_status": dict(sorted(by_status.items())),
+        "by_type": dict(sorted(by_type.items())),
+        # 派生视图字段本地不可得：显式 null，不假装等价。
+        "located": None,
+        "answerable": None,
+        "gap": None,
+    }
+
+
+def _cq_case_filters(args, *, local: bool) -> dict:
+    """解析并校验过滤参数；词表取自 cq.constants（不另造第三份）。"""
+    from cq.constants import (
+        EXPECTED_TYPE_VALUES,
+        REVIEW_STATES,
+        STATUS_CONTRACT_VALUES,
+    )
+
+    status = str(getattr(args, "status", "") or "").strip()
+    review = str(getattr(args, "review", "") or "").strip()
+    expected_type = str(getattr(args, "expected_type", "") or "").strip()
+    if status and status not in STATUS_CONTRACT_VALUES:
+        raise ValueError(
+            f"--status 非法：{status!r}；只接受 {' / '.join(STATUS_CONTRACT_VALUES)}"
+        )
+    if review and review not in REVIEW_STATES:
+        raise ValueError(
+            f"--review 非法：{review!r}；只接受 {' / '.join(REVIEW_STATES)}"
+        )
+    if expected_type and expected_type not in EXPECTED_TYPE_VALUES:
+        raise ValueError(
+            f"--type 非法：{expected_type!r}；只接受 {' / '.join(EXPECTED_TYPE_VALUES)}"
+        )
+    answerable = getattr(args, "answerable", None)
+    if answerable is not None and local:
+        raise ValueError(
+            "--answerable 需要派生视图（located / answerable），--local 不可得；"
+            "去掉 --local 再按可答性过滤"
+        )
+    return {
+        "status": status,
+        "review": review,
+        "expected_type": expected_type,
+        "answerable": None if answerable is None else answerable == "yes",
+    }
+
+
+def _case_review_state(item: dict) -> str:
+    review = item.get("review") if isinstance(item.get("review"), dict) else {}
+    if not review.get("required"):
+        return "none"
+    return str(review.get("state") or "none")
+
+
+def _filter_cases(records: list[dict], *, status: str, review: str,
+                  expected_type: str, answerable: bool | None) -> list[dict]:
+    matched = []
+    for item in records:
+        if status and str(item.get("status") or "") != status:
+            continue
+        if expected_type and str(item.get("expected_type") or "") != expected_type:
+            continue
+        if review and _case_review_state(item) != review:
+            continue
+        # `is not`：本地派生字段为 None，不能与 False 混淆。
+        if answerable is not None and item.get("answerable") is not answerable:
+            continue
+        matched.append(item)
+    return matched
+
+
+def _cq_cases_dispatch(args) -> dict:
+    action = getattr(args, "cases_action", None)
+    if action == "list":
+        return _cq_cases_list(args)
+    if action == "show":
+        return _cq_cases_show(args)
+    return cli_contract.fail(
+        "UNSUPPORTED_KIND", f"不支持的 cq cases 操作：{action}",
+        fix="python scripts/ontologyctl.py cq cases --help",
+    )
+
+
+def _cq_cases_list(args) -> dict:
+    local = bool(getattr(args, "local", False))
+    filters = _cq_case_filters(args, local=local)
+    if local:
+        _handle, (ontology_id, seed) = _cq_local_identity()
+        from cq import cq_store
+
+        records = _local_case_records(cq_store.get_set(ontology_id, seed))
+        counts = _local_case_counts(records)
+        channel, derived = "local", False
+    else:
+        resp = _http("GET", "/api/domains/current/cq/set")
+        if int(resp.get("status") or 0) != 200:
+            return _http_failure(
+                resp, fix="make run",
+                hint="cq cases list 读服务端当前 CQ 集；只读本机数据可加 --local",
+            )
+        body = resp.get("body") or {}
+        ontology_id = str(body.get("ontology_id") or "")
+        records = [item for item in (body.get("cases") or []) if isinstance(item, dict)]
+        counts = body.get("summary") or {}
+        channel, derived = "http", True
+
+    matched = _filter_cases(records, **filters)
+    picked, fields = cli_contract.select_fields(
+        matched, getattr(args, "fields", ""), CQ_CASE_FIELDS,
+        available=CQ_CASE_AVAILABLE,
+    )
+    page, meta = cli_contract.paginate(picked, getattr(args, "limit", None))
+    return {
+        "ok": True,
+        "channel": channel,
+        "ontology_id": ontology_id,
+        "derived": derived,
+        "fields": fields,
+        "counts": counts,
+        **meta,
+        "cases": page,
+    }
+
+
+def _cq_cases_show(args) -> dict:
+    case_id = str(getattr(args, "case_id", "") or "").strip()
+    if not case_id:
+        raise ValueError("请给出题目 id（如 Q03）")
+    local = bool(getattr(args, "local", False))
+    if local:
+        _handle, (ontology_id, seed) = _cq_local_identity()
+        from cq import cq_store
+
+        records = _local_case_records(cq_store.get_set(ontology_id, seed))
+        channel, derived = "local", False
+    else:
+        resp = _http("GET", "/api/domains/current/cq/set")
+        if int(resp.get("status") or 0) != 200:
+            return _http_failure(
+                resp, fix="make run",
+                hint="cq cases show 读服务端当前 CQ 集；只读本机数据可加 --local",
+            )
+        body = resp.get("body") or {}
+        ontology_id = str(body.get("ontology_id") or "")
+        records = [item for item in (body.get("cases") or []) if isinstance(item, dict)]
+        channel, derived = "http", True
+
+    match = next(
+        (item for item in records if str(item.get("id") or "") == case_id), None,
+    )
+    if match is None:
+        return _case_not_found(case_id, channel=channel)
+    picked, fields = cli_contract.select_fields(
+        [match], getattr(args, "fields", ""), CQ_CASE_SHOW_FIELDS,
+        available=CQ_CASE_AVAILABLE,
+    )
+    return {
+        "ok": True,
+        "channel": channel,
+        "ontology_id": ontology_id,
+        "derived": derived,
+        "fields": fields,
+        "case": picked[0],
+    }
+
+
+def _case_not_found(case_id: str, *, channel: str,
+                    http_status: int | None = None, detail: str = "") -> dict:
+    return cli_contract.fail(
+        "NOT_FOUND", detail or f"题目不存在：{case_id}",
+        fix="python scripts/ontologyctl.py cq cases list",
+        hint="用 cq cases list 查可用题目 id",
+        http_status=http_status, channel=channel,
+    )
+
+
+def _cq_regression_dispatch(args) -> dict:
+    action = getattr(args, "regression_action", None)
+    if action == "run":
+        return _cq_regression_run(args)
+    return cli_contract.fail(
+        "UNSUPPORTED_KIND", f"不支持的 cq regression 操作：{action}",
+        fix="python scripts/ontologyctl.py cq regression --help",
+    )
+
+
+def _cq_regression_payload(case_id: str, result: dict, *, channel: str,
+                           http_status: int | None = None,
+                           excluded: bool = False, reason: str = "") -> dict:
+    """四态 → 退出码；`fail` 是业务失败（没有 error_code），缺断言才是 UNDECIDABLE。"""
+    state = str(result.get("state") or "cannot_tell")
+    payload = {
+        "ok": state == "pass",
+        "exit_code": CQ_STATE_EXIT.get(state, 2),
+        "error_code": None,
+        "channel": channel,
+        "http_status": http_status,
+        **result,
+        "case_id": case_id,
+        "excluded_from_formal": bool(excluded),
+        "excluded_reason": (
+            reason or "该题审核已驳回，正式回归会排除它；本次结果只用于调试"
+        ) if excluded else "",
+    }
+    if state == "fail":
+        payload.update({
+            "error": f"回归未通过（state=fail）：{case_id}",
+            "fix": f"python scripts/ontologyctl.py cq regression run --case {case_id} --pretty",
+            "hint": result.get("hint") or "对照 detail 里的 expect / actual 定位",
+        })
+    elif state in ("not_tested", "cannot_tell"):
+        payload.update({
+            "error_code": "UNDECIDABLE",
+            "error": f"无法判定（state={state}）：{case_id}",
+            "fix": f"python scripts/ontologyctl.py cq cases show {case_id}",
+            "hint": result.get("hint") or (
+                "该题没有 regression{query, expect} 断言"
+                if state == "not_tested" else "断言执行出错：看 detail.error"
+            ),
+        })
+    return payload
+
+
+def _cq_regression_run(args) -> dict:
+    case_id = str(getattr(args, "case_id", "") or "").strip()
+    if not case_id:
+        raise ValueError("请用 --case 指定题目 id（如 Q03）")
+    if getattr(args, "local", False):
+        from cq import cq_runner, cq_store
+
+        handle, (ontology_id, seed) = _cq_local_identity()
+        data = cq_store.get_set(ontology_id, seed)
+        case = next(
+            (item for item in data.get("cases") or []
+             if isinstance(item, dict) and str(item.get("id") or "") == case_id),
+            None,
+        )
+        if case is None:
+            return _case_not_found(case_id, channel="local")
+        # 与端点同一函数，不在 CLI 另写判分。
+        result = cq_runner.run_case(handle.engine, case)
+        review = case.get("review") if isinstance(case.get("review"), dict) else {}
+        excluded = bool(review.get("required")) and str(review.get("state") or "") == "rejected"
+        return _cq_regression_payload(
+            case_id, result, channel="local", excluded=excluded,
+        )
+
+    import urllib.parse
+
+    resp = _http(
+        "POST",
+        "/api/domains/current/cq/cases/"
+        f"{urllib.parse.quote(case_id, safe='')}/regression/run",
+    )
+    status = int(resp.get("status") or 0)
+    if status == 0:
+        return _http_failure(
+            resp, fix="make run",
+            hint="单题回归需要服务在跑；只读本机数据可加 --local",
+        )
+    if status == 404:
+        return _case_not_found(
+            case_id, channel="http", http_status=404, detail=_resp_error(resp),
+        )
+    if status != 200:
+        return _http_failure(
+            resp, fix="make run",
+            hint="单题回归需要服务在跑；只读本机数据可加 --local",
+        )
+    body = resp.get("body") or {}
+    return _cq_regression_payload(
+        case_id, body, channel="http", http_status=200,
+        excluded=bool(body.get("excluded_from_formal")),
+        reason=str(body.get("excluded_reason") or ""),
+    )
+
+
+def _advice_filters(args) -> dict:
+    """四个过滤参数原样透传；词表来自 advice.store（与 MCP / 服务端同一套）。"""
+    from advice import store as advice_store
+
+    filters = {
+        "review": str(getattr(args, "review", "") or "").strip(),
+        "status": str(getattr(args, "status", "") or "").strip(),
+        "category": str(getattr(args, "category", "") or "").strip(),
+        "request_status": str(getattr(args, "request_status", "") or "").strip(),
+    }
+    for key, allowed in (
+        ("review", advice_store.REVIEW_STATES),
+        ("status", advice_store.STATUSES),
+        ("category", advice_store.CATEGORIES),
+        ("request_status", advice_store.REQUEST_STATUSES),
+    ):
+        value = filters[key]
+        if value and value not in allowed:
+            option = "--" + key.replace("_", "-")
+            raise ValueError(
+                f"{option} 非法：{value!r}；只接受 {' / '.join(allowed)}"
+            )
+    return filters
+
+
+def _advice_dispatch(args) -> dict:
+    action = getattr(args, "advice_action", None)
+    if action == "list":
+        return _advice_list(args)
+    if action == "show":
+        return _advice_show(args)
+    return cli_contract.fail(
+        "UNSUPPORTED_KIND", f"不支持的 advice 操作：{action}",
+        fix="python scripts/ontologyctl.py advice --help",
+    )
+
+
+def _advice_local_identity() -> tuple[object, str]:
+    from advice import context as advice_context
+
+    handle = _local_handle()
+    return handle, advice_context.identity(handle.name)
+
+
+def _advice_list(args) -> dict:
+    filters = _advice_filters(args)
+    if getattr(args, "local", False):
+        from advice import store as advice_store
+
+        _handle, ontology_id = _advice_local_identity()
+        body = advice_store.view(ontology_id, **filters)
+        channel = "local"
+    else:
+        import urllib.parse
+
+        query = urllib.parse.urlencode({k: v for k, v in filters.items() if v})
+        path = "/api/domains/current/advice" + (f"?{query}" if query else "")
+        resp = _http("GET", path)
+        if int(resp.get("status") or 0) != 200:
+            return _http_failure(
+                resp, fix="make run",
+                hint="advice list 读服务端当前本体的建议；只读本机数据可加 --local",
+            )
+        body = resp.get("body") or {}
+        ontology_id = str(body.get("ontology_id") or "")
+        channel = "http"
+
+    proposals = [item for item in (body.get("proposals") or []) if isinstance(item, dict)]
+    picked, fields = cli_contract.select_fields(
+        proposals, getattr(args, "fields", ""), ADVICE_FIELDS,
+        available=ADVICE_AVAILABLE,
+    )
+    page, meta = cli_contract.paginate(picked, getattr(args, "limit", None))
+    result = {
+        "ok": True,
+        "channel": channel,
+        "ontology_id": ontology_id,
+        "fields": fields,
+        "counts": body.get("counts") or {},
+        **meta,
+        "proposals": page,
+    }
+    if not getattr(args, "no_requests", False):
+        # 待响应请求单就是智能体的待办队列；默认返回，--no-requests 才关。
+        result["requests"] = list(body.get("requests") or [])
+    if body.get("updated_at") is not None:
+        result["updated_at"] = body.get("updated_at")
+    return result
+
+
+def _advice_not_found(proposal_id: str, message: str, *, channel: str,
+                      http_status: int | None = None) -> dict:
+    return cli_contract.fail(
+        "NOT_FOUND", message or f"改进建议不存在：{proposal_id}",
+        fix="python scripts/ontologyctl.py advice list",
+        hint="建议 id 用 advice list 查；请求单 id 请用 advice list --request-status pending",
+        http_status=http_status, channel=channel,
+    )
+
+
+def _advice_show(args) -> dict:
+    proposal_id = str(getattr(args, "proposal_id", "") or "").strip()
+    if not proposal_id:
+        raise ValueError("请给出建议 id（如 P1）")
+    if getattr(args, "local", False):
+        from advice import disposition as advice_disposition
+        from advice import store as advice_store
+
+        _handle, ontology_id = _advice_local_identity()
+        try:
+            data = advice_store.detail(ontology_id, proposal_id)
+        except ValueError as exc:
+            return _advice_not_found(proposal_id, str(exc), channel="local")
+        body = {
+            **data,
+            "actions": advice_disposition.actions_for(data.get("proposal") or {}),
+        }
+        channel = "local"
+    else:
+        import urllib.parse
+
+        resp = _http(
+            "GET",
+            "/api/domains/current/advice/"
+            f"{urllib.parse.quote(proposal_id, safe='')}",
+        )
+        status = int(resp.get("status") or 0)
+        if status != 200:
+            detail = _resp_error(resp)
+            if status in (400, 404) and "不存在" in detail:
+                return _advice_not_found(
+                    proposal_id, detail, channel="http", http_status=status,
+                )
+            return _http_failure(
+                resp, fix="make run",
+                hint="advice show 读服务端当前本体的建议；只读本机数据可加 --local",
+            )
+        body = resp.get("body") or {}
+        ontology_id = str(body.get("ontology_id") or "")
+        channel = "http"
+
+    proposal = body.get("proposal") if isinstance(body.get("proposal"), dict) else {}
+    available = sorted(proposal)
+    picked, fields = cli_contract.select_fields(
+        [proposal], getattr(args, "fields", ""), available, available=available,
+    )
+    result = {
+        "ok": True,
+        "channel": channel,
+        "ontology_id": body.get("ontology_id") or ontology_id,
+        "fields": fields,
+        "proposal": picked[0],
+    }
+    if "actions" in body:
+        result["actions"] = body["actions"]
+    return result
+
+
+def cmd_advice(args) -> dict:
+    return _run_read_command(
+        "python scripts/ontologyctl.py advice --help",
+        _advice_dispatch, args,
+    )
+
+
 def cmd_cq(args) -> dict:
     action = getattr(args, "cq_action", None)
+    if action == "cases":
+        return _run_read_command(
+            "python scripts/ontologyctl.py cq cases --help",
+            _cq_cases_dispatch, args,
+        )
+    if action == "regression":
+        return _run_read_command(
+            "python scripts/ontologyctl.py cq regression --help",
+            _cq_regression_dispatch, args,
+        )
     try:
         if action == "export-ci":
             return _cq_export_ci(args)
@@ -1460,7 +2141,8 @@ SUBCOMMANDS = {
     "domain": (cmd_domain, "领域包管理：install / ensure / list / uninstall / use / doctor / check / scaffold / replay / candidates"),
     "artifact": (cmd_artifact, "独立产物仓：export --round R [--all] / manifest / rebuild / replay --subject S [--verify]"),
     "release": (cmd_release, "发布账本：create / list / show / diff（领域包内）/ system（系统索引）"),
-    "cq": (cmd_cq, "CQ 工程：export-ci（导出并执行）/ writeback（回写候选）/ repair-seed（迁移污染种子）"),
+    "cq": (cmd_cq, "CQ 工程：cases 读 / regression 单题跑 / export-ci / writeback / repair-seed（后三者是工程留痕与迁移，不是人判定）"),
+    "advice": (cmd_advice, "改进建议：list / show（只读；提交与处置走工作台或 MCP）"),
 }
 
 
@@ -1518,6 +2200,8 @@ def main() -> int:
             _add_release_actions(p, common)
         if name == "cq":
             _add_cq_actions(p, common)
+        if name == "advice":
+            _add_advice_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]

@@ -2280,6 +2280,47 @@ def cmd_rules(args) -> dict:
     )
 
 
+def _add_verdict_actions(parser, common) -> None:
+    parser.description = (
+        "结论类型学对账（只读）：校验三处判据结论的取值是否都在统一映射表内，"
+        "并扫描存量事件里映射不到的判据结论。"
+    )
+    vsub = parser.add_subparsers(dest="verdict_action", required=True)
+    check = vsub.add_parser(
+        "check", parents=[common],
+        help="扫描工作区 JSONL 里的 criterion_result.result，列出映射表外的取值",
+    )
+    check.add_argument(
+        "--root", default=None,
+        help="工作区根目录（缺省 data/workspaces，可用 ONTOLOGY_WORKSPACES_ROOT 覆盖）",
+    )
+
+
+def _verdict_check(args) -> dict:
+    from cq import verdict_taxonomy
+    from cq.constants import CRITERION_RESULTS
+
+    result = verdict_taxonomy.scan_criterion_results(getattr(args, "root", None))
+    result["known_results"] = list(CRITERION_RESULTS)
+    result["unified_verdicts"] = list(verdict_taxonomy.UNIFIED_VERDICTS)
+    result["ok"] = result["offender_count"] == 0
+    if not result["ok"]:
+        result.update({
+            "error_code": "INCONSISTENT",
+            "exit_code": cli_contract.EXIT_FAIL,
+            "hint": "存量事件里有映射表之外的判据结论：核对来源或补映射；"
+                    "不要为了对齐而静默改写历史事件",
+        })
+    return result
+
+
+def cmd_verdict(args) -> dict:
+    return _run_read_command(
+        "python scripts/ontologyctl.py verdict --help",
+        _verdict_check, args,
+    )
+
+
 def cmd_advice(args) -> dict:
     return _run_read_command(
         "python scripts/ontologyctl.py advice --help",
@@ -2385,6 +2426,7 @@ SUBCOMMANDS = {
     "cq": (cmd_cq, "CQ 工程：cases 读 / regression 单题跑 / export-ci / writeback / repair-seed（后三者是工程留痕与迁移，不是人判定）"),
     "advice": (cmd_advice, "改进建议：list / show（只读；提交与处置走工作台或 MCP）"),
     "rules": (cmd_rules, "规则登记与覆盖对账，只读：check 核验 manifest / coverage 出覆盖矩阵"),
+    "verdict": (cmd_verdict, "结论类型学对账，只读：check 扫描存量判据结论，列出映射表外的取值"),
 }
 
 
@@ -2446,6 +2488,8 @@ def main() -> int:
             _add_advice_actions(p, common)
         if name == "rules":
             _add_rules_actions(p, common)
+        if name == "verdict":
+            _add_verdict_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]

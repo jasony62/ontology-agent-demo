@@ -14,7 +14,7 @@ from pathlib import Path
 from api import workspaces
 from advice import store as advice_store
 from ontology_plugin_sdk import process
-from cq import agenda, artifact_repo, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state
+from cq import agenda, artifact_repo, cq_store, lifecycle, metrics as cq_metrics, requirements, training_log, training_state, verdict_taxonomy
 from cq.constants import (
     DECISION_ACTIONS,
     DECISION_CONCLUSIONS,
@@ -902,12 +902,15 @@ _ROUND_OUTCOME_LABELS = {
 }
 
 # 验收判据结论（#443）：deferred / unverified 分开，下一步动作不同。
+# #601：新增 evidence（只出示）/ undecided（待人裁定），与统一类型学同名。
 _CRITERION_RESULT_LABELS = {
     "pass": "通过",
     "fail": "不成立",
     "deferred": "待验",
     "unverified": "未验",
     "not_applicable": "不适用",
+    "evidence": "只出示",
+    "undecided": "待裁定",
 }
 
 # 闸门名沿用专名（G1–G4）；仅把内部英文代号翻成中文。
@@ -1087,7 +1090,7 @@ def timeline(
         if wanted_case and linked != wanted_case:
             continue
         category = _category(item.get("event", ""))
-        items.append({
+        entry = {
             "source": "training",
             "category": category,
             "kind": item.get("event"),
@@ -1100,7 +1103,16 @@ def timeline(
             "actor": item.get("actor"),
             "round_id": str(content.get("round_id") or ""),
             "content": content,
-        })
+        }
+        if entry["kind"] == "criterion_result":
+            # #601：读侧归一——旧值 unverified / deferred / not_applicable 投影到
+            # 统一态 unknown，子原因落 result_detail；事件原文不改写。
+            verdict, detail = verdict_taxonomy.normalize_criterion_result(
+                content.get("result")
+            )
+            entry["verdict"] = verdict
+            entry["result_detail"] = detail
+        items.append(entry)
 
     for entry in cq_store.read_audit(ontology_id, limit=10000):
         entry_case = str(entry.get("case_id") or "")

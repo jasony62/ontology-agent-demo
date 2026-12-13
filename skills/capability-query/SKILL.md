@@ -80,10 +80,20 @@ curl -s -X POST http://127.0.0.1:8000/api/domains/current/entities \
 ### 3.5 CLI 兜底（无服务时）
 
 ```bash
-.venv/bin/python scripts/query.py capability_match --task t_login_dev --local   # HTTP 失败自动回退内嵌引擎
+.venv/bin/python scripts/query.py capability_match --task t_login_dev --local   # 强制内嵌引擎，不需要服务
 .venv/bin/python scripts/query.py classes --local
 .venv/bin/python scripts/query.py query-sparql --sparql "SELECT * WHERE { ?s ?p ?o }" --local
 ```
+
+**失败可判定**：默认先走 HTTP，**只有连不上**才回退本地；服务端 4xx/5xx 不回退，
+失败写 stdout 一个 JSON：`{"ok":false,"error_code":…,"error":…,"fix":…}`。成功结果恒带
+`domain` 与 `channel`（`http` / `local`），调用方可自证这次答案属于谁、从哪条通道来。
+常用错误码：`ENV_UNREACHABLE`（退 3，`fix` 是 `make run`）、`UNSUPPORTED_KIND`
+（退 5，当前领域没这个能力）、`DOMAIN_NOT_FOUND`（退 5）、`HTTP_REJECTED`（服务端拒绝，
+`error` 里是 detail 原文）。
+
+退出码：0 成功 / 1 判定失败 / 2 不可判定 / 3 环境不可达 / 4 就绪不一致 / 5 调用方错误。
+默认输出单行 JSON，人工阅读加 `--pretty`。
 
 ## 4. 常见坑与自救
 

@@ -18,11 +18,17 @@
 
 from __future__ import annotations
 
-import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import cli_contract  # noqa: E402 —— 依赖上面的 sys.path 补充
+
 API_MAIN = ROOT / "api" / "main.py"
 MCP_SERVER = ROOT / "mcp" / "mcp_server.py"
 
@@ -85,10 +91,16 @@ def build_manifest() -> dict:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(description="从路由代码导出能力事实清单")
-    parser.add_argument("--json", action="store_true", help="纯 JSON 输出（当前默认）")
-    parser.parse_args(argv)
-    print(json.dumps(build_manifest(), ensure_ascii=False, indent=2))
+    parser = cli_contract.CliArgumentParser(
+        description="从路由代码导出能力事实清单",
+        epilog=cli_contract.EXIT_LEGEND,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--json", action="store_true", help="兼容别名（默认已输出 JSON）")
+    parser.add_argument("--pretty", "-p", action="store_true",
+                        help="缩进美化输出（人工阅读；机器请用默认单行）")
+    args = parser.parse_args(argv)
+    cli_contract.emit(build_manifest(), pretty=args.pretty)
     return 0
 
 

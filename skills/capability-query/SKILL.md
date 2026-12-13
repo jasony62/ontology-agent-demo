@@ -77,13 +77,21 @@ curl -s -X POST http://127.0.0.1:8000/api/domains/current/entities \
 
 未知字段/缺必填/类型不符 → 400（不是 500）；`persist: true` 才落盘。多实体批量写入请在领域包里注册自己的 `APPLY_HANDLERS`（事务边界由领域掌握）。
 
-### 3.5 CLI 兜底（无服务时）
+### 3.5 CLI 兜底与能力发现
 
 ```bash
-.venv/bin/python scripts/query.py capability_match --task t_login_dev --local   # 强制内嵌引擎，不需要服务
+.venv/bin/python scripts/query.py capabilities --local      # 当前领域能做什么（本地 slots=null）
+.venv/bin/python scripts/query.py schema --local            # 新建实体该填哪些字段
+.venv/bin/python scripts/query.py call --kind capability_match --params '{"task":"t_login_dev"}' --local
+.venv/bin/python scripts/query.py capability_match --task t_login_dev --local   # 旧子命令（薄封装）
 .venv/bin/python scripts/query.py classes --local
 .venv/bin/python scripts/query.py query-sparql --sparql "SELECT * WHERE { ?s ?p ?o }" --local
 ```
+
+**换领域先看能力**：`capabilities` 返回 `query_kinds` / `apply_kinds` / 槽位状态，`schema`
+返回实体字段（字段 / 类型 / 必填 / `creatable`）；`call --kind <k> --params '<json>'` 是通用入口，
+变更能力加 `--apply`（会改图，`--persist` 才落盘）。`--domain` 需写在子命令之前。
+本地模式拿不到槽位说明与状态，`slots` 为 `null`——**拿不到就明说，不假装等价**。
 
 **失败可判定**：默认先走 HTTP，**只有连不上**才回退本地；服务端 4xx/5xx 不回退，
 失败写 stdout 一个 JSON：`{"ok":false,"error_code":…,"error":…,"fix":…}`。成功结果恒带
@@ -105,7 +113,7 @@ curl -s -X POST http://127.0.0.1:8000/api/domains/current/entities \
 | 个体的中文短名查不到 | SPARQL 里用 IRI 或完整 URIRef；短名↔IRI 的便利转换只发生在 REST/MCP 封装层 |
 | 查询把服务拖住 | 两段式超时未设时不启用：先缩小查询范围/加 LIMIT（超时 hint 同口径）；确认服务仍活：`/api/health`；需长期防护则设上述环境变量后重启服务（工具本身不接受超时参数） |
 | CLI 连不上服务 | `query.py` 本地双通道：加 `--local` 直接用内嵌引擎，不需要服务 |
-| CLI 子命令不确定 | 完整清单 `python scripts/query.py -h`（能力匹配/编排/分配/创建/一致性/SPARQL/个体/类/类型/属性/推理） |
+| CLI 子命令不确定 | 先跑 `capabilities` 看当前领域能力；完整清单 `python scripts/query.py -h` |
 
 ## 5. 深入阅读
 

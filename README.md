@@ -93,13 +93,18 @@ make demo                                  # 按顺序跑一遍核心接口（�
 
 ### 命令行工具（CLI）
 
-`scripts/query.py` 提供与 API 对应的命令行查询，自动双通道：先试 HTTP（服务已启动时），连接失败则回退内嵌引擎（不依赖服务）：
+`scripts/query.py` 提供与 API 对应的命令行查询，自动双通道：先试 HTTP（服务已启动时），**只有连接失败**才回退内嵌引擎（JSON 里 `channel` 标明实际通道）；服务端 4xx/5xx 不回退。
 
 ```bash
+.venv/bin/python scripts/query.py capabilities --pretty        # 当前领域能做什么（kind + 槽位状态）
+.venv/bin/python scripts/query.py schema --pretty              # 新建实体该填哪些字段
+.venv/bin/python scripts/query.py call --kind capability_match --params '{"task":"t_login_dev"}'
 .venv/bin/python scripts/query.py capability_match --task t_login_dev --local
 .venv/bin/python scripts/query.py classes --local
 .venv/bin/python scripts/query.py query-sparql --sparql "SELECT ?i ?t WHERE { ?i <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?t }" --local
 ```
+
+失败写 stdout 一个 JSON：`{"ok":false,"error_code":…,"error":…,"fix":…}`，`fix` 是可直接执行的一行命令。退出码：0 成功 / 1 判定失败 / 2 不可判定 / 3 环境不可达 / 4 就绪不一致 / 5 调用方错误。`--domain` 需写在子命令之前。
 
 完整命令清单见脚本帮助：`.venv/bin/python scripts/query.py -h`，用法教程见指南篇 5。
 

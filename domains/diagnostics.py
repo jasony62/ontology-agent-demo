@@ -13,14 +13,21 @@
 `pass` / `fail`，判不了的如实给 `manual`（不算失败也不算通过）。两者共用
 `{check, ok/result, evidence, fix}` 与退出码约定（0 通过 / 1 失败 / 2 有不可判定）。
 
+T4（#602）仍是 `manual`，但把「这一项没人验」拆成逐规则 / 逐判据项的四桶处置
+分派：`verifiable`（可判未跑）/ `evidence`（只出示）/ `undecided`（待人裁定）/
+`unknown`（测不了），结论放在 `evidence` 里，不改工序层 `result`。
+
 本模块只读：不写盘、不自动修复、不改任何响应形状。HTTP 由调用方注入，
 便于测试与「API 不可达 → unknown」这条路径单独覆盖。
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from cq import verdict_taxonomy
+from domains import rules_catalog
 from domains.installer import validate_package
 from domains.registry import domain_drift, installed_record
 
@@ -59,6 +66,196 @@ def _result(task: str, result: str, evidence, fix: str | None = None) -> dict:
 
 def _manual(task: str, evidence) -> dict:
     return _result(task, "manual", evidence, TASK_FIXES[task])
+
+
+# ---------------------------------------------------------------- T4 分派（#602）
+
+# 老包降级用的原字符串：与 #602 之前逐字一致，不做任何改写。
+_T4_MANUAL_EVIDENCE = (
+    "逐规则三例（正 / 反 / 边界）需要采集真实输出并判断是否成立；"
+    "机器只能确认本体可解析、可推理（见 T3）。"
+)
+_T4_CHECKS_FILE = "checks.json"
+
+
+def _t4_old_shape(pkg_dir: Path, cases: list[dict]) -> bool:
+    """老包 = 无 ``rules/manifest.json`` 且题集无 ``case_kind``（#597 / #602）。
+
+    两者都缺时没有「规则 × 例类」底账，也没有新包可依赖的例类声明；任何分派
+    结论都只是猜，所以整体退回原字符串证据，逐字兼容。
+    """
+    if rules_catalog.manifest_path(pkg_dir).is_file():
+        return False
+    return not any(str(case.get("case_kind") or "").strip() for case in cases)
+
+
+def _t4_rule_reason(gaps: list[str]) -> str:
+    if "missing_rule" in gaps:
+        return "规则已登记，但引用的规则文件不存在"
+    if "no_case" in gaps:
+        return "规则有、零题，从未被验"
+    if not gaps:
+        return "正 / 反 / 边界例齐全"
+    labels = {
+        "no_negative": "缺反例，规则可能过宽",
+        "no_boundary": "缺边界例",
+    }
+    return "；".join(labels[gap] for gap in gaps if gap in labels)
+
+
+def _t4_rule_entries(report: dict) -> list[dict]:
+    """规则层分派：直接消费 ``coverage_rules()`` 的矩阵与三类缺口。"""
+    no_case = set(report["gaps"]["no_case"])
+    no_negative = set(report["gaps"]["no_negative"])
+    no_boundary = set(report["gaps"]["no_boundary"])
+    entries = []
+    for row in report["matrix"]:
+        rid = row["id"]
+        gaps: list[str] = []
+        if row.get("missing"):
+            verdict, detail = verdict_taxonomy.UNKNOWN, "missing_rule"
+            gaps.append("missing_rule")
+        elif rid in no_case:
+            verdict, detail = verdict_taxonomy.UNKNOWN, "no_case"
+            gaps.append("no_case")
+        else:
+            verdict = verdict_taxonomy.VERIFIABLE
+            if rid in no_negative:
+                gaps.append("no_negative")
+            if rid in no_boundary:
+                gaps.append("no_boundary")
+            detail = gaps[0] if gaps else ""
+        entries.append({
+            "id": rid,
+            "verdict": verdict,
+            "detail": detail,
+            "gaps": gaps,
+            "reason": _t4_rule_reason(gaps),
+        })
+    return entries
+
+
+def _t4_case_entries(cases: list[dict]) -> list[dict]:
+    """判据项层：按 ``regression.expect`` 的可判性分派（不连引擎）。"""
+    entries = []
+    for case in cases:
+        regression = case.get("regression")
+        expect = regression.get("expect") if isinstance(regression, dict) else None
+        verdict, detail = verdict_taxonomy.expect_dispatch(expect)
+        entry = {
+            "id": str(case.get("id") or ""),
+            "rule": case.get("rule"),
+            "source": "cq_tests",
+            "verdict": verdict,
+            "run_via": (
+                "cq regression"
+                if verdict == verdict_taxonomy.VERIFIABLE else ""
+            ),
+            "expect_kind": verdict_taxonomy.expect_kind(expect),
+        }
+        if detail:
+            entry["detail"] = detail
+        entries.append(entry)
+    return entries
+
+
+def _t4_check_error(reason: str) -> dict:
+    return {
+        "id": _T4_CHECKS_FILE,
+        "rule": None,
+        "source": "checks",
+        "verdict": verdict_taxonomy.UNKNOWN,
+        "detail": "unreadable",
+        "run_via": "",
+        "expect_kind": None,
+        "reason": reason,
+    }
+
+
+def _read_checks(pkg_dir: Path) -> list[dict]:
+    """读可选的应用包 ``checks.json``；坏文件不中断诊断，如实标 unknown。"""
+    path = pkg_dir / _T4_CHECKS_FILE
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [_t4_check_error(f"{type(exc).__name__}: {exc}")]
+    items = data.get("checks") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return [_t4_check_error('形状不对：需要列表或 {"checks": [...]}')]
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _t4_check_entries(items: list[dict]) -> list[dict]:
+    """应用包 checks：``mode`` 定的结论态优先，其余按 ``expect`` 可判性分派。"""
+    entries = []
+    for item in items:
+        # `_read_checks()` 的坏文件条目已带 verdict/detail，原样透出。
+        if item.get("verdict"):
+            entries.append(dict(item))
+            continue
+        mode = str(item.get("mode") or "").strip().lower()
+        expect = item.get("expect")
+        if mode == "decision":
+            verdict, detail = verdict_taxonomy.UNDECIDED, "mode_decision"
+        elif mode == "info":
+            verdict, detail = verdict_taxonomy.EVIDENCE, "mode_info"
+        else:
+            verdict, detail = verdict_taxonomy.expect_dispatch(expect)
+        entry = {
+            "id": str(item.get("id") or item.get("check") or item.get("name") or ""),
+            "rule": item.get("rule"),
+            "source": "checks",
+            "verdict": verdict,
+            "run_via": (
+                "cq regression"
+                if verdict == verdict_taxonomy.VERIFIABLE else ""
+            ),
+            "expect_kind": verdict_taxonomy.expect_kind(expect) or (mode or None),
+        }
+        if detail:
+            entry["detail"] = detail
+        entries.append(entry)
+    return entries
+
+
+def _task_t4(pkg_dir: Path, name: str | None = None) -> dict:
+    """T4 逐规则 / 逐判据项分派：只读包内文件，不连引擎（#602）。"""
+    try:
+        # 与 `coverage_rules()` 读同一份题集；私有读取器避免两套解析规则。
+        cases = rules_catalog._read_cases(pkg_dir)  # noqa: PLC2701
+    except rules_catalog.ManifestError as exc:
+        return _manual("T4", f"题集无法解析，无法分派：{exc}")
+
+    if _t4_old_shape(pkg_dir, cases):
+        return _manual("T4", _T4_MANUAL_EVIDENCE)
+
+    try:
+        report = rules_catalog.coverage_rules(pkg_dir, domain=name, cases=cases)
+    except rules_catalog.ManifestError as exc:
+        return _manual("T4", f"规则清单或本体无法解析，无法分派：{exc}")
+
+    criteria = _t4_case_entries(cases) + _t4_check_entries(_read_checks(pkg_dir))
+    summary = {bucket: 0 for bucket in verdict_taxonomy.DISPATCH_BUCKETS}
+    for entry in criteria:
+        summary[entry["verdict"]] += 1
+    evidence = {
+        "summary": summary,
+        "by_rule": _t4_rule_entries(report),
+        "by_case": criteria,
+        "human_review": [
+            entry["id"] for entry in criteria
+            if entry["verdict"] == verdict_taxonomy.UNDECIDED
+        ],
+        "old_shape_note": None,
+    }
+    fix = (
+        TASK_FIXES["T4"]
+        + f" 可判 {summary[verdict_taxonomy.VERIFIABLE]}（未跑）：先用 `cq regression`"
+        " 跑出 pass/fail，只对 human_review 项作裁定。"
+    )
+    return _result("T4", "manual", evidence, fix)
 
 
 # ---------------------------------------------------------------- 本体结构
@@ -278,11 +475,7 @@ def check_tasks(pkg_dir: str | Path, tasks: list[str] | None = None, *,
             ))
             continue
         if task == "T4":
-            out.append(_manual(
-                "T4",
-                "逐规则三例（正 / 反 / 边界）需要采集真实输出并判断是否成立；"
-                "机器只能确认本体可解析、可推理（见 T3）。",
-            ))
+            out.append(_task_t4(pkg_dir, name))
             continue
         if task == "T6":
             out.append(_manual(

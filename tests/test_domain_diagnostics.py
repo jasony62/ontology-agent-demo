@@ -250,6 +250,139 @@ def test_check_rejects_unknown_task(ctl):
     assert "未知任务" in result["error"]
 
 
+# ---------------------------------------------------------------- T4 分派（#602）
+
+
+def _t4_entry(ctl, pkg: Path, name: str) -> dict:
+    result = ctl._domain_check(_args(
+        src=str(pkg), name=name, task=["T4"], all=False, to=None,
+    ))
+    return result["tasks"][0]
+
+
+def test_check_t4_rule_dispatch_matches_coverage_matrix(ctl):
+    from domains import rules_catalog
+
+    entry = _t4_entry(ctl, AGENT_TASK, "agent_task")
+    evidence = entry["evidence"]
+
+    assert entry["result"] == "manual"
+    assert list(entry) == ["task", "gate", "result", "evidence", "fix"]
+    assert set(evidence) == {
+        "summary", "by_rule", "by_case", "human_review", "old_shape_note",
+    }
+    assert set(evidence["summary"]) == {
+        "verifiable", "evidence", "undecided", "unknown",
+    }
+
+    report = rules_catalog.coverage_rules(AGENT_TASK, domain="agent_task")
+    matrix = {row["id"]: row for row in report["matrix"]}
+    rows = {row["id"]: row for row in evidence["by_rule"]}
+    assert list(rows) == list(matrix)
+    for rid, row in matrix.items():
+        item = rows[rid]
+        if row["missing"]:
+            assert item["verdict"] == "unknown" and item["detail"] == "missing_rule"
+            continue
+        if row["positive"] + row["negative"] + row["boundary"] == 0:
+            assert item["verdict"] == "unknown" and item["detail"] == "no_case"
+            continue
+        assert item["verdict"] == "verifiable"
+        assert ("no_negative" in item["gaps"]) == (row["negative"] == 0)
+        assert ("no_boundary" in item["gaps"]) == (row["boundary"] == 0)
+
+    assert rows["R2a"]["detail"] == "no_case"
+    assert rows["R6a"]["detail"] == "no_case"
+    assert "no_negative" in rows["R2"]["gaps"]
+
+
+def test_check_t4_case_dispatch_and_fix_text(ctl):
+    entry = _t4_entry(ctl, AGENT_TASK, "agent_task")
+    evidence = entry["evidence"]
+
+    # agent_task 20 题：13 道 set_exact + 7 道 bool，全部可判。
+    assert evidence["summary"] == {
+        "verifiable": 20, "evidence": 0, "undecided": 0, "unknown": 0,
+    }
+    assert len(evidence["by_case"]) == 20
+    assert {item["expect_kind"] for item in evidence["by_case"]} == {
+        "set_exact", "bool",
+    }
+    assert all(item["source"] == "cq_tests" for item in evidence["by_case"])
+    assert all(item["run_via"] == "cq regression" for item in evidence["by_case"])
+    assert evidence["human_review"] == []
+    assert evidence["old_shape_note"] is None
+    # CLI 文本出口：可判但未跑，不伪装成已解决。
+    assert "可判 20（未跑）" in entry["fix"]
+
+
+def test_check_t4_contract_checks_dispatch_counts(ctl, tmp_path):
+    pkg = tmp_path / "checks_domain"
+    shutil.copytree(AGENT_TASK, pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    checks = {"checks": [
+        {"id": "C-01", "mode": "info", "expect": {"type": "set_exact", "values": []}},
+        {"id": "C-02", "mode": "info"},
+        {"id": "C-03", "mode": "info"},
+        {"id": "C-04", "mode": "info"},
+        {"id": "C-05", "mode": "decision"},
+        {"id": "C-06", "expect": {"type": "max_rows", "value": 0}},
+        {"id": "C-07", "expect": {"type": "max_rows", "value": 0}},
+        {"id": "C-08", "expect": {"type": "max_rows", "value": 0}},
+        {"id": "C-09", "expect": {"type": "max_rows", "value": 0}},
+    ]}
+    (pkg / "checks.json").write_text(
+        json.dumps(checks, ensure_ascii=False), encoding="utf-8",
+    )
+
+    entry = _t4_entry(ctl, pkg, "checks_domain")
+    evidence = entry["evidence"]
+    dispatched = [item for item in evidence["by_case"] if item["source"] == "checks"]
+
+    assert [item["id"] for item in dispatched] == [f"C-0{i}" for i in range(1, 10)]
+    assert [item["verdict"] for item in dispatched].count("evidence") == 4
+    assert [item["verdict"] for item in dispatched].count("undecided") == 1
+    assert [item["verdict"] for item in dispatched].count("unknown") == 4
+    assert [item["verdict"] for item in dispatched].count("verifiable") == 0
+    assert all(
+        item["detail"] == "unsupported_operator"
+        for item in dispatched if item["verdict"] == "unknown"
+    )
+    assert evidence["human_review"] == ["C-05"]
+    # 汇总 = 20 道题 + 9 条 checks；规则层不并进来。
+    assert evidence["summary"] == {
+        "verifiable": 20, "evidence": 4, "undecided": 1, "unknown": 4,
+    }
+    assert entry["result"] == "manual"
+    assert "可判 20（未跑）" in entry["fix"]
+
+
+def test_check_t4_unreadable_checks_do_not_abort(ctl, tmp_path):
+    pkg = tmp_path / "bad_checks"
+    shutil.copytree(AGENT_TASK, pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    (pkg / "checks.json").write_text("{not json", encoding="utf-8")
+
+    entry = _t4_entry(ctl, pkg, "bad_checks")
+    evidence = entry["evidence"]
+
+    assert entry["result"] == "manual"
+    assert evidence["summary"]["unknown"] == 1
+    assert evidence["by_case"][-1]["id"] == "checks.json"
+    assert evidence["by_case"][-1]["detail"] == "unreadable"
+
+
+def test_check_t4_old_package_falls_back_to_string_evidence(ctl):
+    from domains import diagnostics
+
+    entry = _t4_entry(ctl, MINIMAL, "_minimal")
+
+    # 老包：无 manifest、无 case_kind → evidence 退回原字符串，逐字兼容。
+    assert entry["result"] == "manual"
+    assert isinstance(entry["evidence"], str)
+    assert entry["evidence"] == diagnostics._T4_MANUAL_EVIDENCE
+    assert entry["fix"] == diagnostics.TASK_FIXES["T4"]
+    assert "可判" not in entry["fix"]
+
+
 # ---------------------------------------------------------------- scaffold
 
 

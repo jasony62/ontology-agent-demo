@@ -26,8 +26,12 @@
 ``result_detail``，可查、可分组，合并也不丢区分。
 
 写侧仍然接受全部旧值（只补不删），存量事件不改写；旧值只在读侧投影到统一态。
-应用包 ``evidence_only`` 移出「通过」统计、以及 ``unknown`` 落点，留到第 4 步
-（#601 决定 3），本模块先为它保留映射列。
+
+``verifiable``（#602）不在这五态里：它是**分派态**——「有机器可执行的判据、
+尚未跑」，跑完才落 ``pass`` / ``fail``。它和三个结论态（``evidence`` /
+``undecided`` / ``unknown``）一起构成 T4 的四桶；放在本模块单列，避免
+``domains/diagnostics.py`` 再硬编码一套词。应用包 ``evidence_only`` 的统计调整
+随合同包 / skill 模板在 #602 兑现（不在本仓库），本模块仍只负责映射列。
 """
 
 from __future__ import annotations
@@ -80,6 +84,48 @@ SOURCE_MAPS: dict[str, Mapping[str, str]] = {
     "diagnostics": DIAGNOSTIC_RESULT_MAP,
     "app_check": APP_CHECK_MAP,
 }
+
+# ---------------- T4 处置分派（#602） ----------------
+#
+# 四桶里只有 `verifiable` 是分派态，其余三个复用上面的统一态命名。
+VERIFIABLE = "verifiable"
+EVIDENCE = "evidence"
+UNDECIDED = "undecided"
+UNKNOWN = "unknown"
+DISPATCH_BUCKETS = (VERIFIABLE, EVIDENCE, UNDECIDED, UNKNOWN)
+
+# `cq/cq_runner.py::_judge_sparql` 支持的 `expect.type`；bool / int 两种裸值也在
+# 判分之列。这里是 T4 判断「机器能不能判」的唯一依据，别在别处再抄一份。
+JUDGEABLE_EXPECT_TYPES = (
+    "boolean", "exists", "count", "values", "set_exact", "contains",
+)
+
+
+def expect_kind(expect: object) -> str | None:
+    """把 ``expect`` 归一成可读的类型名（判据项层输出用）。"""
+    if isinstance(expect, bool):
+        return "bool"
+    if isinstance(expect, int):
+        return "int"
+    if isinstance(expect, dict):
+        kind = expect.get("type")
+        return str(kind) if kind is not None else None
+    return None
+
+
+def expect_dispatch(expect: object) -> tuple[str, str]:
+    """按 ``_judge_sparql`` 的算子覆盖把 ``expect`` 分派到四桶。
+
+    返回 ``(桶, detail)``；``detail`` 只在测不了时给出原因：
+    ``no_expect``（没写判据）/ ``unsupported_operator``（算子系统不支持）。
+    """
+    if isinstance(expect, bool) or isinstance(expect, int):
+        return VERIFIABLE, ""
+    if isinstance(expect, dict) and expect:
+        if expect.get("type") in JUDGEABLE_EXPECT_TYPES:
+            return VERIFIABLE, ""
+        return UNKNOWN, "unsupported_operator"
+    return UNKNOWN, "no_expect"
 
 
 def _clean(value: object) -> str:
@@ -196,10 +242,18 @@ __all__ = [
     "CRITERION_RESULTS",
     "CRITERION_RESULT_MAP",
     "DIAGNOSTIC_RESULT_MAP",
+    "DISPATCH_BUCKETS",
+    "EVIDENCE",
+    "JUDGEABLE_EXPECT_TYPES",
     "SOURCE_MAPS",
+    "UNDECIDED",
     "UNIFIED_VERDICTS",
+    "UNKNOWN",
     "UNKNOWN_DETAILS",
+    "VERIFIABLE",
     "count_criterion_results",
+    "expect_dispatch",
+    "expect_kind",
     "normalize_app_check",
     "normalize_criterion_result",
     "normalize_diagnostic_result",

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
 from domains import fixation
 from domains.release import file_content_id
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _candidate(tmp_path, *, content: str = "new-source\n", conflict: str = ""):
@@ -105,3 +109,51 @@ def test_candidate_summary_groups_three_kinds(tmp_path):
         "cq_graduation": 1,
         "cq_export": 1,
     }
+
+
+def test_approve_passes_downgrade_signal_when_reinstall_falls_back_to_record(tmp_path, monkeypatch):
+    """#577：批准后自动重装若把更新的运行副本换成安装记录里的旧源包，信号要透传。"""
+    from domains.installer import install
+
+    source = tmp_path / "src" / "minimal"
+    shutil.copytree(
+        ROOT / "examples" / "_minimal", source,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    root = tmp_path / "domains"
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+    # 让 installed_record 的进程内配置缓存也指向本次临时 root。
+    from domains import registry
+
+    monkeypatch.setattr(registry, "_cached_config", None)
+    install(source, root=root)
+
+    target = root / "minimal" / "minimal.owl"
+    # 运行副本已被训练回流更新：题库 v2 + 派生物，源包仍是初始版本。
+    (root / "minimal" / "cq_tests.json").write_text(
+        json.dumps({"schema_version": 1, "content_version": 2, "cases": []}),
+        encoding="utf-8",
+    )
+    (root / "minimal" / "releases").mkdir()
+    (root / "minimal" / "cq_ci").mkdir()
+
+    item = fixation.create(
+        "ontology_patch",
+        source_domain="minimal",
+        source_dir=tmp_path / "gone",     # 缺失 → 回退到安装记录里的 source
+        target_file=target,
+        base_content_id=file_content_id(target),
+        target_content_id=file_content_id(target),
+        summary="补一条公理",
+        payload={"content": "<rdf:RDF/>\n<!-- patched -->\n"},
+        directory=tmp_path / "candidates",
+    )
+
+    result = fixation.approve(item["id"], directory=tmp_path / "candidates")
+    installed = result["installed"]
+
+    assert installed["installed"] is True, installed
+    assert installed["replaced"] is True
+    assert installed["backup"] == installed["content_downgrade"]["backup"]
+    assert installed["content_downgrade"]["seed_version"] == {"target": 2, "source": None}
+    assert installed["content_downgrade"]["dropped_dirs"] == ["releases", "cq_ci"]

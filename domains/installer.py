@@ -250,6 +250,49 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# #577：重装是整体替换；覆盖前先采集「运行副本是不是比源包更新」的信号。
+# 只用于回报，不改变 `--force` 的覆盖语义。
+_DERIVED_SIGNAL_DIRS = ("releases", "cq_ci")
+
+
+def _seed_content_version(package: Path) -> int | None:
+    """读 `<pkg>/cq_tests.json` 的 `content_version`；缺失 / 损坏返回 None。"""
+    try:
+        data = json.loads((package / "cq_tests.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    version = data.get("content_version")
+    if isinstance(version, bool) or not isinstance(version, int):
+        return None
+    return version
+
+
+def _content_downgrade(target: Path, source: Path) -> dict | None:
+    """运行副本比源包更新时返回降级信号（方向写死，不用内容哈希判断）。
+
+    - 题库版本 target > source → 降级；
+    - 版本相同但 target 有源包没有的派生物目录 → 降级；
+    - target < source（正常升级）/ 版本相同且派生物不减少 → 不报。
+    """
+    target_version = _seed_content_version(target)
+    source_version = _seed_content_version(source)
+    source_dirs = {item for item in _DERIVED_SIGNAL_DIRS if (source / item).is_dir()}
+    dropped = [
+        item for item in _DERIVED_SIGNAL_DIRS
+        if (target / item).is_dir() and item not in source_dirs
+    ]
+    newer_seed = (target_version or 0) > (source_version or 0)
+    if not newer_seed and not (target_version == source_version and dropped):
+        return None
+    return {
+        "seed_version": {"target": target_version, "source": source_version},
+        "dropped_dirs": dropped,
+        "backup": None,     # 覆盖后回填，保证与真实备份目录一致
+    }
+
+
 # ---------------------------------------------------------------- 安装
 
 
@@ -280,6 +323,7 @@ def install(
     staging.parent.mkdir(parents=True, exist_ok=True)
 
     backup_path: Path | None = None
+    content_downgrade: dict | None = None
     try:
         shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
         # 2) 复制后再校验一次：防止复制过程中的损坏，并确保拷贝的是可加载的副本
@@ -290,10 +334,14 @@ def install(
             shutil.rmtree(cache, ignore_errors=True)
 
         if target.exists():
+            # #577：趁 target 还在，先判断这次覆盖是不是把更新的运行副本换成旧版。
+            content_downgrade = _content_downgrade(target, staging)
             backup_root = Path(backup_dir) if backup_dir else (root_path.parent / "backups" / "domains")
             backup_root.mkdir(parents=True, exist_ok=True)
             backup_path = backup_root / f"{pkg_name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
             os.replace(target, backup_path)   # 原子移走旧版本，不删除
+            if content_downgrade is not None:
+                content_downgrade["backup"] = str(backup_path)
 
         os.replace(staging, target)
     except Exception:
@@ -334,4 +382,6 @@ def install(
         "capabilities": info["capabilities"],
         "backup": str(backup_path) if backup_path else None,
         "replaced": backup_path is not None,
+        # #577：无降级也保留键（值为 None），返回结构稳定。
+        "content_downgrade": content_downgrade,
     }

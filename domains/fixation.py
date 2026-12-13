@@ -318,7 +318,16 @@ def _install_source(item: dict) -> dict | None:
         return {"installed": False, "reason": "找不到领域包源码目录，未自动重装"}
     cfg = load_config()
     result = install(source_dir, root=cfg.root, name=source, force=True)
-    return {"installed": True, "name": source, "target": result.get("target")}
+    # #577：自动重装同样可能把更新的运行副本换成旧版；backup 与降级信号
+    # 原样带回 approve 的返回，不再裁字段。
+    return {
+        "installed": True,
+        "name": source,
+        "target": result.get("target"),
+        "backup": result.get("backup"),
+        "replaced": result.get("replaced"),
+        "content_downgrade": result.get("content_downgrade"),
+    }
 
 
 def approve(

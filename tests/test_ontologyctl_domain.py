@@ -263,3 +263,37 @@ def test_ensure_repairs_stale_default(ctl):
     assert r["default"] == "agent_task"
     cfg = json.loads((cfg_dir / "domain.json").read_text(encoding="utf-8"))
     assert cfg["domains"]["default"] == "agent_task"
+
+
+def test_install_warns_when_overwrite_downgrades_runtime(ctl, tmp_path):
+    """#577：--force 覆盖更新的运行副本时，结果最前方带可读提示。"""
+    src = tmp_path / "src" / "minimal"
+    shutil.copytree(MINIMAL, src, ignore=shutil.ignore_patterns("__pycache__"))
+    (src / "cq_tests.json").write_text(json.dumps({
+        "schema_version": 1, "content_version": 1, "cases": [],
+    }), encoding="utf-8")
+    root = tmp_path / "domains"
+
+    first = ctl._domain_install(_args(
+        src=str(src), name=None, to=str(root), force=False, no_default=True,
+    ))
+    assert first["ok"] is True
+    assert first["content_downgrade"] is None
+
+    runtime = root / "minimal"
+    (runtime / "cq_tests.json").write_text(json.dumps({
+        "schema_version": 1, "content_version": 2, "cases": [],
+    }), encoding="utf-8")
+    (runtime / "releases").mkdir()
+    (runtime / "cq_ci").mkdir()
+
+    second = ctl._domain_install(_args(
+        src=str(src), name=None, to=str(root), force=True, no_default=True,
+    ))
+
+    assert second["ok"] is True
+    assert list(second)[0] == "warning"
+    assert "v2" in second["warning"] and "v1" in second["warning"]
+    assert "releases/" in second["warning"] and "cq_ci/" in second["warning"]
+    assert second["content_downgrade"]["seed_version"] == {"target": 2, "source": 1}
+    assert second["content_downgrade"]["backup"] in second["warning"]

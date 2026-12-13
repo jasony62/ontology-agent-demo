@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-13
+
 ### Added
 
 - **CLI 能力发现与通用调用（#583）**：`query.py` 新增三个子命令——`capabilities`（当前领域的 `query_kinds` / `apply_kinds` / 槽位状态；HTTP 读 `GET /api/domains/current/guide`，本地读 `QUERY_HANDLERS` / `APPLY_HANDLERS`，本地拿不到槽位说明时 `slots=null` 而不是假装等价）、`schema`（实体字段 / 类型 / 必填 / `creatable`）、`call --kind <k> --params '<json>' [--apply] [--persist]`（通用能力入口，读走 `capabilities/query`、写走 `capabilities/apply`）。13 个旧子命令保留为薄封装，与 `call` 走同一套分发；`--domain` 与服务端当前领域不一致时自动走本地并说明，`--http` 下报 `DOMAIN_MISMATCH`（退 5），不再用另一个领域的结果冒充。`--domain` 写错位置时错误信息提示「需前置」。

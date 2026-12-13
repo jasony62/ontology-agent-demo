@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-13
+
 ### Added
 
 - **规则登记与四查（#590）**：领域包新增 `rules/manifest.json`（`manifest_version: 1`），七字段登记规则全集——`id` / `title` / `home`（`rules` / `owl` / `adapter`）/ `ref` / `produces` / `depends_on` / `status`。新增只读命令 `ontologyctl rules check [--domain D]`：核验声明 vs 规则文件、`ref` 三形态落点（ttl 内的 `sh:SPARQLRule`、`.owl` 公理类型、`adapter.py` 的 AST 符号，**不导入领域模块**）、`produces` 谓词在本体有定义、`depends_on` 引用存在且无环且与文件名顺序一致；有差异退 **1**、`error_code=INCONSISTENT`（`scripts/cli_contract.py` 的 `ERROR_CODES` 新增该项），无 manifest 的旧包照常运行，只在该命令报「包内无 manifest」。示例包 `examples/agent_task/rules/manifest.json` 登记全部 9 条规则。

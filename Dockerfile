@@ -1,5 +1,5 @@
 # ---------- 阶段 1：构建前端（Vite + React） ----------
-FROM node:20-slim AS frontend
+FROM node:24-slim AS frontend
 
 WORKDIR /frontend
 

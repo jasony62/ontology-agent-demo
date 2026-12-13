@@ -1,8 +1,9 @@
 name: CI
 
-# PR 只做快速确认（3.12 + frontend + smoke + docker）；推 `main` 与手动触发跑
-# 完整 3.10 / 3.11 / 3.12 矩阵。Windows job 不再自动跑：要么给 PR 打
-# `ci-windows` 标签，要么在 workflow_dispatch 里勾选 `windows`。
+# PR 与推 `main` 都只跑 3.12（快速确认）；完整 3.10 / 3.11 / 3.12 兼容性矩阵
+# 只在 workflow_dispatch 手动触发时跑——每次合并都跑三份 pytest 太慢，按需验证。
+# Windows job 同样不自动跑：要么给 PR 打 `ci-windows` 标签，要么在
+# workflow_dispatch 里勾选 `windows`。
 # 同一 ref 只保留最新一次，攒一批改动时反复 push 不会堆积整套旧跑。
 on:
   push:
@@ -29,12 +30,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PR 只验证一个解释器；main push 与手动触发仍跑完整矩阵。
-        python-version: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["3.10", "3.11", "3.12"]') || fromJSON('["3.12"]') }}
+        # PR 与 main push 只验证 3.12；完整版本矩阵只在手动触发时跑。
+        python-version: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["3.10", "3.11", "3.12"]') || fromJSON('["3.12"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
@@ -72,9 +73,9 @@ jobs:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -88,7 +89,7 @@ jobs:
       run:
         working-directory: frontend/app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 防未来闸：frontend/app 基于 Microsoft Ontology-Playground（MIT）改造，
       # LICENSE 与 README/CHANGELOG 两处来源声明必须共生——重构误删时在这里红灯，
       # 而不是等到复制/分发方构成许可证违约。
@@ -98,9 +99,9 @@ jobs:
           grep -q "Microsoft Corporation" LICENSE
           grep -q "Ontology-Playground" ../../README.md ../../CHANGELOG.md
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: frontend/app/package-lock.json
       - name: Install dependencies
@@ -117,9 +118,9 @@ jobs:
     # tests/ 会自动用临时领域副本，所以单靠 pytest 无法发现"服务起不来"。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -151,7 +152,7 @@ jobs:
     # 验证镜像自包含：SDK 先于 pip install 拷贝，领域在镜像内安装。
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build image
         run: |
           docker build \

@@ -136,7 +136,7 @@ lsof -iTCP:8000 -iTCP:9000 | awk 'NR>1{print $2}' | sort -u | xargs kill 2>/dev/
 **运维延伸**（状态 / git 版本管理 / 备份；详解见 `docs/manual/04-运维与本体管理.md`）：
 
 ```bash
-.venv/bin/python scripts/ontologyctl.py status    # 服务 + 本体 + MCP 三合一状态（含一致性）
+.venv/bin/python scripts/ontologyctl.py status --pretty   # 服务 + 本体 + MCP 三合一状态（含一致性；不可达退 3）
 bash scripts/backup.sh                            # 核心 .owl + extensions/ 文件级快照 → backups/<时间戳>/
 ```
 

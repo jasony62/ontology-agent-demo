@@ -10,7 +10,8 @@
     .venv/bin/python scripts/ontologyctl.py diff                    # 未提交变更预览
     .venv/bin/python scripts/ontologyctl.py rollback [tag]          # 回滚本体文件并 reload
     .venv/bin/python scripts/ontologyctl.py log                     # git log + changelog
-所有子命令支持 --json（纯结构化输出）。
+默认输出单行 JSON，`--pretty` / `-p` 缩进美化；`--json` 是兼容别名（默认已输出 JSON）。
+失败写 stdout 统一形状 `{"ok":false,"error_code":…,"error":…,"fix":…}`，退出码见 `--help` 末尾。
 
 约定：
     API_BASE          环境变量 DOUBAO_API_BASE（默认 http://127.0.0.1:8000）
@@ -23,9 +24,11 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from datetime import datetime
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 API_BASE = os.environ.get("DOUBAO_API_BASE", "http://127.0.0.1:8000").rstrip("/")
 GIT_ROOT = os.environ.get("ONTOLOGY_GIT_ROOT", PROJECT_ROOT)
 
@@ -33,6 +36,11 @@ GIT_ROOT = os.environ.get("ONTOLOGY_GIT_ROOT", PROJECT_ROOT)
 # 这里补上，domain 子命令需要 import config / domains.installer。
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
+# 同目录的 cli_contract 按脚本加载时也要能 import（测试用 importlib 从路径加载）。
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import cli_contract  # noqa: E402 —— 依赖上面的 sys.path 补充
 
 # 本体相关文件（git add / rollback 范围）
 ONTO_FILES = [
@@ -47,6 +55,13 @@ MCP_PORT = 9000
 
 
 def _http(method: str, path: str, payload: dict | None = None) -> dict:
+    """调用 REST API，保留状态码与响应体。
+
+    4xx/5xx 时 `urllib` 抛 `HTTPError`；旧实现只留 `str(exc)`，响应体里的
+    `detail` 在入口处就丢了。这里读出来放在 `detail`，调用方才能把服务端的
+    原话转给用户（#584 C2 / #583 A3）。
+    """
+    import urllib.error
     import urllib.request
 
     url = f"{API_BASE}{path}"
@@ -58,8 +73,25 @@ def _http(method: str, path: str, payload: dict | None = None) -> dict:
     try:
         with urllib.request.urlopen(req, data=data, timeout=5) as r:
             return {"status": r.status, "body": json.loads(r.read() or b"{}")}
-    except Exception as exc:
+    except urllib.error.HTTPError as exc:
+        info = cli_contract.classify_http(exc)
+        # 4xx/5xx 的响应体是错误说明，不是成功 body：只留 detail，
+        # 否则 status 会把 {"detail": ...} 当成健康响应（#584 验收 4）。
+        return {
+            "status": info["status"],
+            "error": info["message"],
+            "detail": info["detail"],
+        }
+    except Exception as exc:  # noqa: BLE001 —— 连接拒绝 / 超时 / DNS
         return {"status": 0, "error": f"{exc}"}
+
+
+def _resp_error(resp: dict) -> str:
+    """把 `_http` 的失败响应转成一句可读原因（detail 优先，保留服务端原话）。"""
+    detail = resp.get("detail")
+    if detail:
+        return str(detail)
+    return str(resp.get("error") or "未知错误")
 
 
 def _run(cmd: list, cwd=GIT_ROOT) -> tuple[int, str]:
@@ -82,13 +114,63 @@ def _git_tags() -> list:
 
 # ---------------- 子命令 ----------------
 
+def _parse_require(args) -> set[str]:
+    """解析 status 的 `--require`：缺省 api+ontology，`none` 表示只出报告。"""
+    raw = getattr(args, "require", None)
+    if raw is None:
+        raw = "api,ontology"
+    tokens = {part.strip() for part in str(raw).split(",") if part.strip()}
+    if not tokens or "none" in tokens:
+        return set()
+    return tokens
+
+
+def _status_failure(dep: str, resp: dict | None) -> dict:
+    """把「哪个依赖不可用」翻译成统一失败形状（环境不可达 / 服务端拒绝）。"""
+    if dep == "mcp":
+        return cli_contract.fail(
+            "ENV_UNREACHABLE",
+            f"MCP 未就绪：进程未运行且端口 {MCP_PORT} 未监听",
+            fix="make mcp",
+            hint="不需要 MCP 时可用 --require api,ontology 或 --require none",
+        )
+    resp = resp or {}
+    status = resp.get("status") or 0
+    detail = _resp_error(resp)
+    if status:
+        path = "/api/health" if dep == "api" else "/api/ontology/status"
+        return cli_contract.fail(
+            "HTTP_REJECTED",
+            f"{dep} 不可用：{detail}",
+            fix=f"curl -s {API_BASE}{path}",
+            hint="服务端拒绝了请求；先看 detail 原文，必要时重启服务",
+            http_status=status,
+        )
+    return cli_contract.fail(
+        "ENV_UNREACHABLE",
+        f"无法连接 {API_BASE}：{detail}",
+        fix="make run",
+        hint="服务未启动时可用 --require none 只出报告",
+    )
+
+
 def cmd_status(args) -> dict:
     api = _http("GET", "/api/health")
     ont = _http("GET", "/api/ontology/status")
     mcp = _mcp_probe()
-    result = {"api": api.get("body") or {"error": api.get("error")},
-              "ontology_status": ont.get("body") or {"error": ont.get("error")},
-              "mcp": mcp}
+    result = {
+        "api": api.get("body") or {
+            "error": _resp_error(api),
+            "status": api.get("status"),
+            "detail": api.get("detail"),
+        },
+        "ontology_status": ont.get("body") or {
+            "error": _resp_error(ont),
+            "status": ont.get("status"),
+            "detail": ont.get("detail"),
+        },
+        "mcp": mcp,
+    }
     # 两端一致性（REQ-02）：同一基线哈希 + 相同 dirty/pending_changes
     if api.get("body") and ont.get("body"):
         a, o = api["body"], ont["body"]
@@ -100,6 +182,48 @@ def cmd_status(args) -> dict:
             "mcp_or_api_pending": o.get("pending_changes"),
             "baseline_file_hash": o.get("baseline_file_hash"),
         }
+
+    required = _parse_require(args)
+    result["required"] = sorted(required)
+    result["judged"] = bool(required)
+
+    unreachable = []
+    if "api" in required and not api.get("body"):
+        unreachable.append("api")
+    if "ontology" in required and not ont.get("body"):
+        unreachable.append("ontology")
+    if "consistency" in required and not (api.get("body") and ont.get("body")):
+        for dep in ("api", "ontology"):
+            if dep not in unreachable and not (api if dep == "api" else ont).get("body"):
+                unreachable.append(dep)
+    if "mcp" in required and not (mcp.get("running") or mcp.get("port_listening")):
+        unreachable.append("mcp")
+    result["unreachable"] = unreachable
+
+    inconsistent = bool(
+        "consistency" in required
+        and result.get("consistency") is not None
+        and not result["consistency"].get("consistent")
+    )
+    result["inconsistent"] = inconsistent
+
+    if unreachable:
+        dep = unreachable[0]
+        resp = api if dep == "api" else ont if dep == "ontology" else None
+        return {**result, **_status_failure(dep, resp), "exit_code": cli_contract.EXIT_ENV_UNREACHABLE}
+    if inconsistent:
+        return {
+            **result,
+            **cli_contract.fail(
+                "CONFLICT",
+                "服务与本体状态不一致（dirty / pending_changes 不同）",
+                fix=f"curl -s {API_BASE}/api/health",
+                hint="先看 consistency 段，再决定 reload 或查数据",
+            ),
+            "exit_code": cli_contract.EXIT_INCONSISTENT,
+        }
+    result["ok"] = True
+    result["exit_code"] = cli_contract.EXIT_OK
     return result
 
 
@@ -290,13 +414,18 @@ def _domain_uninstall(args) -> dict:
     name = args.name
     pkg = Path(cfg.root) / name
     if not pkg.is_dir():
-        return {"ok": False, "error": f"未安装：{name}；已安装：{cfg.installed() or '（空）'}"}
+        return cli_contract.fail(
+            "NOT_FOUND",
+            f"未安装：{name}；已安装：{cfg.installed() or '（空）'}",
+            fix="python scripts/ontologyctl.py domain list",
+        )
     if cfg.effective_default() == name and not args.force:
-        return {
-            "ok": False,
-            "error": (f"{name} 是当前默认领域，直接卸载会让服务起不来。"
-                      "请先 `domain use <其他领域>`，或加 --force 确认。"),
-        }
+        return cli_contract.fail(
+            "CONFLICT",
+            f"{name} 是当前默认领域，直接卸载会让服务起不来。",
+            fix="python scripts/ontologyctl.py domain use <其他领域>",
+            hint="确实要卸载默认领域时加 --force",
+        )
 
     # #579：与 install 共用唯一化命名——同一秒内 install + uninstall 不会撞目录。
     backup = unique_backup_path(Path(PROJECT_ROOT) / "backups" / "domains", name)
@@ -326,7 +455,11 @@ def _write_default(name: str) -> dict:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as exc:
-            return {"ok": False, "error": f"现有 domain.json 不是合法 JSON：{exc}"}
+            return cli_contract.fail(
+                "INTERNAL",
+                f"现有 domain.json 不是合法 JSON：{exc}",
+                hint="手工修正 config/domain.json 后再试",
+            )
     elif template.is_file():
         data = json.loads(template.read_text(encoding="utf-8"))
         data.pop("_readme", None)
@@ -347,8 +480,11 @@ def _domain_use(args) -> dict:
     cfg = _load_cfg(args)
     name = args.name
     if name not in cfg.installed():
-        return {"ok": False,
-                "error": f"未安装：{name}；已安装：{cfg.installed() or '（空）'}"}
+        return cli_contract.fail(
+            "DOMAIN_NOT_FOUND",
+            f"未安装：{name}；已安装：{cfg.installed() or '（空）'}",
+            fix="python scripts/ontologyctl.py domain list",
+        )
 
     saved = _write_default(name)
     if not saved.get("ok"):
@@ -396,7 +532,12 @@ def _domain_install(args) -> dict:
     try:
         result = install(args.src, root=cfg.root, name=args.name, force=args.force)
     except ConfigError as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "INVALID_ARGUMENT",
+            str(exc),
+            fix=f"python scripts/ontologyctl.py domain check --from {args.src}",
+            hint="安装失败通常是源包不满足契约或目标已存在（后者加 --force）",
+        )
     # #577：覆盖前检测到运行副本更新（题库版本或派生物）时，把可读提示放最前，
     # 不改变 `--force` 的覆盖结果。
     downgrade = result.get("content_downgrade")
@@ -447,28 +588,27 @@ def _domain_ensure(args) -> dict:
             "运行态已安装多个领域但未指定默认领域。"
         )
         return {
-            "ok": False,
+            **cli_contract.fail(
+                "CONFLICT",
+                f"{stale}已安装：{', '.join(installed)}。请先 `domain use <name>` 选定默认领域。",
+                fix=f"python scripts/ontologyctl.py domain use {installed[0]}",
+                hint="或在启动时传 --domain <name> / 设置 ONTOLOGY_DOMAIN",
+            ),
             "action": "ambiguous",
             "root": str(cfg.root),
             "installed_domains": installed,
-            "error": (
-                f"{stale}已安装：{', '.join(installed)}。\n"
-                "请执行：python scripts/ontologyctl.py domain use <name>；"
-                "或在启动时传 --domain <name> / 设置 ONTOLOGY_DOMAIN。"
-            ),
         }
 
     if not getattr(args, "src", None):
         return {
-            "ok": False,
+            **cli_contract.fail(
+                "NOT_FOUND",
+                "运行态没有任何领域包，且未指定 --from。",
+                fix="python scripts/ontologyctl.py domain ensure --from ./examples/agent_task",
+                hint="--from 指向领域包源目录",
+            ),
             "action": "missing",
             "root": str(cfg.root),
-            "error": (
-                "运行态没有任何领域包。\n"
-                "请用 --from <path> 指定来源，例如："
-                "python scripts/ontologyctl.py domain ensure "
-                "--from ./examples/agent_task"
-            ),
         }
 
     result = _domain_install(args)
@@ -522,7 +662,13 @@ def _domain_doctor(args) -> dict:
     try:
         name, pkg_dir, cfg = _resolve_domain_target(args)
     except ValueError as exc:
-        return {"ok": False, "error": str(exc), "exit_code": 1}
+        return {
+            **cli_contract.fail(
+                "DOMAIN_NOT_FOUND", str(exc),
+                fix="python scripts/ontologyctl.py domain list",
+            ),
+            "exit_code": 1,
+        }
     return doctor(name, pkg_dir, root=cfg.root, http=_http)
 
 
@@ -535,7 +681,13 @@ def _domain_check(args) -> dict:
         tasks = getattr(args, "task", None) or None
         results = check_tasks(pkg_dir, tasks, name=name, settings=cfg)
     except ValueError as exc:
-        return {"ok": False, "error": str(exc), "exit_code": 1}
+        return {
+            **cli_contract.fail(
+                "DOMAIN_NOT_FOUND", str(exc),
+                fix="python scripts/ontologyctl.py domain list",
+            ),
+            "exit_code": 1,
+        }
     summary = summarize(results)
     return {
         "ok": summary["ok"],
@@ -559,21 +711,29 @@ def _domain_scaffold(args) -> dict:
     try:
         name = check_domain_name(args.name)
     except ConfigError as exc:
-        return {"ok": False, "error": str(exc), "exit_code": 1}
+        return cli_contract.fail(
+            "INVALID_ARGUMENT",
+            str(exc),
+            fix="python scripts/ontologyctl.py domain scaffold --help",
+        )
 
     parent = Path(args.dir).expanduser() if getattr(args, "dir", None) else Path.cwd()
     target = parent / name
     if target.exists():
-        return {
-            "ok": False,
-            "error": f"目标已存在：{target}；scaffold 只生成新包，不覆盖已有目录",
-            "exit_code": 1,
-        }
+        return cli_contract.fail(
+            "CONFLICT",
+            f"目标已存在：{target}；scaffold 只生成新包，不覆盖已有目录",
+            fix="python scripts/ontologyctl.py domain scaffold <新名字> --dir <父目录>",
+        )
     try:
         parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".scaffold-{name}-", dir=parent))
     except OSError as exc:
-        return {"ok": False, "error": f"无法创建暂存目录：{exc}", "exit_code": 1}
+        return cli_contract.fail(
+            "INTERNAL",
+            f"无法创建暂存目录：{exc}",
+            hint="检查 --dir 的写权限与剩余空间",
+        )
 
     try:
         write_scaffold(staging, name)
@@ -581,11 +741,11 @@ def _domain_scaffold(args) -> dict:
         staging.rename(target)      # 同一文件系统内原子改名，不留半成品
     except Exception as exc:  # noqa: BLE001 —— 自检失败必须让调用方看到原因
         shutil.rmtree(staging, ignore_errors=True)
-        return {
-            "ok": False,
-            "error": f"骨架自检失败，未落盘：{type(exc).__name__}: {exc}",
-            "exit_code": 1,
-        }
+        return cli_contract.fail(
+            "INTERNAL",
+            f"骨架自检失败，未落盘：{type(exc).__name__}: {exc}",
+            hint="加 --debug 查看完整堆栈；这是生成器缺陷，不是参数问题",
+        )
     return {
         "ok": True,
         "name": name,
@@ -616,7 +776,11 @@ def _domain_replay(args) -> dict:
             settings=cfg,
         )
     except ValueError as exc:
-        return {"ok": False, "error": str(exc), "exit_code": 1}
+        return cli_contract.fail(
+            "INVALID_ARGUMENT",
+            str(exc),
+            fix="python scripts/ontologyctl.py domain replay --list",
+        )
     return {**result, "exit_code": 0 if result.get("ok") else 1}
 
 
@@ -646,9 +810,13 @@ def cmd_domain(args) -> dict:
             return _domain_replay(args)
         if action == "candidates":
             return cmd_candidates(args)
-        return {"ok": False, "error": f"不支持的 domain 操作：{action}"}
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND",
+            f"不支持的 domain 操作：{action}",
+            fix="python scripts/ontologyctl.py domain --help",
+        )
     except ConfigError as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc))
 
 
 def _add_domain_actions(parser, common) -> None:
@@ -847,9 +1015,18 @@ def cmd_artifact(args) -> dict:
                     "verify": artifact_repo.verify_subject(ontology_id, args.subject),
                 }
             return {"ok": bool(result.get("found")), **result}
-        return {"ok": False, "error": f"不支持的 artifact 操作：{action}"}
-    except (ValueError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND",
+            f"不支持的 artifact 操作：{action}",
+            fix="python scripts/ontologyctl.py artifact --help",
+        )
+    except ValueError as exc:
+        return cli_contract.fail(
+            "NOT_FOUND", str(exc),
+            fix="python scripts/ontologyctl.py artifact manifest",
+        )
+    except OSError as exc:
+        return cli_contract.fail("INTERNAL", str(exc), hint="检查产物仓目录权限")
 
 
 def _release_package_name(package) -> str:
@@ -1009,7 +1186,11 @@ def _release_show(args) -> dict:
             None,
         )
         if found is None:
-            return {"ok": False, "error": f"发布版本不存在：{version}"}
+            return cli_contract.fail(
+                "NOT_FOUND",
+                f"发布版本不存在：{version}",
+                fix="python scripts/ontologyctl.py release list",
+            )
         return {"ok": True, "release": found}
     name, package, onto, cq = _release_paths(args)
     return {
@@ -1031,7 +1212,10 @@ def _release_diff(args) -> dict:
         )
         result = release.diff_releases(args.old, args.new, data)
     except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "NOT_FOUND", str(exc),
+            fix="python scripts/ontologyctl.py release list",
+        )
     return {"ok": True, **result}
 
 
@@ -1065,9 +1249,18 @@ def cmd_release(args) -> dict:
             return _release_diff(args)
         if action == "system":
             return _release_system(args)
-        return {"ok": False, "error": f"不支持的 release 操作：{action}"}
-    except (ValueError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND",
+            f"不支持的 release 操作：{action}",
+            fix="python scripts/ontologyctl.py release --help",
+        )
+    except ValueError as exc:
+        return cli_contract.fail(
+            "NOT_FOUND", str(exc),
+            fix="python scripts/ontologyctl.py release list",
+        )
+    except OSError as exc:
+        return cli_contract.fail("INTERNAL", str(exc), hint="检查发布清单路径权限")
 
 
 def _cq_workspace(name: str) -> str:
@@ -1191,9 +1384,18 @@ def cmd_cq(args) -> dict:
             return _cq_writeback(args)
         if action == "repair-seed":
             return _cq_repair_seed(args)
-        return {"ok": False, "error": f"不支持的 cq 操作：{action}"}
-    except (ValueError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND",
+            f"不支持的 cq 操作：{action}",
+            fix="python scripts/ontologyctl.py cq --help",
+        )
+    except ValueError as exc:
+        return cli_contract.fail(
+            "INVALID_ARGUMENT", str(exc),
+            fix="python scripts/ontologyctl.py domain list",
+        )
+    except OSError as exc:
+        return cli_contract.fail("INTERNAL", str(exc), hint="检查领域包与工作区目录权限")
 
 
 def _candidates_list(args) -> dict:
@@ -1213,7 +1415,10 @@ def _candidates_approve(args) -> dict:
             verify_seed=getattr(args, "verify_seed", False),
         )
     except fixation.FixationError as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "CONFLICT", str(exc),
+            fix="python scripts/ontologyctl.py domain candidates list",
+        )
     return {"ok": True, **result}
 
 
@@ -1223,7 +1428,10 @@ def _candidates_reject(args) -> dict:
     try:
         item = fixation.reject(args.candidate_id, actor=getattr(args, "actor", None) or "human")
     except fixation.FixationError as exc:
-        return {"ok": False, "error": str(exc)}
+        return cli_contract.fail(
+            "CONFLICT", str(exc),
+            fix="python scripts/ontologyctl.py domain candidates list",
+        )
     return {"ok": True, "candidate": item}
 
 
@@ -1235,11 +1443,15 @@ def cmd_candidates(args) -> dict:
         return _candidates_approve(args)
     if action == "reject":
         return _candidates_reject(args)
-    return {"ok": False, "error": f"不支持的 candidates 操作：{action}"}
+    return cli_contract.fail(
+        "UNSUPPORTED_KIND",
+        f"不支持的 candidates 操作：{action}",
+        fix="python scripts/ontologyctl.py domain candidates --help",
+    )
 
 
 SUBCOMMANDS = {
-    "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测（--json 输出结构化结果）"),
+    "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测；--require 指定参与判定的依赖（缺省 api,ontology）"),
     "reload": (cmd_reload, "API reload + MCP kill -HUP 热重载"),
     "commit": (cmd_commit, "本体变更入 git 并打 tag（需 -m 提交信息）"),
     "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
@@ -1272,12 +1484,28 @@ def _add_artifact_actions(parser, common) -> None:
 
 
 def main() -> int:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="纯 JSON 输出")
-    ap = argparse.ArgumentParser(description="本体服务运维 CLI（REQ-04/REQ-07）", parents=[common])
+    common = cli_contract.CliArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true",
+                        help="兼容别名（默认已输出 JSON）")
+    common.add_argument("--pretty", "-p", action="store_true",
+                        help="缩进美化输出（人工阅读；机器请用默认单行）")
+    common.add_argument("--debug", action="store_true",
+                        help="未捕获异常时打印完整堆栈（默认只输出 INTERNAL 错误壳）")
+    ap = cli_contract.CliArgumentParser(
+        description="本体服务运维 CLI（REQ-04/REQ-07）",
+        parents=[common],
+        epilog=cli_contract.EXIT_LEGEND,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, (_, help_) in SUBCOMMANDS.items():
         p = sub.add_parser(name, help=help_, parents=[common])
+        if name == "status":
+            p.add_argument(
+                "--require", default="api,ontology",
+                help="参与判定的依赖，逗号分隔：api,ontology,mcp,consistency；"
+                     "none=只出报告不判定（缺省 api,ontology）",
+            )
         if name == "commit":
             p.add_argument("-m", "--message", required=True, help="提交信息")
         if name == "rollback":
@@ -1293,16 +1521,20 @@ def main() -> int:
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]
-    result = fn(args)
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(json.dumps(result, ensure_ascii=False, indent=2))   # 结构化文本（默认也输出 JSON）
-    # doctor / check / replay 用三态退出码（0 通过 / 1 失败 / 2 有不可判定）；
-    # 其它子命令沿用 ok 布尔语义。
-    if "exit_code" in result:
-        return int(result["exit_code"])
-    return 0 if result.get("ok", True) else 1
+    try:
+        result = fn(args)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 入口收敛，traceback 不上屏
+        if getattr(args, "debug", False):
+            traceback.print_exc()
+        result = cli_contract.fail(
+            "INTERNAL",
+            f"{type(exc).__name__}: {exc}",
+            hint="加 --debug 查看完整堆栈",
+        )
+    cli_contract.emit(result, pretty=getattr(args, "pretty", False))
+    return cli_contract.exit_code(result)
 
 
 if __name__ == "__main__":

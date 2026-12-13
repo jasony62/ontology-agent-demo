@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **CLI 输出与错误契约统一（#584）**：`ontologyctl.py`、`query.py`、`capability_manifest.py` 默认输出**紧凑单行 JSON**，`--pretty` / `-p` 才缩进；`--json` 降为兼容别名（与默认等价）。失败一律写 stdout 一个 JSON `{"ok":false,"error_code":…,"error":…,"fix":…,"hint":…,"http_status":…,"channel":…}`，`fix` 是可复制执行的一行命令；未捕获异常收敛为 `INTERNAL`（`--debug` 才打印栈），argparse 用法错误改退 **5** 并输出同一形状。`error_code` 采用 9 值闭集（`ENV_UNREACHABLE` / `HTTP_REJECTED` / `DOMAIN_NOT_FOUND` / `UNSUPPORTED_KIND` / `NOT_FOUND` / `INVALID_ARGUMENT` / `CONFLICT` / `UNDECIDABLE` / `INTERNAL`），退出码统一为 0 成功 / 1 判定失败 / 2 不可判定 / 3 环境不可达 / 4 就绪不一致 / 5 调用方错误。
+- **`ontologyctl status` 探活可判（#584）**：默认判定 `api` + `ontology`，不可达退 **3**（`error_code=ENV_UNREACHABLE`、`fix=make run`），两端 `dirty` / `pending_changes` 不一致退 **4**；`--require api,ontology,mcp,consistency` 只判定点名的依赖，`--require none` 只出报告且恒退 0（保留旧「恒 0」用法）。`_http` 保留 4xx/5xx 状态码并读出响应体 `detail`，不再只剩 `HTTP Error 400: Bad Request`。
+- **`query.py` 不再把服务端拒绝当环境不可用（#584）**：仅 `URLError` / `ConnectionError`（真连不上）才回退内嵌引擎，且 JSON 带 `channel:"local"`；`HTTPError` 4xx/5xx 不回退，`error` 透传服务端 detail 原文；`--domain` 与服务端当前领域不一致时默认走本地（`channel:"local"`），`--http` 下直接报 `DOMAIN_MISMATCH`（退 5），不再用另一个领域的结果冒充。成功结果恒带 `domain` 与 `channel`；未知能力 / 领域不存在 / argparse 错误都不再输出裸 traceback。
+
 ## [0.13.2] - 2026-12-13
 
 ### Added

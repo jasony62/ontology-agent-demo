@@ -61,6 +61,7 @@ __all__ = [
     "build_probe_adapter",
     "default_onto_path",
     "domain_drift",
+    "engine_for_domain",
     "file_content_hash",
     "forbidden_host_imports",
     "get_config",
@@ -831,6 +832,49 @@ def package_onto_path(
         p for p in ddir.glob("*.owl") if not p.name.startswith(".")
     )
     return str(owls[0].resolve()) if len(owls) == 1 else None
+
+
+def engine_for_domain(
+    name: str | None = None,
+    onto_path: str | Path | None = None,
+    *,
+    package_dir: str | Path | None = None,
+    extensions_dir: str | None = None,
+    settings: DomainConfig | None = None,
+    root: str | Path | None = None,
+    clock=None,
+):
+    """按领域包构造引擎，并在 owlrl 物化前注入题集 `fixtures`（#606）。
+
+    API / MCP / CLI / 测试统一走这里，避免「某个构造点漏了夹具，同一个
+    领域在不同入口跑出不同结论」。`package_dir` 显式给出时优先；否则按
+    `name` + settings/root 解析。包内 `cq_tests.json` 顶层的 `fixtures`
+    编译成 `graph_hook`，由引擎在解析本体之后、物化之前调用。
+
+    `clock` 仅供测试注入跨日日期；运行期缺省取 UTC 当天。
+    """
+    from cq import cq_fixtures              # 延迟导入：引导链不依赖 CQ 模块
+    from reasoner.engine import OntologyEngine
+
+    pkg = (
+        Path(package_dir)
+        if package_dir is not None
+        else (_package_dir(name, settings, root) if name else None)
+    )
+    onto = (
+        str(onto_path)
+        if onto_path is not None
+        else (package_onto_path(name, settings=settings, root=root) if name else None)
+    )
+    if not onto:
+        label = name or (pkg.name if pkg is not None else "<unknown>")
+        raise DomainContractError(f"领域 {label!r} 没有解析到本体文件，无法构造引擎")
+    hook = None
+    if pkg is not None:
+        hook = cq_fixtures.package_hook(pkg / "cq_tests.json", clock=clock)
+    return OntologyEngine(
+        onto_path=onto, extensions_dir=extensions_dir, graph_hook=hook,
+    )
 
 
 def package_shapes_path(

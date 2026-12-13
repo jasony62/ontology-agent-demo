@@ -136,6 +136,7 @@ description: CQ 建模工位链：出题指令、质检、TBox 草稿、分级�
 | 术语有、但和质检口径不一致 | 查事实源：`cq_locate` / `cq_validate` / `cq_author` 都读当前 `/mcp/cq` 内存引擎；先 `cq_locate` 看 anchors 与 coverage，再判断是词表问题还是题面问题 |
 | 回归报「先建题库」 | 题库为空/缺失是如实报错：先走 3.5 落库 |
 | 回归失败项不知道改哪 | 看失败项的 `rule` 退化 hint（R1 属性链 / R2 委派 / R3 传递闭包 / R4 合规冲突）定位受影响规则 |
+| 边界例过一天就从绿变红 | 不要在本体里写死「当天到期」的证书日期；在题集顶层加 `fixtures`（`kind: valid_until_today`），执行当天生成、不写回本体，见 `docs/manual/09-CQ集管理.md` §9.3.1 |
 | TBox 草稿某级不过 | 分级评审逐级暴露问题：按 `cq_to_schema`（带 ttl）报告修对应等级，不从 L1 重头看 |
 | 工具返回 404/不存在 | 工具清单以 MCP `tools/list` 实测为准；CQ 工具在 `/mcp/cq`（旧版在 `/mcp` 且随领域包）；若在跑旧版服务，先 `make mcp` 重启到当前版本 |
 
@@ -143,6 +144,7 @@ description: CQ 建模工位链：出题指令、质检、TBox 草稿、分级�
 
 - `docs/MODELING_GATES.md`：G1–G4 闸门权威规格
 - `examples/agent_task/cq_tests.json`：回归题库样例（20 题，单一 `regression{query, expect}` 形态）
+- `docs/manual/09-CQ集管理.md` §9.3.1：运行时夹具 `fixtures`（当天有效期，不写回本体）
 - 仓库 README「MCP 接入」：`/mcp/cq` 的 8 个工具清单
 - `docs/guide/03-本体推理原理.md`：R1–R4 规则原理（退化定位 hint 依据）
 

@@ -71,7 +71,12 @@ def main(argv: list[str] | None = None) -> int:
             onto = package / str(info.get("onto_file") or "")
         else:
             onto = package_onto_path(name, settings=cfg)
-        engine = OntologyEngine(str(onto))
+        # #606：CI 执行与激活态同口径——题集 fixtures 在物化前注入。
+        from domains.registry import engine_for_domain
+
+        engine = engine_for_domain(
+            onto_path=str(onto), package_dir=package,
+        )
         # 领域规则层（rules/*.ttl）是部分断言的前提；CI 执行必须与激活态同口径。
         rule_paths = sorted(str(path) for path in (package / "rules").glob("*.ttl"))
         if rule_paths:

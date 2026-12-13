@@ -326,7 +326,7 @@ def run_suite(engine, cases: list[dict], suite: str = "") -> dict:
         bucket["coverage_real"] = (
             round(bucket[PASS] / bucket["total"], 3) if bucket["total"] else 0.0
         )
-    return {
+    result = {
         "suite": suite,
         "ran_at": _now(),
         "total": total,
@@ -336,3 +336,8 @@ def run_suite(engine, cases: list[dict], suite: str = "") -> dict:
         "by_source": by_source,
         "cases": results,
     }
+    # #606：只有真的注入了夹具才加字段——老包（无 fixtures）的结果逐字不变。
+    fixtures_applied = list(getattr(engine, "fixtures_applied", None) or [])
+    if fixtures_applied:
+        result["fixtures_applied"] = fixtures_applied
+    return result

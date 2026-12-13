@@ -1423,9 +1423,13 @@ def _cq_workspace(name: str) -> str:
 def _cq_engine(onto: str, package=None):
     from pathlib import Path
 
-    from reasoner.engine import OntologyEngine
+    from domains.registry import engine_for_domain
 
-    engine = OntologyEngine(onto)
+    # #606：与 API / MCP 同一个构造助手，题集 fixtures 在物化前注入。
+    engine = engine_for_domain(
+        onto_path=onto,
+        package_dir=Path(package) if package is not None else None,
+    )
     if package is not None:
         rules = sorted(str(path) for path in (Path(package) / "rules").glob("*.ttl"))
         if rules:

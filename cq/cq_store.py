@@ -32,6 +32,7 @@ from rdflib import OWL, RDF
 
 from api import workspaces
 from cq import requirements
+from cq import cq_fixtures
 from cq.constants import (
     DECISION_KINDS,
     REVIEW_FIELDS,
@@ -691,6 +692,8 @@ def _validate(data: dict) -> list:
     if not isinstance(data, dict):
         raise ValueError("CQ 集必须是 JSON 对象")
     _validate_sources(data)
+    # #606：运行时夹具是顶层可选字段；显式 null 视为空，非法值 fail-fast。
+    cq_fixtures.validate_fixtures(data.get("fixtures"))
     cases = data.get("cases")
     if not isinstance(cases, list):
         raise ValueError("CQ 集缺少 cases 数组")
@@ -902,6 +905,16 @@ def save_set(
         sources = previous.get("sources") or []
     if isinstance(sources, list) and sources:
         payload["sources"] = sources
+    # #606：fixtures 与 sources 同属顶层事实源。显式传了（含 []）就以传入
+    # 为准；单题增删改未传则沿用磁盘；整集导入未传视为新集，夹具清空。
+    if "fixtures" in data:
+        fixtures = cq_fixtures.validate_fixtures(data.get("fixtures"))
+    elif action == "import":
+        fixtures = []
+    else:
+        fixtures = cq_fixtures.validate_fixtures(previous.get("fixtures"))
+    if fixtures:
+        payload["fixtures"] = fixtures
     _write_set(ontology_id, payload)
     audit_after = after
     if audit_after is None and case_id is None:
@@ -943,13 +956,17 @@ def validate_set_payload(data: dict) -> dict:
     """只校验、不写盘；供播种路径与 `domain install` 复用（#275）。"""
     cases = _validate(data)
     schema_version, content_version = _versions(data)
-    return {
+    payload = {
         "suite": str(data.get("suite") or ""),
         "schema_version": schema_version,
         "content_version": content_version,
         "version": schema_version,
         "cases": cases,
     }
+    fixtures = cq_fixtures.validate_fixtures(data.get("fixtures"))
+    if fixtures:
+        payload["fixtures"] = fixtures
+    return payload
 
 
 def repair_seed(data: dict) -> tuple[dict, dict[str, list[str]]]:

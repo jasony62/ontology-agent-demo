@@ -130,7 +130,7 @@ def run_payload(engine, payload: dict) -> dict:
     cannot_tell = sum(1 for item in results if item.get("state") == cq_runner.CANNOT_TELL)
     not_tested = sum(1 for item in results if item.get("state") == cq_runner.NOT_TESTED)
     total = len(cases)
-    return {
+    run = {
         "run_id": f"cqci-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}",
         "generated_at": _now(),
         "suite": str(payload.get("suite") or "cq_set"),
@@ -143,6 +143,11 @@ def run_payload(engine, payload: dict) -> dict:
         "pass_rate": round(passed / total, 4) if total else None,
         "cases": results,
     }
+    # #606：与 `run_suite` 同一口径——只有真的注入夹具才带记录，老包逐字不变。
+    fixtures_applied = list(getattr(engine, "fixtures_applied", None) or [])
+    if fixtures_applied:
+        run["fixtures_applied"] = fixtures_applied
+    return run
 
 
 def write_run(workspace_dir: str | Path, run: dict) -> Path:

@@ -56,6 +56,18 @@ jobs:
         run: |
           python scripts/check_cq_guardrails.py \
             --workspaces-root /tmp/oat-ci-workspaces
+      # #594：规则清单一致性是源码问题，在 test 阶段拦（硬门禁）。
+      # 用 --from 直接读源包；CI 没有安装副本。
+      - name: Rules manifest check
+        run: |
+          python scripts/ontologyctl.py rules check \
+            --from ./examples/agent_task --json
+      # #594：覆盖率只出数、默认不判达标——当前 all_three 仍为 0，
+      # 设阈值没有区分度；数字进 PR 日志供趋势观察。
+      - name: Rules coverage (report only)
+        run: |
+          python scripts/ontologyctl.py rules coverage \
+            --from ./examples/agent_task --json
 
   windows:
     # #511：Windows 上保存写盘 / 审计哈希 / 产物仓路径键曾各自失准。

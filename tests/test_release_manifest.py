@@ -15,7 +15,10 @@ def _make_package(root: Path, name: str) -> Path:
     package = root / name
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(f'NAME = "{name}"\n', encoding="utf-8")
-    (package / "demo.owl").write_text("<rdf:RDF/>\n", encoding="utf-8")
+    (package / "demo.owl").write_text(
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>\n',
+        encoding="utf-8",
+    )
     (package / "cq_tests.json").write_text(
         '{"schema_version": 1, "content_version": 1, "cases": []}\n', encoding="utf-8",
     )
@@ -265,3 +268,100 @@ def test_artifact_slice_resolves_release_version_from_onto_content_id(tmp_path, 
     summary = exported["slice"]
     assert summary["release_version"] == "0.1.1-train"
     assert "release_version_reason" not in summary
+
+
+# ---------------- 发布账本里的规则覆盖（#594） ----------------
+
+_RULE_TTL = """\
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix demo: <http://example.org/demo#> .
+demo:{id}_rule a sh:SPARQLRule .
+"""
+
+
+def _write_rules(package: Path, *, rules: tuple[str, ...] = ("R1", "R2a")) -> None:
+    rules_dir = package / "rules"
+    rules_dir.mkdir()
+    (rules_dir / "manifest.json").write_text(json.dumps({
+        "manifest_version": 1,
+        "rules": [
+            {
+                "id": rid,
+                "title": f"规则 {rid}",
+                "home": "rules",
+                "ref": f"{rid}_rule.ttl",
+                "produces": [],
+                "depends_on": [],
+                "status": "active",
+            }
+            for rid in rules
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+    for rid in rules:
+        (rules_dir / f"{rid}_rule.ttl").write_text(
+            _RULE_TTL.format(id=rid), encoding="utf-8",
+        )
+
+
+def test_release_entry_records_rules_coverage(tmp_path, monkeypatch):
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+    _write_rules(package)
+    _write_case(package, {"id": "T1", "rule": "R1 正例"})
+
+    entry = release.create_release(
+        "4.0.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+
+    coverage = entry["rules_coverage"]
+    assert coverage["available"] is True
+    assert coverage["any_positive"] == {"covered": 1, "total": 2, "ratio": 0.5}
+    assert coverage["all_three"] == {"covered": 0, "total": 2, "ratio": 0.0}
+    assert coverage["zero_case_rules"] == ["R2a"]
+    assert coverage["manifest_inconsistent"] is False
+    assert coverage["collected_at"]
+    # 覆盖数字是记录，不是身份：content_ids 仍是三块。
+    assert set(entry["content_ids"]) == {"ontology", "cq", "domain"}
+
+
+def test_release_rules_coverage_degrades_without_manifest(tmp_path, monkeypatch):
+    """没有规则清单的包照常发布，只标 available=false，不拦放行。"""
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+
+    entry = release.create_release(
+        "5.0.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+
+    coverage = entry["rules_coverage"]
+    assert coverage["available"] is False
+    assert "manifest" in coverage["reason"]
+    assert release.latest_release(release.load_manifest(domain="demo"))["version"] == "5.0.0"
+
+
+def test_release_rules_coverage_collection_failure_does_not_block(tmp_path, monkeypatch):
+    """采集失败（题集坏了）只降级，发布照样写账本。"""
+    root = tmp_path / "domains"
+    package = _make_package(root, "demo")
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(root))
+    _write_rules(package)
+    (package / "cq_tests.json").write_text("{broken", encoding="utf-8")
+
+    entry = release.create_release(
+        "6.0.0", domain="demo",
+        onto_path=package / "demo.owl", cq_path=package / "cq_tests.json",
+    )
+
+    assert entry["rules_coverage"]["available"] is False
+    assert entry["rules_coverage"]["reason"]
+    assert release.latest_release(release.load_manifest(domain="demo"))["version"] == "6.0.0"
+
+
+def _write_case(package: Path, case: dict) -> None:
+    (package / "cq_tests.json").write_text(json.dumps({
+        "schema_version": 1, "content_version": 1, "cases": [case],
+    }, ensure_ascii=False), encoding="utf-8")

@@ -358,6 +358,50 @@ def version_for_content_id(
     return str(found.get("version")) if found else None
 
 
+def _rules_coverage(package: Path | None, domain: str) -> dict:
+    """#594：发布账本里的规则覆盖快照（软记录，失败只降级不改发布）。
+
+    只写 ``releases/manifest.json``，不碰 ``rules/manifest.json``——后者计入
+    ``domain`` content_id，写回会让「跑一次报告」改变包身份。
+    """
+    collected_at = _now()
+    if package is None:
+        return {
+            "available": False,
+            "reason": "找不到领域包目录",
+            "collected_at": collected_at,
+        }
+    try:
+        from domains import rules_catalog
+
+        if not rules_catalog.manifest_path(package).is_file():
+            return {
+                "available": False,
+                "reason": "包内无 rules/manifest.json",
+                "collected_at": collected_at,
+            }
+        report = rules_catalog.coverage_rules(package, domain=domain or None)
+    except Exception as exc:  # noqa: BLE001 —— 只做记录，采集失败不拦发布
+        return {
+            "available": False,
+            "reason": f"{type(exc).__name__}: {exc}",
+            "collected_at": collected_at,
+        }
+    matrix = report.get("matrix") or []
+    zero_case = [
+        row["id"] for row in matrix
+        if row.get("positive", 0) + row.get("negative", 0) + row.get("boundary", 0) == 0
+    ]
+    return {
+        "available": True,
+        "any_positive": report["coverage"]["any_positive"],
+        "all_three": report["coverage"]["all_three"],
+        "zero_case_rules": zero_case,
+        "manifest_inconsistent": bool(report.get("manifest_inconsistent")),
+        "collected_at": collected_at,
+    }
+
+
 def create_release(
     version: str,
     *,
@@ -413,6 +457,11 @@ def create_release(
     if domain_path is not None:
         content_ids["domain"] = _domain_tree_id(domain_path)
 
+    if domain_path is not None:
+        coverage_package = Path(domain_path).expanduser().resolve()
+    else:
+        coverage_package = _package_dir(entry_domain) if entry_domain else None
+
     entry = {
         "version": version,
         "previous": prev,
@@ -420,6 +469,8 @@ def create_release(
         "domain": entry_domain,
         "plugin_api": str(plugin_api or ""),
         "content_ids": content_ids,
+        # #594：覆盖数字随版本入账，只供放行人参考，不参与放行判定。
+        "rules_coverage": _rules_coverage(coverage_package, entry_domain),
     }
     data["scope"] = DOMAIN_SCOPE
     data.setdefault("releases", []).append(entry)

@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **规则登记与四查（#590）**：领域包新增 `rules/manifest.json`（`manifest_version: 1`），七字段登记规则全集——`id` / `title` / `home`（`rules` / `owl` / `adapter`）/ `ref` / `produces` / `depends_on` / `status`。新增只读命令 `ontologyctl rules check [--domain D]`：核验声明 vs 规则文件、`ref` 三形态落点（ttl 内的 `sh:SPARQLRule`、`.owl` 公理类型、`adapter.py` 的 AST 符号，**不导入领域模块**）、`produces` 谓词在本体有定义、`depends_on` 引用存在且无环且与文件名顺序一致；有差异退 **1**、`error_code=INCONSISTENT`（`scripts/cli_contract.py` 的 `ERROR_CODES` 新增该项），无 manifest 的旧包照常运行，只在该命令报「包内无 manifest」。示例包 `examples/agent_task/rules/manifest.json` 登记全部 9 条规则。
+- **规则覆盖对账（#590）**：新增 `ontologyctl rules coverage [--domain D] [--min-coverage any_positive|all_three=N]`：把题集自由文本 `rule` 归一化成规则 id（`"R1 反例"` → `R1` + 反例提示，前缀命中多条取最长，不命中进 `unclassified`），按 `expected_type` / `expect` 推断正/反例，输出「规则 × 例类」矩阵、`any_positive` / `all_three` 两套口径并列与 `gaps`（`no_case` / `no_negative` / `no_boundary`）。边界例推断不出来，输出恒带 `boundary_inferrable: false`；缺文件的规则行标 `missing` 不当 0 覆盖；manifest 不一致时仍可跑并带 `manifest_inconsistent: true`。默认不判达标，传 `--min-coverage` 未达标才退 1；覆盖率只走 stdout，不回写 manifest（避免测量改变包内容身份）。
+
 ## [0.13.3] - 2026-12-13
 
 ### Added

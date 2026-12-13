@@ -29,6 +29,7 @@ domains/*
 !domains/trace.py
 !domains/release.py
 !domains/fixation.py
+!domains/rules_manifest.py
 !domains/README.md
 config/domain.json
 backups/

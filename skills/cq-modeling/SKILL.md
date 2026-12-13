@@ -96,11 +96,12 @@ description: CQ 建模工位链：出题指令、质检、TBox 草稿、分级�
 
 ```bash
 .venv/bin/python scripts/ontologyctl.py cq cases list --limit 5          # 列题（默认 7 字段）
+.venv/bin/python scripts/ontologyctl.py cq cases list --unlocated       # 未定位题（located=false，即 counts.gap 那几题）
 .venv/bin/python scripts/ontologyctl.py cq cases show Q03 --pretty       # 看单题（含 regression / review）
 .venv/bin/python scripts/ontologyctl.py cq regression run --case Q03     # 0 通过 / 1 判定失败 / 2 不可判定
 ```
 
-断言：`cq regression run` 退 2 表示「没写断言或无法判定」，不是「本体错了」；`--local` 的 `located/answerable` 为 `null`（`derived=false`）。建题、处置、审批仍走 MCP 或工作台。
+断言：`cq regression run` 退 2 表示「没写断言或无法判定」，不是「本体错了」；`--local` 的 `located/answerable` 为 `null`（`derived=false`）。`--answerable` 是「有没有结论」（`coverage_cache.conclusion`），与 `counts.gap`（未定位题数）不是一个口径——找跑不起来的题用 `--unlocated`。建题、处置、审批仍走 MCP 或工作台。
 
 ### 3.6 训练过程线上化
 

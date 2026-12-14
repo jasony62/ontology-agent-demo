@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **SDK 推导链构建器 `step` / `each` / `when`（#618）**：`ontology_plugin_sdk.derivation` 新增三个纯函数构建器并从包根导出，作为 `derivation.json` 的作者形态——产物与手写 JSON 逐字节同构，`expand` / `validate` 链路与 JSON 持久化形态均不变，零新增依赖；`step` 的 kind 拼错只记 `logger.warning`（不抛错、`-W error` 下不改控制流），`each` 支持 `$` 取值表达式与字面列表，`when` 顶层键为 `if`、`else_` 缺省不生成 `else` 键。`PLUGIN_API` 主版本保持 `"2"`。
+
 ### Fixed
 
 - **`domain check` 本体格式判定与引擎对齐（#616）**：`domains/diagnostics.py` 的 `_read_graph` 过去直接调 `Graph().parse`，按扩展名把 `.owl` 一律当 RDF/XML；Turtle 语法的本体存成 `.owl` 后缀时引擎可正常加载推理，T2/T3 却报裸 `SAXParseException`。现在统一走 `reasoner.rdf_format.parse_graph`（内容嗅探 + 多格式兜底 + OWL/XML 专门提示），T2/T3 与脚手架自检均与引擎一致；T3 修复提示不再默认只有 RDF/XML 一种答案。

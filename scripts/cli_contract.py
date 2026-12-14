@@ -130,6 +130,12 @@ def classify_http(exc: BaseException) -> dict:
             raw = exc.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 —— 读响应体失败不该掩盖状态码
             raw = ""
+        # 响应体读完即关：HTTPError 持有临时文件，不关会在 GC 兜底时刷
+        # ResourceWarning（ontologyctl._http / query.py 都经这里）。
+        try:
+            exc.close()
+        except Exception:  # noqa: BLE001 —— 关闭失败不影响分类结果
+            pass
         detail = raw.strip()
         body = None
         if detail:

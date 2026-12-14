@@ -283,7 +283,10 @@ def test_plugin_api_undeclared_follows_current_major(tmp_path):
     from domains.registry import load_domain
 
     root = _probe_package(tmp_path, None)
-    adapter = load_domain("probe", sdk.FakeEngine(), settings=_settings(root))
+    # 兼容窗口警告是契约行为的一部分，不是噪音：显式断言它（在
+    # filterwarnings=error 的策略下，不显式断言还会把本用例跑红）。
+    with pytest.warns(UserWarning, match="未声明 PLUGIN_API"):
+        adapter = load_domain("probe", sdk.FakeEngine(), settings=_settings(root))
     assert adapter is not None
 
 

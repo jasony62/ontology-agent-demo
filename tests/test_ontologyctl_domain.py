@@ -163,7 +163,8 @@ def test_use_writes_default_to_config(ctl, runtime):
     r = ctl._domain_use(_args(name="minimal", to=str(runtime)))
 
     assert r["ok"] is True
-    written = json.loads(open(r["config"], encoding="utf-8").read())
+    with open(r["config"], encoding="utf-8") as f:
+        written = json.loads(f.read())
     assert written["domains"]["default"] == "minimal"
     # 以模板为基线：不能只写 default 一个字段，把 root/watch 顺手丢掉
     assert "root" in written["domains"]

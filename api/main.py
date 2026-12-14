@@ -5567,6 +5567,7 @@ def _mcp_http(path: str, *, method: str = "GET", payload: dict | None = None,
             return json.loads(response.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")
+        exc.close()   # 响应体读完即关，否则 GC 兜底时刷 ResourceWarning
         try:
             raise RuntimeError(json.loads(detail).get("error") or detail) from exc
         except ValueError:

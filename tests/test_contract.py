@@ -70,7 +70,10 @@ def _settings(tmp_path, root):
 def _pkg(root, body):
     pkg = root / _PROBE
     pkg.mkdir(parents=True, exist_ok=True)
-    (pkg / "__init__.py").write_text(body, encoding="utf-8")
+    # PLUGIN_API 显式声明：本文件测的是适配器契约，不是版本兼容窗口；
+    # 不声明只会让每次加载多一条兼容警告噪音（故意测未声明路径的用例
+    # 在 test_sdk.py，那边保持不声明）。
+    (pkg / "__init__.py").write_text(body + "\nPLUGIN_API = '2'\n", encoding="utf-8")
     # 说明文件是契约必填；本文件测的是适配器契约，用最小合规说明绕开它。
     (pkg / "guide.json").write_text(json.dumps(_GUIDE, ensure_ascii=False), encoding="utf-8")
     return pkg

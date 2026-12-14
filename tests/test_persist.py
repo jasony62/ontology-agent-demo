@@ -137,7 +137,8 @@ def test_assign_writes_graph_assertion(ext_dir):
 def test_classify_persist_roundtrip(ext_dir, tmp_path):
     engine = _make_engine(ext_dir)
     adapter = make_adapter(_d, engine, DEFAULT_CONFIG)
-    before_bytes = open(ONTO_PATH, "rb").read()
+    with open(ONTO_PATH, "rb") as f:
+        before_bytes = f.read()
 
     r = adapter.classify("t_persist_task", ["Coding"], ["ComplianceRequirement"],
                          risk_level=5, persist=True)
@@ -148,7 +149,8 @@ def test_classify_persist_roundtrip(ext_dir, tmp_path):
     assert {t["class"] for t in r["inferred_types"]} >= {"ComplianceTask", "HighRiskTask"}
 
     # 源 .owl 字节不变（增量在 extensions/）
-    assert open(ONTO_PATH, "rb").read() == before_bytes
+    with open(ONTO_PATH, "rb") as f:
+        assert f.read() == before_bytes
 
     # 模拟重启：全新引擎（完整流水线：owlrl → rules）+ 全新适配器，从 extensions 恢复
     engine2 = _make_engine(ext_dir, with_rules=True)

@@ -69,6 +69,10 @@ def _make_pkg(root, name, *, with_creator=True, init_extra="", sub_value=None):
     pkg = root / name
     pkg.mkdir(parents=True, exist_ok=True)
     lines = [f"NAME = {name!r}", f"DESCRIPTION = {name + ' 领域'!r}"]
+    # PLUGIN_API 显式声明：本文件测的是加载器本身，不是版本兼容窗口；
+    # 不声明会让每次加载多一条兼容警告噪音（故意测未声明路径的用例在
+    # test_sdk.py::test_plugin_api_undeclared_follows_current_major）。
+    lines.append("PLUGIN_API = '2'")
     if with_creator:
         # P1-1 起加载即校验契约：这里的探测包显式声明"零能力"，
         # 避免把「加载器测试」写成「业务契约测试」。

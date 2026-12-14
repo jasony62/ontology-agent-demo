@@ -92,8 +92,11 @@ def test_ctx_logger_is_namespaced():
 def _make_pkg(root, name, factory_src, extra=""):
     pkg = root / name
     pkg.mkdir(parents=True, exist_ok=True)
+    # PLUGIN_API 是契约必填的显式声明：本文件测的是工厂 / 上下文，不是版本
+    # 兼容窗口，不声明只会让每次加载都多一条「未声明 PLUGIN_API」的兼容
+    # 警告噪音（故意测未声明路径的用例在 test_sdk.py，那边保持不声明）。
     (pkg / "__init__.py").write_text(
-        f"NAME = {name!r}\nDESCRIPTION = 'd'\nCAPABILITIES = ()\n"
+        f"NAME = {name!r}\nDESCRIPTION = 'd'\nCAPABILITIES = ()\nPLUGIN_API = '2'\n"
         + factory_src + "\n" + extra,
         encoding="utf-8")
     # 说明文件是契约必填：本文件测的是工厂 / 上下文，不测说明格式。

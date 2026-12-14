@@ -7,7 +7,7 @@
 
 ### Fixed
 
-- **夹具载体两处收尾（#608）**：① 静态领域「保存覆盖」重建引擎改走 `engine_for_domain`，与激活 / 重载同一入口，覆盖保存一次不再丢夹具（回归不再从 25 pass 掉到 22 pass）；② 夹具个体（`holder` / `certification`）不进入业务个体口径——`individual_names()` / `individual_count()` / `individuals_of()` / `health.agents` / 图谱分组都与编辑模型（断言图口径）一致，不再多出改不掉的测试载体；夹具仍只进内存图、不写回本体。未声明 `fixtures` 的老包行为逐字不变。
+- **夹具载体两处收尾（#608）**：① 静态领域「保存覆盖」重建引擎改走 `engine_for_domain`，与激活 / 重载同一入口，覆盖保存一次不再丢夹具（回归不再从 25 pass 掉到 22 pass）；② 夹具个体（`holder` / `certification`）不进入业务个体口径——`individual_names()` / `individual_count()` / `individuals_of()` / `health.agents` / 图谱分组都与编辑模型（断言图口径）一致；图谱与增量图的节点、边也一并排除夹具载体（不再被边遍历重新建出），不再多出改不掉的测试载体；夹具仍只进内存图、不写回本体。未声明 `fixtures` 的老包行为逐字不变。
 
 ## [0.13.5] - 2026-12-14
 

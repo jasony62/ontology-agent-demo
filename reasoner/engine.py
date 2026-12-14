@@ -1143,7 +1143,15 @@ class OntologyEngine:
         # #416：asserted 可能是「raw + 会话断言」的新图，不能只认 raw
         is_asserted = graph is self.raw or graph is self.asserted
 
-        def ensure_node(iri: URIRef) -> str:
+        # #608：夹具载体不是业务实体——节点不建，涉及它的边也跳过，
+        # 否则边遍历会把预建阶段已排除的夹具个体重新建回来（图谱 / 增量图
+        # 与 individual_count() 口径分叉）。夹具引用的既有实体（如 issued_by）
+        # 不在集合里，照常保留。
+        fixture_iris = self._fixture_individual_iris()
+
+        def ensure_node(iri: URIRef) -> str | None:
+            if iri in fixture_iris:
+                return None
             key = local(iri)
             if key not in nodes:
                 # 类身份走完整图 full：增量推理图里可能缺 rdf:type owl:Class，
@@ -1192,6 +1200,8 @@ class OntologyEngine:
                 if p == RDFS.subClassOf and o != OWL.Thing:
                     src = ensure_node(s)
                     dst = ensure_node(o)
+                    if src is None or dst is None:
+                        continue
                     eid = f"{src}--subClassOf--{dst}"
                     if eid in edge_seen:
                         continue
@@ -1213,6 +1223,8 @@ class OntologyEngine:
                     # 仅当 o 确实是类时才画「实例归类」结构边
                     src = ensure_node(s)
                     dst = ensure_node(o)
+                    if src is None or dst is None:
+                        continue
                     eid = f"{src}--rdf:type--{dst}"
                     if eid in edge_seen:
                         continue
@@ -1234,6 +1246,8 @@ class OntologyEngine:
                 continue
             src = ensure_node(s)
             dst = ensure_node(o)
+            if src is None or dst is None:
+                continue
             eid = f"{src}--{local(p)}--{dst}"
             if eid in edge_seen:
                 continue

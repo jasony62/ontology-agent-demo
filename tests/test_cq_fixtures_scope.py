@@ -114,6 +114,47 @@ def test_package_without_fixtures_scope_unchanged(tmp_path):
     assert engine.individual_count() == plain.individual_count()
 
 
+def test_graph_data_excludes_fixture_nodes_and_edges(tmp_path):
+    """图谱 / 增量图的节点与边都不出现夹具载体（#608 第三处出口）。"""
+    engine = _engine(_copy_package(tmp_path))
+    fixture_ids = {"edge_agent_today", "cert_edge_today"}
+    materialized = engine.materialized()
+
+    for view in ("asserted", "inferred"):
+        node_ids = {node["id"] for node in materialized[view]["nodes"]}
+        assert not (fixture_ids & node_ids), (view, node_ids & fixture_ids)
+        for edge in materialized[view]["edges"]:
+            assert edge["source"] not in fixture_ids, (view, edge)
+            assert edge["target"] not in fixture_ids, (view, edge)
+
+    asserted_individuals = {
+        node["id"] for node in materialized["asserted"]["nodes"]
+        if node["type"] == "individual"
+    }
+    assert asserted_individuals == set(engine.individual_names())
+    assert len(asserted_individuals) == engine.individual_count()
+
+
+def _graph_signature(view: dict) -> tuple:
+    return (
+        {(node["id"], node["type"]) for node in view["nodes"]},
+        {edge["id"] for edge in view["edges"]},
+    )
+
+
+def test_graph_data_unchanged_without_fixtures(tmp_path):
+    """没有 fixtures 的老包：图谱输出与直接构造的引擎逐项一致。"""
+    pkg = _copy_package(tmp_path, fixtures=False)
+    engine = _engine(pkg)
+    plain = OntologyEngine(str(pkg / Path(MOD.ONTO_FILE).name))
+    apply_rules(plain, sorted((pkg / "rules").glob("*.ttl")))
+
+    for view in ("asserted", "inferred"):
+        assert _graph_signature(engine.materialized()[view]) == _graph_signature(
+            plain.materialized()[view]
+        )
+
+
 # ---------------------------------------------------------------- A：保存覆盖
 
 def test_save_overwrite_keeps_fixtures(isolated_api):

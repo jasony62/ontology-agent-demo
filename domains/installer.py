@@ -469,6 +469,26 @@ def install(
 # ---------------------------------------------------------------- 导出
 
 
+def _normalize_export_modes(root: Path) -> None:
+    """交付包权限归位（#610）：文件 `0644`、目录 `0755`。
+
+    固化通道原子写入在修复前留下的 `600` 文件会随逐字节复制进导出包，
+    交付给他人 / 放进共享目录就不可读。导出是**用户主动带走**的通道，
+    交付面统一成常规只读权限；权限不参与内容身份（`package_content_hash`
+    只看相对路径与内容），因此哈希与回归结果不变。符号链接不跟随、不改。
+    """
+    for current, dirs, files in os.walk(root):
+        base = Path(current)
+        for name in dirs:
+            path = base / name
+            if not path.is_symlink():
+                os.chmod(path, 0o755)
+        for name in files:
+            path = base / name
+            if not path.is_symlink():
+                os.chmod(path, 0o644)
+
+
 def export_package(
     src: str | os.PathLike,
     to: str | os.PathLike,
@@ -501,6 +521,8 @@ def export_package(
     previous = to_path / f".{pkg_name}.old-{token}"
     try:
         shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
+        # #610：交付包权限归位，不把固化通道留下的 600 带给使用者。
+        _normalize_export_modes(staging)
         replaced = target.exists()
         if replaced:
             os.replace(target, previous)   # 先移走，失败还能还原

@@ -201,12 +201,26 @@ def reject(
 
 
 def _atomic_write_text(target: Path, text: str) -> None:
+    """原子写文本：临时文件 + `os.replace`，并让目标权限与既有文件一致。
+
+    `mkstemp` 建出来的临时文件固定是 `600`（只有属主可读写），`os.replace`
+    之后目标文件会继承这个权限（#610）。于是凡经固化通道落盘的文件
+    （本体 / 题集 / 规则）都变成 `600`，导出交付给他人后读不了。
+
+    因此写盘前显式归位权限：目标已存在则沿用其权限位（不放大、也不收紧），
+    不存在则用 `0o644`。权限在 `os.replace` 之前设好，失败不会留下半状态。
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = target.stat().st_mode & 0o777
+    except OSError:
+        mode = 0o644
     fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
+        os.chmod(tmp, mode)
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)

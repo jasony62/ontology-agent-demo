@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -219,3 +220,43 @@ def test_approve_passes_downgrade_signal_when_reinstall_falls_back_to_record(tmp
     assert installed["backup"] == installed["content_downgrade"]["backup"]
     assert installed["content_downgrade"]["seed_version"] == {"target": 2, "source": None}
     assert installed["content_downgrade"]["dropped_dirs"] == ["releases", "cq_ci"]
+
+
+# ---------------------------------------------------------------- 文件权限（#610）
+
+
+def _mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 权限位")
+def test_approved_new_file_gets_regular_mode(tmp_path):
+    """验收 1：新建文件经原子写入落盘后是 644，不是 mkstemp 的 600。"""
+    target = tmp_path / "source" / "rules" / "R3_new.ttl"
+    item = fixation.create(
+        "rule_patch",
+        source_domain="demo",
+        target_file=target,
+        base_content_id=None,
+        summary="新增规则文件",
+        payload={"content": "new-rule\n", "mode": "replace"},
+        directory=tmp_path / "candidates",
+    )
+
+    fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
+
+    assert target.read_text(encoding="utf-8") == "new-rule\n"
+    assert _mode(target) == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 权限位")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o644])
+def test_approved_existing_file_keeps_its_mode(tmp_path, mode):
+    """验收 2：目标已存在时沿用其权限位，既不放宽 600，也不收紧 644。"""
+    item, target = _candidate(tmp_path)
+    target.chmod(mode)
+
+    fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
+
+    assert target.read_text(encoding="utf-8") == "new-source\n"
+    assert _mode(target) == mode

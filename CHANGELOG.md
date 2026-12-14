@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.6] - 2026-12-14
+
 ### Fixed
 
 - **CLI 探活跨平台化（上游修改请求）**：`ontologyctl status / reload` 的 MCP 探活曾依赖 Unix 命令 `pgrep` / `lsof`，Windows 上 `subprocess` 抛 `FileNotFoundError`，整个 `status` 命令在探活开始前就以 `INTERNAL` 壳崩掉（`tests/test_cli_contract.py` 的 7 个 status 用例在 Windows 稳定失败）。现在进程探测按平台分流：Unix 保持 `pgrep -f`；Windows 用 PowerShell CIM 按命令行过滤、只输出 pid（`tasklist` 不含命令行、`wmic` 已被微软弃用，均不可用）。探测手段缺失时诚实降级：`mcp.running` 为 `null`（未知，不是「未运行」），新增 `probe_error` 字段带原因。端口探测改纯 socket 连接判断（零外部命令、两平台一致，语义上回答「客户端够不够得着」；MCP 默认绑 127.0.0.1，与旧 `lsof` 口径等价）。`--require mcp` 判定逻辑不变（`running or port_listening`），端口口径两平台可用后 Windows 恢复完整判定能力。`reload` 同步加平台守卫：Windows 上不再发 `os.kill(pid, 1)`——该调用在 Windows 上会走 `TerminateProcess` **直接杀掉 MCP 进程**——改报 `sighup: "unsupported"`，热重载请走 HTTP 控制面 `/control/reload-domain` 或重启进程。

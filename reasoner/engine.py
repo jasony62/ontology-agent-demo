@@ -584,13 +584,39 @@ class OntologyEngine:
                 found.add(subject)
         return found
 
+    def _fixture_individual_iris(self) -> set[URIRef]:
+        """运行时夹具生成的个体 IRI（#608）：不算业务个体。
+
+        夹具是回归执行的测试载体，不是用户写的实体。物化图口径（计数 /
+        图谱 / `health.agents`）必须与断言图口径（编辑模型）一致，不能
+        因为注入夹具就多出「改不掉的个体」。夹具 IRI 从 `fixtures_applied`
+        的 `holder` / `certification` 短名换算；未注入时为空集。
+
+        只排除**源文件里本来没有**的个体：夹具若复用既有实体（holder 指向
+        本体已有的人），那仍是用户写的业务个体，不能被抹掉。
+        """
+        found: set[URIRef] = set()
+        for item in self.fixtures_applied or []:
+            if not isinstance(item, dict):
+                continue
+            for key in ("holder", "certification"):
+                short = item.get(key)
+                if not short:
+                    continue
+                iri = self.NS[str(short)]
+                if (iri, None, None) not in self.raw:
+                    found.add(iri)
+        return found
+
     def individual_iris(self) -> set[URIRef]:
         """业务个体 IRI（物化图口径）：`infer()` / 说明页 / 示例题共用。
 
         同一张图不能同时报出两个个体数（#121）；编辑模型是同一口径的
         另一个出口，但它读物化前的断言图（见 `_business_individuals`）。
+        #608：运行时夹具个体不是业务实体，从口径里减掉，避免计数 / 图谱
+        比编辑模型多出改不掉的测试载体。
         """
-        return self._business_individuals(self.g)
+        return self._business_individuals(self.g) - self._fixture_individual_iris()
 
     def individual_names(self) -> list[str]:
         """业务个体短名（排序；示例题参数下拉与说明页共用）。"""
@@ -681,11 +707,16 @@ class OntologyEngine:
         return result
 
     def individuals_of(self, class_name: str) -> list[str]:
-        """指定类（短名）及其全部子类的个体短名列表。"""
+        """指定类（短名）及其全部子类的个体短名列表。
+
+        #608：夹具个体不参与业务口径——领域适配器的 `agents()` / 图谱分组
+        都走这里，不能让测试载体出现在用户可见的统计里。
+        """
         cls = self._resolve_loose(class_name)
         inds = set()
         for t in self._subclass_of(cls):
             inds |= set(self.g.subjects(RDF.type, t))
+        inds -= self._fixture_individual_iris()
         return sorted(local(i) for i in inds)
 
     def objects_of(self, subject: str, property_name: str) -> list[str]:
@@ -1112,7 +1143,15 @@ class OntologyEngine:
         # #416：asserted 可能是「raw + 会话断言」的新图，不能只认 raw
         is_asserted = graph is self.raw or graph is self.asserted
 
-        def ensure_node(iri: URIRef) -> str:
+        # #608：夹具载体不是业务实体——节点不建，涉及它的边也跳过，
+        # 否则边遍历会把预建阶段已排除的夹具个体重新建回来（图谱 / 增量图
+        # 与 individual_count() 口径分叉）。夹具引用的既有实体（如 issued_by）
+        # 不在集合里，照常保留。
+        fixture_iris = self._fixture_individual_iris()
+
+        def ensure_node(iri: URIRef) -> str | None:
+            if iri in fixture_iris:
+                return None
             key = local(iri)
             if key not in nodes:
                 # 类身份走完整图 full：增量推理图里可能缺 rdf:type owl:Class，
@@ -1161,6 +1200,8 @@ class OntologyEngine:
                 if p == RDFS.subClassOf and o != OWL.Thing:
                     src = ensure_node(s)
                     dst = ensure_node(o)
+                    if src is None or dst is None:
+                        continue
                     eid = f"{src}--subClassOf--{dst}"
                     if eid in edge_seen:
                         continue
@@ -1182,6 +1223,8 @@ class OntologyEngine:
                     # 仅当 o 确实是类时才画「实例归类」结构边
                     src = ensure_node(s)
                     dst = ensure_node(o)
+                    if src is None or dst is None:
+                        continue
                     eid = f"{src}--rdf:type--{dst}"
                     if eid in edge_seen:
                         continue
@@ -1203,6 +1246,8 @@ class OntologyEngine:
                 continue
             src = ensure_node(s)
             dst = ensure_node(o)
+            if src is None or dst is None:
+                continue
             eid = f"{src}--{local(p)}--{dst}"
             if eid in edge_seen:
                 continue

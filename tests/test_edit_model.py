@@ -877,7 +877,7 @@ def test_save_overwrite_restores_backup_on_rebuild_failure(isolated_api, monkeyp
     def boom(*args, **kwargs):
         raise RuntimeError("重建失败（模拟）")
 
-    monkeypatch.setattr(M, "OntologyEngine", boom)
+    monkeypatch.setattr(M, "engine_for_domain", boom)
     model = client.get("/api/ontology/edit-model").json()
     model["classes"][0]["label"] = "改坏"
     r = client.post("/api/ontology/save", json={"model": model, "mode": "overwrite"})

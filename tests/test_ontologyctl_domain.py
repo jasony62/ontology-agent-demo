@@ -266,6 +266,28 @@ def test_ensure_repairs_stale_default(ctl):
     assert cfg["domains"]["default"] == "agent_task"
 
 
+def test_install_surfaces_gate_asset_hints_without_blocking(ctl, tmp_path):
+    """#619：安装缺素材的包时终端（JSON 输出）可见 G3/G4 提示，安装照常成功。"""
+    src = tmp_path / "src" / "minimal"
+    shutil.copytree(MINIMAL, src, ignore=shutil.ignore_patterns("__pycache__"))
+    (src / "gates_smoke.json").unlink()
+    shutil.rmtree(src / "shapes")
+    root = tmp_path / "domains"
+
+    r = ctl._domain_install(_args(
+        src=str(src), name=None, to=str(root), force=False, no_default=True,
+    ))
+
+    assert r["ok"] is True
+    assert r["installed"] is True
+    assert r["gate_assets"]["complete"] is False
+    assert (root / "minimal" / "__init__.py").is_file()
+    rendered = json.dumps(r, ensure_ascii=False)
+    assert "本包未提供 G3 断言集" in rendered
+    assert "本包未提供 G4 形状" in rendered
+    assert "相关闸门将跳过" in rendered
+
+
 def test_install_warns_when_overwrite_downgrades_runtime(ctl, tmp_path):
     """#577：--force 覆盖更新的运行副本时，结果最前方带可读提示。"""
     src = tmp_path / "src" / "minimal"

@@ -137,7 +137,7 @@ adapter = domain_module.create_adapter_ctx(ctx)
 
 ## 5. 深入阅读
 
-- `docs/guide/08-扩展新领域.md`：三条扩展路径 + 九步新建领域（学习版）
+- `docs/guide/08-扩展新领域.md`：三条扩展路径 + 十步新建领域（学习版）
 - `docs/manual/06-二次开发指南.md`：四步新建 + 多领域热切换（手册版）
 - 仓库 README「架构：SDK（领域契约）→ 宿主 → 运行态领域包」
 - AGENTS.md「Layout boundaries」：契约与布局的工程约定（贡献者视角）

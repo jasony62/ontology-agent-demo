@@ -617,3 +617,62 @@ def test_install_rejects_broken_rules_manifest(tmp_path):
 
     with pytest.raises(InstallError, match="规则清单"):
         install(src, root=tmp_path / "domains")
+
+
+# ---------------- G3/G4 门禁素材提示（#619） ----------------
+
+def test_install_without_gate_assets_warns_but_succeeds(tmp_path):
+    """缺 gates_smoke.json / shapes：照装成功，结果里带非阻断提示。"""
+    src = make_pkg(tmp_path / "src", "p")
+    root = tmp_path / "domains"
+    result = install(src, root=root)
+
+    assert result["installed"] is True
+    assert (root / "p" / "__init__.py").is_file()
+    assets = result["gate_assets"]
+    assert assets["complete"] is False
+    assert assets["g3_smoke"]["present"] is False
+    assert assets["g4_shapes"]["present"] is False
+    joined = "\n".join(assets["warnings"])
+    assert "本包未提供 G3 断言集" in joined
+    assert "本包未提供 G4 形状" in joined
+    assert "相关闸门将跳过" in joined
+
+
+def test_install_with_gate_assets_reports_complete(tmp_path):
+    """素材齐备时 gate_assets 为 complete，且 warnings 为空。"""
+    src = make_pkg(tmp_path / "src", "p", files={
+        "gates_smoke.json": json.dumps({
+            "expected_derived": [
+                {"predicate": "related_by", "min_count": 1, "label": "逆属性"},
+            ],
+        }, ensure_ascii=False),
+        "shapes/p.ttl": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
+    })
+    result = install(src, root=tmp_path / "domains")
+
+    assets = result["gate_assets"]
+    assert assets["complete"] is True
+    assert assets["g3_smoke"]["present"] is True
+    assert assets["g3_smoke"]["path"] == "gates_smoke.json"
+    assert assets["g4_shapes"]["present"] is True
+    assert assets["g4_shapes"]["path"] == "shapes/p.ttl"
+    assert assets["warnings"] == []
+
+
+def test_install_with_empty_smoke_or_unlocatable_shapes_still_warns(tmp_path):
+    """空断言集 / 多份 shapes 文件都定位不到 → 仍照装，只是提示。"""
+    src = make_pkg(tmp_path / "src", "p", files={
+        "gates_smoke.json": json.dumps({"expected_derived": []}),
+        "shapes/a.ttl": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
+        "shapes/b.ttl": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
+    })
+    result = install(src, root=tmp_path / "domains")
+
+    assert result["installed"] is True
+    assets = result["gate_assets"]
+    assert assets["complete"] is False
+    assert assets["g3_smoke"]["present"] is False
+    assert assets["g4_shapes"]["present"] is False
+    assert "expected_derived" in assets["g3_smoke"]["warning"]
+    assert len(assets["warnings"]) == 2

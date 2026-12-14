@@ -1,0 +1,6 @@
+{
+  "expected_derived": [
+    {"label": "逆属性物化 related_by（relates_to ⇄ related_by）至少 1 条",
+     "predicate": "related_by", "min_count": 1}
+  ]
+}

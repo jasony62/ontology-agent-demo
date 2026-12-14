@@ -8,6 +8,7 @@
 ### Added
 
 - **SDK 推导链构建器 `step` / `each` / `when`（#618）**：`ontology_plugin_sdk.derivation` 新增三个纯函数构建器并从包根导出，作为 `derivation.json` 的作者形态——产物与手写 JSON 逐字节同构，`expand` / `validate` 链路与 JSON 持久化形态均不变，零新增依赖；`step` 的 kind 拼错只记 `logger.warning`（不抛错、`-W error` 下不改控制流），`each` 支持 `$` 取值表达式与字面列表，`when` 顶层键为 `if`、`else_` 缺省不生成 `else` 键。`PLUGIN_API` 主版本保持 `"2"`。
+- **领域包质量门禁素材补齐（#619）**：① 起手模板 `examples/_minimal/` 新增最小 `gates_smoke.json`（`related_by` 逆属性物化断言，阈值调高可复现 fail；本体补一条 `relates_to ⇄ related_by` 逆属性公理）与可失败的 `shapes/minimal.ttl`（`Item` 必须带 `rdfs:label`），四闸不再因缺素材 skipped；② 指南 `docs/guide/08-扩展新领域.md` 包结构树补 `gates_smoke.json` / `shapes/<name>.ttl` 两行，十步流程新增「第 8 步：声明质量门禁素材（G3 / G4）」（原第 8、9 步顺延，手册与技能文档同步）；③ `examples/onto_playground/`（及运行态副本）补 `gates_smoke.json`（属性链 `reachableVia` / 逆属性 `declaredBy` / 传递 `dependsOn` 三条），G3 从 skipped 变为真实结论；其 G4 fail 属刻意保留的不合规样本，已在包内注释注明勿修成 pass；④ 安装与加载缺素材时给出非阻断提示（「本包未提供 G3 断言集 / G4 形状，相关闸门将跳过」）：`domains.registry.package_gate_assets` 统一判定，安装结果带 `gate_assets`（终端 JSON 可见），加载期走 `logger.warning`（不因 `-W error` 阻断），探索型包照装照载。
 
 ### Fixed
 

@@ -1,0 +1,16 @@
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix min:  <http://example.org/minimal#> .
+
+# 最小可失败形状（G4 数据形状约束）：
+# Item 必须有 rdfs:label（非空 / 基数约束，校验断言图）。
+# 删掉任一个体的 rdfs:label 即失败——只声明「当前数据恰好满足」的约束，
+# G4 就退化成保证通过；sh:minCount 0 或 targetClass 指向无实例的类同样失效。
+min:ItemShape a sh:NodeShape ;
+    sh:targetClass min:Item ;
+    sh:property [
+        sh:path rdfs:label ;
+        sh:minCount 1 ;
+        sh:severity sh:Violation ;
+        sh:message "条目必须有 rdfs:label（至少 1 条）" ;
+    ] .

@@ -2,6 +2,11 @@
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix op: <http://ontology.localhost/onto_playground#> .
 
+# 刻意保留的不合规样本（样例意图，不要“修”成 pass）：
+# 本体里 op:experimental_capability 故意缺 hasLanding（Violation）、
+# op:wip_bad_package 是反事实包缺 declaresCapability（Warning）——
+# 对本领域本体跑 G4 应 fail 并逐条点名，用来演示 SHACL 违规可被定位。
+
 # 能力必须有落点：契约方法 / 处理器 / 适配器同名方法，三选一
 # 悬空能力在加载期即被 dangling_capabilities 拒载，这里给出声明式口径
 op:CapabilityShape a sh:NodeShape ;

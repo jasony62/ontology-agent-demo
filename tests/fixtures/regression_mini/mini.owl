@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 合成最小领域（#612）：只服务回归执行器的精度测试，不依赖任何真实领域包。
+     Agent / Task / Capability 三类 + has_capability / requires_capability；
+     agent_ok 有 cap_a，agent_no 没有；task_a 要求 cap_a。
+     can_execute 由 rules/R1_capability_coverage.ttl 推出。 -->
+<rdf:RDF
+    xmlns="http://ontology.localhost/regression-mini#"
+    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+    xmlns:owl="http://www.w3.org/2002/07/owl#">
+
+  <owl:Ontology rdf:about="http://ontology.localhost/regression-mini"/>
+
+  <owl:Class rdf:about="http://ontology.localhost/regression-mini#Agent"/>
+  <owl:Class rdf:about="http://ontology.localhost/regression-mini#Task"/>
+  <owl:Class rdf:about="http://ontology.localhost/regression-mini#Capability"/>
+
+  <owl:ObjectProperty rdf:about="http://ontology.localhost/regression-mini#has_capability">
+    <rdfs:domain rdf:resource="http://ontology.localhost/regression-mini#Agent"/>
+    <rdfs:range rdf:resource="http://ontology.localhost/regression-mini#Capability"/>
+  </owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="http://ontology.localhost/regression-mini#requires_capability">
+    <rdfs:domain rdf:resource="http://ontology.localhost/regression-mini#Task"/>
+    <rdfs:range rdf:resource="http://ontology.localhost/regression-mini#Capability"/>
+  </owl:ObjectProperty>
+  <owl:ObjectProperty rdf:about="http://ontology.localhost/regression-mini#can_execute">
+    <rdfs:domain rdf:resource="http://ontology.localhost/regression-mini#Agent"/>
+    <rdfs:range rdf:resource="http://ontology.localhost/regression-mini#Task"/>
+  </owl:ObjectProperty>
+
+  <owl:NamedIndividual rdf:about="http://ontology.localhost/regression-mini#cap_a">
+    <rdf:type rdf:resource="http://ontology.localhost/regression-mini#Capability"/>
+  </owl:NamedIndividual>
+
+  <owl:NamedIndividual rdf:about="http://ontology.localhost/regression-mini#agent_ok">
+    <rdf:type rdf:resource="http://ontology.localhost/regression-mini#Agent"/>
+    <has_capability rdf:resource="http://ontology.localhost/regression-mini#cap_a"/>
+  </owl:NamedIndividual>
+
+  <owl:NamedIndividual rdf:about="http://ontology.localhost/regression-mini#agent_no">
+    <rdf:type rdf:resource="http://ontology.localhost/regression-mini#Agent"/>
+  </owl:NamedIndividual>
+
+  <owl:NamedIndividual rdf:about="http://ontology.localhost/regression-mini#task_a">
+    <rdf:type rdf:resource="http://ontology.localhost/regression-mini#Task"/>
+    <requires_capability rdf:resource="http://ontology.localhost/regression-mini#cap_a"/>
+  </owl:NamedIndividual>
+
+</rdf:RDF>

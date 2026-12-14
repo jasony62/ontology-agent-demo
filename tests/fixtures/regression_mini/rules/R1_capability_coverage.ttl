@@ -1,0 +1,28 @@
+# R1 · 能力全覆盖（合成最小领域，仿 examples/agent_task 的 R1）
+#
+# 任务要求的每项能力 Agent 都具备 ⇒ 可执行该任务。这里只需要一条能推出
+# can_execute 的规则，供回归执行器验证「推理结论退化时恰好依赖者变红」。
+
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix mini: <http://ontology.localhost/regression-mini#> .
+
+mini:CapabilityCoverageShape a sh:NodeShape ;
+  sh:targetClass mini:Task ;
+  sh:rule mini:R1_capability_coverage .
+
+mini:R1_capability_coverage a sh:SPARQLRule ;
+  rdfs:label "R1 能力全覆盖" ;
+  rdfs:comment "任务要求的每项能力 Agent 都具备 → 可执行该任务" ;
+  sh:construct """
+    PREFIX mini: <http://ontology.localhost/regression-mini#>
+    CONSTRUCT { ?agent mini:can_execute ?this }
+    WHERE {
+      ?this  mini:requires_capability ?need .
+      ?agent mini:has_capability ?need .
+      FILTER NOT EXISTS {
+        ?this mini:requires_capability ?missing .
+        FILTER NOT EXISTS { ?agent mini:has_capability ?missing }
+      }
+    }
+  """ .

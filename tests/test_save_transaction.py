@@ -74,7 +74,7 @@ def test_rebuild_failure_restores_backup_and_audits_blocked(isolated_api, monkey
         def __init__(self, *_args, **_kwargs):
             raise RuntimeError("引擎重建失败")
 
-    monkeypatch.setattr(M, "OntologyEngine", _BoomEngine)
+    monkeypatch.setattr(M, "engine_for_domain", _BoomEngine)
     response = client.post("/api/ontology/save", json={
         "model": model, "mode": "overwrite", "reason": "触发重建失败",
     })

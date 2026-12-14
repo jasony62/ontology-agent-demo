@@ -105,6 +105,7 @@ from reasoner.protocol import (
 from config.version import ontology_version, project_version
 from domains import DomainManager, DomainContractError, DomainNotFoundError
 from domains.imported import display_filename
+from domains.registry import engine_for_domain
 from . import workspaces
 from . import session_graph
 from . import judgement
@@ -5186,7 +5187,18 @@ def _save_ontology_impl(req: SaveOntologyRequest):
     # 构造与激活都放在同一个失败恢复块里：另存/覆盖要么整体生效，要么
     # 回到保存前的文件与领域，不能留下「文件写了、领域没换」的半套状态。
     try:
-        new_engine = OntologyEngine(str(target), extensions_dir=None)
+        # #608：静态领域覆盖保存后重建必须重新注入题集夹具。此前这里直接
+        # 构造引擎，漏了 `graph_hook`，保存一次边界例载体就消失（回归从
+        # 25 pass 掉到 22 pass）。另存新本体走导入态（没有领域包），维持
+        # 直接构造——导入的本体本来就没有夹具。
+        if req.mode == "overwrite" and not DOMAINS.current().is_imported:
+            new_engine = engine_for_domain(
+                DOMAINS.current().name, str(target),
+                package_dir=DOMAINS.package_dir(),
+                extensions_dir=None,
+            )
+        else:
+            new_engine = OntologyEngine(str(target), extensions_dir=None)
         if new_engine.onto_path == DOMAINS.current().onto_path:
             # 覆盖当前本体：预置包重建适配器；导入的本体重建说明 + 示例题。
             DOMAINS.rebind(new_engine)

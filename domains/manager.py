@@ -275,6 +275,14 @@ class DomainManager:
     def name(self) -> str:
         return self.current().name
 
+    def package_dir(self, name: str | None = None) -> Path:
+        """当前领域（或指定领域）的包目录。
+
+        API 保存覆盖后重建引擎时用它定位题集 `cq_tests.json`（#608）：
+        夹具从当前运行态包读取，而不是全局配置的默认包。
+        """
+        return _package_dir(name or self.current().name, self.settings, self._root)
+
     @property
     def adapter(self) -> Any:
         return self.current().adapter

@@ -11,6 +11,12 @@
 
 四条可推理公理写在 .owl，超出 RL 片段的聚合判定放在 adapter.py；
 业务规则只做读取与呈现，不凭空发明结论。
+
+质量门禁素材：
+    gates_smoke.json         G3 断言集（reachableVia 属性链 / declaredBy 逆属性 / dependsOn 传递）
+    shapes/onto_playground.ttl G4 形状——**刻意保留不合规样本**（experimental_capability
+                             缺 hasLanding、wip_bad_package 缺 declaresCapability），
+                             对本领域本体跑 G4 应 fail 并点名违规，这是样例意图，不要“修”成 pass。
 """
 
 import os

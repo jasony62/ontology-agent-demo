@@ -13,6 +13,12 @@
 
   <owl:ObjectProperty rdf:about="http://example.org/minimal#relates_to">
     <rdfs:label>关联</rdfs:label>
+    <owl:inverseOf rdf:resource="http://example.org/minimal#related_by"/>
+  </owl:ObjectProperty>
+
+  <owl:ObjectProperty rdf:about="http://example.org/minimal#related_by">
+    <rdfs:label>被关联</rdfs:label>
+    <owl:inverseOf rdf:resource="http://example.org/minimal#relates_to"/>
   </owl:ObjectProperty>
 
   <owl:NamedIndividual rdf:about="http://example.org/minimal#item1">

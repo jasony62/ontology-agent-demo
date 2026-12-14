@@ -14,6 +14,7 @@ import pytest
 from config.loader import DomainConfig
 from domains import load_domain
 from domains.installer import validate_package
+from domains.registry import package_gate_assets
 from reasoner.engine import OntologyEngine
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -26,6 +27,14 @@ def test_example_is_installable(name):
     info = validate_package(EXAMPLES / name)
     assert info["declared_name"]
     assert info["onto_file"]
+
+
+@pytest.mark.parametrize("name", PACKAGES)
+def test_example_ships_gate_assets(name):
+    """#619：随仓库分发的示例都带 G3 冒烟断言集与 G4 形状，不再静默 skipped。"""
+    assets = package_gate_assets(EXAMPLES / name)
+    assert assets["complete"] is True, assets
+    assert assets["warnings"] == []
 
 
 @pytest.mark.parametrize("name", PACKAGES)
@@ -64,3 +73,44 @@ def test_onto_playground_loads_from_examples_and_reasons():
     result = adapter.reachability("Capability")
     assert result["capability"] == "Capability"
     assert "channels" in result
+
+
+def test_onto_playground_g3_real_and_g4_intentional_fail(monkeypatch):
+    """#619：onto_playground 的 G3 由 skipped 变为 pass；G4 fail 是刻意保留的样例。"""
+    from rdflib import Graph
+
+    from domains import registry
+    from reasoner import pipeline_gate
+
+    pkg = EXAMPLES / "onto_playground"
+    cfg = DomainConfig(
+        root=EXAMPLES, default="onto_playground", watch_enabled=False,
+        watch_interval=0.0, sources={}, servers={},
+    )
+    monkeypatch.setattr(registry, "get_config", lambda refresh=False: cfg)
+    monkeypatch.setattr(pipeline_gate, "_domains_dir", lambda: str(EXAMPLES))
+
+    g = Graph()
+    g.parse(str(pkg / "onto_playground.owl"), format="xml")
+    r = pipeline_gate.run_gates(
+        g.serialize(format="turtle"), domain="onto_playground", fail_fast=False,
+    )
+    trace = {t["gate"]: t for t in r["gate_trace"]}
+
+    assert trace["G1_dl_format"]["status"] == "pass"
+    assert trace["G2_consistency"]["status"] == "pass"
+    assert trace["G3_materialize_smoke"]["status"] == "pass"
+    assert trace["G4_shacl_tests"]["status"] == "fail"
+    assert r["overall"] == "fail" and r["failed_at"] == "G4_shacl_tests"
+
+    assertions = {
+        a["predicate"]: a
+        for a in trace["G3_materialize_smoke"]["evidence"]["assertions"]
+    }
+    assert {"reachableVia", "declaredBy", "dependsOn"} <= set(assertions)
+    assert all(a["ok"] for a in assertions.values())
+
+    violations = trace["G4_shacl_tests"]["evidence"]["violations"]
+    by_focus = {(v["focus_node"], v["path"]) for v in violations}
+    assert ("experimental_capability", "hasLanding") in by_focus
+    assert ("wip_bad_package", "declaresCapability") in by_focus

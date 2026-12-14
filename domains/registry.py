@@ -41,6 +41,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import logging
 import shutil
 import sys
 import warnings
@@ -73,6 +74,7 @@ __all__ = [
     "load_domain_module",
     "package_content_hash",
     "package_content_id",
+    "package_gate_assets",
     "package_onto_path",
     "package_shapes_path",
     "refresh_config",
@@ -80,6 +82,7 @@ __all__ = [
 ]
 
 _MODULE_PREFIX = "domains"
+logger = logging.getLogger(__name__)
 _cached_config: DomainConfig | None = None
 
 # 领域包只允许依赖 `ontology-plugin-sdk`（与标准库 / rdflib）。这些是宿主的
@@ -570,7 +573,19 @@ def load_domain(name: str, engine, config=None, *, settings: DomainConfig | None
     adapter = module.create_adapter_ctx(ctx)
     _validate_capability_agreement(name, module, adapter)
     _validate_adapter(name, adapter)
+    _warn_missing_gate_assets(name, Path(module.__file__).resolve().parent)
     return adapter
+
+
+def _warn_missing_gate_assets(name: str, pkg_dir: Path) -> None:
+    """#619：加载时对缺 G3/G4 素材给非阻断提示。
+
+    用 logging.warning 而不是 warnings.warn：这是提示不是契约错误，
+    不能因为调用方开了 `-W error` 就把可加载的探索型包挡在门外。
+    """
+    assets = package_gate_assets(pkg_dir)
+    for message in assets["warnings"]:
+        logger.warning("领域包 %s：%s", name, message)
 
 
 def _validate_capability_agreement(name: str, module: ModuleType, adapter) -> None:
@@ -877,6 +892,19 @@ def engine_for_domain(
     )
 
 
+def _package_shapes_file(ddir: Path) -> Path | None:
+    """解析包内 SHACL 形状文件：config.json 的 shapes_file → 唯一 shapes/*.ttl。"""
+    declared = _declared_file(ddir, "shapes_file")
+    if declared:
+        return Path(declared).resolve()
+    shapes = ddir / "shapes"
+    if shapes.is_dir():
+        ttl = sorted(p for p in shapes.glob("*.ttl") if not p.name.startswith("."))
+        if len(ttl) == 1:
+            return ttl[0].resolve()
+    return None
+
+
 def package_shapes_path(
     name: str,
     *,
@@ -893,15 +921,70 @@ def package_shapes_path(
     ddir = _package_dir(name, settings, root)
     if not ddir.is_dir():
         return None
-    declared = _declared_file(ddir, "shapes_file")
-    if declared:
-        return declared
-    shapes = ddir / "shapes"
-    if shapes.is_dir():
-        ttl = sorted(p for p in shapes.glob("*.ttl") if not p.name.startswith("."))
-        if len(ttl) == 1:
-            return str(ttl[0].resolve())
-    return None
+    found = _package_shapes_file(ddir)
+    return str(found) if found else None
+
+
+def package_gate_assets(pkg_dir: str | Path) -> dict:
+    """检查领域包是否携带 G3 冒烟断言集 / G4 SHACL 形状（**不执行领域代码**）。
+
+    #619：缺素材是探索型包的合法状态，不拒绝安装 / 加载，只给出非阻断提示
+    （安装结果里的 `gate_assets.warnings`、加载期的 logger.warning）。
+    口径与 `reasoner.pipeline_gate` 的 skipped 判据一致：G3 要求
+    `gates_smoke.json` 可解析且 `expected_derived` 非空；G4 要求包内能
+    按 `shapes_file` / 唯一 `shapes/*.ttl` 定位到形状文件。
+    """
+    base = Path(pkg_dir).resolve()
+    smoke_path = base / "gates_smoke.json"
+    g3_present = False
+    g3_warning = None
+    if not smoke_path.is_file():
+        g3_warning = "本包未提供 G3 断言集（gates_smoke.json），相关闸门将跳过"
+    else:
+        try:
+            data = json.loads(smoke_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            g3_warning = (
+                f"本包未提供有效的 G3 断言集（gates_smoke.json 无法解析：{exc}），"
+                "相关闸门将跳过"
+            )
+        else:
+            expected = data.get("expected_derived") if isinstance(data, dict) else None
+            if isinstance(expected, list) and expected:
+                g3_present = True
+            else:
+                g3_warning = (
+                    "本包未提供有效的 G3 断言集（gates_smoke.json 的 "
+                    "expected_derived 为空），相关闸门将跳过"
+                )
+
+    shapes_file = _package_shapes_file(base) if base.is_dir() else None
+    shapes_rel = None
+    if shapes_file is not None:
+        try:
+            shapes_rel = shapes_file.relative_to(base).as_posix()
+        except ValueError:
+            shapes_rel = None
+    g4_warning = None if shapes_rel else (
+        "本包未提供 G4 形状（shapes/<domain>.ttl 缺失或不唯一），相关闸门将跳过"
+    )
+
+    warnings_list = [item for item in (g3_warning, g4_warning) if item]
+    return {
+        "ok": True,
+        "g3_smoke": {
+            "present": g3_present,
+            "path": "gates_smoke.json" if g3_present else None,
+            "warning": g3_warning,
+        },
+        "g4_shapes": {
+            "present": shapes_rel is not None,
+            "path": shapes_rel,
+            "warning": g4_warning,
+        },
+        "complete": g3_present and shapes_rel is not None,
+        "warnings": warnings_list,
+    }
 
 
 def default_onto_path() -> str | None:

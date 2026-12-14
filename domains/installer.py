@@ -35,6 +35,7 @@ from domains.registry import (
     build_probe_adapter,
     forbidden_host_imports,
     package_content_hash,
+    package_gate_assets,
     tree_hash,
 )
 
@@ -391,10 +392,14 @@ def install(
     backup_path: Path | None = None
     content_downgrade: dict | None = None
     rules_manifest: dict | None = None
+    gate_assets: dict | None = None
     try:
         shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
         # 2) 复制后再校验一次：防止复制过程中的损坏，并确保拷贝的是可加载的副本
         validate_package(staging, expect_name=name)
+        # 2.4) #619：G3/G4 素材只提示不阻断——探索型包缺 gates_smoke.json /
+        #      shapes 是合法状态，结果里带 warnings，安装照常成功。
+        gate_assets = package_gate_assets(staging)
         # 2.5) #594：规则清单一致性 —— 有清单且不合法就拒绝装机（含缺规则
         #      文件）；无清单的老包照装并带 warn。挂在 install 的校验段，
         #      不塞进 validate_package（后者保持领域无关）。
@@ -463,6 +468,8 @@ def install(
         "content_downgrade": content_downgrade,
         # #594：无清单也保留键（present=false + warning）。
         "rules_manifest": rules_manifest,
+        # #619：G3/G4 素材状态与非阻断提示（缺素材只提示，不影响安装成功）。
+        "gate_assets": gate_assets,
     }
 
 

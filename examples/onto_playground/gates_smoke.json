@@ -1,0 +1,10 @@
+{
+  "expected_derived": [
+    {"label": "属性链物化 reachableVia（declaredBy ◦ servedOn）至少 1 条",
+     "predicate": "reachableVia", "min_count": 1},
+    {"label": "逆属性物化 declaredBy（declaresCapability ⇄ declaredBy）至少 1 条",
+     "predicate": "declaredBy", "min_count": 1},
+    {"label": "传递依赖 dependsOn 物化至少 6 条（断言 5 条 + 传递闭包）",
+     "predicate": "dependsOn", "min_count": 6}
+  ]
+}

@@ -3,9 +3,11 @@
 这不是玩具，是一把尺子——P1 的验收指标不是"代码挪了多少行"，
 而是"一个新领域要写多少东西才能跑"。本包的答案是：
 
-    minimal.owl     1 个类 + 1 个属性 + 3 个个体
-    config.json     4 行（哪些类是顶层、哪些个体进图谱）
-    __init__.py     本文件，适配器只继承不实现
+    minimal.owl         1 个类 + 2 个属性（含一条逆属性公理）+ 3 个个体
+    config.json         4 行（哪些类是顶层、哪些个体进图谱）
+    gates_smoke.json    G3 物化冒烟断言（related_by 逆属性至少 1 条）
+    shapes/minimal.ttl  G4 形状（Item 必须有 rdfs:label，删掉即失败）
+    __init__.py         本文件，适配器只继承不实现
 
 **零业务方法**：graph_export / explain 全部来自 AdapterBase 的框架默认实现。
 CAPABILITIES 只声明 graph_export，其它能力（capability_match 等）明说没有——

@@ -357,6 +357,31 @@ def test_export_copies_package_and_leaves_runtime_untouched(ctl, runtime, tmp_pa
     assert record.read_text(encoding="utf-8") == json.dumps({"source": "/somewhere/minimal"})
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX 权限位")
+def test_export_normalizes_restrictive_file_modes(ctl, runtime, tmp_path, monkeypatch):
+    """验收 3 / 4：固化通道留下的 600 文件，导出后是可交付的 644；内容身份不变。"""
+    from domains.registry import package_content_hash
+
+    monkeypatch.setenv("ONTOLOGY_DOMAINS_ROOT", str(runtime))
+    source = runtime / "agent_task"
+    (source / "agent_task_ontology.owl").chmod(0o600)
+    (source / "cq_tests.json").chmod(0o600)
+    before_hash = package_content_hash(source)
+
+    out = tmp_path / "takeout"
+    result = ctl._domain_export(_args(name="agent_task", export_to=str(out), force=False))
+
+    assert result["ok"] is True
+    exported = out / "agent_task"
+    assert {p.stat().st_mode & 0o777 for p in exported.rglob("*") if p.is_file()} == {0o644}
+    assert {p.stat().st_mode & 0o777 for p in exported.rglob("*") if p.is_dir()} == {0o755}
+    # 权限不参与内容身份：导出包内容哈希与源一致。
+    assert package_content_hash(exported) == before_hash
+    # 导出只改交付副本，运行态文件保持原权限。
+    assert (source / "agent_task_ontology.owl").stat().st_mode & 0o777 == 0o600
+    assert (source / "cq_tests.json").stat().st_mode & 0o777 == 0o600
+
+
 def test_exported_package_can_be_installed(ctl, runtime, tmp_path, monkeypatch):
     from domains.installer import install
 

@@ -203,7 +203,49 @@ def test_check_fails_on_broken_ontology(ctl, tmp_path):
     tasks = {item["task"]: item for item in result["tasks"]}
     assert tasks["T2"]["result"] == "fail"
     assert tasks["T3"]["result"] == "fail"
+    # 统一走 rdf_format.parse_graph 后报错带格式提示，不再是裸 SAX 异常。
+    assert "无法解析本体文件" in tasks["T3"]["evidence"]["error"]
     assert result["exit_code"] == 1
+
+
+def test_check_accepts_turtle_ontology_with_owl_suffix(ctl, tmp_path):
+    """#616：诊断路径与引擎一致按内容识别格式。
+
+    Turtle 语法存成 `.owl` 后缀：引擎能加载推理，T2/T3 也必须通过，
+    且证据里的结构与物化计数与引擎路径一致。
+    """
+    from rdflib import Graph, OWL, RDF, RDFS
+    from reasoner.engine import OntologyEngine
+
+    pkg = tmp_path / "turtle_in_owl"
+    shutil.copytree(AGENT_TASK, pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    onto = pkg / "agent_task_ontology.owl"
+    source = Graph()
+    source.parse(str(onto), format="xml")
+    onto.write_text(source.serialize(format="turtle"), encoding="utf-8")
+
+    result = ctl._domain_check(_args(
+        src=str(pkg), name="turtle_in_owl", task=["T2", "T3"], all=False, to=None,
+    ))
+
+    tasks = {item["task"]: item for item in result["tasks"]}
+    assert tasks["T2"]["result"] == "pass"
+    t3 = tasks["T3"]
+    assert t3["result"] == "pass"
+    assert result["exit_code"] == 0
+
+    engine = OntologyEngine(str(onto))
+    evidence = t3["evidence"]
+    classes = set(engine.raw.subjects(RDF.type, OWL.Class)) | set(
+        engine.raw.objects(None, RDFS.subClassOf)
+    )
+    individuals = set(engine.raw.subjects(RDF.type, OWL.NamedIndividual))
+    assert evidence["classes"] == len(classes)
+    assert evidence["individuals"] == len(individuals)
+    assert evidence["asserted"] == len(engine.raw)
+    assert evidence["inferred"] == len(engine.g) - len(engine.raw)
+    from domains.diagnostics import TASK_FIXES
+    assert "Turtle" in TASK_FIXES["T3"]
 
 
 def test_check_fails_when_contract_is_broken(ctl, tmp_path):

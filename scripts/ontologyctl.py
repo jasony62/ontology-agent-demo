@@ -5,7 +5,7 @@
 
 用法（在项目根执行）:
     .venv/bin/python scripts/ontologyctl.py status                  # 服务 + 本体 + MCP 状态
-    .venv/bin/python scripts/ontologyctl.py reload                  # API reload + MCP kill -HUP
+    .venv/bin/python scripts/ontologyctl.py reload                  # API reload + MCP 热重载
     .venv/bin/python scripts/ontologyctl.py commit -m "新增合规任务" # 本体变更入 git + tag
     .venv/bin/python scripts/ontologyctl.py diff                    # 未提交变更预览
     .venv/bin/python scripts/ontologyctl.py rollback [tag]          # 回滚本体文件并 reload
@@ -16,12 +16,14 @@
 约定：
     API_BASE          环境变量 DOUBAO_API_BASE（默认 http://127.0.0.1:8000）
     权威源            ONTOLOGY_GIT_ROOT（git 仓库根，默认 = 脚本所在目录的上级 = 项目根）
-    MCP 进程          pgrep -f mcp/mcp_server.py + 端口 9000 探测（只读，不依赖服务）
+    MCP 进程          命令行 mcp/mcp_server.py 探测（Unix pgrep / Windows PowerShell）
+                      + 端口 9000 socket 探测（只读，不依赖服务；探测手段缺失时降级为未知）
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -94,17 +96,77 @@ def _resp_error(resp: dict) -> str:
     return str(resp.get("error") or "未知错误")
 
 
-def _run(cmd: list, cwd=GIT_ROOT) -> tuple[int, str]:
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+def _run(cmd: list, cwd=GIT_ROOT, timeout: float | None = None) -> tuple[int, str]:
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=timeout)
     return p.returncode, (p.stdout or p.stderr).strip()
 
 
-def _mcp_probe() -> dict:
-    """MCP 进程与端口状态（只读探测）。"""
-    rc, out = _run(["pgrep", "-f", MCP_MARKER])
+def _probe_marker_processes(marker: str) -> tuple[list, str | None]:
+    """列出命令行含 marker 的进程 pid（只读）。返回 (pids, 降级原因)。
+
+    按平台分流：Unix 用 `pgrep -f`；Windows 无 pgrep，`tasklist` 不含命令行、
+    `wmic` 已被微软弃用，改用 PowerShell CIM 按命令行过滤，只输出 pid
+    （纯 ASCII，绕开控制台编码问题）。
+
+    探测手段缺失是环境事实，不是内部错误：命令不存在或执行失败时返回
+    `([], 原因)`，**绝不抛异常**——旧实现在 Windows 上直接抛
+    FileNotFoundError，整个 status 命令在探活开始前就崩了。
+    """
+    if sys.platform == "win32":
+        # 同一 marker 在 Windows 命令行里可能是 / 或 \ 分隔，
+        # 正则字符类 [/\\] 同时匹配两者。
+        pattern = re.escape(marker).replace("/", "[/\\\\]")
+        script = (
+            "Get-CimInstance Win32_Process"
+            f" | Where-Object {{ $_.CommandLine -match '{pattern}' }}"
+            " | ForEach-Object { $_.ProcessId }"
+        )
+        try:
+            rc, out = _run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return [], f"进程探测不可用：{type(exc).__name__}: {exc}"
+        pids = [line.strip() for line in out.splitlines() if line.strip().isdigit()]
+        return pids, None if rc == 0 else f"进程探测失败（rc={rc}）：{out}"
+    try:
+        rc, out = _run(["pgrep", "-f", marker])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [], f"进程探测不可用：{type(exc).__name__}: {exc}"
     pids = out.splitlines() if rc == 0 and out else []
-    port_rc, _ = _run(["lsof", "-iTCP:%d" % MCP_PORT, "-sTCP:LISTEN"])
-    return {"running": bool(pids), "pids": pids[:5], "port": MCP_PORT, "port_listening": port_rc == 0}
+    return pids, None
+
+
+def _port_listening(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    """端口是否有进程在监听：TCP 连得上即视为在听。
+
+    替代 `lsof -sTCP:LISTEN`（Unix-only，Windows 上与 pgrep 一样会崩）：
+    零外部命令，两平台一致。语义上回答的是「客户端够不够得着」，比
+    「存在 LISTEN 套接字」更贴近探活目的；MCP 默认绑 127.0.0.1，两口径等价。
+    """
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:  # 拒连 / 超时 / 不可达，一律视为未监听
+        return False
+
+
+def _mcp_probe() -> dict:
+    """MCP 进程与端口状态（只读探测）。
+
+    进程探测手段缺失时 `running` 为 None——未知，不是「未运行」——原因在
+    `probe_error`；端口口径恒可用（纯 socket，不依赖外部命令）。
+    """
+    pids, probe_error = _probe_marker_processes(MCP_MARKER)
+    return {
+        "running": None if probe_error else bool(pids),
+        "pids": pids[:5],
+        "port": MCP_PORT,
+        "port_listening": _port_listening(MCP_PORT),
+        "probe_error": probe_error,
+    }
 
 
 def _git_tags() -> list:
@@ -231,7 +293,12 @@ def cmd_reload(args) -> dict:
     api = _http("POST", "/api/ontology/reload")
     mcp = _mcp_probe()
     mcp_hup = "skipped"
-    if mcp["running"]:
+    if sys.platform == "win32":
+        # Windows 无 SIGHUP：os.kill(pid, 1) 在 Windows 上会走 TerminateProcess
+        # **直接杀掉进程**（见 CPython os.kill 文档），绝不能发。MCP 热重载
+        # 改走 HTTP 控制面 /control/reload-domain 或重启进程。
+        mcp_hup = "unsupported"
+    elif mcp["running"]:
         for pid in mcp["pids"]:
             try:
                 os.kill(int(pid), 1)          # SIGHUP
@@ -2419,7 +2486,7 @@ def cmd_candidates(args) -> dict:
 
 SUBCOMMANDS = {
     "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测；--require 指定参与判定的依赖（缺省 api,ontology）"),
-    "reload": (cmd_reload, "API reload + MCP kill -HUP 热重载"),
+    "reload": (cmd_reload, "API reload + MCP 热重载（Unix 走 SIGHUP；Windows 报 unsupported）"),
     "commit": (cmd_commit, "本体变更入 git 并打 tag（需 -m 提交信息）"),
     "diff": (cmd_diff, "未提交变更预览（服务 changelog + git status）"),
     "rollback": (cmd_rollback, "git checkout 本体文件并 reload（可指定 tag）"),

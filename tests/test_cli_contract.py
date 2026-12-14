@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import socket
@@ -1091,3 +1092,111 @@ def test_585_answerable_mixed_data_keeps_true_cases():
     assert [item["id"] for item in no_out["cases"]] == ["A3", "A4"]
     # 有结论时不该给「尚无结论」的提示。
     assert "hint" not in yes_out and "hint" not in no_out
+
+
+# ---------------------------------------------------------------- 跨平台探活
+#
+# MCP 探活曾依赖 Unix 命令 pgrep / lsof：Windows 上 subprocess 抛
+# FileNotFoundError，整个 status 命令在探活开始前就以 INTERNAL 壳崩掉
+# （7 个 status 用例在 Windows 稳定失败）。这些用例是该回归的平台无关
+# 替身——桩掉探测手段即可在任意平台复现并锁住修复。
+
+
+def _load_ontologyctl():
+    """进程内加载 ontologyctl（模块级代码只有 sys.path 补齐与 import，无副作用）。"""
+    import importlib
+
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    return importlib.import_module("ontologyctl")
+
+
+def _broken_run(cmd, **kwargs):
+    """模拟探测命令不存在（Windows 无 pgrep；最小化 Unix 容器同样可能）。"""
+    raise FileNotFoundError(2, "No such file or directory")
+
+
+def test_mcp_probe_degrades_when_probe_tool_missing(monkeypatch):
+    """探测手段缺失时不抛异常：running 为 None（未知≠未运行）+ probe_error 带原因。"""
+    ctl = _load_ontologyctl()
+    monkeypatch.setattr(ctl, "_run", _broken_run)
+
+    probe = ctl._mcp_probe()
+
+    assert probe["running"] is None
+    assert probe["pids"] == []
+    assert probe["probe_error"]
+    assert "FileNotFoundError" in probe["probe_error"]
+
+
+def test_port_listening_socket_probe():
+    """端口探测是纯 socket：有监听为 True，无监听为 False（替代 lsof，两平台一致）。"""
+    ctl = _load_ontologyctl()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.listen(1)
+    try:
+        assert ctl._port_listening(port) is True
+    finally:
+        sock.close()
+    assert ctl._port_listening(port, timeout=0.2) is False
+
+
+def test_status_survives_probe_failure(monkeypatch):
+    """探活全崩也不许污染 status 的退出码——这正是 Windows 7 个用例的原始失败模式。"""
+    ctl = _load_ontologyctl()
+    monkeypatch.setattr(ctl, "_run", _broken_run)
+    # 本机 9000 端口若有真 MCP 在听会干扰判定；本用例只测判定链，桩掉。
+    monkeypatch.setattr(ctl, "_port_listening", lambda port: False)
+    with _Stub({
+        "/api/health": (200, HEALTH_OK),
+        "/api/ontology/status": (200, ONTOLOGY_OK),
+    }) as stub:
+        monkeypatch.setattr(ctl, "API_BASE", f"http://127.0.0.1:{stub.port}")
+        result = ctl.cmd_status(argparse.Namespace(require=None))   # 缺省 api,ontology
+
+    assert result["exit_code"] == 0
+    assert result["ok"] is True
+    assert "error_code" not in result
+    assert result["mcp"]["running"] is None
+    assert result["mcp"]["probe_error"]
+
+
+def test_status_require_mcp_falls_back_to_port_when_probe_unknown(monkeypatch):
+    """进程探测未知时 --require mcp 落到端口口径：端口未监听仍判不可达，退 3。"""
+    ctl = _load_ontologyctl()
+    monkeypatch.setattr(ctl, "_run", _broken_run)
+    monkeypatch.setattr(ctl, "_port_listening", lambda port: False)
+    with _Stub({
+        "/api/health": (200, HEALTH_OK),
+        "/api/ontology/status": (200, ONTOLOGY_OK),
+    }) as stub:
+        monkeypatch.setattr(ctl, "API_BASE", f"http://127.0.0.1:{stub.port}")
+        result = ctl.cmd_status(argparse.Namespace(require="mcp"))
+
+    assert result["exit_code"] == 3
+    assert result["error_code"] == "ENV_UNREACHABLE"
+    assert "mcp" in result["unreachable"]
+
+
+def test_reload_never_kills_on_windows(monkeypatch):
+    """Windows 无 SIGHUP：os.kill(pid, 1) 会走 TerminateProcess 直接杀进程，
+    reload 在 win32 上绝不能发信号，只能报 unsupported。"""
+    ctl = _load_ontologyctl()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctl, "_http", lambda *a, **kw: {"status": 0, "error": "stubbed"})
+
+    def forbidden_kill(*a, **kw):
+        raise AssertionError("Windows 上不允许调用 os.kill")
+
+    monkeypatch.setattr(ctl.os, "kill", forbidden_kill)
+    # 探活即便拿到了 pid（running=True），也不许进入发信号分支。
+    monkeypatch.setattr(
+        ctl, "_mcp_probe",
+        lambda: {"running": True, "pids": ["4242"], "port": ctl.MCP_PORT,
+                 "port_listening": False, "probe_error": None},
+    )
+    result = ctl.cmd_reload(argparse.Namespace())
+
+    assert result["mcp"]["sighup"] == "unsupported"

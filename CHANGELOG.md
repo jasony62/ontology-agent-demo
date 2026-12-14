@@ -7,6 +7,7 @@
 
 ### Fixed
 
+- **CLI 探活跨平台化（上游修改请求）**：`ontologyctl status / reload` 的 MCP 探活曾依赖 Unix 命令 `pgrep` / `lsof`，Windows 上 `subprocess` 抛 `FileNotFoundError`，整个 `status` 命令在探活开始前就以 `INTERNAL` 壳崩掉（`tests/test_cli_contract.py` 的 7 个 status 用例在 Windows 稳定失败）。现在进程探测按平台分流：Unix 保持 `pgrep -f`；Windows 用 PowerShell CIM 按命令行过滤、只输出 pid（`tasklist` 不含命令行、`wmic` 已被微软弃用，均不可用）。探测手段缺失时诚实降级：`mcp.running` 为 `null`（未知，不是「未运行」），新增 `probe_error` 字段带原因。端口探测改纯 socket 连接判断（零外部命令、两平台一致，语义上回答「客户端够不够得着」；MCP 默认绑 127.0.0.1，与旧 `lsof` 口径等价）。`--require mcp` 判定逻辑不变（`running or port_listening`），端口口径两平台可用后 Windows 恢复完整判定能力。`reload` 同步加平台守卫：Windows 上不再发 `os.kill(pid, 1)`——该调用在 Windows 上会走 `TerminateProcess` **直接杀掉 MCP 进程**——改报 `sighup: "unsupported"`，热重载请走 HTTP 控制面 `/control/reload-domain` 或重启进程。
 - **夹具载体两处收尾（#608）**：① 静态领域「保存覆盖」重建引擎改走 `engine_for_domain`，与激活 / 重载同一入口，覆盖保存一次不再丢夹具（回归不再从 25 pass 掉到 22 pass）；② 夹具个体（`holder` / `certification`）不进入业务个体口径——`individual_names()` / `individual_count()` / `individuals_of()` / `health.agents` / 图谱分组都与编辑模型（断言图口径）一致；图谱与增量图的节点、边也一并排除夹具载体（不再被边遍历重新建出），不再多出改不掉的测试载体；夹具仍只进内存图、不写回本体。未声明 `fixtures` 的老包行为逐字不变。
 - **固化通道写盘权限归位（#610）**：`domains/fixation.py` 的原子写入过去用 `mkstemp` 建临时文件后直接 `os.replace`，目标继承临时文件的 `0600`，导致经批准写入的本体 / 题集 / 规则只对属主可读，导出交付后他人读不了。现在写盘前显式归位权限：目标已存在则沿用其权限位（`600` 不会被放宽），新建文件用 `0644`。`domain export` 同时在交付副本上统一权限为文件 `0644` / 目录 `0755`，覆盖修复前已存在的 `600` 文件；权限不参与 `package_content_hash`，导出内容与回归结果逐字不变。
 

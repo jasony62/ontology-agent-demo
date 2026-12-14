@@ -47,7 +47,7 @@ TASK_GATES = {
 TASK_FIXES = {
     "T1": "按 skills/domain-authoring §3 T1 产出《领域规格书》：类清单 + 关系清单 + 拟验证规则 + 明确不建范围；四原型至少命中三类。",
     "T2": "补齐类层次与个体，并至少声明一条可推理公理（属性链 / 传递 / 等价类 / 对逆属性）；个体必须能归到已声明的类。",
-    "T3": "先修到 rdflib 能解析（RDF/XML、xml:base + '#'），再确认推理产物非空；坏文件不进入安装。",
+    "T3": "先修到 rdflib 能解析（RDF/XML / Turtle 等受支持的 RDF 序列化；扩展名不代表内容，xml:base + '#' 仅 RDF/XML 需要），再确认推理产物非空；坏文件不进入安装。",
     "T4": "按 §3「逐规则三例法」跑正例 / 反例 / 边界例，并采集真实输出供报告引用；不要凭记忆写结论。",
     "T5": "按 references/domain-package.md 的最小契约修包，再 `domain install --from <pkg> --force`；失败时旧领域继续服务。",
     "T6": "与示例领域做结构对照表，偏差如实记录；把可复用的模板沉淀给下个领域。",
@@ -262,9 +262,13 @@ def _task_t4(pkg_dir: Path, name: str | None = None) -> dict:
 
 
 def _read_graph(onto_path: Path):
+    # #616：与引擎同一套内容嗅探（#405），扩展名只作提示；`.owl` 存 Turtle 也能读。
+    from reasoner import rdf_format
     from rdflib import Graph
 
-    return Graph().parse(str(onto_path))
+    graph = Graph()
+    rdf_format.parse_graph(graph, onto_path)
+    return graph
 
 
 def _reference_bundle(onto_path: Path) -> dict:

@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`domain check` 本体格式判定与引擎对齐（#616）**：`domains/diagnostics.py` 的 `_read_graph` 过去直接调 `Graph().parse`，按扩展名把 `.owl` 一律当 RDF/XML；Turtle 语法的本体存成 `.owl` 后缀时引擎可正常加载推理，T2/T3 却报裸 `SAXParseException`。现在统一走 `reasoner.rdf_format.parse_graph`（内容嗅探 + 多格式兜底 + OWL/XML 专门提示），T2/T3 与脚手架自检均与引擎一致；T3 修复提示不再默认只有 RDF/XML 一种答案。
+
 ## [0.13.6] - 2026-12-14
 
 ### Fixed

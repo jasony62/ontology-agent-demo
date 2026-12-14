@@ -198,7 +198,9 @@ def test_reload_rejects_broken_code(two_domains):
     before = mgr.adapter
 
     init = root / "minimal" / "__init__.py"
-    init.write_text("NAME = 'minimal'\ndef create_adapter_ctx(ctx): raise RuntimeError('boom')\n",
+    # 声明与本题意图（坏代码保持旧状态）无关；补上避免顺带触发兼容警告噪音。
+    init.write_text("NAME = 'minimal'\nPLUGIN_API = '2'\n"
+                    "def create_adapter_ctx(ctx): raise RuntimeError('boom')\n",
                     encoding="utf-8")
     with pytest.raises(Exception):  # noqa: B017 —— 任何加载期异常都应保持旧状态
         mgr.reload()
@@ -382,7 +384,8 @@ def test_capability_kinds_are_contract_methods(switched_api):
 
 def test_api_has_no_hardcoded_domain_name():
     """领域名不得再出现字面量——端点与加载器都不许认死某个领域。"""
-    src = open(os.path.join(REPO, "api", "main.py"), encoding="utf-8").read()
+    with open(os.path.join(REPO, "api", "main.py"), encoding="utf-8") as f:
+        src = f.read()
     tree = ast.parse(src)
     literals = {
         n.value
@@ -400,7 +403,8 @@ def test_api_health_reasoner_summary_is_domain_declared():
     于是任何异构领域（没有 R2/R4）的运维探针都会报告两条它根本没有的规则。
     改为领域声明 REASONER_SUMMARY：框架只说推理器，业务规则由领域自述。
     """
-    src = open(os.path.join(REPO, "api", "main.py"), encoding="utf-8").read()
+    with open(os.path.join(REPO, "api", "main.py"), encoding="utf-8") as f:
+        src = f.read()
     tree = ast.parse(src)
     literals = {
         n.value for n in ast.walk(tree)

@@ -55,3 +55,23 @@ testpaths = ["tests"]
 # `pip install -r requirements.txt`（内含 -e），但开发机上常有只更新了代码、
 # 忘了重装的情况；少一个"莫名其妙 ImportError"就是赚到。
 pythonpath = [".", "packages/ontology-plugin-sdk/src"]
+# 警告治理：默认升 error，新警告不被淹没；已定性的库层噪音逐条白名单登记，
+# 每条注明原因与删除条件。维护方式：升级依赖 → 复跑全量 → 警告消失则删条目，
+# 出现新警告则要么修源头、要么在此登记（带注释）。
+filterwarnings = [
+    "error",
+    # rdflib 7.6 内部矛盾：ConjunctiveGraph.triples() 访问 self.default_context，
+    # 而子类 Dataset 把它覆盖成带弃用警告的 property——迭代任何 Dataset 必警告
+    # （pyshacl shacl_rules 的 shapes graph / rdflib 自家 N3 解析器触发）。
+    # 项目代码零 default_context 调用，无法源头修复；上游 main 分支已改用
+    # 私有 _default_context，尚未发版。rdflib 升级到含该修复的版本后删除此条。
+    "ignore:Dataset.default_context is deprecated:DeprecationWarning",
+    # 下游 CI（Python 3.12）少量出现、本仓库本地不可复现：
+    # UserWarning: Code: _mock_name is not defined in namespace XSD。
+    # 消息级白名单，复现后应查明来源并删除此条。
+    "ignore:.*_mock_name.*:UserWarning",
+    # GC 兜底触发的 ResourceWarning 时机不可控，会把错误随机记到无关用例上；
+    # 源头（HTTPError / 未关文件）已修，此条是稳定护栏。待一个发布周期内
+    # 该类别零警告后，再评估移除本条、让 ResourceWarning 也升 error。
+    "default:ResourceWarning",
+]

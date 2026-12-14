@@ -219,6 +219,185 @@ def test_tool_registrar_accepts_any_tool_decorator():
     assert not isinstance(object(), sdk.ToolRegistrar)
 
 
+# ---------------- 推导链构建器（#618） ----------------
+
+def test_derivation_builders_match_handwritten_json_shape():
+    """P1：三函数产物与手写 derivation.json 逐字节同构。"""
+    from ontology_plugin_sdk import each, step, when
+
+    assert step("fact", "t1", agent="$m.agent_label") == \
+        {"step": {"kind": "fact", "tpl": "t1", "params": {"agent": "$m.agent_label"}}}
+    assert each("$matches", "m", step("fact", "t1")) == \
+        {"loop": "$matches", "var": "m",
+         "steps": [{"step": {"kind": "fact", "tpl": "t1", "params": None}}]}
+    assert when("$m", step("rule", "t2")).get("else", None) is None
+    # when → if 是唯一命名落差，必须有测试锚定。
+    assert when("$m", step("rule", "t2")) == \
+        {"if": "$m", "then": [{"step": {"kind": "rule", "tpl": "t2", "params": None}}]}
+    assert when("$m", step("rule", "t2"), else_=(step("conclusion", "t3"),)) == \
+        {"if": "$m", "then": [{"step": {"kind": "rule", "tpl": "t2", "params": None}}],
+         "else": [{"step": {"kind": "conclusion", "tpl": "t3", "params": None}}]}
+    assert each(["登录", "支付"], "mod", step("fact", "t_plan", x="$mod"))["loop"] == \
+        ["登录", "支付"]
+    # params 值为 None 也是合法输入；四值 kind 均为合法。
+    assert step("conclusion", "t1", agent=None) == \
+        {"step": {"kind": "conclusion", "tpl": "t1", "params": {"agent": None}}}
+    for kind in ("fact", "section", "rule", "conclusion"):
+        assert step(kind, "t")["step"]["kind"] == kind
+
+
+def test_derivation_builders_expand_through_existing_interpreter():
+    """P2：构建器剧本经现行 expand 正确渲染（then 3 步 / else 1 步）。"""
+    from ontology_plugin_sdk import each, expand, step, when
+
+    rules = [when(
+        "$matches",
+        each(
+            "$matches", "m",
+            step("fact", "fact_agent_has_cap",
+                 agent="$m.agent_label", cap="$m.cap"),
+            step("rule", "$m.rule_tmpl"),
+            step("conclusion", "conclusion_can_execute",
+                 agent="$m.agent_label", task="$task_label"),
+        ),
+        else_=(step("conclusion", "no_match"),),
+    )]
+    templates = {
+        "rule_r1": "规则 R1（能力全覆盖）",
+        "fact_agent_has_cap": "Agent「{agent}」具备能力「{cap}」",
+        "conclusion_can_execute": "结论：{agent} 可执行「{task}」",
+        "no_match": "匹配完成：无可执行该任务的 Agent",
+    }
+
+    hit = expand(rules, {
+        "task_label": "登录模块",
+        "matches": [{"agent_label": "dev_agent", "cap": "code", "rule_tmpl": "rule_r1"}],
+    }, templates)
+    assert [item["kind"] for item in hit] == ["fact", "rule", "conclusion"]
+    assert hit[0]["content"] == "Agent「dev_agent」具备能力「code」"
+    assert hit[1]["content"] == "规则 R1（能力全覆盖）"
+    assert hit[2]["content"] == "结论：dev_agent 可执行「登录模块」"
+
+    miss = expand(rules, {"task_label": "登录模块", "matches": []}, templates)
+    assert miss == [{"kind": "conclusion", "content": "匹配完成：无可执行该任务的 Agent"}]
+
+
+def test_derivation_builders_isomorphic_invariant_all_blocks():
+    """P3：长期同构不变量——四种积木 + 全部 params 组合恒等于手写 JSON。"""
+    from ontology_plugin_sdk import each, step, when
+
+    built = {
+        "derivations": {
+            "demo": [
+                step("fact", "t_fact", agent="$m.agent_label", cap="字面量", missing=None),
+                step("section", "t_section"),
+                each(
+                    "$matches", "m",
+                    step("rule", "$m.rule_tmpl"),
+                    when("$m.shared",
+                         step("conclusion", "t_conclusion", task="$task"),
+                         else_=(step("conclusion", "t_none"),)),
+                ),
+                when("$task", step("rule", "t_rule")),
+                each(["x", "y"], "mod", step("fact", "t_plan", x="$mod")),
+            ]
+        },
+        "templates": {"t_fact": "模板"},
+    }
+    expected = {
+        "derivations": {
+            "demo": [
+                {"step": {"kind": "fact", "tpl": "t_fact",
+                          "params": {"agent": "$m.agent_label", "cap": "字面量",
+                                     "missing": None}}},
+                {"step": {"kind": "section", "tpl": "t_section", "params": None}},
+                {"loop": "$matches", "var": "m", "steps": [
+                    {"step": {"kind": "rule", "tpl": "$m.rule_tmpl", "params": None}},
+                    {"if": "$m.shared",
+                     "then": [{"step": {"kind": "conclusion", "tpl": "t_conclusion",
+                                        "params": {"task": "$task"}}}],
+                     "else": [{"step": {"kind": "conclusion", "tpl": "t_none",
+                                        "params": None}}]},
+                ]},
+                {"if": "$task", "then": [
+                    {"step": {"kind": "rule", "tpl": "t_rule", "params": None}},
+                ]},
+                {"loop": ["x", "y"], "var": "mod", "steps": [
+                    {"step": {"kind": "fact", "tpl": "t_plan",
+                              "params": {"x": "$mod"}}},
+                ]},
+            ]
+        },
+        "templates": {"t_fact": "模板"},
+    }
+    assert built == expected
+    # JSON 可序列化且往返不变（无 JSON 里不存在的新键 / 奇怪类型）。
+    assert json.loads(json.dumps(built, ensure_ascii=False)) == expected
+
+
+def test_derivation_builders_import_without_host(tmp_path):
+    """P4：SDK 边界不破——只 import 构建器与 FakeEngine，不拉起宿主。"""
+    code = (
+        "import sys\n"
+        "from ontology_plugin_sdk import FakeEngine, each, step, when\n"
+        "out = when('$m', each('$m', 'm', step('fact', 't', x='$m')),\n"
+        "           else_=(step('conclusion', 'c'),))\n"
+        "assert out['if'] == '$m' and len(out['then']) == 1 and len(out['else']) == 1\n"
+        "assert FakeEngine is not None\n"
+        "leaked = [m for m in sys.modules if m == 'reasoner' or m.startswith('reasoner.')]\n"
+        "assert not leaked, leaked\n"
+    )
+    env = py_subprocess_env(PYTHONPATH=SDK_SRC)
+    r = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(tmp_path), env=env,
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
+
+
+def test_derivation_builders_keep_plugin_api_major():
+    """P5：符号是次版本新增，PLUGIN_API 主版本保持 2。"""
+    assert sdk.PLUGIN_API == "2"
+    for name in ("step", "each", "when"):
+        assert name in sdk.__all__
+        assert callable(getattr(sdk, name))
+
+
+def test_builder_step_unknown_kind_logs_warning(caplog):
+    """P6：拼错 kind 触发 logger.warning、产物照常生成；合法 kind 不告警。"""
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="ontology_plugin_sdk.derivation"):
+        out = sdk.step("facts", "t1", agent="$m")
+    assert out == {"step": {"kind": "facts", "tpl": "t1", "params": {"agent": "$m"}}}
+    warnings_logged = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings_logged) == 1
+    assert "facts" in warnings_logged[0].getMessage()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ontology_plugin_sdk.derivation"):
+        sdk.step("fact", "t1")
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_builder_warning_is_logging_not_warning_exception_under_w_error(tmp_path):
+    """P6：`-W error` 下 logger.warning 不改变控制流（区别于 warnings.warn）。"""
+    code = (
+        "from ontology_plugin_sdk import step\n"
+        "out = step('facts', 't1')\n"
+        "assert out['step']['kind'] == 'facts'\n"
+        "print('CONTROL-FLOW-INTACT')\n"
+    )
+    env = py_subprocess_env(PYTHONPATH=SDK_SRC)
+    r = subprocess.run(
+        [sys.executable, "-W", "error", "-c", code], cwd=str(tmp_path), env=env,
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
+    assert "CONTROL-FLOW-INTACT" in r.stdout
+    assert "facts" in r.stderr
+
+
 # ---------------- PLUGIN_API 校验 ----------------
 
 def _probe_package(tmp_path, api_version, *, factory=True):

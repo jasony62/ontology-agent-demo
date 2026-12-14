@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from .abox import AboxStore
 from .context import PluginContext, ToolRegistrar
-from .derivation import expand, render_step, resolve
+from .derivation import each, expand, render_step, resolve, step, when
 from .engine import (
     EngineProtocol, chain_properties, find_chain_path, local, pick_label,
     pick_label_from, resolve_ns,
@@ -193,6 +193,9 @@ __all__ = [
     "expand",
     "render_step",
     "resolve",
+    "step",
+    "each",
+    "when",
     # 上下文与事务
     "PluginContext",
     "ToolRegistrar",

@@ -1,0 +1,39 @@
+{
+  "suite": "regression_mini",
+  "version": 2,
+  "description": "合成最小领域题库：只验证回归执行器的精度，不含任何真实领域实体。T-MINI-01 依赖 R1 推出的 can_execute；T-MINI-02 不依赖，作为对照。",
+  "cases": [
+    {
+      "id": "T-MINI-01",
+      "cq": "哪个智能体可以执行 task_a？",
+      "expected_type": "retrieval",
+      "status": "draft",
+      "rule": "R1",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/regression-mini#can_execute> <http://ontology.localhost/regression-mini#task_a> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "agent_ok"
+          ]
+        }
+      }
+    },
+    {
+      "id": "T-MINI-02",
+      "cq": "哪个智能体具备 cap_a 能力？",
+      "expected_type": "retrieval",
+      "status": "draft",
+      "rule": "R1 对照",
+      "regression": {
+        "query": "SELECT ?agent WHERE { ?agent <http://ontology.localhost/regression-mini#has_capability> <http://ontology.localhost/regression-mini#cap_a> }",
+        "expect": {
+          "type": "set_exact",
+          "values": [
+            "agent_ok"
+          ]
+        }
+      }
+    }
+  ]
+}

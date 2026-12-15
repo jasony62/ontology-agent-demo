@@ -789,3 +789,18 @@ class SaveOntologyRequest(BaseModel):
         "web",
         description="可选：操作者标识（审计用）；沿用自报口径，不做身份校验。",
     )
+
+
+class MaterialTagsRequest(BaseModel):
+    """资料标签更新请求（#622）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tags: list[str] = Field(
+        default_factory=list,
+        description="资料标签列表；单个标签最多 32 字符，单份资料最多 20 个。",
+    )
+    epoch: str = Field(
+        "",
+        description="可选：前端持有的领域 epoch；与当前领域不一致时返回 409，避免把写操作落到切换后的领域。",
+    )

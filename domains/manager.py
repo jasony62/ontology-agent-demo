@@ -193,6 +193,9 @@ class DomainSnapshot:
     content_hash: str | None
     domain_mode: bool
     version: int
+    # #622：请求级快照解析资料接口的 root（资料落 domains/<name>/materials/）；
+    # 导入的内置本体没有包目录，为 None。
+    package_dir: str | None = None
 
     @property
     def epoch(self) -> str:
@@ -305,6 +308,11 @@ class DomainManager:
         with self._write_lock:
             cur = self._current
             engine = self._engine if self._engine is not None else cur.engine
+            package_dir = (
+                None
+                if cur.is_imported
+                else str(_package_dir(cur.name, self.settings, self._root))
+            )
             return DomainSnapshot(
                 name=cur.name,
                 engine=engine,
@@ -313,6 +321,7 @@ class DomainManager:
                 content_hash=cur.content_hash,
                 domain_mode=self._engine is cur.engine,
                 version=self._version,
+                package_dir=package_dir,
             )
 
     @property

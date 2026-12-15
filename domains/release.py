@@ -52,6 +52,7 @@ __all__ = [
     "latest_release",
     "load_manifest",
     "manifest_path",
+    "materials_content_id",
     "ontology_content_id",
     "package_manifest_path",
     "release_for_content_id",
@@ -206,17 +207,41 @@ def cq_content_id(path: str | os.PathLike | None) -> str | None:
     return file_content_id(path)
 
 
+def materials_content_id(package_dir: str | os.PathLike | None) -> str | None:
+    """资料资产指纹（#622）：没有 materials 目录时返回 None（不伪造空哈希）。"""
+    if package_dir is None:
+        return None
+    try:
+        from materials import store as materials_store
+
+        return materials_store.materials_fingerprint(package_dir)
+    except Exception:  # noqa: BLE001 —— 账本损坏不应让发布信息接口 500
+        return None
+
+
 def current_content_ids(
     *,
     domain: str = "",
     onto_path: str | os.PathLike | None = None,
     cq_path: str | os.PathLike | None = None,
+    package: str | os.PathLike | None = None,
 ) -> dict:
-    """当前三块内容身份。取不到就是 None，调用方如实报「未知」。"""
+    """当前内容身份（本体 / 题库 / 领域包 / 资料）。取不到就是 None，如实报「未知」。"""
+    materials_package: Path | None = None
+    if package is not None:
+        materials_package = Path(package)
+    elif domain:
+        materials_package = _package_dir(domain)
+    elif onto_path is not None:
+        materials_package = Path(onto_path).expanduser().resolve().parent
+    elif cq_path is not None:
+        materials_package = Path(cq_path).expanduser().resolve().parent
     return {
         "ontology": ontology_content_id(onto_path),
         "cq": cq_content_id(cq_path),
         "domain": domain_content_id(domain) if domain else None,
+        # #622：资料资产不可重建，单列指纹；package_content_hash 排除 materials。
+        "materials": materials_content_id(materials_package),
     }
 
 
@@ -249,7 +274,19 @@ def load_manifest(
     )
     releases = data.get("releases")
     if isinstance(releases, list):
-        base["releases"] = [item for item in releases if isinstance(item, dict)]
+        normalized: list[dict] = []
+        for raw in releases:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            # #622：老账本条目没有 materials_id；读侧归一为 None 并附 note（不重写历史文件）。
+            if "materials_id" not in item:
+                item["materials_id"] = None
+                existing_note = str(item.get("note") or "").strip()
+                legacy = "旧账本条目未记录资料指纹（materials_id），读侧归一为 null。"
+                item["note"] = f"{legacy} {existing_note}".strip() if existing_note else legacy
+            normalized.append(item)
+        base["releases"] = normalized
     base["manifest_version"] = int(data.get("manifest_version") or MANIFEST_VERSION)
     return base
 
@@ -332,6 +369,13 @@ def _resolve_manifest(manifest: dict | None, domain: str) -> dict:
     return load_manifest()
 
 
+def _entry_identity(item: dict, kind: str) -> str | None:
+    """取账本条目的某一类内容身份；materials 单列在顶层 materials_id。"""
+    if kind == "materials":
+        return _with_prefix(item.get("materials_id"))
+    return _with_prefix((item.get("content_ids") or {}).get(kind))
+
+
 def release_for_content_id(
     kind: str,
     content_id: str | None,
@@ -344,7 +388,7 @@ def release_for_content_id(
     if not wanted:
         return None
     for item in release_sequence(_resolve_manifest(manifest, domain)):
-        if _with_prefix((item.get("content_ids") or {}).get(kind)) == wanted:
+        if _entry_identity(item, kind) == wanted:
             return item
     return None
 
@@ -360,7 +404,7 @@ def version_for_content_id(
     return str(found.get("version")) if found else None
 
 
-MATCH_KINDS = ("ontology", "cq", "domain")
+MATCH_KINDS = ("ontology", "cq", "domain", "materials")
 
 
 def releases_matching_content(
@@ -384,7 +428,7 @@ def releases_matching_content(
         item
         for item in release_sequence(_resolve_manifest(manifest, domain))
         if all(
-            _with_prefix((item.get("content_ids") or {}).get(kind)) == wanted[kind]
+            _entry_identity(item, kind) == wanted[kind]
             for kind in kinds
         )
     ]
@@ -482,11 +526,14 @@ def create_release(
         domain_path = package
     entry_domain = str(domain or (Path(package).name if package else "") or data.get("domain") or "")
 
+    materials_package = domain_path if domain_path is not None else (package if package is not None else None)
     content_ids = current_content_ids(
         domain=entry_domain,
         onto_path=onto_path,
         cq_path=cq_path,
+        package=materials_package,
     )
+    materials_id = content_ids.pop("materials", None)
     if domain_path is not None:
         content_ids["domain"] = _domain_tree_id(domain_path)
 
@@ -502,6 +549,8 @@ def create_release(
         "domain": entry_domain,
         "plugin_api": str(plugin_api or ""),
         "content_ids": content_ids,
+        # #622：资料资产指纹单列（包指纹排除 materials，避免一上传就漂移）。
+        "materials_id": materials_id,
         # #594：覆盖数字随版本入账，只供放行人参考，不参与放行判定。
         "rules_coverage": _rules_coverage(coverage_package, entry_domain),
     }
@@ -572,12 +621,10 @@ def diff_releases(
         raise ValueError(f"发布版本不存在：{old}")
     if after is None:
         raise ValueError(f"发布版本不存在：{new}")
-    before_ids = before.get("content_ids") or {}
-    after_ids = after.get("content_ids") or {}
     changes = {}
-    for kind in ("ontology", "cq", "domain"):
-        left = _with_prefix(before_ids.get(kind))
-        right = _with_prefix(after_ids.get(kind))
+    for kind in MATCH_KINDS:
+        left = _entry_identity(before, kind)
+        right = _entry_identity(after, kind)
         changes[kind] = {
             "before": left,
             "after": right,
@@ -610,16 +657,19 @@ def release_status(
     """
     data = load_manifest(path, domain=domain, package=package)
     latest = latest_release(data)
-    content_ids = current_content_ids(domain=domain, onto_path=onto_path, cq_path=cq_path)
+    content_ids = current_content_ids(
+        domain=domain, onto_path=onto_path, cq_path=cq_path, package=package,
+    )
     if package is not None:
         # 外部包 / 显式包定位时，领域内容身份按这个包算，而不是运行态同名单例。
         content_ids["domain"] = _domain_tree_id(package)
+    materials_id = content_ids.get("materials")
     candidates, kinds = releases_matching_content(content_ids, data)
     # 同一份内容重复发布（两次发布内容身份完全相同）不算歧义：内容既然一样，
     # 取最新一版不会把「另一份内容」报成这一版；只有候选的**内容身份不同**
     # 才说明无法唯一判定（#598）。
     signatures = {
-        tuple(_with_prefix((item.get("content_ids") or {}).get(kind)) for kind in MATCH_KINDS)
+        tuple(_entry_identity(item, kind) for kind in MATCH_KINDS)
         for item in candidates
     }
     ambiguous = len(signatures) > 1
@@ -643,6 +693,7 @@ def release_status(
             latest and matched and str(latest.get("version")) == str(matched.get("version"))
         ),
         "content_ids": content_ids,
+        "materials_id": materials_id,
         # #598：让调用方分辨「三块全等」与「仅部分块相等」，以及命中多版。
         "matched_by": kinds if available else [],
         "ambiguous": ambiguous,

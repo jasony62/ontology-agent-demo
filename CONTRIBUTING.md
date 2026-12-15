@@ -15,8 +15,14 @@
 ├── examples/            # 领域包源，domain install 的来源
 │   ├── agent_task/      #   完整领域（7 能力 / R2 R4 / 9 个 MCP 工具）
 │   └── _minimal/        #   最小骨架（零 CLI 复制的验收物）
-├── api/                 # FastAPI REST 服务（api/main.py，104 个端点）
-├── mcp/                 # MCP Server（/mcp/ontology：领域 10 + 通用 15；/mcp/cq：CQ 18）
+├── advice/              # 本体改进建议（框架级：store / diff / preflight / context）
+├── cq/                  # CQ 子系统（框架级：题集 / 训练 / 回归 / 审计）
+├── materials/           # 资料管理（框架级：store / transfer 双轨转换与台账）
+├── api/                 # FastAPI REST 服务（api/main.py，112 个端点）
+├── mcp/                 # MCP Server（/mcp/ontology：领域 10 + 通用 16 + 建议 8 + 资料 3；/mcp/cq：CQ 18）
+│   ├── mcp_server.py    #   通用出口 + 领域工具
+│   ├── advice_tools.py  #   建议工具（框架级）
+│   └── materials_tools.py # 资料只读工具（框架级）
 ├── frontend/            # 前端
 │   ├── index.html       #   旧单页（回退）
 │   └── app/             #   本体图谱工作台（React 19 + Vite + Cytoscape）
@@ -30,7 +36,7 @@
 └── .github/workflows/   # ci.yml（后端+前端双 job）/ pages.yml（指南部署）
 ```
 
-技术栈：Python 3.10–3.12（owlready2 / owlrl / rdflib / FastAPI）+ Node 24（React 19 / Vite / TypeScript / Cytoscape）。
+技术栈：Python 3.10–3.12（owlready2 / owlrl / rdflib / FastAPI；资料转换 mammoth / markdownify / BeautifulSoup / openpyxl / pypdfium2，可配置降级 pypdf）+ Node 24（React 19 / Vite / TypeScript / Cytoscape / marked）。
 
 ## 2. 本地开发环境
 

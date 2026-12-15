@@ -26,6 +26,12 @@ dependencies = [
     "httpx>=0.27",
     "mcp>=2.0",
     "pyshacl>=0.40",
+    "mammoth>=1.8",
+    "markdownify>=1.0",
+    "beautifulsoup4>=4.12",
+    "openpyxl>=3.1",
+    "pypdfium2>=4.0",
+    "pypdf>=5.0",
 ]
 
 # 可选安装档：容器/服务部署只装 dependencies 运行时子集；
@@ -37,7 +43,7 @@ docs = ["mkdocs>=1.6", "mkdocs-material>=9.0"]
 [project.urls]
 
 [tool.setuptools.packages.find]
-include = ["api*", "reasoner*", "domains*", "mcp*", "scripts*", "config*", "examples*", "cq*"]
+include = ["api*", "reasoner*", "domains*", "mcp*", "scripts*", "config*", "examples*", "cq*", "advice*", "materials*"]
 
 # 运行时资源（不是代码，find 不会带）：领域本体与配置、配置模板。
 # 示例包里的 .owl / shapes/*.ttl / rules/*.ttl 是领域的一部分，漏登记会让

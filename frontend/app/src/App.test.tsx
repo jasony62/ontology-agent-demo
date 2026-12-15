@@ -96,6 +96,52 @@ describe('首屏深链路由（#344）', () => {
 });
 
 
+describe('资料页第四页签（#622）', () => {
+  it('#materials 冷启动进入资料页', async () => {
+    await renderAt('#materials');
+
+    expect(container!.querySelector('.materials-page')).toBeTruthy();
+    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料管理');
+    const nav = container!.querySelector('.app-nav')!;
+    expect([...nav.querySelectorAll('button')].map((b) => b.textContent)).toContain('资料');
+    expect(nav.querySelector('button.active')?.textContent).toBe('资料');
+  });
+
+  it('#materials/mat_0001 深链冷启动打开资料页并请求该资料正文', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('offline'); });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderAt('#materials/mat_0001');
+
+    expect(container!.querySelector('.materials-page')).toBeTruthy();
+    const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
+    expect(urls.some((url) => url.endsWith('/api/domains/current/materials/mat_0001/content'))).toBe(true);
+    expect(container!.querySelector('.materials-detail h3')?.textContent).toContain('mat_0001');
+  });
+
+  it('hashchange 到 #materials 切到资料页，点「更多」菜单也能进入', async () => {
+    await renderAt('/');
+    expect(container!.querySelector('.materials-page')).toBeNull();
+
+    await act(async () => {
+      window.history.replaceState(null, '', '#materials');
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    await flush();
+    expect(container!.querySelector('.materials-page')).toBeTruthy();
+
+    await renderAt('/');
+    const toggle = container!.querySelector('.overflow-toggle') as HTMLButtonElement;
+    act(() => toggle.click());
+    const entry = [...container!.querySelectorAll('.overflow-panel button')]
+      .find((item) => item.textContent === '资料') as HTMLButtonElement;
+    expect(entry).toBeTruthy();
+    act(() => entry.click());
+    await flush();
+    expect(container!.querySelector('.materials-page')).toBeTruthy();
+    expect(window.location.hash).toBe('#materials');
+  });
+});
+
 describe('版本信息（#401）', () => {
   const HEALTH = {
     status: 'ok',

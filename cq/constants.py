@@ -125,6 +125,11 @@ TRAINING_OBSERVATION_EVENTS = (
     # #485：跨轮未关项登记 / 关闭；同 item_ref 的两条事件构成跨轮关系。
     "open_item_recorded",
     "open_item_closed",
+    # #622：资料生命周期事件；actor 随写入通道透传。
+    "material_added",
+    "material_converted",
+    "material_removed",
+    "material_adopted",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -278,6 +283,28 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
         "item_ref": (str, True, None),
         "evidence_ref": (str, True, None),
         "resolution": (str, False, None),
+    },
+    # #622：资料事件。只记台账标识与格式化元信息，不塞正文。
+    "material_added": {
+        "file_id": (str, True, None),
+        "format": (str, True, None),
+        "track": (str, True, None),
+        "filename": (str, False, None),
+        "sha256": (str, False, None),
+    },
+    "material_converted": {
+        "file_id": (str, True, None),
+        "format": (str, False, None),
+        "status": (str, False, None),
+        "stage": (str, False, None),
+    },
+    "material_removed": {
+        "file_id": (str, True, None),
+        "format": (str, False, None),
+    },
+    "material_adopted": {
+        "file_id": (str, True, None),
+        "proposal_id": (str, False, None),
     },
 }
 

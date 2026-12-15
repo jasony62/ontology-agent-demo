@@ -113,13 +113,27 @@ export default function OntologyProposalCard({
           {(detail.source ?? []).map((item, index) => (
             <li key={`${item.kind}-${item.ref}-${index}`}>
               <span className="oa-proposal-chip">{item.kind}</span>
-              <code>{item.ref}</code>
+              {item.kind === 'material' ? (
+                <a
+                  className="oa-proposal-material-link"
+                  href={`#materials/${encodeURIComponent(item.ref)}`}
+                  title="在资料页打开这份被引资料"
+                >
+                  {item.ref}
+                </a>
+              ) : (
+                <code>{item.ref}</code>
+              )}
               {item.note && <span className="oa-proposal-muted">{item.note}</span>}
-              {/* #493：只有 IRI 会做存在性核验；text/file 从未核验，显式标出。 */}
+              {/* #493：只有 IRI 会做存在性核验；#622 资料引用也同样核验；text/file 从未核验，显式标出。 */}
               {item.kind === 'iri' ? (
                 item.verified === true
                   ? <span className="oa-proposal-ok">已核验 IRI</span>
                   : <span className="oa-proposal-bad">未能核验</span>
+              ) : item.kind === 'material' ? (
+                item.verified === true
+                  ? <span className="oa-proposal-ok">已核验素材</span>
+                  : <span className="oa-proposal-bad">未能核验素材</span>
               ) : (
                 <span className="oa-proposal-bad">未核验</span>
               )}

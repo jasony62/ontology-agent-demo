@@ -848,7 +848,7 @@ export interface AdviceAction {
 
 /** 提议依据：kind=iri 的引用必须在当前本体里存在。 */
 export interface AdviceSourceItem {
-  kind: 'iri' | 'text' | 'file' | string;
+  kind: 'iri' | 'text' | 'file' | 'material' | string;
   ref: string;
   note?: string;
   verified?: boolean;
@@ -1114,11 +1114,108 @@ export interface AdviceContextResponse {
   };
   pending: { count: number; ids: string[] };
   requests: AdviceRequestCard[];
+  /** #622：当前领域的素材区块（空资料区 summary 为「暂无素材」）。 */
+  materials?: {
+    count: number;
+    summary: string;
+    items: MaterialItem[];
+    truncated?: boolean;
+    hint?: string;
+    error?: string;
+  };
   /** #544：当前打开的改进轮；无开轮时为空串。 */
   current_round?: string;
   round_policy?: string;
   counts: AdviceListResponse['counts'];
   updated_at?: string | null;
+}
+
+/** #622：领域资料台账条目（domains/<name>/materials/registry.json）。 */
+export interface MaterialItem {
+  file_id: string;
+  filename: string;
+  format: string;
+  ext: string;
+  track: 'inline' | 'convert' | string;
+  sha256: string;
+  size?: number;
+  convert_status: 'native' | 'converted' | 'failed' | string;
+  convert_stage?: string | null;
+  convert_error?: string | null;
+  chars: number;
+  tags: string[];
+  referenced_by: string[];
+  created_at?: string;
+  updated_at?: string;
+  note?: string;
+}
+
+export interface MaterialsListResponse {
+  count: number;
+  total: number;
+  materials: MaterialItem[];
+  domain: string;
+  epoch: string;
+}
+
+export interface MaterialUploadResponse {
+  material: MaterialItem;
+  duplicate: boolean;
+  domain: string;
+  epoch: string;
+}
+
+export interface MaterialReadResponse {
+  file_id: string;
+  format: string;
+  track: string;
+  convert_status: string;
+  chars: number;
+  source: 'raw' | 'md' | string;
+  content: string;
+  encoding?: string;
+  content_base64?: boolean;
+  material: MaterialItem;
+  domain: string;
+  epoch: string;
+}
+
+export interface MaterialSearchHit {
+  file_id: string;
+  filename: string;
+  format: string;
+  track: string;
+  chars: number;
+  convert_status: string;
+  tags: string[];
+  referenced_by: string[];
+  score: number;
+  matched_in: string[];
+  snippet: string;
+}
+
+export interface MaterialSearchResponse {
+  query: string;
+  count: number;
+  total: number;
+  materials: MaterialSearchHit[];
+  truncated: boolean;
+  domain: string;
+  epoch: string;
+}
+
+export interface MaterialWriteResponse {
+  material?: MaterialItem;
+  removed?: boolean;
+  converted?: boolean;
+  unchanged?: boolean;
+  domain: string;
+  epoch: string;
+}
+
+export interface MaterialsUploadOptions {
+  tags?: string;
+  epoch?: string;
 }
 
 export interface AdvicePreflightResponse {
@@ -2073,6 +2170,79 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ round_id: roundId, ...payload }),
     }),
+
+  /** #622：领域资料清单 / 检索 / 正文 / 上传 / 删除 / 标签 / 转换 */
+  materialsList: (params: {
+    format?: string; track?: string; tag?: string; status?: string;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (params.format) query.set('format', params.format);
+    if (params.track) query.set('track', params.track);
+    if (params.tag) query.set('tag', params.tag);
+    if (params.status) query.set('status', params.status);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<MaterialsListResponse>(`/api/domains/current/materials${suffix}`);
+  },
+
+  materialsSearch: (q: string, params: {
+    limit?: number; format?: string; track?: string;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (q) query.set('q', q);
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.format) query.set('format', params.format);
+    if (params.track) query.set('track', params.track);
+    return request<MaterialSearchResponse>(
+      `/api/domains/current/materials/search?${query.toString()}`,
+    );
+  },
+
+  materialsContent: (fileId: string, format = '') => {
+    const suffix = format ? `?format=${encodeURIComponent(format)}` : '';
+    return request<MaterialReadResponse>(
+      `/api/domains/current/materials/${encodeURIComponent(fileId)}/content${suffix}`,
+    );
+  },
+
+  materialsUpload: (file: File, options: MaterialsUploadOptions = {}) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (options.tags) form.append('tags', options.tags);
+    if (options.epoch) form.append('epoch', options.epoch);
+    return request<MaterialUploadResponse>('/api/domains/current/materials', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  materialsDelete: (fileId: string, epoch = '') => {
+    const query = epoch ? `?epoch=${encodeURIComponent(epoch)}` : '';
+    return request<MaterialWriteResponse>(
+      `/api/domains/current/materials/${encodeURIComponent(fileId)}${query}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  materialsUpdateTags: (fileId: string, tags: string[], epoch = '') =>
+    request<MaterialWriteResponse>(
+      `/api/domains/current/materials/${encodeURIComponent(fileId)}/tags`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(epoch ? { tags, epoch } : { tags }),
+      },
+    ),
+
+  materialsConvert: (fileId: string, epoch = '', force = true) => {
+    const query = new URLSearchParams();
+    if (force) query.set('force', 'true');
+    if (epoch) query.set('epoch', epoch);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<MaterialWriteResponse>(
+      `/api/domains/current/materials/${encodeURIComponent(fileId)}/convert${suffix}`,
+      { method: 'POST' },
+    );
+  },
 
   /** 当前本体 → 结构化编辑模型（在线编辑） */
   editModel: () => request<EditModelPayload>('/api/ontology/edit-model'),

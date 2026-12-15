@@ -1716,4 +1716,19 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(container!.querySelectorAll('.guide-health-try')).toHaveLength(1);
     expect(container!.querySelector('#guide-integrations .guide-table-wrap table')).not.toBeNull();
   });
+
+  it('05 区 MCP 工具清单带出 materials 三工具与建议工具（#622）', () => {
+    render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
+    const tools = container!.querySelector('.guide-mcp-tools')!;
+    expect(tools).toBeTruthy();
+    const text = tools.textContent ?? '';
+    expect(text).toContain('materials_list');
+    expect(text).toContain('materials_read');
+    expect(text).toContain('materials_search');
+    expect(text).toContain('ontology_advice_context');
+    expect(text).toContain('ontology_advice_submit');
+    expect(text).toContain('advice_round_open');
+    expect(text).toContain('共 8 个');
+    expect(text).toContain('上传、删除与重转只在人工工作台或 CLI 操作');
+  });
 });

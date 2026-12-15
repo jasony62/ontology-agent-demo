@@ -45,6 +45,48 @@ def _actor_name(actor: str) -> tuple[str, dict | None]:
     return value, None
 
 
+def _merge_source_doc(source: list | None, source_doc: str) -> list:
+    """把 `source_doc = mat_0001` 引用并入 source 列表（#622）。"""
+    items: list = list(source) if isinstance(source, list) else []
+    raw_docs = source_doc if isinstance(source_doc, (list, tuple)) else [source_doc]
+    for doc in raw_docs:
+        ref = str(doc or "").strip()
+        if not ref:
+            continue
+        already = any(
+            (isinstance(entry, str) and entry.strip() == ref)
+            or (
+                isinstance(entry, dict)
+                and str(entry.get("kind") or ("material" if entry.get("source_doc") else "text")) == "material"
+                and str(entry.get("ref") or entry.get("source_doc") or "").strip() == ref
+            )
+            for entry in items
+        )
+        if not already:
+            items.append({"kind": "material", "ref": ref})
+    return items
+
+
+def _record_material_references(engine, items: list, proposal_id, domain_name: str, actor: str) -> None:
+    """提交建议后回写资料 referenced_by 并写 material_adopted；失败不回滚建议。"""
+    refs = advice_diff.source_material_ids(items)
+    if not refs or not proposal_id:
+        return
+    package_dir = advice_diff._material_package_dir(engine)
+    if package_dir is None:
+        return
+    try:
+        from materials import store as materials_store
+
+        for file_id in refs:
+            materials_store.add_reference(
+                package_dir, file_id, str(proposal_id),
+                domain_name=domain_name, actor_type="agent", actor=actor or "mcp",
+            )
+    except Exception:  # noqa: BLE001 —— 资料回链是旁路，不拖垮已写入的建议
+        pass
+
+
 def _forbidden_keys(payload) -> list[str]:
     """提交体里出现的实测 / 状态字段（递归找键名）。"""
     found: list[str] = []
@@ -109,7 +151,10 @@ def register_tools(server, get_engine, get_advice_context) -> None:
     @server.tool(description=(
         "建议校验（只读）：确定性地判断 diff 能否转成编辑模型，逐字段给出错误与软提示，"
         "并核验 source 引用是否真实存在。与采纳时的判据同一份，不会「校验说能过、写盘转不出来」。"))
-    def ontology_advice_validate(diff: dict, source: list | None = None) -> dict:
+    def ontology_advice_validate(
+        diff: dict, source: list | None = None, source_doc: str = "",
+    ) -> dict:
+        source = _merge_source_doc(source, source_doc)
         forbidden = _forbidden_keys(diff)
         if forbidden:
             return _error(
@@ -152,7 +197,8 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         title: str,
         category: str,
         diff: dict,
-        source: list,
+        source: list | None = None,
+        source_doc: str = "",
         why: str = "",
         expected: str = "",
         risk: str = "",
@@ -163,6 +209,7 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         actor_name, actor_error = _actor_name(actor)
         if actor_error:
             return actor_error
+        source = _merge_source_doc(source, source_doc)
         forbidden = _forbidden_keys({"title": title, "category": category, "diff": diff,
                                      "source": source, "why": why, "expected": expected,
                                      "risk": risk, "request_id": request_id})
@@ -222,6 +269,10 @@ def register_tools(server, get_engine, get_advice_context) -> None:
         except Exception as exc:  # noqa: BLE001
             return _error("submit_failed", str(exc))
         proposal = result.get("proposal") or {}
+        _record_material_references(
+            engine, source_check.get("items") or [], proposal.get("id"),
+            _domain, actor_name,
+        )
         return {
             "ok": True,
             "ontology_id": ontology_id,

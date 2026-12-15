@@ -1952,6 +1952,23 @@ export default function DomainGuidePage({
                 <TermText text={runtime.mcp.note} scope="integrations" site="mcp-note" />
               </p>
             )}
+            <h4 className="guide-subhead">MCP 工具清单</h4>
+            <ul className="guide-list guide-mcp-tools">
+              <li>
+                <code>materials_list</code> / <code>materials_read</code> / <code>materials_search</code>：
+                领域资料只读三工具（清单 / 读正文 / 关键词检索，响应带当前领域与 epoch；
+                上传、删除与重转只在人工工作台或 CLI 操作）。
+              </li>
+              <li>
+                <code>ontology_advice_context</code> / <code>ontology_advice_validate</code> /{' '}
+                <code>ontology_advice_submit</code> 等 6 个建议工具，加 <code>advice_round_open</code> /{' '}
+                <code>advice_round_close</code> 共 8 个：改进建议上下文、形状、校验、提交、恢复、清单与改进轮开关（框架级，随本体走）。
+              </li>
+              <li>
+                领域专属工具随当前领域包注册（数量见上方实时状态）；引擎通用查询工具与{' '}
+                <code>mcp_status</code> 自省工具不随领域变化。
+              </li>
+            </ul>
             <div className="guide-mcp-grid">
               <div className="guide-card">
                 <h4>Streamable HTTP（豆包等连接器）</h4>

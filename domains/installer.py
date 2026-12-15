@@ -32,6 +32,7 @@ from types import ModuleType
 from config import ConfigError, check_domain_name
 from domains.registry import (
     PACKAGE_DERIVED_DIRS,
+    PACKAGE_RUNTIME_ASSET_DIRS,
     build_probe_adapter,
     forbidden_host_imports,
     package_content_hash,
@@ -393,6 +394,8 @@ def install(
     content_downgrade: dict | None = None
     rules_manifest: dict | None = None
     gate_assets: dict | None = None
+    materials_migrated = False
+    materials_count = 0
     try:
         shutil.copytree(src_path, staging, ignore=_IGNORE, symlinks=False)
         # 2) 复制后再校验一次：防止复制过程中的损坏，并确保拷贝的是可加载的副本
@@ -416,6 +419,34 @@ def install(
             shutil.rmtree(cache, ignore_errors=True)
 
         if target.exists():
+            # #622：资料是不可重建的运行态资产——在旧 target 被移走之前迁入
+            # staging（仅当源包没有 materials 时；源包自带以源包为准）。
+            # 迁移后校验 registry 完整性，失败中止安装且旧 target 一字不动。
+            target_materials = target / "materials"
+            staging_materials = staging / "materials"
+            if target_materials.is_dir() and not staging_materials.exists():
+                from materials import store as materials_store
+
+                try:
+                    shutil.copytree(target_materials, staging_materials, symlinks=False)
+                    materials_store.validate_integrity(staging)
+                except materials_store.MaterialError as exc:
+                    raise InstallError(
+                        f"资料迁移校验失败，已中止安装（旧资料未动）：{exc}"
+                    ) from exc
+                except OSError as exc:
+                    raise InstallError(
+                        f"资料迁移失败，已中止安装（旧资料未动）：{exc}"
+                    ) from exc
+                materials_migrated = True
+            if materials_migrated and staging_materials.is_dir():
+                from materials import store as materials_store
+
+                try:
+                    info_materials = materials_store.validate_integrity(staging)
+                    materials_count = int(info_materials.get("materials") or 0)
+                except materials_store.MaterialError as exc:
+                    raise InstallError(f"资料迁移校验失败，已中止安装：{exc}") from exc
             # #577：趁 target 还在，先判断这次覆盖是不是把更新的运行副本换成旧版。
             content_downgrade = _content_downgrade(target, staging)
             backup_root = Path(backup_dir) if backup_dir else (root_path.parent / "backups" / "domains")
@@ -470,6 +501,9 @@ def install(
         "rules_manifest": rules_manifest,
         # #619：G3/G4 素材状态与非阻断提示（缺素材只提示，不影响安装成功）。
         "gate_assets": gate_assets,
+        # #622：资料迁移回执（源包自带或首次安装时为 false / 0）。
+        "materials_migrated": materials_migrated,
+        "materials_count": materials_count,
     }
 
 

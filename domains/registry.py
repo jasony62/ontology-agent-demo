@@ -57,6 +57,7 @@ from config import ConfigError, DomainConfig, check_domain_name, load_config
 
 __all__ = [
     "PACKAGE_DERIVED_DIRS",
+    "PACKAGE_RUNTIME_ASSET_DIRS",
     "DomainContractError",
     "DomainNotFoundError",
     "build_probe_adapter",
@@ -89,7 +90,7 @@ _cached_config: DomainConfig | None = None
 # 顶层模块名：领域包一旦 `from reasoner...` / `from mcp.server...`，它就不再
 # 能独立发布，换宿主实现还得跟着改。加载期用 AST 扫描拦下，比等运行时
 # ImportError 更早，也比代码评审更可靠。
-_HOST_MODULES = frozenset({"api", "config", "cq", "domains", "mcp", "reasoner", "scripts"})
+_HOST_MODULES = frozenset({"advice", "api", "config", "cq", "domains", "materials", "mcp", "reasoner", "scripts"})
 _INSTALLED_RECORD_DIR = ".installed"
 
 
@@ -190,6 +191,11 @@ def file_content_hash(path: str | Path) -> str:
 # 否则「写发布账本 / 导出 CI 留痕」会被误判成内容变化。
 PACKAGE_DERIVED_DIRS = ("releases", "cq_ci")
 
+# #622：不可重建的运行态资产目录。与派生目录语义区分：派生物可重建（排除哈希
+# 即可），资料须在重装时由安装器迁移保留；包内容哈希同样排除，否则每次上传
+# 都会让 doctor drift 误报。
+PACKAGE_RUNTIME_ASSET_DIRS = ("materials",)
+
 
 def tree_hash(path: str | Path, *, exclude: tuple[str, ...] = ()) -> str:
     """目录内容哈希（相对路径 + 内容，忽略 `__pycache__`）。
@@ -217,8 +223,8 @@ def tree_hash(path: str | Path, *, exclude: tuple[str, ...] = ()) -> str:
 
 
 def package_content_hash(path: str | Path) -> str:
-    """领域包内容哈希：排除运行期派生物目录（`releases/`、`cq_ci/`）。"""
-    return tree_hash(path, exclude=PACKAGE_DERIVED_DIRS)
+    """领域包内容哈希：排除派生物目录（`releases/`、`cq_ci/`）与运行态资产（`materials/`）。"""
+    return tree_hash(path, exclude=PACKAGE_DERIVED_DIRS + PACKAGE_RUNTIME_ASSET_DIRS)
 
 
 def package_content_id(path: str | Path) -> str:

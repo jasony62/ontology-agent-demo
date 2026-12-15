@@ -237,7 +237,7 @@ def check(engine, diff: dict, *, domain: str = "", source=None) -> dict:
         result["source_check"] = source_result
         if not source_result.get("ok"):
             result["failed_at"] = "source"
-            result["next"] = "补一条可核验的提议依据（kind=iri 引用真实实体，或 kind=text 引用原话）；未写盘。"
+            result["next"] = "补一条可核验的提议依据（kind=iri 引用真实实体，kind=text 引用原话，或 kind=material 引用当前领域的资料编号如 mat_0001）；未写盘。"
             return result
 
     try:

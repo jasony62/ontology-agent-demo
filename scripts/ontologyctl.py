@@ -494,19 +494,36 @@ def _domain_uninstall(args) -> dict:
             hint="确实要卸载默认领域时加 --force",
         )
 
+    # #622：卸载前记录资料数量；资料随整个包目录移到备份，不静默丢弃。
+    materials_kept = 0
+    if (pkg / "materials").is_dir():
+        try:
+            from materials import store as materials_store
+
+            materials_kept = int(materials_store.list_materials(pkg).get("count") or 0)
+        except Exception:  # noqa: BLE001 —— 台账损坏也仍算保留了资料目录
+            materials_kept = 1
     # #579：与 install 共用唯一化命名——同一秒内 install + uninstall 不会撞目录。
     backup = unique_backup_path(Path(PROJECT_ROOT) / "backups" / "domains", name)
     shutil.move(str(pkg), str(backup))
     meta = Path(cfg.root) / ".installed" / f"{name}.json"
     if meta.is_file():
         meta.unlink()
-    return {
+    result = {
         "ok": True,
         "uninstalled": name,
         "backup": str(backup),
+        "materials_kept": materials_kept,
         "default": cfg.effective_default(),
         "installed_domains": cfg.installed(),
     }
+    if materials_kept:
+        result["materials_location"] = str(backup / "materials")
+        result["note"] = (
+            f"领域资料 {materials_kept} 份已随备份保留在 {backup / 'materials'}；"
+            "重新安装该领域包后可在原位置继续使用，不会被静默丢弃。"
+        )
+    return result
 
 
 def _write_default(name: str) -> dict:
@@ -1148,6 +1165,133 @@ def _add_cq_actions(parser, common) -> None:
     )
     rr.add_argument("--case", dest="case_id", required=True, help="题目 id（如 Q03）")
     rr.add_argument("--local", action="store_true", help="用本机引擎执行（不依赖服务）")
+
+
+def _add_materials_actions(parser, common) -> None:
+    """#622：资料管理（第 14 组子命令）。上传 / 删除仅人操作；CLI 直接读写本机领域包。"""
+    parser.description = (
+        "资料管理：add / list / read / search / convert（本机当前领域包 materials/ 台账）。"
+        "上传与转换仅人工操作；MCP 只提供只读资料工具。"
+    )
+    msub = parser.add_subparsers(dest="materials_action", required=True)
+    add = msub.add_parser("add", parents=[common], help="上传一份资料（按扩展名 + magic bytes 识别格式）")
+    add.add_argument("file", nargs="?", default="", help="资料文件路径（也支持 --file）")
+    add.add_argument("--file", dest="file_opt", default="", help="资料文件路径（与位置参数等价）")
+    add.add_argument("--tags", default="", help="可选标签，逗号分隔")
+    lst = msub.add_parser("list", parents=[common], help="列出当前领域资料台账")
+    lst.add_argument("--format", default="", help="按格式过滤：txt / md / sql / json / docx / html / xlsx / csv / pdf")
+    lst.add_argument("--track", default="", help="按处理轨过滤：inline / convert")
+    lst.add_argument("--tag", default="", help="按标签过滤")
+    lst.add_argument("--status", default="", help="按转换状态过滤：native / converted / failed")
+    read = msub.add_parser("read", parents=[common], help="读资料正文（convert 轨默认读 md 产物）")
+    read.add_argument("file_id", help="资料编号（如 mat_0001）")
+    read.add_argument("--format", default="", help="读取形态：空 / md = 转换产物，raw = 原始件")
+    search = msub.add_parser("search", parents=[common], help="关键词检索资料")
+    search.add_argument("query", nargs="?", default="", help="关键词（也可用 --q / --query）")
+    search.add_argument("--q", dest="q", default="", help="关键词别名")
+    search.add_argument("--query", dest="query_opt", default="", help="关键词别名")
+    search.add_argument("--limit", type=_nonneg_int, default=20, help="返回条数上限（缺省 20）")
+    search.add_argument("--format", default="", help="按格式过滤")
+    search.add_argument("--track", default="", help="按处理轨过滤")
+    conv = msub.add_parser("convert", parents=[common], help="重新转换一份 convert 轨资料")
+    conv.add_argument("file_id", help="资料编号（如 mat_0001）")
+    conv.add_argument("--force", action="store_true", help="已是 converted 也强制重转")
+
+
+def _materials_local_target(args) -> tuple[str, "Path"]:
+    """本机当前默认领域的资料根（不依赖 HTTP 服务）。"""
+    from pathlib import Path
+
+    cfg = _load_cfg(args)
+    name = cfg.effective_default()
+    if not name:
+        raise ValueError("当前配置没有默认领域；请先安装或用 domain use 指定")
+    package = cfg.domain_dir(name)
+    if not package.is_dir():
+        raise FileNotFoundError(f"领域包目录不存在：{package}")
+    return name, package
+
+
+def cmd_materials(args) -> dict:
+    from pathlib import Path
+
+    from materials import store as materials_store
+
+    action = getattr(args, "materials_action", None)
+    fix = "python scripts/ontologyctl.py materials --help"
+    try:
+        domain, package = _materials_local_target(args)
+        if action == "add":
+            target = str(getattr(args, "file_opt", "") or getattr(args, "file", "") or "").strip()
+            if not target:
+                return cli_contract.fail(
+                    "INVALID_ARGUMENT", "缺少资料文件路径：materials add <file> 或 --file <file>",
+                    fix=fix,
+                )
+            path = Path(target)
+            if not path.is_file():
+                return cli_contract.fail(
+                    "NOT_FOUND", f"资料文件不存在：{target}",
+                    fix="检查文件路径后重试",
+                )
+            result = materials_store.add_material(
+                package, path.name, path.read_bytes(),
+                tags=getattr(args, "tags", ""),
+                domain_name=domain, actor_type="human", actor="cli",
+            )
+            return {"ok": True, "channel": "local", "domain": domain, **result}
+        if action == "list":
+            result = materials_store.list_materials(
+                package,
+                format=getattr(args, "format", ""),
+                track=getattr(args, "track", ""),
+                tag=getattr(args, "tag", ""),
+                status=getattr(args, "status", ""),
+            )
+            return {"ok": True, "channel": "local", "domain": domain, **result}
+        if action == "read":
+            result = materials_store.read_material(
+                package, args.file_id, format=getattr(args, "format", ""),
+            )
+            return {"ok": True, "channel": "local", "domain": domain, **result}
+        if action == "search":
+            query = (
+                str(getattr(args, "query_opt", "") or "").strip()
+                or str(getattr(args, "q", "") or "").strip()
+                or str(getattr(args, "query", "") or "").strip()
+            )
+            result = materials_store.search_materials(
+                package, query, limit=getattr(args, "limit", 20),
+                format=getattr(args, "format", ""), track=getattr(args, "track", ""),
+            )
+            return {"ok": True, "channel": "local", "domain": domain, **result}
+        if action == "convert":
+            result = materials_store.convert_material(
+                package, args.file_id, domain_name=domain,
+                actor_type="human", actor="cli", force=bool(getattr(args, "force", False)),
+            )
+            return {"ok": True, "channel": "local", "domain": domain, **result}
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND", f"不支持的 materials 操作：{action}", fix=fix,
+        )
+    except materials_store.MaterialError as exc:
+        code = "NOT_FOUND" if exc.code == "NOT_FOUND" else "INVALID_ARGUMENT"
+        return cli_contract.fail(
+            code, str(exc), fix=fix,
+            hint="；".join(
+                part for part in (
+                    f"code={exc.code}",
+                    f"stage={exc.stage}" if exc.stage else "",
+                ) if part
+            ) or None,
+        )
+    except FileNotFoundError as exc:
+        return cli_contract.fail(
+            "DOMAIN_NOT_FOUND", str(exc),
+            fix="python scripts/ontologyctl.py domain list",
+        )
+    except ValueError as exc:
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
 
 
 def _add_advice_actions(parser, common) -> None:
@@ -2496,6 +2640,7 @@ SUBCOMMANDS = {
     "release": (cmd_release, "发布账本：create / list / show / diff（领域包内）/ system（系统索引）"),
     "cq": (cmd_cq, "CQ 工程：cases 读 / regression 单题跑 / export-ci / writeback / repair-seed（后三者是工程留痕与迁移，不是人判定）"),
     "advice": (cmd_advice, "改进建议：list / show（只读；提交与处置走工作台或 MCP）"),
+    "materials": (cmd_materials, "资料管理：add / list / read / search / convert（第 14 组子命令）"),
     "rules": (cmd_rules, "规则登记与覆盖对账，只读：check 核验 manifest / coverage 出覆盖矩阵"),
     "verdict": (cmd_verdict, "结论类型学对账，只读：check 扫描存量判据结论，列出映射表外的取值"),
 }
@@ -2557,6 +2702,8 @@ def main() -> int:
             _add_cq_actions(p, common)
         if name == "advice":
             _add_advice_actions(p, common)
+        if name == "materials":
+            _add_materials_actions(p, common)
         if name == "rules":
             _add_rules_actions(p, common)
         if name == "verdict":

@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.13.7] - 2026-12-15
+
 ### Added
 
 - **SDK 推导链构建器 `step` / `each` / `when`（#618）**：`ontology_plugin_sdk.derivation` 新增三个纯函数构建器并从包根导出，作为 `derivation.json` 的作者形态——产物与手写 JSON 逐字节同构，`expand` / `validate` 链路与 JSON 持久化形态均不变，零新增依赖；`step` 的 kind 拼错只记 `logger.warning`（不抛错、`-W error` 下不改控制流），`each` 支持 `$` 取值表达式与字面列表，`when` 顶层键为 `if`、`else_` 缺省不生成 `else` 键。`PLUGIN_API` 主版本保持 `"2"`。

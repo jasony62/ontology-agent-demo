@@ -1218,6 +1218,165 @@ export interface MaterialsUploadOptions {
   epoch?: string;
 }
 
+/** #623 / #624：原料评分五维明细（分数 + 依据）。 */
+export interface ExtractionDimensionDetail {
+  score?: number | null;
+  basis?: string;
+  basis_located?: boolean | null;
+  display?: string;
+  confidence?: number | null;
+  factors?: Record<string, unknown>;
+  inherited?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ExtractionCompanionEntry {
+  score?: number | null;
+  basis?: string;
+  basis_located?: boolean | null;
+  frozen?: boolean;
+  display?: string;
+}
+
+export interface ExtractionScoring {
+  D1?: number | null;
+  D2?: number | null;
+  D3?: number | null;
+  D4?: number | null;
+  D5?: number | null;
+  dimensions?: Record<string, number | null>;
+  deterministic?: { D1?: ExtractionDimensionDetail; D2?: ExtractionDimensionDetail; D3?: ExtractionDimensionDetail };
+  companion?: { generality?: ExtractionCompanionEntry; determinacy?: ExtractionCompanionEntry };
+  composite?: number | null;
+  label?: string;
+  label_key?: string;
+  machine_label?: string;
+  machine_label_key?: string;
+  human_disposition?: string;
+  human_reason?: string;
+  human_updated_at?: string;
+  disposition_changed?: boolean;
+  missing_companion?: boolean;
+  forced_manual?: boolean;
+  effective_weights?: Record<string, number>;
+  weights?: Record<string, number>;
+  thresholds?: { recommend?: number; manual?: number };
+  [key: string]: unknown;
+}
+
+/** #623：原料草稿条目（七字段骨架 + scoring 扩展位 + 视图投影）。 */
+export interface ExtractionItem {
+  extract_id: string;
+  category: string;
+  source_doc: string | { file_id: string; line_start?: number | null; line_end?: number | null };
+  evidence: string;
+  payload: Record<string, unknown>;
+  provenance: Record<string, unknown>;
+  status: string;
+  scoring?: ExtractionScoring;
+  status_label?: string;
+  label?: string | null;
+  label_key?: string;
+  machine_label?: string | null;
+  composite?: number | null;
+  score?: number | null;
+  human_disposition?: string;
+  source_changed?: boolean;
+  evidence_located?: boolean | null;
+  stale_notice?: string;
+  [key: string]: unknown;
+}
+
+export interface ExtractsListResponse {
+  ontology_id: string;
+  count: number;
+  total: number;
+  extracts: ExtractionItem[];
+  status_counts: Record<string, number>;
+  label_counts: Record<string, number>;
+  updated_at?: string | null;
+  domain: string;
+  epoch: string;
+}
+
+export interface ExtractDetailResponse {
+  ontology_id: string;
+  extract: ExtractionItem;
+  material: MaterialItem | null;
+  source_content: string;
+  domain: string;
+  epoch: string;
+}
+
+export interface ExtractsBatchResponse {
+  ontology_id: string;
+  updated: ExtractionItem[];
+  count: number;
+  changed: number;
+  disposition_changed: number;
+  events: unknown[];
+  updated_at?: string | null;
+  domain: string;
+  epoch: string;
+}
+
+export interface ExtractsBatchOptions {
+  items?: Array<{
+    extract_id: string;
+    action?: string;
+    human_disposition?: string;
+    reason?: string;
+  }>;
+  extract_ids?: string[];
+  action?: string;
+  human_disposition?: string;
+  reason?: string;
+  epoch?: string;
+}
+
+export interface ExtractionPromptsResponse {
+  ontology_id: string;
+  domain: string;
+  epoch: string;
+  source: string;
+  config: Record<string, unknown>;
+  editable_fields: string[];
+  readonly_fields: string[];
+}
+
+export interface ExtractionPromptsPreviewResponse {
+  ontology_id: string;
+  source: string;
+  prompt: string;
+  prompt_chars: number;
+  config: Record<string, unknown>;
+  materials: Array<Record<string, unknown>>;
+  material_count: number;
+  schema: Record<string, unknown>;
+  domain: string;
+  epoch: string;
+}
+
+export interface ExtractionScoringConfigResponse {
+  ontology_id: string;
+  domain: string;
+  epoch: string;
+  source: string;
+  config: Record<string, unknown>;
+  weights: Record<string, number>;
+  thresholds: Record<string, number>;
+  labels: Record<string, string>;
+  default_config: Record<string, unknown>;
+}
+
+export interface ExtractionScoringPreviewResponse {
+  ontology_id: string;
+  count: number;
+  items: Array<Record<string, unknown>>;
+  domain: string;
+  epoch: string;
+}
+
 export interface AdvicePreflightResponse {
   proposal_id: string;
   preflight: AdvicePreflight;
@@ -2243,6 +2402,108 @@ export const api = {
       { method: 'POST' },
     );
   },
+
+  /** #623：原料审核列表（默认按合成分降序，带 stale 投影与五态 / 标签计数） */
+  extractsList: (params: {
+    status?: string;
+    category?: string;
+    label?: string;
+    source_doc?: string;
+    file_id?: string;
+    q?: string;
+    sort?: string;
+    refresh?: boolean;
+  } = {}) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set('status', params.status);
+    if (params.category) query.set('category', params.category);
+    if (params.label) query.set('label', params.label);
+    if (params.source_doc) query.set('source_doc', params.source_doc);
+    if (params.file_id) query.set('file_id', params.file_id);
+    if (params.q) query.set('q', params.q);
+    if (params.sort) query.set('sort', params.sort);
+    if (params.refresh !== undefined) query.set('refresh', String(params.refresh));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<ExtractsListResponse>(`/api/domains/current/extracts${suffix}`);
+  },
+
+  /** #623：单条原料详情（含五维明细 / 来源资料与正文对照） */
+  extractDetail: (extractId: string) =>
+    request<ExtractDetailResponse>(
+      `/api/domains/current/extracts/${encodeURIComponent(extractId)}`,
+    ),
+
+  /** #623 / #624：批量流转 / stale 三处置 / 改判 */
+  extractsBatch: (options: ExtractsBatchOptions) =>
+    request<ExtractsBatchResponse>('/api/domains/current/extracts/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    }),
+
+  /** #623 E2：抽取提示词（可编辑段 / 只读契约段，三层合并） */
+  extractionPrompts: () =>
+    request<ExtractionPromptsResponse>('/api/domains/current/extraction/prompts'),
+
+  extractionPromptsSave: (config: Record<string, unknown>, epoch = '') =>
+    request<ExtractionPromptsResponse>('/api/domains/current/extraction/prompts', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(epoch ? { config, epoch } : { config }),
+    }),
+
+  extractionPromptsReset: (epoch = '') => {
+    const suffix = epoch ? `?epoch=${encodeURIComponent(epoch)}` : '';
+    return request<ExtractionPromptsResponse>(
+      `/api/domains/current/extraction/prompts${suffix}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  extractionPromptsPreview: (payload: {
+    config?: Record<string, unknown>;
+    material_ids?: string[];
+  } = {}) =>
+    request<ExtractionPromptsPreviewResponse>(
+      '/api/domains/current/extraction/prompts/preview',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  /** #624：原料评分配置（权重 / 阈值 / 标签，三层合并） */
+  extractionScoring: () =>
+    request<ExtractionScoringConfigResponse>('/api/domains/current/extraction/scoring'),
+
+  extractionScoringSave: (config: Record<string, unknown>, epoch = '') =>
+    request<ExtractionScoringConfigResponse>('/api/domains/current/extraction/scoring', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(epoch ? { config, epoch } : { config }),
+    }),
+
+  extractionScoringReset: (epoch = '') => {
+    const suffix = epoch ? `?epoch=${encodeURIComponent(epoch)}` : '';
+    return request<ExtractionScoringConfigResponse>(
+      `/api/domains/current/extraction/scoring${suffix}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  extractionScoringPreview: (payload: {
+    config?: Record<string, unknown>;
+    items?: Array<Record<string, unknown>>;
+  } = {}) =>
+    request<ExtractionScoringPreviewResponse>(
+      '/api/domains/current/extraction/scoring/preview',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
 
   /** 当前本体 → 结构化编辑模型（在线编辑） */
   editModel: () => request<EditModelPayload>('/api/ontology/edit-model'),

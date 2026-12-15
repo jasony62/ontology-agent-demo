@@ -24,7 +24,7 @@
 | **当前领域单页 / API 文档** | 页头「图谱工作台 / 当前领域」平级切换；六问查看定位、能力、约束、接入与运行状态，示例题按「看一次编排 / 预测一次变化 / 其余示例」分组（支持先猜后验；带 `simulate` 的题在断言图副本上只读推演，并排展示改动前后），可换参数并发一次只读请求（写盘类只给请求预览与原因）；内容全部来自 `GET /api/domains/current/guide`（导入自定义本体后整页换成「导入的本体」只读说明，示例题按「看结构 / 看推理 / 直接问 / 查依据」分组）。06 问的「口径说明」分「包作者口径」与「系统实测」两组：前者原样呈现领域包声明，后者给出闸门可执行 / 跳过（附理由）/ 关闭三组状态、语义白名单名单与生效通道（仅 MCP 工具；REST 查询与界面面板不受约束）、规则文件数 / 派生数与 R* 跳转。「API 文档」直达 `/api-docs`（在线 OpenAPI）。首次访问图谱页顶部有可关闭的指路条，直接指向「当前领域 → T2-15」 |
 | **CQ 集页** | 页头平级页之一：题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit）。字段规格与 REST / MCP 对照见 [09 CQ 集管理](09-CQ集管理.md) |
 | **训练标签** | CQ 集页内的第二个标签：上区题看板（每题一张卡，阶段徽标 / 阶段条 / 待决内嵌决策卡；概览按题 roll-up，可点数字筛卡；「逐题处理」首题直达；每题可下钻事件流），下区「全局事件（历史）」（整轮跑分 / 审计 / 迭代归档，带涉及题下钻）；「迭代」是全局事件的筛选按钮，显示迭代档案的业务话 / 变更摘要 / 闸门快照，TTL 全文折叠为附件 |
-| **资料页** | 页头第四个平级页签（`#materials`，深链 `#materials/{file_id}`）：左侧资料列表 + 关键词检索 + 上传（文件 + 标签），右侧正文预览 / 标签编辑 / 删除（二次确认）/ 重新转换。convert 轨（docx / html / xlsx / csv / pdf）默认用 marked 渲染 Markdown 预览并可切「源码」，inline 轨（txt / md / sql / json）等宽直读原文；上传 / 删除只允许人工操作，智能体经 MCP 三只读工具消费。页签按 `domainEpoch` 重建 key；写操作携带当前 epoch，领域切换后旧 epoch 返回 409 并提示当前领域名后刷新清单。建议详情里的素材引用渲染为 `#materials/mat_0001` 深链，点击直达被引资料 |
+| **资料页** | 页头第四个平级页签（`#materials`，深链 `#materials/{file_id}`；二级视图 `#materials/extracts` 是原料审核工作台）：左侧资料列表 + 关键词检索 + 上传（文件 + 标签），右侧正文预览 / 标签编辑 / 删除（二次确认）/ 重新转换。convert 轨（docx / html / xlsx / csv / pdf）默认用 marked 渲染 Markdown 预览并可切「源码」，inline 轨（txt / md / sql / json）等宽直读原文；上传 / 删除只允许人工操作，智能体经 MCP 三只读工具消费。页签按 `domainEpoch` 重建 key；写操作携带当前 epoch，领域切换后旧 epoch 返回 409 并提示当前领域名后刷新清单。建议详情里的素材引用渲染为 `#materials/mat_0001` 深链，点击直达被引资料。`#materials/extracts` 原料审核工作台提供五态筛选、合成分降序 + 三级色标、evidence 原文 ⇄ payload 左右对照、stale 三处置（重抽覆盖 / 确认仍有效 / 不再适用）、批量流转与人工改判（`disposition_changed` 留痕）；标签只做预填排序，不是门禁 |
 | **物化统计** | 右侧「图谱概览」面板显示三项：文件里声明的 / 推理后的全部 / 推出来的（原始断言 ∪ 推理新增） |
 
 **当前领域第 04 问（#534）**：只回答「凭什么可信」。右卡「推理层状态」只留规则执行是否成功与本次新增结论数，激活耗时收进默认折叠的「激活耗时（排查用）」；规则文件按业务 `rdfs:label` 展开，显示 `rdfs:comment`、本次激活实际派生（默认 5 条，可就地展开到上限）、可复制的完整 IRI 查询与「预览这条规则」（`dry_run`，不改动当前本体）。规则推出的结论在推理闭包里，查询面板可切「推理闭包 / 断言图」；写操作闸门归到第 03 问变更能力组末尾（「写入不可撤销」），不再与规则列表相邻。
@@ -73,7 +73,7 @@ docker compose up -d mcp
 >
 > **重启时的降级（#438）**：`--domain imported` 启动时若没有可用的导入态本体（例如当前工作区已被删除），不再 `exit 2`，而是回退到配置的默认领域继续服务，并在 `/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。上传 / 激活新的导入本体后可用 `/control/switch-domain` 切回 `imported`，降级标记随成功切换清除。
 >
-> **换域不丢框架工具（#436）**：工具按「领域工具 / 框架通用工具 / 框架级扩展工具（建议 / 资料工具）」三类生命周期管理。`/control/switch-domain` 只重挂对应注册器，8 个建议工具与 3 个 `materials_*` 工具不会在换域后静默消失；`/control/status` 同时给出 `domain_tools` / `generic_tools` / `extra_tools` 计数。
+> **换域不丢框架工具（#436）**：工具按「领域工具 / 框架通用工具 / 框架级扩展工具（建议 / 资料 / 抽取工具）」三类生命周期管理。`/control/switch-domain` 只重挂对应注册器，8 个建议工具、3 个 `materials_*` 工具与 2 个抽取工具不会在换域后静默消失；`/control/status` 同时给出 `domain_tools` / `generic_tools` / `extra_tools` 计数。
 
 ### 接入豆包（连接器）
 
@@ -85,7 +85,7 @@ docker compose up -d mcp
 
 | 端点 | 工具数 | 组成 |
 |---|---|---|
-| `/mcp/ontology` | 37（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3；导入本体时为 27（无领域包，保留通用 + 建议 + 资料） |
+| `/mcp/ontology` | 39（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2；导入本体时为 29（无领域包，保留通用 + 建议 + 资料 + 抽取） |
 | `/mcp/cq` | 18 | CQ 集管理 / 训练决策 / 现场 / 时间线 / 定位 / 质检 / 出题 / TBox 校验 / 回归 / 审计（不依赖领域包） |
 | `/mcp` | 同 `/mcp/ontology` | 旧路径别名，兼容既有客户端 |
 
@@ -148,6 +148,13 @@ docker compose up -d mcp
 | `materials_search(q?, limit?, format?, track?)` | 关键词级检索编号 / 文件名 / 标签 / 正文，返回命中片段与命中位置 |
 
 > 上传 / 删除 / 改标签 / 重转只在人工工作台或 CLI（`ontologyctl materials`）操作，MCP 不提供写工具；领域切换后旧 `epoch` 的写请求返回 409 与当前领域名。
+
+**抽取工具**（`/mcp/ontology`，框架级；提示词 / 评分只读组装，草稿写在工作区）：
+
+| 工具 | 说明 |
+|---|---|
+| `ontology_extract(material_ids?, category?, actor?)` | 只读组装包：返回 `{prompt, materials, schema}` 与 `domain` / `epoch`，附带只读评分配置；不调模型、不落盘 |
+| `extraction_save(extracts, actor?)` | 校验七字段骨架、evidence 原文定位与 payload 子 schema 后写 `extraction_drafts.json`；同源重抽将旧 raw 标 `superseded`、保留 reviewed / adopted；尾部调 `score_batch` 写入五维评分与三级标签，并记 `extraction_saved` / `scored` 事件（透传 actor） |
 
 **CQ 工具**（`/mcp/cq`，框架级，任意本体可用；错误统一 `{ok: false, error: {code, message}}`）：
 

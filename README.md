@@ -29,9 +29,10 @@
 | ---- | ---- | ---- |
 | **OWL 2 RL 推理引擎** | 加载 OWL 本体并物化推理；SPARQL / 类层次 / 个体 / 属性查询 | `scripts/query.py classes --local` |
 | **业务规则 R1 / R2 / R2a / R2b / R5 / R6** | 能力匹配、任务委派、认证有效期、担责判定、人工介入、双人复核与复核候选；R4 合规冲突由适配器在分配时校验。规则层可审查、可改口径，输出可解释推导链 | `make demo` |
-| **REST API** | 112 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
+| **REST API** | 123 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / 语义抽取与原料评分 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
 | **资料管理** | 领域包 `materials/` 资产：docx / html / xlsx / csv / pdf 转 Markdown、txt / md / sql / json 原文直读；sha256 幂等、关键词检索、台账与生命周期协同（重装保留） | 页头「资料」/ `ontologyctl materials --help` |
-| **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3）与 `/mcp/cq`（CQ 18），合计 55，智能体（豆包等）一行配置接入 | `make mcp` |
+| **语义抽取与原料评分** | 资料 → 待审原料（七字段骨架 + evidence 原文定位 + payload 子 schema）→ 人审工作台（五态筛选 / evidence ⇄ payload 对照 / stale 三处置 / 批量流转）→ 建议；五维双层评分与三级标签仅预填分流，人工可改判并留痕 | 页头「资料 → 原料审核」/ `ontologyctl extraction --help` |
+| **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2）与 `/mcp/cq`（CQ 18），合计 57，智能体（豆包等）一行配置接入 | `make mcp` |
 | **当前领域单页** | 六问导航：定位 / 能问什么 / 能做什么 / 凭什么可信 / 怎么接入 / 现在跑的是哪一份；示例题按「看一次编排 / 预测一次变化 / 其余示例」分组 | 页头「当前领域」 |
 | **CQ 集页** | 题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit） | 页头「CQ 集」 |
 | **图谱工作台** | React 工作台：三档视图图谱、OWL 源码查看、导入导出、图谱右侧编辑框（草图预览）+ 在线编辑（写盘） | `npm run dev` |
@@ -170,7 +171,7 @@ npm run build               # 产物 frontend/app/dist
 ```
 浏览器前端 / 工作台               智能体（豆包等，经 MCP 接入）
         │                                │
-        │ REST /api/*                    │ MCP 工具调用（55 个）
+        │ REST /api/*                    │ MCP 工具调用（57 个）
         ▼                                ▼
 推理 API（api/main.py · FastAPI）   MCP Server（mcp/mcp_server.py · :9000）
         └────────────── 共享同一运行态 ──────────────┘
@@ -399,10 +400,12 @@ adapter = AgentTaskAdapter(get_engine(), DEFAULT_CONFIG.update(
 │   ├── agent_task/                    # 完整业务领域（多能力 / R2 R4 / ABox 写入 / MCP 工具）
 │   ├── _minimal/                      # 零复制验收物（1 类 3 个体，0 业务方法）
 │   └── onto_playground/               # 异构领域（元模型 4 公理 / 3 只读能力 / SHACL）
+├── extraction/                        # 语义抽取（schema / 原料草稿 / 提示词 / 评分 / 基准）
 ├── api/
 │   ├── main.py                        # FastAPI（领域端点走适配器 + 通用端点走引擎）
 │   └── schemas.py                     # 请求模型
 ├── mcp/mcp_server.py                  # MCP Server 通用出口（--domain 动态加载领域工具）
+│   ├── extraction_tools.py            # 抽取两工具（ontology_extract 只读 / extraction_save 写草稿）
 │   ├── policy.py                      # 受控语义策略（类/谓词白名单门禁），随领域包配置
 │   └── tool_guard.py                  # 调用护栏（预算熔断/循环拦截/缓存复用/审计留痕）
 ├── frontend/app/                      # React 工作台源码（Vite 构建产物由 API 托管）

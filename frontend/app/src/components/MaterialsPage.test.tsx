@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  ExtractDetailResponse,
+  ExtractionItem,
   MaterialItem,
   MaterialReadResponse,
   MaterialSearchResponse,
@@ -110,6 +112,83 @@ interface ListPayload {
   epoch: string;
 }
 
+const EXTRACTS: ExtractionItem[] = [
+  {
+    extract_id: 'ext_0001',
+    category: 'rule',
+    source_doc: { file_id: 'mat_0001', line_start: 2, line_end: 2 },
+    evidence: '规则一：超过 500 元需审批。',
+    payload: { condition: '金额超过 500 元', action: '审批', threshold: '500' },
+    provenance: { extractor: 'guanjia', time: '2026-12-16T00:00:00Z', source_sha256: 'a'.repeat(64) },
+    status: 'raw',
+    scoring: {
+      composite: 82.5,
+      label: '推荐入库',
+      machine_label: '推荐入库',
+      machine_label_key: 'recommend',
+      dimensions: { D1: 80, D2: 90, D3: 70, D4: 85, D5: 88 },
+      deterministic: {
+        D1: { score: 80, basis: '标签：制度' },
+        D2: { score: 90, basis: '命中 2 个领域词' },
+        D3: { score: 70, basis: '与库内低相似', confidence: 0.8 },
+      },
+      companion: {
+        generality: { score: 85, basis: '跨流程适用', basis_located: true, frozen: true },
+        determinacy: { score: 88, basis: '条件明确', basis_located: false, frozen: true },
+      },
+    },
+    composite: 82.5,
+    machine_label: '推荐入库',
+    source_changed: false,
+  },
+  {
+    extract_id: 'ext_0002',
+    category: 'process',
+    source_doc: { file_id: 'mat_0001', line_start: 5, line_end: 5 },
+    evidence: '流程：申请 → 审批 → 报销。',
+    payload: { nodes: ['申请', '审批', '报销'], transitions: ['申请 → 审批', '审批 → 报销'] },
+    provenance: { extractor: 'guanjia', time: '2026-12-16T00:00:01Z', source_sha256: 'old' },
+    status: 'stale',
+    scoring: {
+      composite: 48,
+      label: '需人工判断',
+      machine_label: '需人工判断',
+      machine_label_key: 'manual',
+      dimensions: { D1: 60, D2: 40, D3: 50, D4: null, D5: null },
+      deterministic: {
+        D1: { score: 60, basis: '标签：制度' },
+        D2: { score: 40, basis: '未命中领域词' },
+        D3: { score: 50, basis: '低相似', confidence: 0.3 },
+      },
+      companion: {
+        generality: { score: null, display: '未评' },
+        determinacy: { score: null, display: '未评' },
+      },
+      missing_companion: true,
+      forced_manual: true,
+    },
+    composite: 48,
+    machine_label: '需人工判断',
+    source_changed: true,
+    evidence_located: false,
+    stale_notice: '源已变且 evidence 不可定位；请处置：重抽覆盖 / 确认仍有效 / 不再适用',
+  },
+];
+
+const EXTRACT_DETAILS: Record<string, ExtractDetailResponse> = Object.fromEntries(
+  EXTRACTS.map((item) => [
+    item.extract_id,
+    {
+      ontology_id: 'agent_task',
+      extract: item,
+      material: MAT_CONVERT,
+      source_content: '制度说明\n规则一：超过 500 元需审批。\n流程：申请 → 审批 → 报销。',
+      domain: 'agent_task',
+      epoch: 'agent_task:hash1',
+    },
+  ]),
+);
+
 interface StubOptions {
   materials?: MaterialItem[];
   content?: Record<string, MaterialReadResponse>;
@@ -121,10 +200,13 @@ interface StubOptions {
   convert?: { status?: number; body: unknown };
   delete?: { status?: number; body: unknown };
   search?: MaterialSearchResponse;
+  extracts?: ExtractionItem[];
+  extractDetails?: Record<string, ExtractDetailResponse>;
 }
 
 interface StubState {
   materials: MaterialItem[];
+  extracts: ExtractionItem[];
   domain: string;
   epoch: string;
   listCalls: number;
@@ -134,18 +216,92 @@ interface StubState {
 function stubMaterials(options: StubOptions = {}): StubState {
   const state: StubState = {
     materials: [...(options.materials ?? [MAT_CONVERT, MAT_INLINE])],
+    extracts: [...(options.extracts ?? EXTRACTS)],
     domain: options.listEpoch?.domain ?? 'agent_task',
     epoch: options.listEpoch?.epoch ?? 'agent_task:hash1',
     listCalls: 0,
     calls: [],
   };
   const contentMap = options.content ?? DEFAULT_CONTENT;
+  const detailMap = options.extractDetails ?? EXTRACT_DETAILS;
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost');
     const method = String(init?.method || 'GET').toUpperCase();
     state.calls.push({ url: url.pathname + url.search, method, init });
     const path = url.pathname;
+
+    if (path.endsWith('/api/domains/current/extracts') && method === 'GET') {
+      const status = url.searchParams.get('status') || '';
+      const rows = status
+        ? state.extracts.filter((item) => item.status === status)
+        : state.extracts;
+      return jsonRes({
+        ontology_id: 'agent_task',
+        count: rows.length,
+        total: state.extracts.length,
+        extracts: rows,
+        status_counts: state.extracts.reduce<Record<string, number>>((acc, item) => {
+          acc[item.status] = (acc[item.status] ?? 0) + 1;
+          return acc;
+        }, {}),
+        label_counts: {},
+        domain: state.domain,
+        epoch: state.epoch,
+      });
+    }
+    if (path.endsWith('/extracts/batch') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const ids: string[] = body.extract_ids ?? [];
+      const action = String(body.action || '');
+      let dispositionChanged = 0;
+      const updated = state.extracts
+        .filter((item) => ids.includes(item.extract_id))
+        .map((item) => {
+          const label = item.machine_label || item.scoring?.label || '';
+          const changed = (
+            (label === '不建议入库' && (action === 'adopted' || action === 'reviewed'))
+            || (label === '推荐入库' && action === 'discarded')
+          );
+          if (changed) dispositionChanged += 1;
+          return {
+            ...item,
+            status: action,
+            human_disposition: body.human_disposition || '',
+            scoring: {
+              ...(item.scoring ?? {}),
+              human_disposition: body.human_disposition || '',
+              disposition_changed: changed,
+            },
+          };
+        });
+      state.extracts = state.extracts.map((item) => {
+        const next = updated.find((row) => row.extract_id === item.extract_id);
+        return next ?? item;
+      });
+      return jsonRes({
+        ontology_id: 'agent_task',
+        updated,
+        count: updated.length,
+        changed: updated.length,
+        disposition_changed: dispositionChanged,
+        events: [],
+        domain: state.domain,
+        epoch: state.epoch,
+      });
+    }
+    const extractDetailMatch = path.match(/\/extracts\/([^/]+)$/);
+    if (extractDetailMatch && method === 'GET') {
+      const id = decodeURIComponent(extractDetailMatch[1]);
+      const base = detailMap[id];
+      if (!base) {
+        return jsonRes({
+          detail: { code: 'NOT_FOUND', message: `原料不存在：${id}` },
+        }, 404);
+      }
+      const current = state.extracts.find((item) => item.extract_id === id) ?? base.extract;
+      return jsonRes({ ...base, extract: current });
+    }
 
     if (path.endsWith('/api/domains/current/materials') && method === 'GET') {
       state.listCalls += 1;
@@ -579,5 +735,97 @@ describe('资料页（#622）', () => {
     await act(async () => { buttonByText('清除搜索').click(); });
     expect(container!.querySelector('[aria-label="搜索结果"]')).toBeNull();
     expect(container!.querySelector('[aria-label="资料列表"]')).toBeTruthy();
+  });
+
+  it('原料审核工作台 #materials/extracts：五态筛选、合成分 + 三级色标、evidence ⇄ payload 对照与 stale 三处置', async () => {
+    const state = stubMaterials();
+    await renderPage('#materials/extracts');
+    expect(state.calls.some((call) => call.method === 'GET' && call.url.includes('/api/domains/current/extracts'))).toBe(true);
+    expect(container!.querySelector('.materials-extracts')).toBeTruthy();
+    // 五态筛选
+    for (const status of ['raw', 'reviewed', 'adopted', 'discarded', 'stale']) {
+      expect(container!.querySelector(`[data-status="${status}"]`)).toBeTruthy();
+    }
+    const item = container!.querySelector<HTMLElement>('[data-extract-id="ext_0001"]')!;
+    expect(item.textContent).toContain('82.5');
+    expect(item.querySelector('.materials-extract-label')?.className).toContain('recommend');
+    expect(item.textContent).toContain('推荐入库');
+    const manualLabel = container!.querySelector('[data-extract-id="ext_0002"] .materials-extract-label');
+    expect(manualLabel?.className).toContain('manual');
+    expect(container!.querySelector('[data-extract-id="ext_0002"]')?.textContent).toContain('源已变');
+
+    // 点击 stale 原料：evidence 原文 ⇄ payload 左右对照 + 五维明细（含未评）
+    const staleItem = container!.querySelector<HTMLElement>('[data-extract-id="ext_0002"]')!;
+    await act(async () => { staleItem.click(); });
+    await flush();
+    const detail = container!.querySelector('.materials-detail')!;
+    expect(detail.textContent).toContain('evidence 原文');
+    expect(detail.textContent).toContain('payload（结构化字段）');
+    expect(detail.textContent).toContain('"nodes"');
+    expect(detail.textContent).toContain('流程：申请 → 审批 → 报销。');
+    expect(detail.querySelectorAll('[data-dim]').length).toBe(5);
+    expect(detail.querySelector('[data-dim="D4"]')?.textContent).toContain('未评');
+    expect(detail.textContent).toContain('缺少伴生分');
+    // stale 三处置
+    expect(buttonByText('重抽覆盖')).toBeTruthy();
+    expect(buttonByText('确认仍有效')).toBeTruthy();
+    expect(buttonByText('不再适用')).toBeTruthy();
+    await act(async () => { buttonByText('确认仍有效').click(); });
+    await flush();
+    const batchCall = state.calls.find((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch'))!;
+    expect(batchCall).toBeTruthy();
+    expect(JSON.parse(String(batchCall.init?.body))).toMatchObject({
+      extract_ids: ['ext_0002'],
+      action: '确认仍有效',
+      epoch: 'agent_task:hash1',
+    });
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('确认仍有效');
+  });
+
+  it('原料审核工作台：状态筛选请求、批量流转与改判留痕反馈', async () => {
+    const state = stubMaterials();
+    await renderPage('#materials/extracts');
+
+    await act(async () => {
+      (container!.querySelector('[data-status="raw"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(state.calls.some((call) => call.url.includes('/extracts?') && call.url.includes('status=raw'))).toBe(true);
+    expect(container!.querySelector('[data-extract-id="ext_0002"]')).toBeNull();
+
+    // 勾选 + 批量通过（带 epoch）
+    const checkbox = container!.querySelector<HTMLInputElement>('input[aria-label="选择 ext_0001"]')!;
+    await act(async () => { checkbox.click(); });
+    await act(async () => { buttonByText('批量通过').click(); });
+    await flush();
+    const batch = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch')).pop()!;
+    expect(JSON.parse(String(batch.init?.body))).toMatchObject({
+      extract_ids: ['ext_0001'],
+      action: 'adopted',
+      human_disposition: '通过',
+      epoch: 'agent_task:hash1',
+    });
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('已处理 1 条');
+
+    // 回全部列表、打开推荐条目、填写理由后改判拒绝 → disposition_changed 留痕
+    await act(async () => {
+      (container!.querySelector('[data-status="all"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    const row = container!.querySelector<HTMLElement>('[data-extract-id="ext_0001"]')!;
+    await act(async () => { row.click(); });
+    await flush();
+    const reasonInput = container!.querySelector<HTMLInputElement>('input[aria-label="处置理由"]')!;
+    act(() => { setInputValue(reasonInput, '与现行制度冲突'); });
+    await act(async () => { buttonByText('改判拒绝').click(); });
+    await flush();
+    const override = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch')).pop()!;
+    expect(JSON.parse(String(override.init?.body))).toMatchObject({
+      extract_ids: ['ext_0001'],
+      action: 'discarded',
+      human_disposition: '拒绝',
+      reason: '与现行制度冲突',
+    });
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('改判留痕 1 条');
   });
 });

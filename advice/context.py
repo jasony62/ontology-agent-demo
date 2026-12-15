@@ -105,6 +105,83 @@ def _materials_context(engine, limit: int = 20) -> dict:
     return block
 
 
+def _reviewed_extracts(engine, ontology_id: str, limit: int = 50) -> dict:
+    """人审通过的原料清单（#623 E6）：只在存在 reviewed 原料时注入，只读不刷新状态。"""
+    onto = str(getattr(engine, "onto_path", "") or "")
+    package_dir = Path(onto).resolve().parent if onto else None
+    items: list[dict] = []
+    total = 0
+    error = ""
+    try:
+        from extraction import store as extraction_store
+        from extraction.schema import source_file_id
+
+        data = extraction_store.list_extracts(
+            ontology_id, package_dir=package_dir, status="reviewed", refresh=False,
+        )
+        total = int(data.get("count") or 0)
+        for row in (data.get("extracts") or [])[:limit]:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            items.append({
+                "extract_id": row.get("extract_id"),
+                "category": row.get("category"),
+                "source_doc": row.get("source_doc"),
+                "material_id": source_file_id(row.get("source_doc")),
+                "evidence": row.get("evidence"),
+                "payload": payload,
+            })
+    except Exception as exc:  # noqa: BLE001 —— 原料清单是增强信息，读不到不拖垮上下文
+        error = str(exc)
+    if total == 0:
+        block = {
+            "count": 0,
+            "summary": "暂无已审核原料",
+            "items": [],
+            "truncated": False,
+            "usable": False,
+            "hint": (
+                "人审通过（reviewed）的原料会出现在这里；建议从原料构造而非凭空推断，"
+                "并在 source 中引用对应资料（mat_xxxx）。"
+            ),
+        }
+    else:
+        block = {
+            "count": total,
+            "summary": f"共 {total} 条已审核原料可用",
+            "items": items,
+            "truncated": total > len(items),
+            "usable": True,
+            "hint": (
+                "从下列已审核原料构造改进建议（不要自动跳过人审环节）；"
+                "提交建议时在 source 中引用原料来源资料 {kind:'material', ref:'mat_xxxx'}，"
+                "让建议可追溯到原文。"
+            ),
+        }
+    if error:
+        block["error"] = error
+    return block
+
+
+def _extracts_prompt_section(block: dict) -> str:
+    """把可用原料清单拼成提示词段（带 mat 引用指引）。"""
+    if not block.get("usable"):
+        return ""
+    import json as _json
+
+    lines = [
+        "## 九、可用原料清单（已审核 reviewed，从原料构造建议）",
+        "以下原料已通过人工审核，请据此构造建议，并在 source 中引用其来源资料"
+        "（kind:'material', ref:'mat_xxxx'）；不要脱离原料与原文编造依据。",
+    ]
+    for item in block.get("items") or []:
+        lines.append(
+            f"- {item.get('extract_id')} [{item.get('category')}] "
+            f"来源 {item.get('material_id') or item.get('source_doc')}："
+            f"{item.get('evidence')}；payload={_json.dumps(item.get('payload') or {}, ensure_ascii=False)}"
+        )
+    return "\n".join(lines)
+
+
 def context(engine, examples: list[dict], domain_name: str) -> dict:
     """组装智能体提建议前的只读上下文。"""
     ontology_id = identity(domain_name)
@@ -118,6 +195,10 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
     prompt = prompts_store.build_prompt(
         config, rules, shape_note="字段清单以 ontology_advice_shape 的返回为准，不要凭记忆写字段名。"
     )
+    extracts_block = _reviewed_extracts(engine, ontology_id)
+    extracts_section = _extracts_prompt_section(extracts_block)
+    if extracts_section:
+        prompt = prompt + "\n\n" + extracts_section
     data = store.read(ontology_id)
     pending = [
         str(item.get("id")) for item in data.get("proposals", [])
@@ -146,6 +227,7 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
         "shape": diff_mod.shape_payload(engine),
         "referenceable": _referenceables(engine),
         "materials": _materials_context(engine),
+        "extracts": extracts_block,
         "pending": {"count": len(pending), "ids": pending},
         # #544：智能体上下文仍只看待响应请求；但输出统一为任务单结构。
         "requests": [

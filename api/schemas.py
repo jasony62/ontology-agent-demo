@@ -804,3 +804,103 @@ class MaterialTagsRequest(BaseModel):
         "",
         description="可选：前端持有的领域 epoch；与当前领域不一致时返回 409，避免把写操作落到切换后的领域。",
     )
+
+
+# ---------------- 语义抽取与原料评分（#623 / #624） ----------------
+
+
+class ExtractionPromptsRequest(BaseModel):
+    """抽取提示词保存（#623 E2）：整份配置写回当前工作区。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any] = Field(
+        ...,
+        description=(
+            "提示词配置对象：可编辑段为 `version` / `description` / `category_prompts` / "
+            "`scoring_guide` / `rules`（「怎么抽」）；只读段为 `schema` / `contract` / "
+            "`output_format`（由框架 schema 与领域 extraction_spec.json 派生，提交不一致会 400）。"
+        ),
+    )
+    epoch: str = Field(
+        "",
+        description="可选：前端持有的领域 epoch；与当前领域不一致时返回 409。",
+    )
+
+
+class ExtractionPromptsPreviewRequest(BaseModel):
+    """抽取提示词预览（#623 E2）：只读，可带未保存的编辑值与资料选择。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any] | None = Field(
+        None, description="可选的提示词配置草稿；不传则用当前工作区生效值。",
+    )
+    material_ids: list[str] = Field(
+        default_factory=list,
+        description="可选：要拼进提示词资料片段的资料编号列表；空数组表示全部资料。",
+    )
+
+
+class ExtractionScoringRequest(BaseModel):
+    """原料评分配置保存（#624）：权重 / 阈值 / 标签的全量或局部覆盖。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any] = Field(
+        ...,
+        description=(
+            "评分配置对象：`weights`（D1–D5，默认 0.2/0.2/0.15/0.2/0.25）、"
+            "`thresholds`（recommend=75 / manual=45）、`labels`，以及来源可靠性 / "
+            "业务关联度 / 知识增量性映射表；三层合并：框架默认 → 领域包 → 工作区。"
+        ),
+    )
+    epoch: str = Field(
+        "",
+        description="可选：前端持有的领域 epoch；与当前领域不一致时返回 409。",
+    )
+
+
+class ExtractionScoringPreviewRequest(BaseModel):
+    """原料评分预览（#624）：按草稿或生效配置对样例条目重算，不落盘。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict[str, Any] | None = Field(
+        None, description="可选的评分配置草稿；不传则用当前工作区生效值。",
+    )
+    items: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="可选：样例原料条目数组；不传则取草稿中的前 20 条。",
+    )
+
+
+class ExtractionBatchRequest(BaseModel):
+    """原料批量流转 / 改判（#623 E11 / #624）：人工处置入口。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description=(
+            "按条指定操作：每项含 `extract_id`、`action`（或目标状态 raw / reviewed / "
+            "adopted / discarded / stale / superseded）、可选 `human_disposition` 与 `reason`。"
+        ),
+    )
+    extract_ids: list[str] = Field(
+        default_factory=list,
+        description="批量动作作用的原料编号列表（与 items 二选一）。",
+    )
+    action: str = Field(
+        "",
+        description="统一动作 / 目标状态；stale 三处置：重抽覆盖（supersede）/ 确认仍有效（confirm_valid）/ 不再适用（discard）。",
+    )
+    human_disposition: str = Field(
+        "",
+        description="可选：人工处置词（如 通过 / 拒绝）；与机器标签相左时写 disposition_changed 事件。",
+    )
+    reason: str = Field("", description="可选：处置 / 改判理由。")
+    epoch: str = Field(
+        "",
+        description="可选：前端持有的领域 epoch；与当前领域不一致时返回 409。",
+    )

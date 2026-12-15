@@ -154,6 +154,29 @@ def _check_cq_tests(pkg_dir: Path) -> None:
         ) from exc
 
 
+def _check_extraction_spec(pkg_dir: Path) -> None:
+    """安装期校验包内 `extraction_spec.json`（#623 E1）：坏 spec 拒装。
+
+    骨架字段属框架不可改；领域只能新增 category 且必须自带 payload 子 schema。
+    与 `_check_cq_tests` 同先例：坏配置挡在安装前，别等首次抽取才 400。
+    """
+    spec_file = pkg_dir / "extraction_spec.json"
+    if not spec_file.is_file():
+        return
+    try:
+        from extraction import schema as extraction_schema
+    except Exception as exc:  # noqa: BLE001
+        raise InstallError(
+            f"领域包 {pkg_dir.name!r} 的 extraction_spec.json 无法校验：{exc}"
+        ) from exc
+    try:
+        extraction_schema.validate_spec_file(pkg_dir)
+    except extraction_schema.ExtractionSpecError as exc:
+        raise InstallError(
+            f"领域包 {pkg_dir.name!r} 的 extraction_spec.json 不合法：{exc}"
+        ) from exc
+
+
 def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
     """校验目录是否是可用领域包，返回其声明信息。不修改任何文件。"""
     pkg_dir = Path(pkg_dir).resolve()
@@ -214,6 +237,7 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
         onto_rel = _check_onto_file(pkg_dir, onto, "ONTO_FILE") if onto else None
 
         _check_cq_tests(pkg_dir)
+        _check_extraction_spec(pkg_dir)
 
         # 说明文件与 ONTO_FILE 同级：安装是"复制进运行态"的唯一入口，
         # 不合格的包不该装进去、等启动时才失败。

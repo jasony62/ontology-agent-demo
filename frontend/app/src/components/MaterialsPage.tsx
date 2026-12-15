@@ -7,12 +7,16 @@ import type {
   MaterialReadResponse,
   MaterialSearchResponse,
 } from '../api/client';
+import ExtractionWorkbench from './ExtractionWorkbench';
 
 /**
  * 资料页（#622）：领域包 `materials/` 资产的第四页签。
  *
  * - `#materials` 进入资料列表；`#materials/{file_id}` 深链直接打开被引资料
  *   （建议详情里的素材引用就是这条链接）；
+ * - `#materials/extracts` 二级视图是原料审核工作台（#623 E11 / #624）：
+ *   五态筛选、合成分排序 + 三级色标、evidence 原文 ⇄ payload 左右对照、
+ *   批量流转、stale 三处置与改判；
  * - convert 轨默认用 marked 渲染 Markdown 预览，可切到源码；
  *   inline 轨直接等宽显示 raw 原文（与上传原件逐字一致）；
  * - 上传 / 删除 / 改标签 / 重转是人工写操作，MCP 只有只读三工具；
@@ -22,6 +26,7 @@ import type {
 
 type Feedback = { kind: 'ok' | 'error'; text: string };
 type ViewMode = 'rendered' | 'source';
+type PageView = 'materials' | 'extracts';
 
 const STATUS_LABELS: Record<string, string> = {
   native: '原文直读',
@@ -33,15 +38,29 @@ function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
 }
 
+function parsePageView(): PageView {
+  const hash = String(window.location.hash || '');
+  if (
+    hash === '#materials/extracts'
+    || hash.startsWith('#materials/extracts?')
+    || hash.startsWith('#materials/extracts/')
+  ) {
+    return 'extracts';
+  }
+  return 'materials';
+}
+
 function parseMaterialHash(): string {
   const hash = String(window.location.hash || '');
   if (hash !== '#materials' && !hash.startsWith('#materials/')) return '';
   const raw = hash.replace(/^#materials\/?/, '');
   const [segment] = raw.split('?');
   try {
-    return decodeURIComponent(segment || '').trim();
+    const value = decodeURIComponent(segment || '').trim();
+    return value === 'extracts' ? '' : value;
   } catch {
-    return (segment || '').trim();
+    const value = (segment || '').trim();
+    return value === 'extracts' ? '' : value;
   }
 }
 
@@ -101,6 +120,7 @@ export default function MaterialsPage() {
   const [epoch, setEpoch] = useState('');
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
+  const [view, setView] = useState<PageView>(() => parsePageView());
   const [selectedId, setSelectedId] = useState<string>(() => parseMaterialHash());
   const [feedback, setFeedback] = useState<Feedback | null>(null);
 
@@ -140,15 +160,18 @@ export default function MaterialsPage() {
   }, []);
 
   useEffect(() => {
-    void loadList();
-  }, [loadList]);
+    if (view === 'materials') void loadList();
+  }, [loadList, view]);
 
-  // #materials/{file_id} 深链：冷启动由初始 state 解析；页内点击建议里的深链走 hashchange。
+  // #materials/{file_id} 与 #materials/extracts 深链：冷启动由初始 state 解析；
+  // 页内点击建议里的深链 / 视图切换走 hashchange 或本地切换。
   useEffect(() => {
     const onHashChange = () => {
       const hash = String(window.location.hash || '');
       if (hash !== '#materials' && !hash.startsWith('#materials/')) return;
-      setSelectedId(parseMaterialHash());
+      const nextView = parsePageView();
+      setView(nextView);
+      setSelectedId(nextView === 'extracts' ? '' : parseMaterialHash());
       setConfirmDeleteId(null);
       setFeedback(null);
     };
@@ -156,7 +179,29 @@ export default function MaterialsPage() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  const switchView = useCallback((next: PageView) => {
+    setView(next);
+    setConfirmDeleteId(null);
+    setFeedback(null);
+    if (next === 'extracts') {
+      setSelectedId('');
+      setContent(null);
+      setContentError('');
+      const nextHash = '#materials/extracts';
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', nextHash);
+      }
+      return;
+    }
+    setSelectedId(parseMaterialHash());
+    const nextHash = materialHash(parseMaterialHash());
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
+
   const selectMaterial = useCallback((fileId: string) => {
+    setView('materials');
     setSelectedId(fileId);
     setConfirmDeleteId(null);
     setFeedback(null);
@@ -356,19 +401,48 @@ export default function MaterialsPage() {
         <div>
           <h2>资料管理</h2>
           <p className="materials-meta">
-            当前领域 <code>{domain || '—'}</code> · 资料 {items.length} 份 · 上传 / 删除仅人工操作，
-            智能体经 MCP 只读（<code>materials_list</code> / <code>materials_read</code> /{' '}
-            <code>materials_search</code>）。
+            当前领域 <code>{domain || '—'}</code> ·{' '}
+            {view === 'extracts'
+              ? '原料审核工作台（evidence 原文 ⇄ payload 左右对照、批量流转与改判）'
+              : (
+                <>
+                  资料 {items.length} 份 · 上传 / 删除仅人工操作，
+                  智能体经 MCP 只读（<code>materials_list</code> /{' '}
+                  <code>materials_read</code> / <code>materials_search</code>）。
+                </>
+              )}
           </p>
         </div>
-        <button
-          type="button"
-          className="btn secondary"
-          onClick={() => void loadList()}
-          disabled={listLoading}
-        >
-          刷新
-        </button>
+        <div className="materials-head-actions">
+          <div className="materials-subview-toggle" role="group" aria-label="资料视图切换">
+            <button
+              type="button"
+              className={view === 'materials' ? 'active' : ''}
+              aria-pressed={view === 'materials'}
+              onClick={() => switchView('materials')}
+            >
+              资料
+            </button>
+            <button
+              type="button"
+              className={view === 'extracts' ? 'active' : ''}
+              aria-pressed={view === 'extracts'}
+              onClick={() => switchView('extracts')}
+            >
+              原料审核
+            </button>
+          </div>
+          {view === 'materials' && (
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => void loadList()}
+              disabled={listLoading}
+            >
+              刷新
+            </button>
+          )}
+        </div>
       </header>
 
       {feedback && (
@@ -388,6 +462,9 @@ export default function MaterialsPage() {
         </div>
       )}
 
+      {view === 'extracts' ? (
+        <ExtractionWorkbench />
+      ) : (
       <div className="materials-layout">
         <aside className="materials-side panel">
           <form className="materials-search" onSubmit={runSearch}>
@@ -667,6 +744,7 @@ export default function MaterialsPage() {
           )}
         </section>
       </div>
+      )}
     </section>
   );
 }

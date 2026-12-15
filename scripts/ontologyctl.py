@@ -1294,6 +1294,118 @@ def cmd_materials(args) -> dict:
         return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
 
 
+def _add_extraction_actions(parser, common) -> None:
+    """#623 / #624：语义抽取与原料评分（第 15 组子命令）。"""
+    parser.description = (
+        "语义抽取与原料评分：rescore（确定性维度重算，不覆盖人审状态）/ "
+        "stats（改判统计）/ eval（双盲抽检基准报告，可重跑）。"
+        "提示词与权重编辑走 REST 端点；本命令只做本机领域资产运维。"
+    )
+    esub = parser.add_subparsers(dest="extraction_action", required=True)
+    rescore = esub.add_parser("rescore", parents=[common], help="重算确定性维度 / 合成分 / 标签（保留人审状态与伴生分）")
+    rescore.add_argument("--reason", default="manual", help="重算触发原因（写入 rescored 事件，必填非空，缺省 manual）")
+    rescore.add_argument("--extract-id", dest="extract_ids", action="append", default=[], help="只重算指定原料编号（可重复）")
+    esub.add_parser("stats", parents=[common], help="原料统计：状态分布 / 标签分布 / 改判统计")
+    ev = esub.add_parser("eval", parents=[common], help="双盲抽检基准报告（术语/口径 ≥90%%、规则 ≥85%%、流程评审制、编造率 ≤5%% 否决）")
+    ev.add_argument("--benchmark", default="agent_task", help="基准集名称（缺省 agent_task）")
+    ev.add_argument("--input", default="", help="候选原料 JSON 文件（数组或 {extracts:[...]}）；缺省用当前草稿")
+    ev.add_argument("--output", default="", help="可选：报告落盘路径（.md 写 Markdown，其余写 JSON）")
+
+
+def cmd_extraction(args) -> dict:
+    from extraction import eval as extraction_eval
+    from extraction import schema as extraction_schema
+    from extraction import scoring as extraction_scoring
+    from extraction import store as extraction_store
+
+    action = getattr(args, "extraction_action", None)
+    fix = "python scripts/ontologyctl.py extraction --help"
+    try:
+        domain, package = _materials_local_target(args)
+        ontology_id = extraction_store.identity(domain)
+        if action == "rescore":
+            reason = str(getattr(args, "reason", "") or "").strip()
+            if not reason:
+                return cli_contract.fail(
+                    "INVALID_ARGUMENT", "rescore 需要非空的 --reason（触发原因会写进 rescored 事件）",
+                    fix=fix,
+                )
+            spec = extraction_schema.load_spec(package)
+            result = extraction_scoring.rescore(
+                ontology_id,
+                package_dir=package,
+                spec=spec,
+                reason=reason,
+                actor_type="human",
+                actor="cli",
+                extract_ids=list(getattr(args, "extract_ids", []) or []) or None,
+            )
+            return {
+                "ok": True, "channel": "local", "domain": domain,
+                "ontology_id": ontology_id, **result,
+            }
+        if action == "stats":
+            result = extraction_store.stats(ontology_id)
+            return {"ok": True, "channel": "local", "domain": domain, "ontology_id": ontology_id, **result}
+        if action == "eval":
+            input_path = str(getattr(args, "input", "") or "").strip()
+            if input_path:
+                from pathlib import Path
+
+                path = Path(input_path)
+                if not path.is_file():
+                    return cli_contract.fail(
+                        "NOT_FOUND", f"候选原料文件不存在：{input_path}",
+                        fix="检查 --input 路径后重试",
+                    )
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    return cli_contract.fail(
+                        "INVALID_ARGUMENT", f"候选原料文件不是合法 JSON：{exc}", fix=fix,
+                    )
+                if isinstance(raw, dict):
+                    candidates = raw.get("extracts") or raw.get("items") or []
+                elif isinstance(raw, list):
+                    candidates = raw
+                else:
+                    candidates = []
+            else:
+                candidates = extraction_store.read(ontology_id).get("extracts") or []
+            report = extraction_eval.run_benchmark(
+                candidates,
+                name=str(getattr(args, "benchmark", "agent_task") or "agent_task"),
+                package_dir=package,
+            )
+            output_path = None
+            output = str(getattr(args, "output", "") or "").strip()
+            if output:
+                output_path = str(extraction_eval.write_report(report, output))
+            return {
+                "ok": True,
+                "channel": "local",
+                "domain": domain,
+                "ontology_id": ontology_id,
+                "passed": bool(report.get("passed")),
+                "report": report,
+                "output": output_path,
+            }
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND", f"不支持的 extraction 操作：{action}", fix=fix,
+        )
+    except extraction_eval.EvalError as exc:
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
+    except extraction_schema.ExtractionError as exc:
+        code = "NOT_FOUND" if exc.code == "NOT_FOUND" else "INVALID_ARGUMENT"
+        return cli_contract.fail(code, str(exc), fix=fix, hint=f"code={exc.code}")
+    except FileNotFoundError as exc:
+        return cli_contract.fail(
+            "DOMAIN_NOT_FOUND", str(exc), fix="python scripts/ontologyctl.py domain list",
+        )
+    except ValueError as exc:
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
+
+
 def _add_advice_actions(parser, common) -> None:
     parser.description = (
         "改进建议只读入口：list / show。提交、预检、处置、审批走工作台或 MCP——"
@@ -2641,6 +2753,7 @@ SUBCOMMANDS = {
     "cq": (cmd_cq, "CQ 工程：cases 读 / regression 单题跑 / export-ci / writeback / repair-seed（后三者是工程留痕与迁移，不是人判定）"),
     "advice": (cmd_advice, "改进建议：list / show（只读；提交与处置走工作台或 MCP）"),
     "materials": (cmd_materials, "资料管理：add / list / read / search / convert（第 14 组子命令）"),
+    "extraction": (cmd_extraction, "语义抽取与原料评分：rescore / stats / eval（第 15 组子命令）"),
     "rules": (cmd_rules, "规则登记与覆盖对账，只读：check 核验 manifest / coverage 出覆盖矩阵"),
     "verdict": (cmd_verdict, "结论类型学对账，只读：check 扫描存量判据结论，列出映射表外的取值"),
 }
@@ -2704,6 +2817,8 @@ def main() -> int:
             _add_advice_actions(p, common)
         if name == "materials":
             _add_materials_actions(p, common)
+        if name == "extraction":
+            _add_extraction_actions(p, common)
         if name == "rules":
             _add_rules_actions(p, common)
         if name == "verdict":

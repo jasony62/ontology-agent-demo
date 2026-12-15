@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "description": "原料评分默认配置（#624）：框架默认 → 领域包 extraction_scoring.json → 工作区 extraction_scoring.json 三层深合并。五维加权输出三级预填标签；标签只用于排序分流，不是门禁。",
+  "weights": {
+    "D1": 0.2,
+    "D2": 0.2,
+    "D3": 0.15,
+    "D4": 0.2,
+    "D5": 0.25
+  },
+  "thresholds": {
+    "recommend": 75,
+    "manual": 45
+  },
+  "labels": {
+    "recommend": "推荐入库",
+    "manual": "需人工判断",
+    "discourage": "不建议入库"
+  },
+  "source_reliability": {
+    "base": 40,
+    "format_scores": {
+      "docx": 25,
+      "pdf": 20,
+      "html": 20,
+      "xlsx": 20,
+      "csv": 15,
+      "sql": 20,
+      "json": 15,
+      "md": 15,
+      "txt": 10
+    },
+    "track_scores": {
+      "convert": 5,
+      "inline": 0
+    },
+    "positive_tags": {
+      "制度": 15,
+      "规范": 12,
+      "标准": 12,
+      "官方": 15,
+      "合同": 12,
+      "policy": 15,
+      "official": 15,
+      "spec": 10
+    },
+    "negative_tags": {
+      "草稿": -15,
+      "未验证": -20,
+      "draft": -15,
+      "sample": -10,
+      "测试": -10
+    },
+    "tag_cap": 30,
+    "has_filename_score": 5,
+    "provenance_sha_score": 5
+  },
+  "business_relevance": {
+    "base": 20,
+    "per_hit": 15,
+    "max_hits": 5,
+    "min_term_length": 2
+  },
+  "incrementality": {
+    "exact_score": 5,
+    "exact_confidence": 1.0,
+    "high_similarity": 0.85,
+    "high_score": 30,
+    "high_confidence": 0.75,
+    "medium_similarity": 0.65,
+    "medium_score": 55,
+    "medium_confidence": 0.55,
+    "novel_score": 90,
+    "novel_confidence": 0.85
+  },
+  "companion": {
+    "max_age_source_changed": false
+  }
+}

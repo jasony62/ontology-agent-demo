@@ -121,6 +121,13 @@ _advice_mod = importlib.util.module_from_spec(_advice_spec)
 _advice_spec.loader.exec_module(_advice_mod)
 advice_tools_mod = _advice_mod
 
+# 资料只读工具面（#622）同理：框架级，随本体走，换域后重挂。
+_materials_spec = importlib.util.spec_from_file_location(
+    "_mcp_materials_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "materials_tools.py"))
+_materials_mod = importlib.util.module_from_spec(_materials_spec)
+_materials_spec.loader.exec_module(_materials_mod)
+materials_tools_mod = _materials_mod
+
 
 class _ToolNameGuard:
     """包装 MCPServer.tool：同一个领域内重复工具名直接失败。
@@ -881,6 +888,22 @@ def main() -> int:
                     seed = candidate
         return cq_store.identity_for(name, seed)
 
+    def get_materials_context() -> dict:
+        """资料工具上下文（#622）：当前领域名、epoch 与包目录。"""
+        domain = runtime["domain"]
+        content_hash = runtime.get("content_hash")
+        epoch = f"{domain}:{content_hash}" if content_hash else domain
+        package_dir = None
+        if not runtime["imported"]:
+            try:
+                package_dir = str(
+                    runtime["settings"].domain_dir(domain)
+                )
+            except Exception:  # noqa: BLE001 —— 拿不到包目录时按导入态语义降级
+                package_file = getattr(runtime["mod"], "__file__", None)
+                package_dir = str(Path(package_file).resolve().parent) if package_file else None
+        return {"domain": domain, "epoch": epoch, "package_dir": package_dir}
+
     def get_advice_context() -> tuple[str, str, list[dict]]:
         """建议上下文身份（#392）：本体标识 + 领域名 + 说明页示例题。
 
@@ -1123,6 +1146,9 @@ def main() -> int:
     runtime["extra_tool_registrars"] = [
         lambda srv: advice_tools_mod.register_tools(
             _ToolNameGuard(srv), get_engine, get_advice_context,
+        ),
+        lambda srv: materials_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_materials_context,
         ),
     ]
     for registrar in runtime["extra_tool_registrars"]:

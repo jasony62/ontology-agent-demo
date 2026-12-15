@@ -3228,3 +3228,161 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* 训练页首屏：统计从四张卡压成一行胶囊，把第一张待裁定卡提上来 */
 .cq-training-page { gap: 10px; }
 .cq-training-stats { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+
+/* ============================================================
+   #622 资料管理页（第四页签「资料」）
+   页面前缀 materials-；只消费设计 Token 与 .btn / .field / .panel 原语。
+   ============================================================ */
+.materials-page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.materials-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.materials-head h2 { margin: 0; font-size: var(--fs-page); color: var(--heading); }
+.materials-meta { margin: 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; }
+.materials-meta code,
+.materials-item code,
+.materials-detail-head code {
+  font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.92em;
+  background: var(--panel-2); padding: 1px 4px; border-radius: 3px;
+}
+.materials-ref-id { margin-left: 4px; }
+.materials-feedback {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2);
+  padding: 8px 12px; border-radius: var(--radius); font-size: var(--fs-md);
+  border: 1px solid var(--success-border); background: var(--success-bg); color: var(--success);
+}
+.materials-feedback.error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.materials-feedback button {
+  border: 0; background: transparent; color: inherit; cursor: pointer;
+  font-size: var(--fs-title); line-height: 1; padding: 0 2px;
+}
+.materials-layout {
+  display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: var(--sp-3); flex: 1 1 auto; min-height: 0;
+}
+.materials-side,
+.materials-detail {
+  overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0;
+}
+.materials-search { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.materials-search input {
+  flex: 1 1 140px; min-width: 0; height: var(--control-h); padding: 0 9px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: var(--fs-sm2); color: var(--text); background: var(--panel);
+}
+.materials-search input:focus { outline: none; border-color: var(--primary); box-shadow: var(--ring); }
+.materials-search .btn { height: var(--control-h); padding: 0 12px; }
+.materials-list { display: flex; flex-direction: column; gap: 6px; }
+.materials-item {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left;
+  padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); cursor: pointer; font: inherit;
+}
+.materials-item:hover { background: var(--surface-hover); }
+.materials-item.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: var(--ring); }
+.materials-item-title {
+  display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap;
+  font-size: var(--fs-md); font-weight: 500; overflow-wrap: anywhere;
+}
+.materials-item-badges { display: flex; gap: 4px; flex-wrap: wrap; }
+.materials-badge {
+  display: inline-flex; align-items: center; padding: 1px 7px;
+  border-radius: var(--radius-pill); border: 1px solid var(--border);
+  background: var(--panel-2); color: var(--muted);
+  font-size: var(--fs-xs); white-space: nowrap;
+}
+.materials-badge.converted { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
+.materials-badge.native { color: var(--link); background: var(--primary-soft); border-color: var(--border-strong); }
+.materials-badge.failed { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+.materials-item-meta { font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.materials-snippet {
+  font-size: var(--fs-xs); color: var(--text); line-height: 1.55;
+  background: var(--panel-2); border-radius: var(--radius-sm); padding: 4px 6px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.materials-empty, .materials-muted { margin: 0; font-size: var(--fs-sm2); color: var(--muted); line-height: 1.65; }
+.materials-error {
+  padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius-sm);
+  background: var(--danger-bg); color: var(--danger); font-size: var(--fs-sm2); line-height: 1.6;
+}
+.materials-upload {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  border-top: 1px solid var(--border); padding-top: 10px;
+}
+.materials-upload h3 { margin: 0; font-size: var(--fs-lg); color: var(--heading); }
+.materials-detail-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap;
+}
+.materials-detail-head h3 {
+  margin: 0 0 3px; font-size: var(--fs-title); color: var(--heading); overflow-wrap: anywhere;
+}
+.materials-detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.materials-failed {
+  padding: 8px 10px; border: 1px solid var(--danger-border); border-radius: var(--radius-sm);
+  background: var(--danger-bg); color: var(--danger); font-size: var(--fs-sm2); line-height: 1.6;
+}
+.materials-tags { display: flex; align-items: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+.materials-tags .field { flex: 1 1 200px; }
+.materials-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.materials-view-toggle {
+  display: inline-flex; gap: 3px; background: var(--panel-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px;
+}
+.materials-view-toggle button {
+  border: 0; background: transparent; border-radius: var(--radius-sm);
+  padding: 4px 12px; font-size: var(--fs-sm2); color: var(--muted); cursor: pointer;
+}
+.materials-view-toggle button.active {
+  background: var(--panel); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm);
+}
+.materials-source {
+  margin: 0; padding: var(--sp-3); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--panel-2); color: var(--text);
+  font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: var(--fs-sm2);
+  line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.materials-markdown {
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel); padding: var(--sp-3) var(--sp-4);
+  font-size: var(--fs-md); line-height: 1.75; color: var(--text); overflow-wrap: anywhere;
+}
+.materials-markdown > :first-child { margin-top: 0; }
+.materials-markdown > :last-child { margin-bottom: 0; }
+.materials-markdown h1,
+.materials-markdown h2,
+.materials-markdown h3,
+.materials-markdown h4 {
+  color: var(--heading); line-height: 1.4; margin: 1.1em 0 .5em;
+}
+.materials-markdown h1 { font-size: var(--fs-page); }
+.materials-markdown h2 { font-size: var(--fs-title); }
+.materials-markdown h3 { font-size: var(--fs-lg); }
+.materials-markdown p { margin: .6em 0; }
+.materials-markdown code {
+  font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.92em;
+  background: var(--panel-2); padding: 1px 4px; border-radius: 3px;
+}
+.materials-markdown pre {
+  padding: var(--sp-2); background: var(--panel-2);
+  border-radius: var(--radius-sm); overflow: auto;
+}
+.materials-markdown pre code { background: transparent; padding: 0; }
+.materials-markdown table {
+  border-collapse: collapse; width: 100%; margin: 8px 0; font-size: var(--fs-sm2);
+}
+.materials-markdown th,
+.materials-markdown td {
+  border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top;
+}
+.materials-markdown th { background: var(--panel-2); color: var(--heading); }
+.materials-markdown blockquote {
+  margin: .6em 0; padding: 4px 10px;
+  border-left: 3px solid var(--border-strong); color: var(--muted);
+}
+.oa-proposal-material-link {
+  color: var(--link); font-family: 'SF Mono', Menlo, Consolas, monospace;
+  font-size: var(--fs-sm); text-decoration: underline; text-underline-offset: 2px;
+}
+.oa-proposal-material-link:hover { color: var(--primary-hover); }
+@media (max-width: 900px) {
+  .materials-layout { grid-template-columns: 1fr; }
+}

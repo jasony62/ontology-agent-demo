@@ -62,7 +62,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Path as ApiPath, Body, Request
+from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Path as ApiPath, Body, Request, Form, Header
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from rdflib import Graph, Literal, RDF, OWL, RDFS, URIRef
@@ -123,6 +123,7 @@ from advice import preflight as advice_preflight
 from advice import prompts_store as advice_prompts
 from advice import requirements as advice_requirements
 from advice import store as advice_store
+from materials import store as materials_store
 from .schemas import (
     ApplyRequest, CapabilityQueryRequest, EntityRequest,
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
@@ -132,7 +133,7 @@ from .schemas import (
     AdviceDispositionRequest, AdviceRequestCreate,
     AdviceRoundOpenRequest, AdviceRoundCloseRequest,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest, AdviceRequirementsMergeRequest,
-    QueryVisualRequest, RulesPreviewRequest,
+    QueryVisualRequest, RulesPreviewRequest, MaterialTagsRequest,
 )
 from .response_schemas import (
     ClassesResponse,
@@ -232,6 +233,7 @@ class _RuntimeSnapshot:
     loaded_at: str
     domain_mode: bool
     epoch: str
+    package_dir: str | None = None
 
 
 _RUNTIME: ContextVar[_RuntimeSnapshot | None] = ContextVar(
@@ -247,6 +249,7 @@ def _snapshot_from_view(view) -> _RuntimeSnapshot:
         loaded_at=view.loaded_at,
         domain_mode=view.domain_mode,
         epoch=view.epoch,
+        package_dir=getattr(view, "package_dir", None),
     )
 
 
@@ -294,6 +297,7 @@ def _sync_runtime(force: bool = False) -> None:
             loaded_at=ENGINE_LOADED_AT,
             domain_mode=view.domain_mode,
             epoch=view.epoch,
+            package_dir=getattr(view, "package_dir", None),
         ))
 
 
@@ -309,6 +313,7 @@ def _runtime_snapshot() -> _RuntimeSnapshot:
         loaded_at=ENGINE_LOADED_AT,
         domain_mode=DOMAINS.in_domain_mode(),
         epoch=DOMAINS.epoch,
+        package_dir=getattr(DOMAINS.snapshot(), "package_dir", None),
     )
 
 
@@ -341,6 +346,7 @@ OPENAPI_TAGS = [
     {"name": "通用查询", "description": "任意 OWL 本体可用的 SPARQL、类、个体与属性查询。"},
     {"name": "本体管理", "description": "本体加载、编辑、保存、导出、重载与物化。"},
     {"name": "领域管理", "description": "已安装领域清单、L2 重载与 L3 原子切换。"},
+    {"name": "资料管理", "description": "领域资料的台账、原始件、转换产物、检索、标签与删除（#622）；写操作仅接受本地回环来源并校验领域 epoch。"},
 ]
 
 # 业务错误响应：按「会抛的端点」组合，而不是给 30 个装饰器复制粘贴
@@ -2465,8 +2471,12 @@ def _cq_identity() -> tuple[str, Path | None]:
     return cq_store.identity_for(handle.name, seed)
 
 
-def _require_loopback(request: Request) -> None:
-    """#319：出题配置写操作只接受本地回环来源。
+def _require_loopback(
+    request: Request,
+    *,
+    message: str = "出题配置只能在本地回环地址修改；请在本机浏览器或本机 API 调用中保存。",
+) -> None:
+    """#319：写操作只接受本地回环来源（#622 起文案可定制）。
 
     API 没有登录 / token 体系；一旦开放写配置，任何能访问端口的人都能改
     提示词。因此写端点自身校验来源，而不是依赖部署时是否只监听 127.0.0.1。
@@ -2480,10 +2490,7 @@ def _require_loopback(request: Request) -> None:
             return
     except ValueError:
         pass
-    raise HTTPException(
-        status_code=403,
-        detail="出题配置只能在本地回环地址修改；请在本机浏览器或本机 API 调用中保存。",
-    )
+    raise HTTPException(status_code=403, detail=message)
 
 
 def _cq_prompts_view(ontology_id: str, config: dict | None = None) -> dict:
@@ -4350,7 +4357,10 @@ def _source_ontology_target() -> tuple[Path, Path, str] | None:
 
 
 def _runtime_package_dir() -> Path | None:
-    """当前运行态领域包目录；拿不到就退回本体文件所在目录。"""
+    """当前运行态领域包目录；优先取请求级快照，拿不到才回退本体文件所在目录。"""
+    snap = _runtime_snapshot()
+    if snap.package_dir:
+        return Path(snap.package_dir)
     handle = DOMAINS.current()
     try:
         from config import load_config
@@ -4466,6 +4476,19 @@ def _advice_apply(item: dict):
         except HTTPException as exc:
             raise advice_disposition.ApplyBlocked(str(exc.detail), result) from exc
         candidate = None if imported else _record_source_candidate(item, saved)
+        # #622：采纳建议时确保资料 referenced_by 已登记（提交时已登记则幂等跳过）。
+        try:
+            refs = advice_diff.source_material_ids(item.get("source") or [])
+            package_dir = _materials_snapshot()[1]
+            if refs:
+                for file_id in refs:
+                    materials_store.add_reference(
+                        package_dir, file_id, str(item.get("id") or ""),
+                        domain_name=current_domain_name(),
+                        actor_type="human", actor="web",
+                    )
+        except Exception:  # noqa: BLE001 —— 回链是旁路，不反悔已完成的采纳
+            pass
         return {
             "preflight": result,
             "save": _advice_write_summary(saved),
@@ -5361,6 +5384,277 @@ def reload_ontology():
         "elapsed_ms": elapsed,
     }
 
+
+# ---------------- 资料管理（#622：领域包 materials/ 资产） ----------------
+
+
+@app.exception_handler(materials_store.MaterialError)
+async def _material_error(request, exc: materials_store.MaterialError):
+    """资料业务错误 → 结构化 detail（404 仅用于资料不存在，其余 400）。"""
+    status = 404 if exc.code == "NOT_FOUND" else 400
+    return JSONResponse(status_code=status, content={"detail": exc.payload()})
+
+
+def _materials_snapshot():
+    """资料接口的根：请求级快照里的当前安装领域包目录（#550 / #622）。"""
+    snap = _runtime_snapshot()
+    if not snap.domain_mode:
+        raise HTTPException(
+            status_code=400,
+            detail="当前为通用模式；资料管理仅在已安装领域下可用。",
+        )
+    if not snap.package_dir:
+        raise HTTPException(
+            status_code=400,
+            detail="当前领域没有可写的领域包目录（导入的本体不带资料区）。",
+        )
+    return snap, Path(snap.package_dir)
+
+
+def _check_material_epoch(request: Request, explicit: str = "") -> None:
+    """写操作落地前校验 epoch：旧 epoch 返回 409 + 当前领域名（#622）。"""
+    supplied = (
+        str(explicit or "").strip()
+        or str(request.headers.get("x-domain-epoch") or "").strip()
+        or str(request.query_params.get("epoch") or "").strip()
+    )
+    if not supplied:
+        return
+    snap = _runtime_snapshot()
+    if supplied != snap.epoch:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "EPOCH_MISMATCH",
+                "message": (
+                    f"领域已切换为 {snap.domain_name}（当前 epoch {snap.epoch}），"
+                    f"请求携带的旧 epoch {supplied} 已失效；请刷新资料页后重试。"
+                ),
+                "domain": snap.domain_name,
+                "current_domain": snap.domain_name,
+                "current_epoch": snap.epoch,
+                "epoch": supplied,
+            },
+        )
+
+
+def _materials_write_guard(request: Request, epoch: str = "") -> tuple[Any, Path]:
+    _require_loopback(
+        request,
+        message="资料的上传 / 删除 / 转换 / 标签修改只能在本地回环地址操作；请在本机工作台或本机 API 调用中执行。",
+    )
+    _check_material_epoch(request, epoch)
+    return _materials_snapshot()
+
+
+def _material_response(snap, payload: dict) -> dict:
+    return {**payload, "domain": snap.domain_name, "epoch": snap.epoch}
+
+
+@app.get(
+    "/api/domains/current/materials",
+    tags=["资料管理"],
+    summary="资料清单",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "当前领域资料台账（可按 format / track / tag / status 过滤），响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+def materials_list(
+    format: str = Query("", description="按格式过滤：txt / md / sql / json / docx / html / xlsx / csv / pdf。"),
+    track: str = Query("", description="按处理轨过滤：inline / convert。"),
+    tag: str = Query("", description="按标签精确过滤。"),
+    status: str = Query("", description="按转换状态过滤：native / converted / failed。"),
+):
+    """只读：列出资料；随请求级快照解析当前领域包。"""
+    snap, package_dir = _materials_snapshot()
+    data = materials_store.list_materials(
+        package_dir, format=format, track=track, tag=tag, status=status,
+    )
+    return _material_response(snap, data)
+
+
+@app.post(
+    "/api/domains/current/materials",
+    tags=["资料管理"],
+    summary="上传资料",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "登记结果：material 台账条目与 duplicate（sha256 幂等命中时为 true），响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+async def materials_upload(
+    request: Request,
+    file: UploadFile = File(..., description="待上传资料；支持 txt / md / sql / json / docx / html / xlsx / csv / pdf。"),
+    tags: str = Form("", description="可选标签，逗号分隔。"),
+    epoch: str = Form("", description="可选：前端持有的领域 epoch；不一致返回 409。"),
+):
+    """人工上传资料（仅回环来源）：扩展名 + magic bytes 嗅探，双轨处理，sha256 幂等。"""
+    snap, package_dir = _materials_write_guard(request, epoch)
+    payload = await file.read()
+    result = materials_store.add_material(
+        package_dir,
+        file.filename or "",
+        payload,
+        tags=tags,
+        domain_name=snap.domain_name,
+        actor_type="human",
+        actor="web",
+    )
+    return _material_response(snap, result)
+
+
+@app.get(
+    "/api/domains/current/materials/search",
+    tags=["资料管理"],
+    summary="检索资料",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "关键词级命中列表（含片段与命中位置），响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+def materials_search(
+    q: str = Query("", description="关键词（匹配编号 / 文件名 / 标签 / 正文；空串返回全部摘要）。"),
+    query: str = Query("", description="关键词别名（与 q 等价，q 优先）。"),
+    limit: int = Query(20, ge=1, le=200, description="返回条数上限（1–200）。"),
+    format: str = Query("", description="按格式过滤。"),
+    track: str = Query("", description="按处理轨过滤：inline / convert。"),
+):
+    """只读：关键词检索资料。"""
+    snap, package_dir = _materials_snapshot()
+    data = materials_store.search_materials(
+        package_dir, q or query, limit=limit, format=format, track=track,
+    )
+    return _material_response(snap, data)
+
+
+@app.get(
+    "/api/domains/current/materials/{file_id}",
+    tags=["资料管理"],
+    summary="资料详情",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "单份资料的完整台账条目，响应带 domain 与 epoch。",
+        },
+        **ERROR_404,
+    },
+)
+def materials_detail(file_id: str = ApiPath(..., description="资料编号（如 mat_0001）；不存在返回 404。")):
+    """只读：读台账中的单份资料。"""
+    snap, package_dir = _materials_snapshot()
+    item = materials_store.get_material(package_dir, file_id)
+    return _material_response(snap, {"material": item})
+
+
+@app.delete(
+    "/api/domains/current/materials/{file_id}",
+    tags=["资料管理"],
+    summary="删除资料",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "删除回执：被移除的台账条目，响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+def materials_delete(
+    request: Request,
+    file_id: str = ApiPath(..., description="资料编号（如 mat_0001）。"),
+    epoch: str = Query("", description="可选：前端持有的领域 epoch；不一致返回 409。"),
+):
+    """人工删除资料（仅回环来源）：台账 + raw + md + derived 一并移除。"""
+    snap, package_dir = _materials_write_guard(request, epoch)
+    result = materials_store.delete_material(
+        package_dir, file_id, domain_name=snap.domain_name,
+        actor_type="human", actor="web",
+    )
+    return _material_response(snap, result)
+
+
+@app.get(
+    "/api/domains/current/materials/{file_id}/content",
+    tags=["资料管理"],
+    summary="读取资料正文",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "资料正文：convert 轨默认读 md 产物（?format=raw 读原件），"
+                "inline 轨逐字返回原件文本；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_404,
+    },
+)
+def materials_content(
+    file_id: str = ApiPath(..., description="资料编号（如 mat_0001）。"),
+    format: str = Query("", description="读取形态：空 / md = 转换产物，raw = 原始件。"),
+):
+    """只读：返回可预览的资料正文。"""
+    snap, package_dir = _materials_snapshot()
+    result = materials_store.read_material(package_dir, file_id, format=format)
+    return _material_response(snap, result)
+
+
+@app.post(
+    "/api/domains/current/materials/{file_id}/convert",
+    tags=["资料管理"],
+    summary="重新转换资料",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "重新执行 convert 轨转换的结果（inline 轨拒绝），响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+def materials_convert(
+    request: Request,
+    file_id: str = ApiPath(..., description="资料编号（如 mat_0001）。"),
+    force: bool = Query(False, description="即使已是 converted 也强制重转。"),
+    epoch: str = Query("", description="可选：前端持有的领域 epoch；不一致返回 409。"),
+):
+    """人工触发资料重转（仅回环来源）。"""
+    snap, package_dir = _materials_write_guard(request, epoch)
+    result = materials_store.convert_material(
+        package_dir, file_id, domain_name=snap.domain_name,
+        actor_type="human", actor="web", force=force,
+    )
+    return _material_response(snap, result)
+
+
+@app.put(
+    "/api/domains/current/materials/{file_id}/tags",
+    tags=["资料管理"],
+    summary="更新资料标签",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "更新后的资料台账条目，响应带 domain 与 epoch。",
+        },
+        **ERROR_400,
+    },
+)
+def materials_tags(
+    request: Request,
+    file_id: str = ApiPath(..., description="资料编号（如 mat_0001）。"),
+    req: MaterialTagsRequest = Body(..., description="新的标签列表与可选 epoch。"),
+):
+    """人工修改资料标签（仅回环来源）。"""
+    snap, package_dir = _materials_write_guard(request, req.epoch)
+    result = materials_store.update_tags(package_dir, file_id, req.tags)
+    return _material_response(snap, result)
 
 # ---------------- 领域管理（P2：列表 / 重载 / 切换） ----------------
 

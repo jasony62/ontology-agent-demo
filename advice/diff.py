@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 # 编辑模型里允许出现、且可以由建议改动的键
@@ -239,33 +241,77 @@ def check_diff(engine, diff: Any) -> dict:
     return {"ok": not errors, "errors": errors, "warnings": warnings, "fields": fields}
 
 
-def check_source(engine, source: Any) -> dict:
-    """提议依据：必填、可核验；引用不存在的 IRI 判不通过。"""
+_MATERIAL_ID_RE = re.compile(r"^mat_\d+$")
+
+
+def _material_package_dir(engine, package_dir=None) -> Path | None:
+    """资料所在领域包目录：显式参数优先，否则取本体文件所在目录。"""
+    if package_dir is not None:
+        return Path(package_dir)
+    onto = str(getattr(engine, "onto_path", "") or "")
+    return Path(onto).resolve().parent if onto else None
+
+
+def source_material_ids(source: Any) -> list[str]:
+    """从依据中提取资料编号（去重、保持出现顺序），供提交后回写 referenced_by。"""
+    if not isinstance(source, list):
+        return []
+    out: list[str] = []
+    for entry in source:
+        ref = ""
+        if isinstance(entry, str):
+            if _MATERIAL_ID_RE.match(entry.strip()):
+                ref = entry.strip()
+        elif isinstance(entry, dict):
+            kind = str(entry.get("kind") or "").strip() or (
+                "material" if entry.get("source_doc") else "text"
+            )
+            if kind == "material":
+                ref = str(entry.get("ref") or entry.get("source_doc") or "").strip()
+        if ref and _MATERIAL_ID_RE.match(ref) and ref not in out:
+            out.append(ref)
+    return out
+
+
+def check_source(engine, source: Any, *, package_dir=None) -> dict:
+    """提议依据：必填、可核验；IRI 与资料编号（mat_0001）走存在性核验。
+
+    `source` 条目支持字符串或 `{kind, ref, note}`；#622 起 `kind` 增加
+    `material`：`mat_0001` 这类字符串会自动识别为资料引用，也可写
+    `{"kind": "material", "ref": "mat_0001"}` / `{"source_doc": "mat_0001"}`。
+    """
     errors: list[dict] = []
     if not isinstance(source, list) or not source:
         return {"ok": False, "errors": [_error("source", "必填：至少一条可核验的提议依据")], "items": []}
     items: list[dict] = []
+    m_package = _material_package_dir(engine, package_dir)
     for index, entry in enumerate(source):
         path = f"source[{index}]"
         if isinstance(entry, str):
-            entry = {"kind": "text", "ref": entry}
+            text_ref = entry.strip()
+            if _MATERIAL_ID_RE.match(text_ref):
+                entry = {"kind": "material", "ref": text_ref}
+            else:
+                entry = {"kind": "text", "ref": entry}
         if not isinstance(entry, dict):
             errors.append(_error(path, "必须是对象 {kind, ref, note} 或非空字符串"))
             continue
         # `verified` 是本函数的输出字段（#493）。它必须能原样回灌：MCP 提交把归一化后的
         # items 落进提案，采纳前的预检又用同一份 source 复检；若在此判非法，提交成功的
         # 建议永远过不了预检。传入值不被采信，下面一律按复算结果覆盖。
-        extra = [name for name in entry if name not in {"kind", "ref", "note", "verified"}]
+        extra = [name for name in entry if name not in {"kind", "ref", "note", "verified", "source_doc"}]
         for name in extra:
-            errors.append(_error(f"{path}.{name}", "不是依据的合法字段（kind / ref / note）"))
-        kind = str(entry.get("kind") or "text")
-        ref = str(entry.get("ref") or "").strip()
-        if kind not in {"iri", "text", "file"}:
-            errors.append(_error(f"{path}.kind", "kind 只接受 iri / text / file"))
+            errors.append(_error(f"{path}.{name}", "不是依据的合法字段（kind / ref / note / source_doc）"))
+        kind = str(entry.get("kind") or "").strip()
+        if not kind:
+            kind = "material" if entry.get("source_doc") else "text"
+        ref = str(entry.get("ref") or entry.get("source_doc") or "").strip()
+        if kind not in {"iri", "text", "file", "material"}:
+            errors.append(_error(f"{path}.kind", "kind 只接受 iri / text / file / material"))
         if not ref:
-            errors.append(_error(f"{path}.ref", "必填：写清依据来自哪条 IRI / 哪段文字 / 哪个文件"))
+            errors.append(_error(f"{path}.ref", "必填：写清依据来自哪条 IRI / 哪段文字 / 哪个文件 / 哪份资料"))
             continue
-        # #493：只有 IRI 走存在性核验；text/file 从未自动核验，不能默认 verified。
+        # #493：只有 IRI 与资料引用走存在性核验；text/file 从未自动核验，不能默认 verified。
         verified = False
         if kind == "iri":
             try:
@@ -280,6 +326,22 @@ def check_source(engine, source: Any) -> dict:
                 errors.append(_error(
                     f"{path}.ref",
                     f"引用的 IRI `{ref}` 在当前本体里不存在；请引用真实存在的实体或改用 kind=text。",
+                ))
+        elif kind == "material":
+            try:
+                from materials import store as materials_store
+
+                if m_package is None:
+                    raise materials_store.MaterialError("NOT_FOUND", "当前领域没有资料目录。")
+                materials_store.get_material(m_package, ref)
+                verified = True
+            except Exception:  # noqa: BLE001 —— 资料不存在 / 台账损坏都按未核验处理
+                verified = False
+            if not verified:
+                errors.append(_error(
+                    f"{path}.ref",
+                    f"引用的资料 `{ref}` 在当前领域资料台账中不存在；请先经 materials_list / "
+                    "materials_search 确认编号，或改用 kind=text。",
                 ))
         items.append({"kind": kind, "ref": ref, "note": str(entry.get("note") or ""), "verified": verified})
     return {"ok": not errors, "errors": errors, "items": items}

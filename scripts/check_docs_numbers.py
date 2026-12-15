@@ -105,10 +105,10 @@ def _mcp_tool_counts() -> dict[str, int]:
 
     工具数会随注册表漂移，与端点数一样是「可从代码推导的数字」，不该靠人眼。
     返回：
-      - `ontology`：`/mcp/ontology` 全部工具（领域 10 + 通用 16 + 建议 6 = 32）；
-      - `generic`：引擎通用工具（不含领域包与建议工具，16）；
+      - `ontology`：`/mcp/ontology` 全部工具（领域 10 + 通用 16 + 建议 8 + 资料 3 = 37）；
+      - `generic`：引擎通用工具（不含领域包与建议 / 资料工具，16）；
       - `cq`：`/mcp/cq`（18）；
-      - `imported`：导入态 `/mcp/ontology`（与 `generic` 同值，保留语义便于文档直接对号）。
+      - `imported`：导入态 `/mcp/ontology`（通用 16 + 建议 8 + 资料 3 = 27）。
     """
     import asyncio
     import importlib.util
@@ -136,6 +136,14 @@ def _mcp_tool_counts() -> dict[str, int]:
         module._ToolNameGuard(server), lambda: ENGINE,
         lambda: (handle.name, handle.name, []),
     )
+    materials_spec = importlib.util.spec_from_file_location(
+        "_docs_materials_tools", ROOT / "mcp" / "materials_tools.py")
+    materials_module = importlib.util.module_from_spec(materials_spec)
+    materials_spec.loader.exec_module(materials_module)
+    materials_module.register_tools(
+        module._ToolNameGuard(server),
+        lambda: {"domain": handle.name, "epoch": handle.epoch, "package_dir": None},
+    )
     ontology = len(asyncio.run(server.list_tools()))
 
     imported = module.build_server(
@@ -144,10 +152,14 @@ def _mcp_tool_counts() -> dict[str, int]:
     )
     module.register_status_tool(imported, lambda: {})
     generic = len(asyncio.run(imported.list_tools()))
-    # 导入态实际可用的 `/mcp/ontology`：通用 16 + 建议 6 = 22。
+    # 导入态实际可用的 `/mcp/ontology`：通用 16 + 建议 8 + 资料 3 = 27。
     advice_module.register_tools(
         module._ToolNameGuard(imported), lambda: ENGINE,
         lambda: (handle.name, handle.name, []),
+    )
+    materials_module.register_tools(
+        module._ToolNameGuard(imported),
+        lambda: {"domain": handle.name, "epoch": handle.epoch, "package_dir": None},
     )
     imported_count = len(asyncio.run(imported.list_tools()))
 

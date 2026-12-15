@@ -229,6 +229,27 @@ CQ 集（能力问题集）是「本体到底能不能回答业务问题」的�
 
 页面用法、资产上限、状态机与与 CQ 审核的区别见 [11 本体改进建议](manual/11-本体改进建议.md)。
 
+### 3.8 资料管理 `materials/`（#622）
+
+「资料管理」把制度文档 / 表格 / 导出文件变成智能体可检索、可引用、可写进建议依据的素材台账。
+与 `advice/`、`cq/` 同层级，是**框架级、领域无关**的实现；数据落在当前领域包的 **`materials/` 运行态资产目录**：
+
+```text
+domains/<name>/materials/          # 运行态资产（PACKAGE_RUNTIME_ASSET_DIRS，独立于 PACKAGE_DERIVED_DIRS）
+├── registry.json                  # 台账（file_id / sha256 / format / track / convert_status / tags / referenced_by）
+├── raw/                           # 上传原件（按 file_id 保存）
+├── md/                            # convert 轨 Markdown 产物
+└── derived/                       # 转换中间产物
+```
+
+- **双轨**：convert 轨（docx / html / xlsx / csv / pdf）转 Markdown（mammoth / markdownify / BeautifulSoup / openpyxl / pypdfium2，可配置降级 pypdf），失败标 `failed` 并记录失败环节；inline 轨（txt / md / sql / json）原文直读、逐字一致。格式识别结合扩展名与 magic bytes；白名单外 `INVALID_ARGUMENT`；转换失败不拖垮其他资料。
+- **幂等**：上传按 sha256 命中已有台账条目返回 `duplicate: true`，不重复入库。
+- **只写人工**：上传 / 删除 / 改标签 / 重转只在工作台、CLI（`ontologyctl materials`，第 14 组）与 REST 人工路径；MCP 只读三工具 `materials_list` / `materials_read` / `materials_search`。
+- **领域快照与 epoch**：所有响应带 `domain` / `epoch`；写操作必须携带当前 epoch（不一致返回 409 `EPOCH_MISMATCH`）。REST 通过请求级快照 ContextVar 解析当前领域包根目录。
+- **生命周期协同**：`package_content_hash` 排除 `materials/`；`install --force` 在备份之前迁移旧 `materials/`（staging 已有则不迁移）并校验台账完整性，失败中止且旧 target 不动；`domain uninstall` 先整体备份并返回 `materials_kept` 说明保留份数与位置。发布账本新增 `materials_id` 内容指纹，旧账本读侧归一 `null` 并附 `note`。
+- **建议与引用链**：`ontology_advice_submit` / `validate` 支持 `source_doc = mat_0001`（或 `mat_0001`）引用资料并回写 `referenced_by`；`ontology_advice_context` 带素材区块（空时「暂无素材」）；建议详情素材引用渲染 `#materials/mat_0001` 深链；建议页面第 05 问 MCP 工具清单带出资料工具。
+- **事件流**：`material_added` / `material_converted` / `material_removed` / `material_adopted`，透传 actor（`human/web`、`human/cli`、`agent/{actor}`）。
+
 ---
 
 ## 4. 为什么只有本体（.owl）不够：必须补充的业务信息
@@ -557,6 +578,17 @@ CQ 相关 REST 共 31 个路径 / 37 个方法，全部挂在 `/api/domains/curr
 
 **创建建议没有 REST 端点**：写路径只经 MCP（`ontology_advice_submit`），REST 只读、预检、处置。逐条说明见 [11 本体改进建议](manual/11-本体改进建议.md)。
 
+### 8.4.1 资料端点（框架级，任意本体可用，`/api/domains/current/materials/*`）
+
+资料管理共 8 条路由，全部带 `domain` / `epoch` 快照；写操作（上传 / 删除 / 改标签 / 重转）校验 epoch，旧 epoch 返回 409 `EPOCH_MISMATCH`（含 `current_domain` / `current_epoch`）：
+
+| 分组 | 覆盖操作 | 端点 |
+|---|---|---|
+| 读 | 清单、详情、关键词检索、读正文（convert 轨 Markdown / inline 逐字 / `format=raw` 原件） | `GET materials`、`GET materials/{file_id}`、`GET materials/search`、`GET materials/{file_id}/content` |
+| 人工写 | 上传（file + tags）、删除、改标签、重转 | `POST materials`、`DELETE materials/{file_id}`、`PUT materials/{file_id}/tags`、`POST materials/{file_id}/convert` |
+
+可配置项：`ONTOLOGY_MATERIALS_MAX_BYTES`（单文件上限）、PDF 后端降级（pypdfium2 → pypdf）。MCP 仅有只读三工具，不暴露写工具。详见 §3.8 与 [附录 · 速查表](manual/附录-速查表.md)。
+
 ### 8.5 写盘事务边界与事件溯源程度（#502）
 
 本体保存（`POST /api/ontology/save`）把「备份 → 写盘 → 重建引擎 → 审计追加」收进同一个请求边界：
@@ -582,11 +614,12 @@ CQ 相关 REST 共 31 个路径 / 37 个方法，全部挂在 `/api/domains/curr
 ## 9. MCP 接入（智能体直接调用，端口 9000）
 
 推理服务封装为标准 **MCP Server**（`mcp/mcp_server.py`，streamable-http），同进程双端点：
-`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8，合计 34）与 `/mcp/cq`（CQ 18），共 52 个工具；`/mcp` 是 `/mcp/ontology`
+`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3，合计 37）与 `/mcp/cq`（CQ 18），共 55 个工具；`/mcp` 是 `/mcp/ontology`
 的旧路径别名。两个端点共享同一 `get_engine()` 工厂与同一份 `cq_store`，不新起进程/引擎。
 
 `mcp/mcp_server.py` 是**通用出口层**（不含领域词汇）：10 个领域业务工具随领域包走
-（`domains/<name>/mcp.py` 的 `register_tools` 注册，见 5.3），15 个通用工具由引擎直接提供；
+（`domains/<name>/mcp.py` 的 `register_tools` 注册，见 5.3），16 个通用工具由引擎直接提供；
+建议工具由框架 `mcp/advice_tools.py` 注册（8 个），资料只读工具由 `mcp/materials_tools.py` 注册（3 个）；
 CQ 18 个工具由框架 `mcp/cq_tools.py` 独立注册，**不依赖领域包**（`--domain imported` 也可用）。
 
 - **10 个领域业务工具**（走适配器，默认 `domains/agent_task/mcp.py`）：capability_match /
@@ -598,8 +631,10 @@ CQ 18 个工具由框架 `mcp/cq_tools.py` 独立注册，**不依赖领域包**
 - **18 个 CQ 工具**（`/mcp/cq`）：cq_set_read / cq_set_write / cq_case_upsert / cq_case_remove /
   cq_locate / cq_validate / cq_author / cq_to_schema / cq_regression / cq_audit /
   cq_action_complete / cq_coverage / cq_decision / cq_agenda / cq_resume / cq_timeline / cq_training_write / cq_iteration_write。错误统一 `{ok: false, error: {code, message}}`。
-- **6 个建议工具**（`/mcp/ontology`，框架级）：ontology_advice_context / shape / validate / submit / resume / list。
-  这是智能体提交改进建议的唯一通道——人不用它，人只用页面与 REST 做预检和处置。字段形状、16 个禁用键与四动作状态机见 §3.7。
+- **8 个建议工具**（`/mcp/ontology`，框架级）：ontology_advice_context / shape / validate / submit / resume / list，
+  外加 advice_round_open / advice_round_close。这是智能体提交改进建议的唯一通道——人不用它，人只用页面与 REST 做预检和处置。字段形状、16 个禁用键与四动作状态机见 §3.7。
+- **3 个资料工具**（`/mcp/ontology`，框架级只读）：materials_list / materials_read / materials_search。
+  响应带 `domain` / `epoch`；上传 / 删除 / 改标签 / 重转仅在人工工作台或 CLI 操作，MCP 不提供写工具。详见 §3.8。
 
 调用护栏在同目录 `policy.py`（语义白名单门禁）与 `tool_guard.py`（预算熔断 / 循环拦截 /
 缓存复用 / 审计留痕），均随领域包配置，未启用时逐字节向后兼容。
@@ -776,6 +811,9 @@ adapter = create_adapter_ctx(ctx)   # 领域包唯一工厂：create_adapter_ctx
 │   ├── context.py                  #   只读上下文 / 处置回执
 │   ├── default_prompts.json        #   出厂提示词
 │   └── __init__.py                 #   纯导出
+├── materials/                      # 资料管理（框架级、领域无关，见 §3.8）
+│   ├── store.py                    #   台账 / sha256 幂等 / 检索 / 引用记录 / 事件流
+│   └── transfer.py                 #   双轨识别 + 转换（mammoth / markdownify / openpyxl / pypdfium2）
 ├── cq/                             # CQ 子系统（框架级、领域无关，17 个文件，见 §3.6）
 │   ├── cq_store.py                 #   题目定义权威存储（原子写 + 审计 jsonl）
 │   ├── cq_runner.py                #   LLM-free 回归执行器
@@ -797,13 +835,16 @@ adapter = create_adapter_ctx(ctx)   # 领域包唯一工厂：create_adapter_ctx
 │       ├── mcp.py                  #   领域 MCP 工具注册（10 个；CQ 工具已上移框架 /mcp/cq）
 │       ├── rules/                  #   SHACL 规则层（R2 委派 / R5 / R6 / R6a 复核候选，加载流水线执行）
 │       ├── shapes/                 #   SHACL 形状（G4 与 validate_shapes 用）
+│       ├── materials/              #   运行态资料资产（台账 + raw/md/derived，gitignore，重装保留）
 │       └── agent_task_ontology.owl #   本体定义
 ├── api/                            # REST API（FastAPI，:8000）
 │   ├── main.py                     #   路由、运行时快照、health / CQ / workspaces 端点
 │   ├── schemas.py / response_schemas.py  # 请求 / 响应模型（OpenAPI 数据源）
 │   └── workspaces.py               #   导入工作区身份（内容哈希复用）与分级清理
-├── mcp/                            # MCP Server（:9000，4 个文件）
+├── mcp/                            # MCP Server（:9000）
 │   ├── mcp_server.py               #   通用出口（--domain 动态加载领域工具）
+│   ├── advice_tools.py             #   /mcp/ontology 的建议工具（8 个，框架级）
+│   ├── materials_tools.py          #   /mcp/ontology 的资料只读工具（3 个，框架级）
 │   ├── cq_tools.py                 #   /mcp/cq 的 18 个 CQ 工具
 │   ├── policy.py                   #   语义白名单门禁
 │   └── tool_guard.py               #   调用护栏（预算 / 循环 / 缓存 / 审计）

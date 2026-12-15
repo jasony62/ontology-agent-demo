@@ -22,6 +22,7 @@ import AboutDialog from './components/AboutDialog';
 import OntologyEditor from './components/OntologyEditor';
 import DomainGuidePage from './components/DomainGuidePage';
 import CqPage from './components/CqPage';
+import MaterialsPage from './components/MaterialsPage';
 import OverflowMenu from './components/OverflowMenu';
 import WorkspaceSplit from './components/WorkspaceSplit';
 import type { WorkspaceTab } from './components/WorkspaceSplit';
@@ -63,15 +64,17 @@ export default function App() {
   const sysVersion = backendOk
     ? String(backendInfo?.system_version ?? '').trim()
     : '';
-  // 三个平级页面：图谱工作台 / 当前领域（正式单页，不用弹框）/ CQ 集。
+  // 四个平级页面：图谱工作台 / 当前领域（正式单页，不用弹框）/ CQ 集 / 资料（#622）。
   // #203：训练现场与时间线收进 CQ 集页内的「训练」标签，页头导航由 5 项收敛为 3 项；
   // 旧的 #cq-timeline / #cq-iterations 深链不做兼容跳转，一律落到默认页。
   // #344：首屏判断必须与下方 hashchange 同口径——`#cq/training`、`#cq/cases`
   // 都是 CQ 页深链，只认精确 `#cq` 会让分享链接冷启动落到图谱页。
-  const [page, setPage] = useState<'graph' | 'guide' | 'cq'>(() => {
+  // #622：`#materials/{file_id}` 是资料页深链（建议详情里的素材引用跳这里）。
+  const [page, setPage] = useState<'graph' | 'guide' | 'cq' | 'materials'>(() => {
     const hash = window.location.hash;
     if (hash === '#guide') return 'guide';
     if (hash === '#cq' || hash.startsWith('#cq/')) return 'cq';
+    if (hash === '#materials' || hash.startsWith('#materials/')) return 'materials';
     return 'graph';
   });
   // #137：首次引导收敛到「当前领域」页的一个「带我试一题」入口（一次真试跑），
@@ -83,6 +86,10 @@ export default function App() {
   const gotoCq = () => {
     setPage('cq');
     window.history.replaceState(null, '', '#cq');
+  };
+  const gotoMaterials = () => {
+    setPage('materials');
+    window.history.replaceState(null, '', '#materials');
   };
   const gotoGraph = () => {
     setPage('graph');
@@ -106,6 +113,7 @@ export default function App() {
       const hash = window.location.hash;
       if (hash === '#guide') setPage('guide');
       else if (hash === '#cq' || hash.startsWith('#cq/')) setPage('cq');
+      else if (hash === '#materials' || hash.startsWith('#materials/')) setPage('materials');
       else setPage('graph');
     };
     window.addEventListener('hashchange', onHashChange);
@@ -639,7 +647,7 @@ export default function App() {
           <h1>本体图谱工作台</h1>
           <span className="app-sub">本体推理 · OWL 2 RL</span>
         </div>
-        {/* 三个平级入口：内容区整页替换，不弹框、不加遮罩（#203 导航 5→3） */}
+        {/* 四个平级入口：内容区整页替换，不弹框、不加遮罩（#203 导航 5→3；#622 增第四页签「资料」） */}
         <nav className="app-nav" aria-label="页面切换">
           <button className={page === 'graph' ? 'active' : ''} onClick={gotoGraph}>
             图谱工作台
@@ -649,6 +657,9 @@ export default function App() {
           </button>
           <button className={page === 'cq' ? 'active' : ''} onClick={gotoCq}>
             CQ 集
+          </button>
+          <button className={page === 'materials' ? 'active' : ''} onClick={gotoMaterials}>
+            资料
           </button>
         </nav>
         {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签，
@@ -762,6 +773,7 @@ export default function App() {
             <button type="button" className="menu-nav-item" onClick={gotoGraph}>图谱工作台</button>
             <button type="button" className="menu-nav-item" onClick={gotoGuide}>当前领域</button>
             <button type="button" className="menu-nav-item" onClick={gotoCq}>CQ 集</button>
+            <button type="button" className="menu-nav-item" onClick={gotoMaterials}>资料</button>
             <button type="button" onClick={() => setImportOpen(true)}>导入本体</button>
             {ontologyMode === 'imported' && (
               <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>
@@ -824,6 +836,9 @@ export default function App() {
         ) : page === 'cq' ? (
           // key 跟着当前领域走：切领域后 CQ 集 / 训练现场 / 时间线一起按新身份重读，不跨领域串数据
           <CqPage key={`cq-${domainEpoch}`} />
+        ) : page === 'materials' ? (
+          // #622：key 同样跟着当前领域走，切领域后资料页按新身份重建、不沿用旧 epoch
+          <MaterialsPage key={`materials-${domainEpoch}`} />
         ) : (
           <>
             {ontologyMode === 'generic' && (

@@ -849,6 +849,10 @@ _EVENT_LABELS = {
     "advice_skipped": "零建议声明",
     "open_item_recorded": "未关项登记",
     "open_item_closed": "未关项关闭",
+    "material_added": "资料入库",
+    "material_converted": "资料转换",
+    "material_removed": "资料移除",
+    "material_adopted": "资料被引用",
 }
 
 # #513：建议动作的中文名；`kind` 原样保留动作码，只翻译展示与分类。
@@ -1007,6 +1011,24 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
         item_ref = str(content.get("item_ref") or "").strip()
         resolution = str(content.get("resolution") or "").strip()
         return f"未关项关闭：{item_ref}" + (f" — {resolution}" if resolution else "")
+    if event == "material_added":
+        file_id = str(content.get("file_id") or "")
+        fmt = str(content.get("format") or "")
+        track = str(content.get("track") or "")
+        return f"资料入库：{file_id}（{fmt} / {track}）"
+    if event == "material_converted":
+        file_id = str(content.get("file_id") or "")
+        status = str(content.get("status") or "")
+        stage = str(content.get("stage") or "").strip()
+        label = {"converted": "已转换", "failed": "转换失败"}.get(status, status or "转换")
+        return f"资料转换：{file_id} — {label}" + (f"（环节：{stage}）" if status == "failed" and stage else "")
+    if event == "material_removed":
+        file_id = str(content.get("file_id") or "")
+        return f"资料移除：{file_id}"
+    if event == "material_adopted":
+        file_id = str(content.get("file_id") or "")
+        proposal_id = str(content.get("proposal_id") or "").strip()
+        return f"资料被引用：{file_id}" + (f" → 建议 {proposal_id}" if proposal_id else "")
     # 兜底：至少给出事件名，绝不留「记录：」这种空冒号。
     label = _EVENT_LABELS.get(event, "事件")
     detail = str(content.get("summary") or content.get("reason") or "").strip()

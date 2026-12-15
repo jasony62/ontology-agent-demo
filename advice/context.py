@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from cq import cq_store
 
 from advice import diff as diff_mod
@@ -58,6 +60,51 @@ def _current_round(ontology_id: str) -> str:
         return ""
 
 
+def _materials_context(engine, limit: int = 20) -> dict:
+    """资料概况 + 清单摘要（#622）：空资料区如实返回「暂无素材」。只读。"""
+    onto = str(getattr(engine, "onto_path", "") or "")
+    package_dir = Path(onto).resolve().parent if onto else None
+    items: list[dict] = []
+    count = 0
+    error = ""
+    if package_dir is not None:
+        try:
+            from materials import store as materials_store
+
+            data = materials_store.list_materials(package_dir)
+            count = int(data.get("count") or 0)
+            items = [
+                {
+                    "file_id": item.get("file_id"),
+                    "filename": item.get("filename"),
+                    "format": item.get("format"),
+                    "track": item.get("track"),
+                    "convert_status": item.get("convert_status"),
+                    "chars": item.get("chars"),
+                    "tags": item.get("tags") or [],
+                    "referenced_by": item.get("referenced_by") or [],
+                }
+                for item in (data.get("materials") or [])[:limit]
+            ]
+        except Exception as exc:  # noqa: BLE001 —— 资料区块是增强信息，读不到不拖垮上下文
+            error = str(exc)
+    summary = "暂无素材" if count == 0 else f"共 {count} 份素材"
+    block = {
+        "count": count,
+        "summary": summary,
+        "items": items,
+        "truncated": count > len(items),
+        "hint": (
+            "用 materials_list / materials_search / materials_read 查看资料；"
+            "提交建议时在 source 中用 {kind:'material', ref:'mat_0001'} 引用素材，"
+            "审核人可在建议详情一键打开资料。"
+        ),
+    }
+    if error:
+        block["error"] = error
+    return block
+
+
 def context(engine, examples: list[dict], domain_name: str) -> dict:
     """组装智能体提建议前的只读上下文。"""
     ontology_id = identity(domain_name)
@@ -98,6 +145,7 @@ def context(engine, examples: list[dict], domain_name: str) -> dict:
         "prompt": prompt,
         "shape": diff_mod.shape_payload(engine),
         "referenceable": _referenceables(engine),
+        "materials": _materials_context(engine),
         "pending": {"count": len(pending), "ids": pending},
         # #544：智能体上下文仍只看待响应请求；但输出统一为任务单结构。
         "requests": [

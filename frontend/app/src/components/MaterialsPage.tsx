@@ -1,0 +1,672 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { marked } from 'marked';
+import { api, ApiError } from '../api/client';
+import type {
+  MaterialItem,
+  MaterialReadResponse,
+  MaterialSearchResponse,
+} from '../api/client';
+
+/**
+ * 资料页（#622）：领域包 `materials/` 资产的第四页签。
+ *
+ * - `#materials` 进入资料列表；`#materials/{file_id}` 深链直接打开被引资料
+ *   （建议详情里的素材引用就是这条链接）；
+ * - convert 轨默认用 marked 渲染 Markdown 预览，可切到源码；
+ *   inline 轨直接等宽显示 raw 原文（与上传原件逐字一致）；
+ * - 上传 / 删除 / 改标签 / 重转是人工写操作，MCP 只有只读三工具；
+ * - 写操作带当前领域 epoch，领域切换后旧 epoch 的写请求返回 409，
+ *   页面提示当前领域名并刷新当前领域资料。
+ */
+
+type Feedback = { kind: 'ok' | 'error'; text: string };
+type ViewMode = 'rendered' | 'source';
+
+const STATUS_LABELS: Record<string, string> = {
+  native: '原文直读',
+  converted: '已转换',
+  failed: '转换失败',
+};
+
+function statusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
+function parseMaterialHash(): string {
+  const hash = String(window.location.hash || '');
+  if (hash !== '#materials' && !hash.startsWith('#materials/')) return '';
+  const raw = hash.replace(/^#materials\/?/, '');
+  const [segment] = raw.split('?');
+  try {
+    return decodeURIComponent(segment || '').trim();
+  } catch {
+    return (segment || '').trim();
+  }
+}
+
+function materialHash(fileId: string): string {
+  return fileId ? `#materials/${encodeURIComponent(fileId)}` : '#materials';
+}
+
+function errorDetail(err: unknown): Record<string, unknown> {
+  if (err instanceof ApiError && err.detail && typeof err.detail === 'object') {
+    return err.detail as Record<string, unknown>;
+  }
+  return {};
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof ApiError) {
+    const detail = errorDetail(err);
+    if (err.code === 'EPOCH_MISMATCH' || detail.code === 'EPOCH_MISMATCH') {
+      const current = String(detail.current_domain || detail.domain || '当前领域');
+      return `领域已切换为 ${current}，旧领域的资料页已失效；已刷新当前领域资料，请重试。`;
+    }
+    return err.message;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** 本地 Markdown 渲染：去掉脚本与事件属性，避免上传文档带入可执行内容。 */
+function renderMarkdown(source: string): string {
+  let raw = '';
+  try {
+    const parsed = marked.parse(source, { async: false, gfm: true });
+    raw = typeof parsed === 'string' ? parsed : '';
+  } catch {
+    return '';
+  }
+  try {
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+    doc.querySelectorAll('script, style, iframe, object, embed').forEach((node) => node.remove());
+    doc.querySelectorAll('*').forEach((node) => {
+      for (const attr of Array.from(node.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on')) node.removeAttribute(attr.name);
+        if ((name === 'href' || name === 'src') && /^\s*javascript:/i.test(attr.value)) {
+          node.removeAttribute(attr.name);
+        }
+      }
+    });
+    return doc.body.innerHTML;
+  } catch {
+    return raw;
+  }
+}
+
+export default function MaterialsPage() {
+  const [items, setItems] = useState<MaterialItem[]>([]);
+  const [domain, setDomain] = useState('');
+  const [epoch, setEpoch] = useState('');
+  const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState('');
+  const [selectedId, setSelectedId] = useState<string>(() => parseMaterialHash());
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchResult, setSearchResult] = useState<MaterialSearchResponse | null>(null);
+  const [searchError, setSearchError] = useState('');
+
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTags, setUploadTags] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [busyAction, setBusyAction] = useState<'' | 'delete' | 'tags' | 'convert'>('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState('');
+
+  const [content, setContent] = useState<MaterialReadResponse | null>(null);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState('');
+  const [contentRev, setContentRev] = useState(0);
+  const [viewMode, setViewMode] = useState<ViewMode>('rendered');
+
+  const loadList = useCallback(async () => {
+    setListLoading(true);
+    setListError('');
+    try {
+      const res = await api.materialsList();
+      setItems(res.materials ?? []);
+      setDomain(res.domain || '');
+      setEpoch(res.epoch || '');
+    } catch (err) {
+      setListError(describeError(err));
+    } finally {
+      setListLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  // #materials/{file_id} 深链：冷启动由初始 state 解析；页内点击建议里的深链走 hashchange。
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = String(window.location.hash || '');
+      if (hash !== '#materials' && !hash.startsWith('#materials/')) return;
+      setSelectedId(parseMaterialHash());
+      setConfirmDeleteId(null);
+      setFeedback(null);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const selectMaterial = useCallback((fileId: string) => {
+    setSelectedId(fileId);
+    setConfirmDeleteId(null);
+    setFeedback(null);
+    const nextHash = materialHash(fileId);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
+
+  useEffect(() => {
+    setViewMode('rendered');
+    setContentError('');
+    if (!selectedId) {
+      setContent(null);
+      setContentLoading(false);
+      return;
+    }
+    let alive = true;
+    setContentLoading(true);
+    api.materialsContent(selectedId)
+      .then((data) => {
+        if (!alive) return;
+        setContent(data);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setContent(null);
+        const detail = errorDetail(err);
+        if (err instanceof ApiError && detail.code === 'NOT_FOUND') {
+          setContentError(`资料不存在：${selectedId}（可能已被删除，或不在当前领域）。`);
+        } else {
+          setContentError(describeError(err));
+        }
+      })
+      .finally(() => {
+        if (alive) setContentLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedId, contentRev]);
+
+  const selectedFromList = useMemo(
+    () => items.find((item) => item.file_id === selectedId) ?? null,
+    [items, selectedId],
+  );
+  const active: MaterialItem | null = selectedFromList ?? content?.material ?? null;
+  const activeTagsKey = active ? active.tags.join('\u0000') : '';
+
+  useEffect(() => {
+    setTagDraft(activeTagsKey ? activeTagsKey.split('\u0000').join(', ') : '');
+  }, [selectedId, activeTagsKey]);
+
+  const reportError = useCallback(async (err: unknown) => {
+    setFeedback({ kind: 'error', text: describeError(err) });
+    if (err instanceof ApiError && err.code === 'EPOCH_MISMATCH') {
+      await loadList();
+    }
+  }, [loadList]);
+
+  const runSearch = async (event: FormEvent) => {
+    event.preventDefault();
+    const q = query.trim();
+    setSearchError('');
+    if (!q) {
+      setSearchResult(null);
+      return;
+    }
+    setSearching(true);
+    try {
+      const res = await api.materialsSearch(q);
+      setSearchResult(res);
+    } catch (err) {
+      setSearchError(describeError(err));
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const clearSearch = () => {
+    setQuery('');
+    setSearchResult(null);
+    setSearchError('');
+  };
+
+  const handleUpload = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!uploadFile) {
+      setFeedback({ kind: 'error', text: '请先选择要上传的文件。' });
+      return;
+    }
+    setUploading(true);
+    setFeedback(null);
+    try {
+      const res = await api.materialsUpload(uploadFile, {
+        tags: uploadTags.trim(),
+        epoch,
+      });
+      await loadList();
+      setUploadFile(null);
+      setUploadTags('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (res.material.file_id === selectedId) {
+        setContentRev((value) => value + 1);
+      } else {
+        selectMaterial(res.material.file_id);
+      }
+      setFeedback({
+        kind: 'ok',
+        text: res.duplicate
+          ? `已存在相同文件（sha256 幂等命中）：${res.material.file_id}`
+          : `已上传：${res.material.file_id}（${statusLabel(res.material.convert_status)}）`,
+      });
+    } catch (err) {
+      const detail = errorDetail(err);
+      const failedId = typeof detail.file_id === 'string' ? detail.file_id : '';
+      if (err instanceof ApiError && err.code === 'CONVERSION_FAILED' && failedId) {
+        await loadList();
+        selectMaterial(failedId);
+      }
+      await reportError(err);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDelete = async (fileId: string) => {
+    setBusyAction('delete');
+    setFeedback(null);
+    try {
+      await api.materialsDelete(fileId, epoch);
+      setConfirmDeleteId(null);
+      await loadList();
+      if (selectedId === fileId) {
+        setSelectedId('');
+        setContent(null);
+        window.history.replaceState(null, '', '#materials');
+      }
+      setFeedback({ kind: 'ok', text: `已删除 ${fileId}。` });
+    } catch (err) {
+      await reportError(err);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleSaveTags = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedId) return;
+    const tags = tagDraft.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+    setBusyAction('tags');
+    setFeedback(null);
+    try {
+      await api.materialsUpdateTags(selectedId, tags, epoch);
+      await loadList();
+      setFeedback({ kind: 'ok', text: `已更新 ${selectedId} 的标签。` });
+    } catch (err) {
+      await reportError(err);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleConvert = async (fileId: string) => {
+    setBusyAction('convert');
+    setFeedback(null);
+    try {
+      const res = await api.materialsConvert(fileId, epoch, true);
+      await loadList();
+      setContentRev((value) => value + 1);
+      setFeedback({
+        kind: 'ok',
+        text: res.unchanged ? `${fileId} 无需重转。` : `已重新转换 ${fileId}。`,
+      });
+    } catch (err) {
+      await loadList();
+      setContentRev((value) => value + 1);
+      await reportError(err);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const renderedHtml = useMemo(() => {
+    if (!content || content.content_base64) return '';
+    if ((active?.track || content.track) !== 'convert') return '';
+    if (viewMode !== 'rendered') return '';
+    return renderMarkdown(content.content);
+  }, [active?.track, content, viewMode]);
+
+  const track = active?.track || content?.track || '';
+  const busy = busyAction !== '' || uploading;
+
+  return (
+    <section className="materials-page" aria-label="资料管理">
+      <header className="materials-head">
+        <div>
+          <h2>资料管理</h2>
+          <p className="materials-meta">
+            当前领域 <code>{domain || '—'}</code> · 资料 {items.length} 份 · 上传 / 删除仅人工操作，
+            智能体经 MCP 只读（<code>materials_list</code> / <code>materials_read</code> /{' '}
+            <code>materials_search</code>）。
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn secondary"
+          onClick={() => void loadList()}
+          disabled={listLoading}
+        >
+          刷新
+        </button>
+      </header>
+
+      {feedback && (
+        <div
+          className={`materials-feedback${feedback.kind === 'error' ? ' error' : ''}`}
+          role={feedback.kind === 'error' ? 'alert' : 'status'}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            title="关闭提示"
+            onClick={() => setFeedback(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="materials-layout">
+        <aside className="materials-side panel">
+          <form className="materials-search" onSubmit={runSearch}>
+            <input
+              aria-label="搜索资料"
+              placeholder="搜索编号 / 文件名 / 标签 / 正文"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <button className="btn" type="submit" disabled={searching}>
+              {searching ? '搜索中…' : '搜索'}
+            </button>
+            {searchResult && (
+              <button type="button" className="btn link" onClick={clearSearch}>
+                清除搜索
+              </button>
+            )}
+          </form>
+          {searchError && <div className="materials-error" role="alert">{searchError}</div>}
+
+          {searchResult ? (
+            <div className="materials-list" aria-label="搜索结果">
+              <p className="materials-meta">
+                “{searchResult.query}” 命中 {searchResult.count} 条
+                {searchResult.truncated ? '（已截断）' : ''}
+              </p>
+              {searchResult.materials.length === 0 ? (
+                <p className="materials-empty">没有匹配的资料。</p>
+              ) : searchResult.materials.map((hit) => (
+                <button
+                  key={hit.file_id}
+                  type="button"
+                  className={`materials-item${selectedId === hit.file_id ? ' active' : ''}`}
+                  onClick={() => selectMaterial(hit.file_id)}
+                >
+                  <span className="materials-item-title">
+                    <code>{hit.file_id}</code>
+                    <span>{hit.filename}</span>
+                  </span>
+                  <span className="materials-item-badges">
+                    <span className="materials-badge">{hit.format}</span>
+                    <span className="materials-badge">{hit.track === 'inline' ? 'inline 直读' : 'convert 转码'}</span>
+                    <span className={`materials-badge ${hit.convert_status}`}>
+                      {statusLabel(hit.convert_status)}
+                    </span>
+                  </span>
+                  {hit.snippet && <span className="materials-snippet">{hit.snippet}</span>}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="materials-list" aria-label="资料列表">
+              {listLoading && items.length === 0 && (
+                <p className="materials-muted">正在读取资料台账…</p>
+              )}
+              {listError && (
+                <div className="materials-error" role="alert">
+                  {listError}
+                  <button type="button" className="btn link" onClick={() => void loadList()}>
+                    重试
+                  </button>
+                </div>
+              )}
+              {!listLoading && !listError && items.length === 0 && (
+                <p className="materials-empty">
+                  还没有资料。上传业务文档后，智能体就能经 MCP 检索并引用。
+                </p>
+              )}
+              {items.map((item) => (
+                <button
+                  key={item.file_id}
+                  type="button"
+                  className={`materials-item${selectedId === item.file_id ? ' active' : ''}`}
+                  onClick={() => selectMaterial(item.file_id)}
+                >
+                  <span className="materials-item-title">
+                    <code>{item.file_id}</code>
+                    <span>{item.filename}</span>
+                  </span>
+                  <span className="materials-item-badges">
+                    <span className="materials-badge">{item.format}</span>
+                    <span className="materials-badge">
+                      {item.track === 'inline' ? 'inline 直读' : 'convert 转码'}
+                    </span>
+                    <span className={`materials-badge ${item.convert_status}`}>
+                      {statusLabel(item.convert_status)}
+                    </span>
+                  </span>
+                  <span className="materials-item-meta">
+                    {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
+                    {item.referenced_by.length > 0 ? ` · 被引用 ${item.referenced_by.length}` : ''}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <form className="materials-upload" onSubmit={handleUpload}>
+            <h3>上传资料</h3>
+            <p className="materials-muted">
+              支持 txt / md / sql / json（inline 直读）与 docx / html / xlsx / csv / pdf（convert 转 Markdown）。
+            </p>
+            <label className="field">
+              <span>文件</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                aria-label="选择资料文件"
+                onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
+              />
+            </label>
+            <label className="field">
+              <span>标签（逗号分隔，选填）</span>
+              <input
+                aria-label="上传标签"
+                value={uploadTags}
+                onChange={(event) => setUploadTags(event.target.value)}
+              />
+            </label>
+            <button className="btn" type="submit" disabled={uploading || !uploadFile}>
+              {uploading ? '上传中…' : '上传资料'}
+            </button>
+          </form>
+        </aside>
+
+        <section className="materials-detail panel" aria-label="资料详情">
+          {!selectedId ? (
+            <p className="materials-empty">
+              从左侧选择一份资料查看正文；也可以用 <code>#materials/mat_0001</code> 深链直接打开。
+            </p>
+          ) : (
+            <>
+              <header className="materials-detail-head">
+                <div>
+                  <h3>
+                    <code>{selectedId}</code>
+                    {active ? ` ${active.filename}` : ''}
+                  </h3>
+                  {active && (
+                    <p className="materials-meta">
+                      {active.format} · {active.track === 'inline' ? 'inline 直读轨' : 'convert 转码轨'} ·{' '}
+                      {statusLabel(active.convert_status)} · {active.chars} 字
+                      {active.tags.length > 0 ? ` · 标签：${active.tags.join('、')}` : ''}
+                    </p>
+                  )}
+                </div>
+                <div className="materials-detail-actions">
+                  {active?.track === 'convert' && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() => void handleConvert(active.file_id)}
+                    >
+                      {busyAction === 'convert' ? '转换中…' : '重新转换'}
+                    </button>
+                  )}
+                  {confirmDeleteId === selectedId ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        disabled={busy}
+                        onClick={() => void handleDelete(selectedId)}
+                      >
+                        {busyAction === 'delete' ? '删除中…' : '确认删除'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        disabled={busyAction === 'delete'}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteId(selectedId)}
+                    >
+                      删除
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              {active?.convert_status === 'failed' && (
+                <div className="materials-failed" role="alert">
+                  转换失败（环节：{active.convert_stage || '未知'}）：
+                  {active.convert_error || '未记录原因'}。可修复原件后重新上传，或点击「重新转换」重试。
+                </div>
+              )}
+              {active && active.referenced_by.length > 0 && (
+                <p className="materials-meta">
+                  已被建议引用：
+                  {active.referenced_by.map((id) => (
+                    <code key={id} className="materials-ref-id">{id}</code>
+                  ))}
+                </p>
+              )}
+              {active?.note && <p className="materials-meta">{active.note}</p>}
+
+              {active && (
+                <form className="materials-tags" onSubmit={handleSaveTags}>
+                  <label className="field">
+                    <span>标签（逗号分隔）</span>
+                    <input
+                      aria-label="资料标签"
+                      value={tagDraft}
+                      onChange={(event) => setTagDraft(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="btn secondary"
+                    disabled={busy}
+                  >
+                    {busyAction === 'tags' ? '保存中…' : '保存标签'}
+                  </button>
+                </form>
+              )}
+
+              {track === 'convert' ? (
+                <div className="materials-toolbar">
+                  <div className="materials-view-toggle" role="group" aria-label="正文视图">
+                    <button
+                      type="button"
+                      className={viewMode === 'rendered' ? 'active' : ''}
+                      aria-pressed={viewMode === 'rendered'}
+                      onClick={() => setViewMode('rendered')}
+                    >
+                      预览
+                    </button>
+                    <button
+                      type="button"
+                      className={viewMode === 'source' ? 'active' : ''}
+                      aria-pressed={viewMode === 'source'}
+                      onClick={() => setViewMode('source')}
+                    >
+                      源码
+                    </button>
+                  </div>
+                  <span className="materials-meta">
+                    {content && track === 'convert'
+                      ? (content.source === 'md' ? '转换产物（Markdown）' : '原始件')
+                      : '转换产物（Markdown）'}
+                  </span>
+                </div>
+              ) : track === 'inline' ? (
+                <p className="materials-meta">inline 直读：正文与原始件逐字一致，不做转码。</p>
+              ) : null}
+
+              {contentLoading ? (
+                <p className="materials-muted">正在读取正文…</p>
+              ) : contentError ? (
+                <div className="materials-error" role="alert">{contentError}</div>
+              ) : content ? (
+                content.content_base64 ? (
+                  <div className="materials-error">
+                    该原始件为二进制内容（base64），无法文本预览。
+                  </div>
+                ) : track === 'convert' && viewMode === 'rendered' ? (
+                  <div
+                    className="materials-markdown"
+                    dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                  />
+                ) : (
+                  <pre className="materials-source" data-track={track || content.track}>
+                    {content.content}
+                  </pre>
+                )
+              ) : null}
+            </>
+          )}
+        </section>
+      </div>
+    </section>
+  );
+}

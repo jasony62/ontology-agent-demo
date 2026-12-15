@@ -29,8 +29,9 @@
 | ---- | ---- | ---- |
 | **OWL 2 RL 推理引擎** | 加载 OWL 本体并物化推理；SPARQL / 类层次 / 个体 / 属性查询 | `scripts/query.py classes --local` |
 | **业务规则 R1 / R2 / R2a / R2b / R5 / R6** | 能力匹配、任务委派、认证有效期、担责判定、人工介入、双人复核与复核候选；R4 合规冲突由适配器在分配时校验。规则层可审查、可改口径，输出可解释推导链 | `make demo` |
-| **REST API** | 104 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
-| **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8）与 `/mcp/cq`（CQ 18），合计 52，智能体（豆包等）一行配置接入 | `make mcp` |
+| **REST API** | 112 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
+| **资料管理** | 领域包 `materials/` 资产：docx / html / xlsx / csv / pdf 转 Markdown、txt / md / sql / json 原文直读；sha256 幂等、关键词检索、台账与生命周期协同（重装保留） | 页头「资料」/ `ontologyctl materials --help` |
+| **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3）与 `/mcp/cq`（CQ 18），合计 55，智能体（豆包等）一行配置接入 | `make mcp` |
 | **当前领域单页** | 六问导航：定位 / 能问什么 / 能做什么 / 凭什么可信 / 怎么接入 / 现在跑的是哪一份；示例题按「看一次编排 / 预测一次变化 / 其余示例」分组 | 页头「当前领域」 |
 | **CQ 集页** | 题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit） | 页头「CQ 集」 |
 | **图谱工作台** | React 工作台：三档视图图谱、OWL 源码查看、导入导出、图谱右侧编辑框（草图预览）+ 在线编辑（写盘） | `npm run dev` |
@@ -119,6 +120,8 @@ make demo                                  # 按顺序跑一遍核心接口（�
 .venv/bin/python scripts/ontologyctl.py commit -m "新增合规任务"   # 本体变更入 git 并打 tag
 .venv/bin/python scripts/ontologyctl.py rollback   # 回滚最近本体 tag（可指定 tag）并 reload
 .venv/bin/python scripts/ontologyctl.py log        # git log + 服务 changelog + tags
+.venv/bin/python scripts/ontologyctl.py materials add ./制度说明.docx --tags 制度   # 上传资料（人工写操作）
+.venv/bin/python scripts/ontologyctl.py materials list                              # 台账 / 检索 / 读正文 / 重转
 ```
 
 环境变量：`DOUBAO_API_BASE`（API 地址，默认 `http://127.0.0.1:8000`）、`ONTOLOGY_GIT_ROOT`（git 仓库根，默认项目根）。
@@ -129,13 +132,14 @@ make demo                                  # 按顺序跑一遍核心接口（�
 bash scripts/backup.sh        # 核心 .owl + extensions/ → backups/<时间戳>/（已被 .gitignore 忽略）
 ```
 
-## 前端应用（三个页面）
+## 前端应用（四个页面）
 
-`frontend/app/` 是基于 [Microsoft Ontology-Playground](https://github.com/microsoft/Ontology-Playground)（MIT）代码实现的功能完整前端：
+`frontend/app/` 是基于 [Microsoft Ontology-Playground](https://github.com/Microsoft/Ontology-Playground)（MIT）代码实现的功能完整前端：
 
 - **图谱工作台**：Cytoscape.js 交互图谱，三档视图——原始的 / 推理全貌（默认）/ 推理新增；推理新增边以虚线+独立色标注
 - **当前领域单页**：与图谱工作台平级的正式页面，按六问回答「这个包能替我做什么」——定位 / 覆盖范围 / 明确不做什么 / 能力用途（来自 `guide.json`）+ 运行态实测 + 对账；示例题可直接试跑（只读）或给出写盘请求预览，全部数据来自 `GET /api/domains/current/guide`；导入自定义本体后本页整体切成「导入的本体」的只读说明
 - **CQ 集页**：与上两页平级，回答「这份本体答得上什么」——题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit）；REST 与 MCP `/mcp/cq` 共用同一份数据，字段规格见 [09 CQ 集管理](docs/manual/09-CQ集管理.md)
+- **资料页**：第四页签，上传 / 列表 / 检索 / 读正文 / 改标签 / 删除 / 重转；convert 轨以 Markdown 渲染并可切源码，inline 轨等宽直读原文；`#materials/{file_id}` 深链可直接打开建议引用的素材；上传 / 删除仅人工操作，智能体经 MCP `materials_list` / `materials_read` / `materials_search` 只读消费
   - 页内两个标签：「题目」是上面的题库；「训练」是训练现场（首屏：状态 / 缺口 / 待决卡片 + 点选项或自由文本反馈）与下方只读时间线（训练事件 + 审计 + 回归历史 + 迭代档案四源聚合），「迭代」是时间线里的筛选按钮，显示迭代档案的业务话 / 变更摘要 / 闸门快照，TTL 全文折叠为附件
 - **OWL 源码**：RDF/XML 源码语法高亮只读查看，可下载原始文件；编辑请用「在线编辑本体定义」
 - **导入 / 导出**：拖拽上传 `.owl`/`.rdf` 解析展示，导入即切换为「导入的本体」只读领域（说明 / 能力 / 示例题 / 页头一起换）；导出当前模型（RDF/XML）或物化后本体（Turtle / RDF/XML）
@@ -166,7 +170,7 @@ npm run build               # 产物 frontend/app/dist
 ```
 浏览器前端 / 工作台               智能体（豆包等，经 MCP 接入）
         │                                │
-        │ REST /api/*                    │ MCP 工具调用（30 个）
+        │ REST /api/*                    │ MCP 工具调用（55 个）
         ▼                                ▼
 推理 API（api/main.py · FastAPI）   MCP Server（mcp/mcp_server.py · :9000）
         └────────────── 共享同一运行态 ──────────────┘
@@ -428,6 +432,11 @@ adapter = AgentTaskAdapter(get_engine(), DEFAULT_CONFIG.update(
     `property_values` / `infer` / `explain_proof` / `predefined_queries` / `run_predefined_query` /
     `active_facts` / `guard_status` / `pipeline_gate` / `run_rules` / `list_rules` / `merge_check` /
     `mcp_status`（MCP 自省：当前领域 / 来源 / 工具数 / 可切换领域）
+  - **建议工具 8 个**（框架级，随本体走）：`ontology_advice_context` / `shape` / `validate` / `submit` /
+    `resume` / `list`，加 `advice_round_open` / `advice_round_close`；`ontology_advice_submit` 支持
+    `source_doc = mat_0001` 引用资料，`ontology_advice_context` 带当前领域素材区块
+  - **资料工具 3 个**（只读，框架级）：`materials_list` / `materials_read` / `materials_search`；响应带
+    `domain` 与 `epoch`，领域切换后旧 epoch 的写请求返回 409；上传 / 删除 / 重转只在人工工作台或 CLI 操作
 - `/mcp/cq`——CQ 集全生命周期 + 训练过程（框架级，**不依赖领域包**，导入裸 OWL 也可用）：
   `cq_set_read` / `cq_set_write` / `cq_case_upsert` / `cq_case_remove` / `cq_locate` /
   `cq_validate` / `cq_author` / `cq_to_schema` / `cq_regression` / `cq_audit` /
@@ -440,7 +449,7 @@ CQ 工具与本体端点共享同一个 `get_engine()` 工厂和同一份 `cq_st
 调用护栏在同目录 `policy.py`（语义白名单门禁）与 `tool_guard.py`（预算熔断 / 循环拦截 /
 缓存复用 / 审计留痕），均随领域包配置，未启用时逐字节向后兼容。
 **换领域时领域工具随之更换**：有 `mcp.py` 的领域注册自有工具；未提供 `mcp.py` 的领域只注册
-引擎通用工具，其自有能力仍可通过 REST 调用；`/mcp/cq` 始终可用。`--domain imported`
+引擎通用工具与框架级建议 / 资料工具，其自有能力仍可通过 REST 调用；`/mcp/cq` 始终可用。`--domain imported`
 直接绑定当前导入的本体，不需要任何领域包。
 
 ```bash

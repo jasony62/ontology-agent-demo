@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **资料管理模块（#622）**：新增框架级 `materials/`（`store.py` 台账/幂等/检索/引用/事件流 + `transfer.py` 双轨识别与转换），资料落在当前领域包 `materials/`（`registry.json` + `raw/` + `md/` + `derived/`，属独立运行态资产目录，不计入 `package_content_hash`）。convert 轨把 docx / html / xlsx / csv / pdf 转成 Markdown（mammoth / markdownify / BeautifulSoup / openpyxl / pypdfium2，可配置降级 pypdf；失败标 `failed` 并记录失败环节，不拖垮其他资料），inline 轨 txt / md / sql / json 原文直读；格式识别结合扩展名与 magic bytes，白名单外 `INVALID_ARGUMENT`；上传按 sha256 幂等（`duplicate: true`）。四面入口：① REST 8 条 `/api/domains/current/materials*` 路由（清单 / 上传 / 详情 / 检索 / 正文 / 重转 / 标签 / 删除），响应带 `domain` / `epoch`，写操作旧 epoch 返回 409 `EPOCH_MISMATCH`（含 `current_domain` / `current_epoch`）；② MCP `/mcp/ontology` 新增只读三工具 `materials_list` / `materials_read` / `materials_search`（`mcp/materials_tools.py`）；③ CLI 第 14 组 `ontologyctl materials add/list/read/search/convert`；④ 前端第四页签「资料」`#materials` 与 `#materials/{file_id}` 深链，convert 轨以 marked 渲染并清理脚本并可切源码，inline 轨等宽直读，上传/删除二次确认，页签按 `domainEpoch` 重建 key。
+- **资料生命周期与发布账本协同（#622）**：`PACKAGE_RUNTIME_ASSET_DIRS = ("materials",)` 独立于 `PACKAGE_DERIVED_DIRS`；`install --force` 在备份之前迁移旧 `materials/`（staging 已有则不迁移）并校验台账完整性，失败中止且旧 target 不动；`domain uninstall` 先整体备份并返回 `materials_kept` 与文案；发布账本条目新增 `materials_id` 内容指纹，旧账本缺该字段时读侧归一 `null` 并经 `note` 说明（不改写历史文件）；事件流新增 `material_added` / `material_converted` / `material_removed` / `material_adopted` 并透传 actor。
+- **建议引用资料链（#622）**：`ontology_advice_submit` / `ontology_advice_validate` 支持 `source_doc = mat_0001`（或直接 `mat_0001` / `{kind: "material"}`）引用当前领域资料台账并做存在性核验，提交后回写 `referenced_by`；`ontology_advice_context` 带素材区块（空时「暂无素材」）；建议详情素材引用渲染为 `#materials/mat_0001` 深链；当前领域说明页 05 区 MCP 工具清单带出资料三工具并补全建议工具为 8 个（含 `advice_round_open` / `advice_round_close`）。
+- **依赖与文档同步（#622）**：`requirements.txt` / `pyproject.toml` 新增 mammoth、markdownify、beautifulsoup4、openpyxl、pypdfium2、pypdf（`packages.find` 加 `advice*`、`materials*`）；前端新增 `marked ^18.4.2`。README、CONTRIBUTING、手册 02/03/06/11/附录、MCP 指南与架构图、`docs/DESIGN.md` 同步端点数（112）、MCP 工具数（55 = 本体 37 + CQ 18）、资料 CLI / REST / MCP 工具表与发布账本字段说明；新增专项测试 `tests/test_materials.py` 与前端 `MaterialsPage.test.tsx` / `OntologyProposalCard.test.tsx`，回归基线更新为后端 1557 / 前端 542。
+
 ## [0.13.7] - 2026-12-15
 
 ### Added

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "description": "语义抽取出厂提示词。schema / contract / output_format 为框架只读段（由 extraction/schema.py 与领域 extraction_spec.json 派生）；description / category_prompts / scoring_guide / rules 可按领域包与工作区覆盖编辑。",
+  "category_prompts": {
+    "rule": "抽取业务规则：condition 写适用条件 / 触发前提，action 写必须执行的动作或结论，threshold 写阈值（数值或描述性文本，无阈值可省略）。规则必须能直接对应到证据原文。",
+    "process": "抽取业务流程：nodes 列出流程节点（节点名或含 id/name 的对象），transitions 列出节点间的流转关系。不要凭空补流程节点，原文没写到的环节不要推断。",
+    "terminology": "抽取业务术语：term 写术语名称，definition 写原文给出的定义，hierarchy_hint 写上位 / 下位或分类提示（可省略）。",
+    "caliber": "抽取统计口径：field 写口径字段名，definition 写口径定义，value_domain 写取值范围或枚举（可省略）。"
+  },
+  "scoring_guide": {
+    "summary": "在抽取同一趟调用里，为每条原料顺带给出通用性（D4）与确定性模糊度（D5）的伴生评分：0–100 的分数 + 一句引用原文的依据；把结果放在顶层的 scoring.companion 扩展位，不要改动七字段骨架。",
+    "D4": "通用性：跨场景适用 vs 单点特例。跨多个流程 / 岗位 / 场景普遍适用的给高分，只对某一具体项目或个例成立的给低分。",
+    "D5": "确定性模糊度：原文表述清晰、条件与动作可判定给高分；出现「原则上」「特殊情况下」「视情况」等模糊分支、缺少阈值或判定标准的给低分。",
+    "basis_rule": "D4 / D5 每条都要给出一句依据，且依据必须摘录或紧贴资料原文（会被服务端校验能否在资料正文中定位）。",
+    "missing_rule": "如果本轮无法给出伴生评分，可以留空并如实标注；服务端会把该条记为「未评」，按剩余维度归一，并强制标为「需人工判断」。"
+  },
+  "rules": [
+    "原料七字段骨架不可增删改：extract_id / category / source_doc / evidence / payload / provenance / status。",
+    "evidence 必须是资料原文摘录（逐字或仅空白折叠后可定位），不可定位会被服务端直接拒收，这是防编造的硬闸。",
+    "source_doc 使用 mat_xxxx 加行定位，例如 mat_0001:10-14；材料编号取自 ontology_extract 返回的 materials[].file_id。",
+    "provenance 写 extractor（抽取者）、time（ISO 时间）与 source_sha256（抽取时源文件 sha256，取自 materials[].sha256）。",
+    "流程类原料只做人工评审，不要在结果中声称自动准确率；尽量保留原文节点顺序。",
+    "不要一次抽满无关内容：只抽取与当前领域建模相关的规则、流程、术语与口径。"
+  ],
+  "contract": {
+    "skeleton_fields": [
+      "extract_id",
+      "category",
+      "source_doc",
+      "evidence",
+      "payload",
+      "provenance",
+      "status"
+    ],
+    "statuses": [
+      "raw",
+      "reviewed",
+      "adopted",
+      "discarded",
+      "stale",
+      "superseded"
+    ],
+    "evidence_required": true
+  },
+  "output_format": "输出 JSON 对象：{\"extracts\": [原料, ...]}。每条原料只使用七字段骨架，可选带 scoring 扩展位承载伴生层输入：scoring.companion = {\"generality\": {\"score\": 80, \"basis\": \"原文依据\"}, \"determinacy\": {\"score\": 70, \"basis\": \"原文依据\"}}。抽取完成后调用 extraction_save 保存（可带 actor），不要自己宣布已通过人审。"
+}

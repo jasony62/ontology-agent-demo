@@ -124,6 +124,11 @@ from advice import prompts_store as advice_prompts
 from advice import requirements as advice_requirements
 from advice import store as advice_store
 from materials import store as materials_store
+from extraction import prompts_store as extraction_prompts
+from extraction import schema as extraction_schema
+from extraction import scoring as extraction_scoring
+from extraction import store as extraction_store
+from extraction.schema import ExtractionError
 from .schemas import (
     ApplyRequest, CapabilityQueryRequest, EntityRequest,
     SparqlRequest, IndividualsRequest, TypesRequest, PropertyRequest,
@@ -134,6 +139,8 @@ from .schemas import (
     AdviceRoundOpenRequest, AdviceRoundCloseRequest,
     AdvicePromptsRequest, AdvicePromptsPreviewRequest, AdviceRequirementsRequest, AdviceRequirementsMergeRequest,
     QueryVisualRequest, RulesPreviewRequest, MaterialTagsRequest,
+    ExtractionPromptsRequest, ExtractionPromptsPreviewRequest,
+    ExtractionScoringRequest, ExtractionScoringPreviewRequest, ExtractionBatchRequest,
 )
 from .response_schemas import (
     ClassesResponse,
@@ -347,6 +354,7 @@ OPENAPI_TAGS = [
     {"name": "本体管理", "description": "本体加载、编辑、保存、导出、重载与物化。"},
     {"name": "领域管理", "description": "已安装领域清单、L2 重载与 L3 原子切换。"},
     {"name": "资料管理", "description": "领域资料的台账、原始件、转换产物、检索、标签与删除（#622）；写操作仅接受本地回环来源并校验领域 epoch。"},
+    {"name": "语义抽取", "description": "语义抽取提示词（可编辑段 / 只读契约段）、原料评分配置与原料人审流转（#623 / #624）；写操作仅接受本地回环来源并校验领域 epoch。"},
 ]
 
 # 业务错误响应：按「会抛的端点」组合，而不是给 30 个装饰器复制粘贴
@@ -5395,6 +5403,13 @@ async def _material_error(request, exc: materials_store.MaterialError):
     return JSONResponse(status_code=status, content={"detail": exc.payload()})
 
 
+@app.exception_handler(ExtractionError)
+async def _extraction_error(request, exc: ExtractionError):
+    """抽取 / 评分业务错误 → 结构化 detail（404 仅用于资源不存在，其余 400）。"""
+    status = 404 if exc.code == "NOT_FOUND" else 400
+    return JSONResponse(status_code=status, content={"detail": exc.payload()})
+
+
 def _materials_snapshot():
     """资料接口的根：请求级快照里的当前安装领域包目录（#550 / #622）。"""
     snap = _runtime_snapshot()
@@ -5655,6 +5670,403 @@ def materials_tags(
     snap, package_dir = _materials_write_guard(request, req.epoch)
     result = materials_store.update_tags(package_dir, file_id, req.tags)
     return _material_response(snap, result)
+
+
+# ---------------- 语义抽取与原料评分（#623 / #624） ----------------
+
+
+def _extraction_snapshot():
+    """抽取接口的根：当前安装领域包目录（导入 / 通用模式 400）。"""
+    snap = _runtime_snapshot()
+    if not snap.domain_mode:
+        raise HTTPException(
+            status_code=400,
+            detail="当前为通用模式；语义抽取仅在已安装领域下可用。",
+        )
+    if not snap.package_dir:
+        raise HTTPException(
+            status_code=400,
+            detail="当前领域没有可用的领域包目录（导入的本体不带资料区，无法使用语义抽取）。",
+        )
+    return snap, Path(snap.package_dir)
+
+
+def _check_extraction_epoch(request: Request, explicit: str = "") -> None:
+    """抽取写操作 epoch 校验：旧 epoch 返回 409 + 当前领域名。"""
+    supplied = (
+        str(explicit or "").strip()
+        or str(request.headers.get("x-domain-epoch") or "").strip()
+        or str(request.query_params.get("epoch") or "").strip()
+    )
+    if not supplied:
+        return
+    snap = _runtime_snapshot()
+    if supplied != snap.epoch:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "EPOCH_MISMATCH",
+                "message": (
+                    f"领域已切换为 {snap.domain_name}（当前 epoch {snap.epoch}），"
+                    f"请求携带的旧 epoch {supplied} 已失效；请刷新后重试。"
+                ),
+                "domain": snap.domain_name,
+                "current_domain": snap.domain_name,
+                "current_epoch": snap.epoch,
+                "epoch": supplied,
+            },
+        )
+
+
+def _extraction_write_guard(request: Request, epoch: str = "") -> tuple[Any, Path]:
+    _require_loopback(
+        request,
+        message="抽取提示词 / 评分配置与原料人审写操作只能在本地回环地址操作；请在本机工作台或本机 API 调用中执行。",
+    )
+    _check_extraction_epoch(request, epoch)
+    return _extraction_snapshot()
+
+
+def _extraction_identity(snap) -> str:
+    return extraction_store.identity(snap.domain_name)
+
+
+def _extraction_material_ids(package_dir: Path, material_ids: list[str] | None) -> list[str]:
+    ids = [str(item).strip() for item in (material_ids or []) if str(item).strip()]
+    if ids:
+        return ids
+    try:
+        listed = materials_store.list_materials(package_dir)
+        return [
+            str(item.get("file_id") or "")
+            for item in (listed.get("materials") or [])
+            if item.get("file_id")
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _extraction_prompts_view(snap, package_dir: Path, config: dict | None = None) -> dict:
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    return {
+        "ontology_id": ontology_id,
+        "domain": snap.domain_name,
+        "epoch": snap.epoch,
+        "source": extraction_prompts.source(ontology_id),
+        "config": config if config is not None else extraction_prompts.load(ontology_id, spec),
+        "editable_fields": list(extraction_prompts.EDITABLE_KEYS),
+        "readonly_fields": list(extraction_prompts.READONLY_KEYS),
+    }
+
+
+@app.get(
+    "/api/domains/current/extraction/prompts",
+    tags=["语义抽取"],
+    summary="抽取提示词配置",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "生效配置（框架默认 → 领域包 → 工作区三层合并）与来源；"
+                "editable_fields 为「怎么抽」可编辑段，readonly_fields 为由 schema / "
+                "领域 extraction_spec.json 派生的只读契约段；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def extraction_prompts_get():
+    """读当前本体的生效抽取提示词；只读，不播种、不写盘。"""
+    snap, package_dir = _extraction_snapshot()
+    return _extraction_prompts_view(snap, package_dir)
+
+
+@app.put(
+    "/api/domains/current/extraction/prompts",
+    tags=["语义抽取"],
+    summary="保存抽取提示词配置",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "保存后的生效配置与来源；只写工作区覆盖，只读契约段提交不一致会 400。",
+        },
+        **ERROR_400,
+    },
+)
+def extraction_prompts_save(req: ExtractionPromptsRequest, request: Request):
+    """整份保存到当前工作区；只写可编辑段，不动领域包。"""
+    snap, package_dir = _extraction_write_guard(request, req.epoch)
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    config = extraction_prompts.save(ontology_id, req.config, spec=spec)
+    return _extraction_prompts_view(snap, package_dir, config)
+
+
+@app.delete(
+    "/api/domains/current/extraction/prompts",
+    tags=["语义抽取"],
+    summary="恢复默认抽取提示词",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "恢复默认后的生效配置与来源（删除工作区覆盖，回落到领域包 / 框架默认）。",
+        },
+        **ERROR_400,
+    },
+)
+def extraction_prompts_reset(
+    request: Request,
+    epoch: str = Query("", description="可选：前端持有的领域 epoch；不一致返回 409。"),
+):
+    """删除工作区覆盖，回落到领域包 / 框架默认。"""
+    snap, package_dir = _extraction_write_guard(request, epoch)
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    config = extraction_prompts.reset(ontology_id, spec=spec)
+    return _extraction_prompts_view(snap, package_dir, config)
+
+
+@app.post(
+    "/api/domains/current/extraction/prompts/preview",
+    tags=["语义抽取"],
+    summary="抽取提示词预览（只读）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "按草稿或已保存配置拼装后的完整输入包（提示词 + 资料片段 + schema），不落盘；"
+                "响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def extraction_prompts_preview(req: ExtractionPromptsPreviewRequest):
+    """按草稿或已保存配置拼出完整提示词与资料片段；不写盘。"""
+    snap, package_dir = _extraction_snapshot()
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    ids = _extraction_material_ids(package_dir, req.material_ids)
+    data = extraction_prompts.preview(
+        ontology_id,
+        req.config,
+        material_ids=ids,
+        package_dir=package_dir,
+        spec=spec,
+    )
+    return {**data, "domain": snap.domain_name, "epoch": snap.epoch}
+
+
+def _extraction_scoring_view(snap, package_dir: Path, config: dict | None = None) -> dict:
+    ontology_id = _extraction_identity(snap)
+    active = config if isinstance(config, dict) else extraction_scoring.load_config(ontology_id)
+    return {
+        "ontology_id": ontology_id,
+        "domain": snap.domain_name,
+        "epoch": snap.epoch,
+        "source": extraction_scoring.source(ontology_id),
+        "config": active,
+        "weights": active.get("weights"),
+        "thresholds": active.get("thresholds"),
+        "labels": active.get("labels"),
+        "default_config": extraction_scoring.default_config(),
+    }
+
+
+@app.get(
+    "/api/domains/current/extraction/scoring",
+    tags=["语义抽取"],
+    summary="原料评分配置",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "生效评分配置（框架默认 → 领域包 → 工作区三层合并）：权重 D1–D5、"
+                "阈值 recommend / manual、标签映射与各维度映射表；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def extraction_scoring_get():
+    """读当前本体的生效评分配置；只读，不播种、不写盘。"""
+    snap, package_dir = _extraction_snapshot()
+    return _extraction_scoring_view(snap, package_dir)
+
+
+@app.put(
+    "/api/domains/current/extraction/scoring",
+    tags=["语义抽取"],
+    summary="保存原料评分配置",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "保存后的生效配置与来源；权重总和须大于 0、阈值须满足 0 ≤ manual ≤ recommend ≤ 100。",
+        },
+        **ERROR_400,
+    },
+)
+def extraction_scoring_save(req: ExtractionScoringRequest, request: Request):
+    """整份保存到当前工作区；只写工作区覆盖，不动领域包。"""
+    snap, package_dir = _extraction_write_guard(request, req.epoch)
+    ontology_id = _extraction_identity(snap)
+    config = extraction_scoring.save_config(ontology_id, req.config)
+    return _extraction_scoring_view(snap, package_dir, config)
+
+
+@app.delete(
+    "/api/domains/current/extraction/scoring",
+    tags=["语义抽取"],
+    summary="恢复默认原料评分配置",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "恢复默认后的生效配置与来源（删除工作区覆盖，回落到领域包 / 框架默认）。",
+        },
+        **ERROR_400,
+    },
+)
+def extraction_scoring_reset(
+    request: Request,
+    epoch: str = Query("", description="可选：前端持有的领域 epoch；不一致返回 409。"),
+):
+    """删除工作区覆盖，回落到领域包 / 框架默认。"""
+    snap, package_dir = _extraction_write_guard(request, epoch)
+    ontology_id = _extraction_identity(snap)
+    config = extraction_scoring.reset_config(ontology_id)
+    return _extraction_scoring_view(snap, package_dir, config)
+
+
+@app.post(
+    "/api/domains/current/extraction/scoring/preview",
+    tags=["语义抽取"],
+    summary="原料评分预览（只读）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": "按草稿或生效权重重算的样例条目（含五维分数 / 依据 / 合成分 / 三级标签），不落盘。",
+        },
+        **ERROR_400,
+    },
+)
+def extraction_scoring_preview(req: ExtractionScoringPreviewRequest):
+    """对样例条目按草稿或生效权重重算展示；不落盘。"""
+    snap, package_dir = _extraction_snapshot()
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    data = extraction_scoring.preview(
+        ontology_id,
+        req.config,
+        req.items or None,
+        package_dir=package_dir,
+        spec=spec,
+        engine=snap.engine,
+    )
+    return {**data, "domain": snap.domain_name, "epoch": snap.epoch}
+
+
+@app.get(
+    "/api/domains/current/extracts",
+    tags=["语义抽取"],
+    summary="原料审核列表",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "原料草稿清单（默认按合成分降序），带 stale 实时投影、五态与标签计数；"
+                "支持按 status / category / label / source_doc / q 过滤；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def extraction_extracts_list(
+    status: str = Query("", description="按状态过滤（可逗号分隔）：raw / reviewed / adopted / discarded / stale / superseded。"),
+    category: str = Query("", description="按分类过滤：rule / process / terminology / caliber 或领域扩展分类。"),
+    label: str = Query("", description="按机器标签过滤：推荐入库 / 需人工判断 / 不建议入库。"),
+    source_doc: str = Query("", description="按来源资料编号过滤（如 mat_0001）。"),
+    file_id: str = Query("", description="source_doc 的别名。"),
+    q: str = Query("", description="关键词（匹配编号 / 分类 / evidence / payload / 来源）。"),
+    sort: str = Query("composite", description="排序：composite（默认，合成分降序）/ id / status / stale。"),
+    refresh: bool = Query(True, description="是否先执行 stale 两档检测并刷新状态（默认 true）。"),
+):
+    """只读（带 stale 检测）：列出原料草稿与评分摘要。"""
+    snap, package_dir = _extraction_snapshot()
+    ontology_id = _extraction_identity(snap)
+    data = extraction_store.list_extracts(
+        ontology_id,
+        package_dir=package_dir,
+        status=status,
+        category=category,
+        label=label,
+        source_doc=source_doc,
+        file_id=file_id,
+        q=q,
+        sort=sort,
+        refresh=refresh,
+    )
+    return {**data, "domain": snap.domain_name, "epoch": snap.epoch}
+
+
+@app.post(
+    "/api/domains/current/extracts/batch",
+    tags=["语义抽取"],
+    summary="原料批量流转 / 改判",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "批量流转回执：updated 为更新后的原料视图；与机器标签相左的处置写 "
+                "disposition_changed 事件；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_400,
+    },
+)
+def extraction_extracts_batch(req: ExtractionBatchRequest, request: Request):
+    """人工批量流转原料（人审 / stale 三处置 / 改判）；仅回环来源。"""
+    snap, package_dir = _extraction_write_guard(request, req.epoch)
+    ontology_id = _extraction_identity(snap)
+    spec = extraction_schema.load_spec(package_dir)
+    data = extraction_store.apply_batch(
+        ontology_id,
+        items=req.items or None,
+        extract_ids=req.extract_ids or None,
+        action=req.action,
+        reason=req.reason,
+        human_disposition=req.human_disposition,
+        package_dir=package_dir,
+        spec=spec,
+        actor_type="human",
+        actor="web",
+    )
+    return {**data, "domain": snap.domain_name, "epoch": snap.epoch}
+
+
+@app.get(
+    "/api/domains/current/extracts/{extract_id}",
+    tags=["语义抽取"],
+    summary="原料详情（含 evidence 原文对照）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "单条原料视图（含五维明细 / 机器标签 / 人工处置 / stale 投影）、来源资料台账与正文，"
+                "供审核界面左右对照；响应带 domain 与 epoch。"
+            ),
+        },
+        **ERROR_404,
+    },
+)
+def extraction_extract_detail(
+    extract_id: str = ApiPath(..., description="原料编号（如 ext_0001）；不存在返回 404。"),
+):
+    """只读：读单条原料与来源资料正文。"""
+    snap, package_dir = _extraction_snapshot()
+    ontology_id = _extraction_identity(snap)
+    data = extraction_store.get_extract(ontology_id, extract_id, package_dir=package_dir)
+    return {**data, "domain": snap.domain_name, "epoch": snap.epoch}
 
 # ---------------- 领域管理（P2：列表 / 重载 / 切换） ----------------
 

@@ -130,6 +130,11 @@ TRAINING_OBSERVATION_EVENTS = (
     "material_converted",
     "material_removed",
     "material_adopted",
+    # #623 / #624：语义抽取与原料评分事件；actor 随写入通道透传。
+    "extraction_saved",
+    "scored",
+    "rescored",
+    "disposition_changed",
 )
 TRAINING_EVENTS = TRAINING_STATE_EVENTS + TRAINING_OBSERVATION_EVENTS
 
@@ -305,6 +310,39 @@ TRAINING_EVENT_SCHEMAS: dict[str, dict[str, tuple[type, bool, tuple | None]]] = 
     "material_adopted": {
         "file_id": (str, True, None),
         "proposal_id": (str, False, None),
+    },
+    # #623：一次抽取保存（含重抽覆盖的旧 raw 批次）。
+    "extraction_saved": {
+        "source_doc": (str, True, None),
+        "count": (int, True, None),
+        "extract_ids": (list, False, None),
+        "superseded": (list, False, None),
+        "material_ids": (list, False, None),
+    },
+    # #624：落账尾部评分完成。
+    "scored": {
+        "count": (int, True, None),
+        "extract_ids": (list, False, None),
+        "material_ids": (list, False, None),
+        "missing_companion": (int, False, None),
+    },
+    # #624：重算确定性分 / 合成分 / 标签（含触发原因）。
+    "rescored": {
+        "reason": (str, True, None),
+        "count": (int, True, None),
+        "extract_ids": (list, False, None),
+        "label_changes": (int, False, None),
+    },
+    # #624：人工处置与机器标签相左的改判留痕。
+    "disposition_changed": {
+        "extract_id": (str, True, None),
+        "machine_label": (str, True, None),
+        "human_disposition": (str, True, None),
+        "action": (str, False, None),
+        "reason": (str, False, None),
+        "file_id": (str, False, None),
+        "previous_status": (str, False, None),
+        "new_status": (str, False, None),
     },
 }
 

@@ -853,6 +853,10 @@ _EVENT_LABELS = {
     "material_converted": "资料转换",
     "material_removed": "资料移除",
     "material_adopted": "资料被引用",
+    "extraction_saved": "原料已保存",
+    "scored": "原料已评分",
+    "rescored": "原料已重评",
+    "disposition_changed": "原料改判",
 }
 
 # #513：建议动作的中文名；`kind` 原样保留动作码，只翻译展示与分类。
@@ -1029,6 +1033,24 @@ def _event_summary(item: dict, action_names: dict[str, str] | None = None) -> st
         file_id = str(content.get("file_id") or "")
         proposal_id = str(content.get("proposal_id") or "").strip()
         return f"资料被引用：{file_id}" + (f" → 建议 {proposal_id}" if proposal_id else "")
+    if event == "extraction_saved":
+        source = str(content.get("source_doc") or "")
+        count = content.get("count", 0)
+        return f"原料已保存：{source}（{count} 条）"
+    if event == "scored":
+        count = content.get("count", 0)
+        missing = content.get("missing_companion", 0)
+        return f"原料已评分：{count} 条" + (f"（{missing} 条缺伴生分记未评）" if missing else "")
+    if event == "rescored":
+        reason = str(content.get("reason") or "").strip()
+        count = content.get("count", 0)
+        return f"原料已重评：{count} 条" + (f"（触发：{reason}）" if reason else "")
+    if event == "disposition_changed":
+        extract_id = str(content.get("extract_id") or "")
+        machine = str(content.get("machine_label") or "")
+        human = str(content.get("human_disposition") or "")
+        reason = str(content.get("reason") or "").strip()
+        return f"原料改判：{extract_id}（{machine} → {human}）" + (f"：{reason}" if reason else "")
     # 兜底：至少给出事件名，绝不留「记录：」这种空冒号。
     label = _EVENT_LABELS.get(event, "事件")
     detail = str(content.get("summary") or content.get("reason") or "").strip()

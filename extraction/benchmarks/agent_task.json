@@ -1,0 +1,104 @@
+{
+  "name": "agent_task",
+  "version": 1,
+  "description": "agent_task 首个双盲抽检基准集（#623 E7）：术语 / 口径 ≥90%、规则 ≥85%、流程类只走评审制（禁设准确率指标）；编造率（evidence 不可定位占比）≤5% 一票否决。",
+  "thresholds": {
+    "terminology": 0.9,
+    "caliber": 0.9,
+    "rule": 0.85,
+    "fabrication_rate_max": 0.05
+  },
+  "process_policy": "review_only",
+  "sources": {
+    "mat_0001": {
+      "filename": "任务管理制度.md",
+      "content": "# 任务管理制度\n\n任务（Task）是指由调度中心创建、需要指派给智能体执行的最小工作单元。\n智能体（Agent）是具备执行能力、可承接任务的自治实体。\n\n规则一：当任务处于待分配状态时，调度中心必须将该任务指派给一个可用智能体。\n规则二：任务优先级为高时，必须在 30 分钟内完成首次分配。\n"
+    },
+    "mat_0002": {
+      "filename": "指标口径与流程.md",
+      "content": "# 指标口径与流程\n\n任务完成率：统计周期内状态为已完成的任务数除以该周期内创建的任务总数。\n平均响应时长：从任务创建到智能体首次响应的时长均值。\n\n流程：任务创建 → 任务分派 → 任务执行 → 任务验收。任务验收后，流程终止。\n"
+    }
+  },
+  "gold": [
+    {
+      "id": "g_term_1",
+      "category": "terminology",
+      "source_doc": "mat_0001",
+      "evidence": "任务（Task）是指由调度中心创建、需要指派给智能体执行的最小工作单元。",
+      "payload": {
+        "term": "任务",
+        "definition": "由调度中心创建、需要指派给智能体执行的最小工作单元",
+        "hierarchy_hint": "工作单元"
+      }
+    },
+    {
+      "id": "g_term_2",
+      "category": "terminology",
+      "source_doc": "mat_0001",
+      "evidence": "智能体（Agent）是具备执行能力、可承接任务的自治实体。",
+      "payload": {
+        "term": "智能体",
+        "definition": "具备执行能力、可承接任务的自治实体",
+        "hierarchy_hint": "自治实体"
+      }
+    },
+    {
+      "id": "g_cal_1",
+      "category": "caliber",
+      "source_doc": "mat_0002",
+      "evidence": "任务完成率：统计周期内状态为已完成的任务数除以该周期内创建的任务总数。",
+      "payload": {
+        "field": "任务完成率",
+        "definition": "统计周期内状态为已完成的任务数除以该周期内创建的任务总数",
+        "value_domain": "0-100%"
+      }
+    },
+    {
+      "id": "g_cal_2",
+      "category": "caliber",
+      "source_doc": "mat_0002",
+      "evidence": "平均响应时长：从任务创建到智能体首次响应的时长均值。",
+      "payload": {
+        "field": "平均响应时长",
+        "definition": "从任务创建到智能体首次响应的时长均值",
+        "value_domain": "分钟"
+      }
+    },
+    {
+      "id": "g_rule_1",
+      "category": "rule",
+      "source_doc": "mat_0001",
+      "evidence": "规则一：当任务处于待分配状态时，调度中心必须将该任务指派给一个可用智能体。",
+      "payload": {
+        "condition": "任务处于待分配状态",
+        "action": "调度中心将该任务指派给一个可用智能体",
+        "threshold": ""
+      }
+    },
+    {
+      "id": "g_rule_2",
+      "category": "rule",
+      "source_doc": "mat_0001",
+      "evidence": "规则二：任务优先级为高时，必须在 30 分钟内完成首次分配。",
+      "payload": {
+        "condition": "任务优先级为高",
+        "action": "在 30 分钟内完成首次分配",
+        "threshold": "30 分钟"
+      }
+    },
+    {
+      "id": "g_proc_1",
+      "category": "process",
+      "source_doc": "mat_0002",
+      "evidence": "流程：任务创建 → 任务分派 → 任务执行 → 任务验收。任务验收后，流程终止。",
+      "payload": {
+        "nodes": ["任务创建", "任务分派", "任务执行", "任务验收"],
+        "transitions": [
+          "任务创建 → 任务分派",
+          "任务分派 → 任务执行",
+          "任务执行 → 任务验收"
+        ]
+      }
+    }
+  ]
+}

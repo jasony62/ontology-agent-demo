@@ -128,6 +128,13 @@ _materials_mod = importlib.util.module_from_spec(_materials_spec)
 _materials_spec.loader.exec_module(_materials_mod)
 materials_tools_mod = _materials_mod
 
+# 语义抽取工具面（#623）：ontology_extract 只读 + extraction_save 写草稿。
+_extraction_spec = importlib.util.spec_from_file_location(
+    "_mcp_extraction_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "extraction_tools.py"))
+_extraction_mod = importlib.util.module_from_spec(_extraction_spec)
+_extraction_spec.loader.exec_module(_extraction_mod)
+extraction_tools_mod = _extraction_mod
+
 
 class _ToolNameGuard:
     """包装 MCPServer.tool：同一个领域内重复工具名直接失败。
@@ -904,6 +911,16 @@ def main() -> int:
                 package_dir = str(Path(package_file).resolve().parent) if package_file else None
         return {"domain": domain, "epoch": epoch, "package_dir": package_dir}
 
+    def get_extraction_context() -> dict:
+        """抽取工具上下文（#623）：领域名、epoch、包目录、本体标识与当前引擎。"""
+        base = get_materials_context()
+        ontology_id, _seed = get_cq_context()
+        return {
+            **base,
+            "ontology_id": ontology_id,
+            "engine": runtime["engine"],
+        }
+
     def get_advice_context() -> tuple[str, str, list[dict]]:
         """建议上下文身份（#392）：本体标识 + 领域名 + 说明页示例题。
 
@@ -1149,6 +1166,9 @@ def main() -> int:
         ),
         lambda srv: materials_tools_mod.register_tools(
             _ToolNameGuard(srv), get_materials_context,
+        ),
+        lambda srv: extraction_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_extraction_context,
         ),
     ]
     for registrar in runtime["extra_tool_registrars"]:

@@ -3532,10 +3532,15 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   border-bottom: 1px solid var(--border); padding-bottom: 4px;
 }
 .materials-prompts-section textarea {
-  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px;
-  font: inherit; color: var(--text); resize: vertical; width: 100%; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px;
+  font-family: inherit; font-size: 14px; line-height: 1.6;
+  color: var(--text); background: var(--panel); resize: vertical; width: 100%; box-sizing: border-box;
 }
-.materials-prompts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.materials-prompts-section textarea:focus { outline: none; border-color: var(--primary); box-shadow: var(--ring); }
+.materials-prompts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.materials-prompts-field-wide { grid-column: 1 / -1; }
+.materials-prompts-rules-section { flex: 1 1 auto; min-height: 0; }
+.materials-prompts-rules-section textarea { flex: 1 1 auto; min-height: 260px; }
 .materials-prompts-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm2); color: var(--muted); }
 .materials-prompts-field code,
 .materials-prompts-head code {

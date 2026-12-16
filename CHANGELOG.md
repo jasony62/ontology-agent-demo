@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-16
+
 ### Added
 
 - **资料管理模块（#622）**：新增框架级 `materials/`（`store.py` 台账/幂等/检索/引用/事件流 + `transfer.py` 双轨识别与转换），资料落在当前领域包 `materials/`（`registry.json` + `raw/` + `md/` + `derived/`，属独立运行态资产目录，不计入 `package_content_hash`）。convert 轨把 docx / html / xlsx / csv / pdf 转成 Markdown（mammoth / markdownify / BeautifulSoup / openpyxl / pypdfium2，可配置降级 pypdf；失败标 `failed` 并记录失败环节，不拖垮其他资料），inline 轨 txt / md / sql / json 原文直读；格式识别结合扩展名与 magic bytes，白名单外 `INVALID_ARGUMENT`；上传按 sha256 幂等（`duplicate: true`）。四面入口：① REST 8 条 `/api/domains/current/materials*` 路由（清单 / 上传 / 详情 / 检索 / 正文 / 重转 / 标签 / 删除），响应带 `domain` / `epoch`，写操作旧 epoch 返回 409 `EPOCH_MISMATCH`（含 `current_domain` / `current_epoch`）；② MCP `/mcp/ontology` 新增只读三工具 `materials_list` / `materials_read` / `materials_search`（`mcp/materials_tools.py`）；③ CLI 第 14 组 `ontologyctl materials add/list/read/search/convert`；④ 前端第四页签「资料」`#materials` 与 `#materials/{file_id}` 深链，convert 轨以 marked 渲染并清理脚本并可切源码，inline 轨等宽直读，上传/删除二次确认，页签按 `domainEpoch` 重建 key。

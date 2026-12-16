@@ -2,6 +2,13 @@ import { create } from 'zustand';
 import type { Ontology } from '../data/ontology';
 import type { GraphData, GraphGroup, GuideHealth } from '../api/client';
 import { isNoticeDismissed } from '../lib/inferenceBanner';
+import {
+  DEFAULT_GRAPH_PREFS,
+  loadGraphPrefs,
+  resetGraphPrefs as clearStoredGraphPrefs,
+  saveGraphPrefs,
+} from '../lib/graphPrefs';
+import type { GraphPrefs } from '../lib/graphPrefs';
 
 export type ViewMode = 'asserted' | 'materialized' | 'diff';
 
@@ -52,6 +59,9 @@ interface AppState {
   // #134：窄屏「更多」菜单同一时刻只开一个。存菜单 id（页头 / 图谱工具栏…），
   // null = 全关；点外部由 OverflowMenu 统一关闭。
   openOverflow: string | null;
+  // #635：图谱画布个人偏好（节点间距 / 标签字号），浏览器本地持久化；
+  // 与「标签」开关、视图模式、选中项分离，恢复默认不动那四项。
+  graphPrefs: GraphPrefs;
 
   setBackendOk: (ok: boolean, info?: Record<string, unknown>) => void;
   setOntology: (o: Ontology | null) => void;
@@ -70,6 +80,8 @@ interface AppState {
   setOntologyMode: (m: 'default' | 'imported' | 'generic' | null) => void;
   setNoticeDismissed: (v: boolean) => void;
   setOpenOverflow: (id: string | null) => void;
+  setGraphPrefs: (v: GraphPrefs) => void;
+  resetGraphPrefs: () => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -95,6 +107,7 @@ export const useAppStore = create<AppState>((set) => ({
   ontologyMode: null,
   noticeDismissed: isNoticeDismissed(),
   openOverflow: null,
+  graphPrefs: loadGraphPrefs(),
 
   setBackendOk: (ok, info) => set({ backendOk: ok, backendInfo: info ?? null }),
   setOntology: (o) => set({ ontology: o }),
@@ -117,4 +130,13 @@ export const useAppStore = create<AppState>((set) => ({
   setOntologyMode: (m) => set({ ontologyMode: m }),
   setNoticeDismissed: (v) => set({ noticeDismissed: v }),
   setOpenOverflow: (id) => set({ openOverflow: id }),
+  // 先写内存再持久化：localStorage 不可用时当次会话照常生效
+  setGraphPrefs: (v) => {
+    set({ graphPrefs: v });
+    saveGraphPrefs(v);
+  },
+  resetGraphPrefs: () => {
+    set({ graphPrefs: { ...DEFAULT_GRAPH_PREFS } });
+    clearStoredGraphPrefs();
+  },
 }));

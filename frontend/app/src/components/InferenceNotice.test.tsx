@@ -53,6 +53,7 @@ beforeEach(() => {
     ontologyMode: 'default',
     viewMode: 'materialized',
     noticeDismissed: false,
+    selectedId: null,
     materialized,
   });
   container = document.createElement('div');
@@ -145,5 +146,15 @@ describe('推理提示横幅（#55）', () => {
     expect(useAppStore.getState().noticeDismissed).toBe(false);
     // 恢复后关闭按钮重新可用，形成完整闭环
     expect(container!.querySelector('[aria-label="关闭提示"]')).not.toBeNull();
+  });
+
+  it('推理新增视图下「看一条推理依据」选中一条推理边', () => {
+    useAppStore.setState({ viewMode: 'diff' });
+    render();
+    const button = Array.from(container!.querySelectorAll<HTMLButtonElement>('button'))
+      .find((b) => b.textContent?.includes('看一条推理依据'))!;
+    expect(button).toBeTruthy();
+    act(() => button.click());
+    expect(useAppStore.getState().selectedId).toBe('edge|c0');
   });
 });

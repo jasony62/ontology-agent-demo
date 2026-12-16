@@ -261,7 +261,7 @@ function elementsFromGraphData(
           // 但聚焦要按「类型 / 分组」判断，靠颜色反推不行（分组可能同色）
           kind: n.type === 'class' ? 'class' : 'individual',
           group: groupView.groupOf.get(id) ?? '',
-          label: `${n.type === 'class' ? '◈' : '●'} ${(n.label ?? '').trim() || id}${issue ? ' ⚠' : ''}`,
+          label: `${(n.label ?? '').trim() || id}${issue ? ' ⚠' : ''}`,
           // diff 视图里推理新增一律走绿色（读者要一眼看出"这是新冒出来的"）；
           // 其余情况：类一种色、个体按领域声明的分组上色，未声明分组回落单色
           color: isInferred && viewMode === 'diff'
@@ -325,6 +325,7 @@ export default function GraphView({
   selectedIdRef.current = selectedId;
   const [search, setSearch] = useState('');
   const [nodeIndexOpen, setNodeIndexOpen] = useState(false);
+  const [indexFilter, setIndexFilter] = useState('');
   const indexBtnRef = useRef<HTMLButtonElement>(null);
   const indexPanelRef = useRef<HTMLDivElement>(null);
   const nodeIndex = useMemo(() => {
@@ -344,7 +345,15 @@ export default function GraphView({
   }, [asserted, inferred]);
 
   const edgeIndex = useMemo(() => {
-    const map = new Map<string, { id: string; label: string; kind: 'asserted' | 'inferred' }>();
+    const labels = new Map<string, string>();
+    for (const g of [asserted, inferred]) {
+      for (const n of g?.nodes ?? []) {
+        const id = (n.id ?? '').trim();
+        if (id) labels.set(id.toLowerCase(), (n.label ?? '').trim() || id);
+      }
+    }
+    const labelFor = (id: string) => labels.get(id.toLowerCase()) ?? id;
+    const map = new Map<string, { id: string; label: string; kind: 'asserted' | 'inferred'; from: string; to: string }>();
     const collect = (g: typeof asserted, inferredFlag: boolean) => {
       for (const e of g?.edges ?? []) {
         const eid = e.id || `${e.source}--${e.label}--${e.target}`;
@@ -353,6 +362,8 @@ export default function GraphView({
           id: `edge|${eid}`,
           label: e.label || eid,
           kind: inferredFlag ? 'inferred' : 'asserted',
+          from: labelFor(e.source),
+          to: labelFor(e.target),
         });
       }
     };
@@ -360,6 +371,22 @@ export default function GraphView({
     collect(inferred, true);
     return Array.from(map.values());
   }, [asserted, inferred]);
+
+  const filteredNodes = useMemo(() => {
+    const q = indexFilter.trim().toLowerCase();
+    if (!q) return nodeIndex;
+    return nodeIndex.filter((n) => n.label.toLowerCase().includes(q) || n.id.toLowerCase().includes(q));
+  }, [indexFilter, nodeIndex]);
+  const filteredEdges = useMemo(() => {
+    const q = indexFilter.trim().toLowerCase();
+    if (!q) return edgeIndex;
+    return edgeIndex.filter((e) => (
+      e.label.toLowerCase().includes(q)
+      || e.id.toLowerCase().includes(q)
+      || e.from.toLowerCase().includes(q)
+      || e.to.toLowerCase().includes(q)
+    ));
+  }, [edgeIndex, indexFilter]);
 
   const pick = (id: string) => {
     selectRef.current?.(id);
@@ -627,13 +654,18 @@ export default function GraphView({
       <div className="graph-toolbar">
         {toolbarLeading}
         <input
+          type="search"
           className="graph-search"
+          aria-label="搜索节点"
           placeholder="搜索节点（名称或 id）…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           title="输入类/个体名称或 id，自动高亮并聚焦"
         />
-        {highlightId && <span className="graph-hit">已定位：{highlightId}</span>}
+        {highlightId && <span className="graph-hit" role="status" aria-live="polite">已定位：{highlightId}</span>}
+        {search.trim() && !highlightId && (
+          <span className="graph-hit graph-hit-empty" role="status" aria-live="polite">无匹配节点</span>
+        )}
         <button
           ref={indexBtnRef}
           type="button"
@@ -684,8 +716,17 @@ export default function GraphView({
             <span>共 {nodeIndex.length} 个节点 · {edgeIndex.length} 条关系</span>
             <button type="button" className="btn ghost" onClick={() => { setNodeIndexOpen(false); indexBtnRef.current?.focus(); }}>关闭</button>
           </div>
+          <div className="graph-node-index-filter">
+            <input
+              type="search"
+              aria-label="筛选元素列表"
+              placeholder="筛选节点 / 关系（名称或 id）…"
+              value={indexFilter}
+              onChange={(event) => setIndexFilter(event.target.value)}
+            />
+          </div>
           <ul>
-            {nodeIndex.map((n) => (
+            {filteredNodes.map((n) => (
               <li key={n.id}>
                 <button
                   type="button"
@@ -699,18 +740,25 @@ export default function GraphView({
                 </button>
               </li>
             ))}
+            {filteredNodes.length === 0 && <li className="graph-node-index-empty">没有匹配的节点</li>}
           </ul>
           <div className="graph-node-index-sub">关系</div>
           <ul>
-            {edgeIndex.map((e) => (
+            {filteredEdges.map((e) => (
               <li key={e.id}>
-                <button type="button" className="graph-node-item" onClick={() => pick(e.id)}>
+                <button
+                  type="button"
+                  className="graph-node-item graph-node-item--edge"
+                  aria-current={selectedId === e.id ? 'true' : undefined}
+                  onClick={() => pick(e.id)}
+                >
                   <span className="graph-node-kind">{e.kind === 'inferred' ? '推理' : '断言'}</span>
-                  <span className="graph-node-label">{e.label}</span>
+                  <span className="graph-node-label">{e.from} → {e.label} → {e.to}</span>
                   <code>{e.id.replace(/^edge\|/, '')}</code>
                 </button>
               </li>
             ))}
+            {filteredEdges.length === 0 && <li className="graph-node-index-empty">没有匹配的关系</li>}
           </ul>
         </div>
       )}

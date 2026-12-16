@@ -128,6 +128,7 @@ export default function Inspector({ onJump }: Props) {
   const inferred = useAppStore((s) => s.materialized.inferred);
   const viewMode = useAppStore((s) => s.viewMode);
   const selectedId = useAppStore((s) => s.selectedId);
+  const setSelectedId = useAppStore((s) => s.setSelectedId);
 
   const isEdge = !!selectedId && selectedId.startsWith('edge|');
   // diff 视图只画推理新增：同一 id 若两边都有，也应把推理侧当成本次展示的身份
@@ -323,7 +324,8 @@ export default function Inspector({ onJump }: Props) {
     return (
       <div className="panel element-editor">
         <h2>未找到元素</h2>
-        <div className="element-readonly-note">该元素已不在当前视图中，请重新点选。</div>
+        <div className="element-readonly-note">该元素已不在当前视图中，请重新点选或返回概览。</div>
+        <button type="button" className="btn secondary" onClick={() => setSelectedId(null)}>← 返回概览</button>
       </div>
     );
   }

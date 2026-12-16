@@ -36,7 +36,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
 
     expect(text.lead).toContain('画布共 86 条连线：声明 64 条 + 推理新增 22 条');
     expect(text.lead).toContain('其中 10 条是「谁能做这个任务」');
-    expect(text.action).toContain('点它看依据');
+    expect(text.action).toContain('点它或「看一条推理依据」查前提链');
     // 三元组与连线的口径差不占正文，收进悬浮提示（#131）
     expect(text.detail).toContain('545 个推理三元组在图上表现为 22 条连线');
     expect(text.lead).not.toContain('545 个推理三元组');
@@ -54,7 +54,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     const text = buildInferenceNotice(snapshotWith(10), 'diff')!;
 
     expect(text.lead).toContain('这里只有推理新增的 22 条连线；声明过的 64 条已隐藏');
-    expect(text.action).toContain('点「推理全貌」看全貌');
+    expect(text.action).toContain('点「推理全貌」看声明与推理叠加');
   });
 
   it('数据变化数字跟着变（抓硬编码常量）：换一组数据 / 无 can_execute 的领域', () => {

@@ -46,7 +46,25 @@ export const TAB_LABELS: Record<WorkspaceTab, string> = {
 };
 
 const TABS: WorkspaceTab[] = ['editor', 'suggest'];
-const TAB_ICONS: Record<WorkspaceTab, string> = { editor: '⌨', suggest: '✧' };
+
+function SparkleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 2.2 9.6 6.4 13.8 8 9.6 9.6 8 13.8 6.4 9.6 2.2 8 6.4 6.4Z" />
+    </svg>
+  );
+}
+
+function PaneIcon() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="6" width="20" height="16" rx="2" />
+      <path d="M15 6v16" />
+    </svg>
+  );
+}
 
 /** 面板折叠/展开图标：18px 手写 SVG，替代 « » 这类随字体缩放的字符 */
 function ChevronIcon({ dir }: { dir: 'left' | 'right' }) {
@@ -193,7 +211,7 @@ export interface WorkspaceSplitProps {
 function PanePlaceholder({ onOpenTab }: { onOpenTab: (tab: WorkspaceTab) => void }) {
   return (
     <div className="pane-placeholder">
-      <div className="pane-placeholder-icon">◫</div>
+      <div className="pane-placeholder-icon"><PaneIcon /></div>
       <p>右侧是本体写入通道「在线编辑」。图谱上的改动只是预览，不写入系统；要写入本体定义，请用这里。</p>
       <div className="pane-placeholder-actions">
         <button type="button" className="btn" onClick={() => onOpenTab('editor')}>
@@ -397,7 +415,7 @@ export default function WorkspaceSplit({
                 title={`打开${TAB_LABELS[tab]}`}
                 onClick={() => openTab(tab)}
               >
-                {tab === 'editor' ? <KeyboardIcon /> : TAB_ICONS[tab]}
+                {tab === 'editor' ? <KeyboardIcon /> : <SparkleIcon />}
                 {!!badges?.[tab] && <span className="pane-tab-badge">{badges[tab]}</span>}
               </button>
             ))}

@@ -59,7 +59,7 @@ describe('图谱右侧栏', () => {
     expect(text).toContain('120');
     expect(text).toContain('推理后的全部');
     expect(text).toContain('168');
-    expect(text).toContain('推出来的');
+    expect(text).toContain('推理新增');
     expect(text).toContain('48');
     expect(text).toContain('图例');
     expect(text).toContain('执行者（2）');
@@ -209,5 +209,19 @@ describe('图谱右侧编辑框（#91 融合重构）', () => {
     const jump = Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('去改父类'));
     act(() => jump!.click());
     expect(useAppStore.getState().selectedId).toBe('agent');
+  });
+
+  it('详情可返回概览，并可顺着子类跳到对应元素（首页复评）', () => {
+    seed('task');
+    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const sub = Array.from(el.querySelectorAll<HTMLButtonElement>('.element-link-btn'))
+      .find((b) => b.textContent === 'Agent')!;
+    expect(sub).toBeTruthy();
+    act(() => sub.click());
+    expect(useAppStore.getState().selectedId).toBe('agent');
+    const back = Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('返回概览'))!;
+    expect(back).toBeTruthy();
+    act(() => back.click());
+    expect(useAppStore.getState().selectedId).toBeNull();
   });
 });

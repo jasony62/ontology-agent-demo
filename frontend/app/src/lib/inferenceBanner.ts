@@ -84,12 +84,12 @@ export function buildInferenceNotice(
   // 放进悬浮提示，让第一行只讲用户眼前看到的东西。
   const detail =
     `${stats.inferred_added} 个推理三元组在图上表现为 ${inferredEdges} 条连线` +
-    `（类型与父子类等骨架已折叠进节点）；右栏「连线」统计的是领域图，不含推理新增。`;
+    `（类型与父子类等骨架已折叠进节点）；右栏「连线」是本体图断言连线（含结构边），不含推理新增。`;
 
   if (viewMode === 'materialized') {
     return {
       lead: `画布共 ${totalEdges} 条连线：声明 ${assertedEdges} 条 + 推理新增 ${inferredEdges} 条${domainClauseA}。`,
-      action: '绿色虚线是推出来的，点它看依据。',
+      action: '绿色虚线是推理新增，点它或「看一条推理依据」查前提链。',
       detail,
     };
   }
@@ -102,7 +102,7 @@ export function buildInferenceNotice(
   }
   return {
     lead: `这里只有推理新增的 ${inferredEdges} 条连线；声明过的 ${assertedEdges} 条已隐藏。`,
-    action: '点「推理全貌」看全貌。',
+    action: '点「推理全貌」看声明与推理叠加。',
     detail,
   };
 }

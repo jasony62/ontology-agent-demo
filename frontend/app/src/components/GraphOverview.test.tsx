@@ -99,4 +99,12 @@ describe('图谱概览四组信息（#134 R5）', () => {
     act(() => agentLegend.click());
     expect(onToggleFocus).toHaveBeenCalledWith({ kind: 'group', name: 'Agent' });
   });
+
+  it('统计写出口径算式，图例排在推理统计之前（首页复评）', () => {
+    render();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('1268 + 1326 = 2594');
+    const html = container!.innerHTML;
+    expect(html.indexOf('图例')).toBeLessThan(html.indexOf('推理结果'));
+  });
 });

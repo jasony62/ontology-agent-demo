@@ -182,22 +182,21 @@
    标签放左侧而不是顶部：省下一条横向标签栏的垂直空间给图谱/编辑器，
    同时给正文留出固定的左侧导航宽度。 */
 .workspace-narrow {
-  flex: 1 1 auto; display: flex; flex-direction: row; gap: 10px;
+  flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px;
   min-height: 0; min-width: 0;
 }
 .workspace-tabs {
   flex: 0 0 auto; align-self: stretch;
-  width: 44px; box-sizing: border-box;
-  display: flex; flex-direction: column; gap: 4px;
+  width: 100%; box-sizing: border-box;
+  display: flex; flex-direction: row; gap: 4px;
   background: #eef2f8; border-radius: 8px; padding: 4px;
-  overflow-y: auto;
+  overflow-x: auto;
 }
 .workspace-tab {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  width: 100%; box-sizing: border-box;
-  border: none; background: transparent; border-radius: 6px; padding: 12px 4px;
+  flex: 1 1 auto; width: auto; box-sizing: border-box; min-height: 44px;
+  border: none; background: transparent; border-radius: 6px; padding: 8px 12px;
   font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap;
-  writing-mode: vertical-rl; text-orientation: upright; letter-spacing: 2px;
 }
 .workspace-tab:hover { color: var(--text); }
 .workspace-tab.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }

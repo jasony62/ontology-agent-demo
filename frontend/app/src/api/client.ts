@@ -1828,9 +1828,44 @@ export interface CapabilityCardDetailResponse {
 export interface HomeBadge {
   key: string;
   label: string;
-  count: number;
+  /** 未知计数（如 MCP 状态读取失败）为 null，页面显示「—」而不是编造 0。 */
+  count: number | null;
   href: string;
   filter: { page: string; param: string; value: string };
+}
+
+/** #637：最近活动（统一事件信封的只读投影）。 */
+export interface HomeActivityItem {
+  source: 'training' | 'advice' | 'advice_request' | 'extraction' | 'audit' | string;
+  kind?: string;
+  ts: string;
+  actor_type?: string;
+  actor: string;
+  round_id?: string | null;
+  subject_ref?: string | null;
+  event_id?: string | null;
+  summary: string;
+  action: string;
+  href: string;
+  content?: Record<string, unknown>;
+}
+
+export interface HomeActivityResponse {
+  domain: string;
+  display_name: string;
+  generated_at: string;
+  total: number;
+  items: HomeActivityItem[];
+}
+
+/** 一致性检查（形状由领域实现决定，质量页只渲染通用字段）。 */
+export interface ConsistencyResult {
+  consistent?: boolean;
+  assignment_count?: number;
+  conflicts?: Array<Record<string, unknown> | string>;
+  notes?: string[];
+  reason?: string;
+  [key: string]: unknown;
 }
 
 export interface HomeStatusResponse {
@@ -2764,8 +2799,16 @@ export const api = {
       `/api/domains/current/capability-cards?id=${encodeURIComponent(id)}`,
     ),
 
-  /** #632：工作台首页状态聚合（四计数徽标 + 空系统判定；只读）。 */
+  /** #632：工作台首页状态聚合（五计数徽标 + 空系统判定；只读）。 */
   homeStatus: () => request<HomeStatusResponse>('/api/home/status'),
+
+  /** #637：最近活动（时间倒序，只读）。 */
+  homeActivity: (limit = 8) =>
+    request<HomeActivityResponse>(`/api/home/activity?limit=${limit}`),
+
+  /** 一致性检查（仅当领域声明 consistency 能力时可用）。 */
+  consistency: () =>
+    request<ConsistencyResult>('/api/domains/current/consistency', { method: 'POST' }),
 
   /** #632：智能体名册（只读投影、可重算）。 */
   agents: () => request<AgentsResponse>('/api/agents'),

@@ -644,7 +644,7 @@ describe('资料页（#622）', () => {
     await act(async () => { item.click(); });
     await flush();
 
-    expect(window.location.hash).toBe('#materials/mat_0002');
+    expect(window.location.hash).toBe('#/materials/mat_0002');
     expect(container!.querySelector('.materials-source')?.textContent).toBe(INLINE_CONTENT);
   });
 
@@ -661,6 +661,8 @@ describe('资料页（#622）', () => {
       },
     });
     await renderPage('#materials');
+    await act(async () => { buttonByText('上传资料').click(); });
+    expect(container!.querySelector('.materials-upload-modal')).toBeTruthy();
 
     const fileInput = container!.querySelector<HTMLInputElement>('input[type="file"]')!;
     const file = new File(['hello'], '制度说明.docx', { type: 'application/octet-stream' });
@@ -669,7 +671,7 @@ describe('资料页（#622）', () => {
     const tagsInput = container!.querySelector<HTMLInputElement>('input[aria-label="上传标签"]')!;
     act(() => { setInputValue(tagsInput, '制度,差旅'); });
 
-    await act(async () => { buttonByText('上传资料').click(); });
+    await act(async () => { buttonByText('确认上传').click(); });
     await flush();
 
     const post = state.calls.find((call) => call.method === 'POST' && call.url.endsWith('/api/domains/current/materials'))!;
@@ -680,7 +682,7 @@ describe('资料页（#622）', () => {
     expect(form.get('epoch')).toBe('agent_task:hash1');
 
     expect(state.listCalls).toBeGreaterThanOrEqual(2);
-    expect(window.location.hash).toBe('#materials/mat_0001');
+    expect(window.location.hash).toBe('#/materials/mat_0001');
     const feedback = container!.querySelector('.materials-feedback')!;
     expect(feedback.textContent).toContain('已存在相同文件（sha256 幂等命中）：mat_0001');
   });
@@ -717,6 +719,7 @@ describe('资料页（#622）', () => {
       },
     });
     await renderPage('#materials');
+    await act(async () => { buttonByText('上传资料').click(); });
 
     const fileInput = container!.querySelector<HTMLInputElement>('input[type="file"]')!;
     Object.defineProperty(fileInput, 'files', {
@@ -724,11 +727,11 @@ describe('资料页（#622）', () => {
       configurable: true,
     });
     await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
-    await act(async () => { buttonByText('上传资料').click(); });
+    await act(async () => { buttonByText('确认上传').click(); });
     await flush();
 
     expect(state.listCalls).toBeGreaterThanOrEqual(2);
-    expect(window.location.hash).toBe('#materials/mat_0003');
+    expect(window.location.hash).toBe('#/materials/mat_0003');
     expect(container!.querySelector('.materials-feedback.error')?.textContent).toContain('PDF 解析失败');
     expect(container!.querySelector('.materials-failed')?.textContent).toContain('转换失败（环节：pdf）');
     expect([...container!.querySelectorAll('.materials-item')].map((item) => item.textContent).join(' '))
@@ -756,8 +759,36 @@ describe('资料页（#622）', () => {
     expect(del.url).toContain('/materials/mat_0001');
     expect(new URL(del.url, 'http://localhost').searchParams.get('epoch')).toBe('agent_task:hash1');
     expect(container!.querySelector('.materials-feedback')?.textContent).toContain('已删除 mat_0001。');
-    expect(window.location.hash).toBe('#materials');
+    expect(window.location.hash).toBe('#/materials');
     expect(container!.querySelector('.materials-detail')?.textContent).toContain('从左侧选择一份资料查看正文');
+  });
+
+  it('转换失败行提供「重试转换」与「查看原因」：重试带 force/epoch，查看原因打开失败资料并显示失败环节', async () => {
+    const state = stubMaterials({ materials: [MAT_CONVERT, MAT_INLINE, MAT_FAILED] });
+    await renderPage('#/materials');
+
+    const row = [...container!.querySelectorAll('.materials-item-row')]
+      .find((node) => node.textContent?.includes('mat_0003'))!;
+    expect(row).toBeTruthy();
+    const retry = row.querySelector<HTMLButtonElement>('.materials-retry')!;
+    expect(retry.textContent).toBe('重试转换');
+    const reason = row.querySelector<HTMLButtonElement>('.materials-view-reason')!;
+    expect(reason.textContent).toBe('查看原因');
+
+    await act(async () => { reason.click(); });
+    await flush();
+    expect(window.location.hash).toBe('#/materials/mat_0003');
+    expect(container!.querySelector('.materials-failed')?.textContent)
+      .toContain('转换失败（环节：pdf）');
+
+    await act(async () => { retry.click(); });
+    await flush();
+    const convert = state.calls.find((call) => call.method === 'POST' && call.url.includes('/materials/mat_0003/convert'))!;
+    expect(convert).toBeTruthy();
+    const convertUrl = new URL(convert.url, 'http://localhost');
+    expect(convertUrl.searchParams.get('force')).toBe('true');
+    expect(convertUrl.searchParams.get('epoch')).toBe('agent_task:hash1');
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('已重新转换 mat_0003。');
   });
 
   it('保存标签与重新转换都携带当前 epoch', async () => {
@@ -857,7 +888,7 @@ describe('资料页（#622）', () => {
     const hit = list.querySelector<HTMLButtonElement>('.materials-item')!;
     await act(async () => { hit.click(); });
     await flush();
-    expect(window.location.hash).toBe('#materials/mat_0001');
+    expect(window.location.hash).toBe('#/materials/mat_0001');
     expect(container!.querySelector('.materials-markdown')).toBeTruthy();
 
     await act(async () => { buttonByText('清除搜索').click(); });

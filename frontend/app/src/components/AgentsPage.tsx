@@ -53,7 +53,25 @@ function saveHiddenPrefs(next: Record<string, boolean>) {
   }
 }
 
-export default function AgentsPage() {
+export interface AgentsPageProps {
+  /** #637：full=原完整页（默认，兼容旧测试）；roster/roles/wizard=接入对象下三个视图/内嵌区块。 */
+  mode?: 'full' | 'roster' | 'roles' | 'wizard';
+  /** 内嵌在接入对象壳中时省略自身页头。 */
+  embedded?: boolean;
+  /** 岗位视图按岗位代号 / 名称筛选（来自路由 query）。 */
+  roleFilter?: string;
+  /** MCP 配置面板已展示完整配置时，向导第一步不再重复复制块。 */
+  wizardCompact?: boolean;
+  onNavigateRole?: (code: string) => void;
+}
+
+export default function AgentsPage({
+  mode = 'full',
+  embedded = false,
+  roleFilter = '',
+  wizardCompact = false,
+  onNavigateRole,
+}: AgentsPageProps = {}) {
   const [data, setData] = useState<AgentsResponse | null>(null);
   const [cards, setCards] = useState<CapabilityCard[]>([]);
   const [loading, setLoading] = useState(true);
@@ -141,6 +159,13 @@ export default function AgentsPage() {
       },
     }, null, 2);
   }, [data]);
+
+  const visibleRoles = useMemo(() => {
+    const roles = data?.roles ?? [];
+    if (!roleFilter) return roles;
+    const q = roleFilter.trim().toLowerCase();
+    return roles.filter((role) => role.code.toLowerCase() === q || role.name.toLowerCase() === q || role.code.toLowerCase().includes(q));
+  }, [data, roleFilter]);
 
   const renderMetrics = (card: AgentCard) => (
     <dl className="agents-metrics" aria-label={`${card.name} 指标`}>
@@ -243,7 +268,11 @@ export default function AgentsPage() {
   };
 
   return (
-    <section className="agents-page" aria-label="智能体名册">
+    <section
+      className={`agents-page agents-page--${mode}${embedded ? ' is-embedded' : ''}`}
+      aria-label="智能体名册"
+    >
+      {!embedded && (
       <header className="agents-head">
         <div>
           <h2>智能体名册</h2>
@@ -263,6 +292,14 @@ export default function AgentsPage() {
           </button>
         </div>
       </header>
+      )}
+      {embedded && mode === 'roster' && (
+        <div className="agents-embedded-toolbar">
+          <button type="button" className="btn secondary" onClick={() => void load()} disabled={loading}>
+            {loading ? '刷新中…' : '刷新名册'}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="agents-error" role="alert">
@@ -277,6 +314,7 @@ export default function AgentsPage() {
 
       {data && (
         <>
+          {(mode === 'full' || mode === 'roster') && (
           <section className="agents-summary panel" aria-label="名册摘要">
             <div className="agents-summary-main">
               <div className="agents-summary-metric">
@@ -308,7 +346,9 @@ export default function AgentsPage() {
               <p className="agents-muted">{data.human.note}</p>
             </div>
           </section>
+          )}
 
+          {(mode === 'full' || mode === 'roster') && (
           <section className="agents-cards" aria-label="身份卡">
             <div className="agents-section-head">
               <h3>身份卡</h3>
@@ -323,8 +363,9 @@ export default function AgentsPage() {
               {visibleCards.map((card) => renderCard(card))}
             </div>
           </section>
+          )}
 
-          {hiddenGroups.length > 0 && (
+          {(mode === 'full' || mode === 'roster') && hiddenGroups.length > 0 && (
             <section className="agents-hidden" aria-label="默认隐藏的留痕">
               <div className="agents-section-head">
                 <h3>默认隐藏的留痕</h3>
@@ -363,6 +404,7 @@ export default function AgentsPage() {
             </section>
           )}
 
+          {(mode === 'full' || mode === 'roles') && (
           <section className="agents-roles panel" aria-label="岗位视角">
             <div className="agents-section-head">
               <h3>岗位视角（七席）</h3>
@@ -370,8 +412,14 @@ export default function AgentsPage() {
                 教学层：岗位只是 actor 命名约定，不设绑定、不做权限校验；actor 对齐岗位代号时身份卡显示岗位徽标。
               </span>
             </div>
+            {roleFilter && (
+              <p className="agents-role-filter-note">
+                当前筛选：<code>{roleFilter}</code> · 命中 {visibleRoles.length} 个岗位
+                <button type="button" className="btn link" onClick={() => onNavigateRole?.('')}>显示全部岗位</button>
+              </p>
+            )}
             <div className="agents-role-grid">
-              {data.roles.map((role) => (
+              {visibleRoles.map((role) => (
                 <div
                   key={role.code}
                   className={`agents-role-item${role.has_agent_card ? '' : ' non-delegable'}`}
@@ -402,8 +450,11 @@ export default function AgentsPage() {
                 </div>
               ))}
             </div>
+            {visibleRoles.length === 0 && <p className="agents-muted">没有匹配的岗位。</p>}
           </section>
+          )}
 
+          {(mode === 'full' || mode === 'wizard') && (
           <section className="agents-wizard panel" aria-label="接入向导">
             <div className="agents-section-head">
               <h3>接入向导</h3>
@@ -433,23 +484,31 @@ export default function AgentsPage() {
 
                 {currentStep.id === 'connect' && (
                   <>
-                    <div className="wizard-endpoints">
-                      <div className="wizard-endpoint">
-                        <span className="wizard-endpoint-label">本体 MCP 端点</span>
-                        <code>{data.mcp.url}</code>
-                      </div>
-                      <div className="wizard-endpoint">
-                        <span className="wizard-endpoint-label">CQ MCP 端点</span>
-                        <code>{data.mcp.cq_url}</code>
-                      </div>
-                      <div className="wizard-endpoint">
-                        <span className="wizard-endpoint-label">领域 / 传输</span>
-                        <code>{data.mcp.domain} · {data.mcp.transport}</code>
-                      </div>
-                    </div>
-                    <CopyBlock code={mcpConfigText} label="MCP 配置" />
-                    <CopyBlock code={data.mcp.start_command} label="启动命令" />
-                    {data.mcp.note && <p className="agents-note">{data.mcp.note}</p>}
+                    {wizardCompact ? (
+                      <p className="agents-note wizard-compact-pointer">
+                        MCP 端点、客户端配置与启动命令见上方「MCP 配置」区；此处只保留接入步骤与 actor 命名约定。
+                      </p>
+                    ) : (
+                      <>
+                        <div className="wizard-endpoints">
+                          <div className="wizard-endpoint">
+                            <span className="wizard-endpoint-label">本体 MCP 端点</span>
+                            <code>{data.mcp.url}</code>
+                          </div>
+                          <div className="wizard-endpoint">
+                            <span className="wizard-endpoint-label">CQ MCP 端点</span>
+                            <code>{data.mcp.cq_url}</code>
+                          </div>
+                          <div className="wizard-endpoint">
+                            <span className="wizard-endpoint-label">领域 / 传输</span>
+                            <code>{data.mcp.domain} · {data.mcp.transport}</code>
+                          </div>
+                        </div>
+                        <CopyBlock code={mcpConfigText} label="MCP 配置" />
+                        <CopyBlock code={data.mcp.start_command} label="启动命令" />
+                        {data.mcp.note && <p className="agents-note">{data.mcp.note}</p>}
+                      </>
+                    )}
                     <div className="wizard-actor-convention">
                       <h4>actor 命名约定</h4>
                       <p>{data.actor_convention || currentStep.actor_convention}</p>
@@ -567,6 +626,7 @@ export default function AgentsPage() {
               </div>
             )}
           </section>
+          )}
         </>
       )}
 

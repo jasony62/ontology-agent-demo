@@ -1,72 +1,62 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from './store/appStore';
 import { api } from './api/client';
-import type { McpSyncStatus } from './api/client';
-import type { DomainGuide, DomainInfo, GraphData, QueryVisualResult } from './api/client';
+import type { DomainGuide, DomainInfo, McpSyncStatus, QueryVisualResult } from './api/client';
 import { parseRDF } from './lib/rdf/parser';
-import { sameLegendFocus } from './lib/graphGroups';
-import type { LegendFocus } from './lib/graphGroups';
-import { detectEscapedSparql, escapedSparqlHint } from './lib/sparqlEscape';
 import { mergeOntologyIntoGraph } from './data/toGraphData';
 import { validateOntology } from './data/validate';
-import GraphView from './components/GraphView';
-import GraphErrorBoundary from './components/GraphErrorBoundary';
-import GraphSidePanel from './components/GraphSidePanel';
-import ViewModeToggle from './components/ViewModeToggle';
-import InferenceNotice, { NoticeRestoreButton } from './components/InferenceNotice';
-import SourceView from './components/SourceView';
 import ImportModal from './components/ImportModal';
 import ClearImportedModal from './components/ClearImportedModal';
 import ExportDialog from './components/ExportDialog';
 import AboutDialog from './components/AboutDialog';
-import OntologyEditor from './components/OntologyEditor';
-import DomainGuidePage from './components/DomainGuidePage';
+import SourceView from './components/SourceView';
+import InferenceNotice from './components/InferenceNotice';
 import CqPage from './components/CqPage';
 import MaterialsPage from './components/MaterialsPage';
-import HomePage from './components/HomePage';
+import OverviewPage from './components/OverviewPage';
 import AgentsPage from './components/AgentsPage';
 import OverflowMenu from './components/OverflowMenu';
-import WorkspaceSplit from './components/WorkspaceSplit';
-import type { WorkspaceTab } from './components/WorkspaceSplit';
-import OntologyProposalPanel from './components/OntologyProposalPanel';
 import NewContentBanner from './components/NewContentBanner';
+import NotFoundPage from './components/NotFoundPage';
+import PageHeader from './components/PageHeader';
+import ViewTabs from './components/ViewTabs';
+import OntologyGraphView from './components/OntologyGraphView';
+import OntologyEditView from './components/OntologyEditView';
+import OntologyAdviceView from './components/OntologyAdviceView';
+import OntologyQualityView from './components/OntologyQualityView';
+import OntologyGuideView from './components/OntologyGuideView';
+import McpConfigPanel from './components/McpConfigPanel';
 import useContentProbe from './hooks/useContentProbe';
 import { useEditorStore } from './store/editorStore';
+import {
+  ACCESS_TABS,
+  PRIMARY_NAV,
+  ONTOLOGY_TABS,
+  navigate,
+  resolveDomainDisplayName,
+  routeHash,
+  routeTitle,
+  useHashRoute,
+} from './lib/routes';
+import type { AppRoute } from './lib/routes';
 
-type AppPage = 'home' | 'agents' | 'graph' | 'guide' | 'cq' | 'materials';
-
-/**
- * 地址栏 hash → 页面的唯一路由解析（#632）。
- *
- * 默认落地页改为首页 `#home`：空 hash、`/`、未知 hash 一律落首页；
- * `#graph?advice=pending` 除切到图谱页外还带出建议面板的初始审核态筛选；
- * 既有 `#guide` / `#cq*` / `#materials*` 深链保持原样。
- */
-function parseRoute(hash: string): { page: AppPage; adviceReview: string } {
-  if (hash === '#guide') return { page: 'guide', adviceReview: '' };
-  if (hash === '#cq' || hash.startsWith('#cq/') || hash.startsWith('#cq?')) {
-    return { page: 'cq', adviceReview: '' };
-  }
-  if (
-    hash === '#materials'
-    || hash.startsWith('#materials/')
-    || hash.startsWith('#materials?')
-  ) {
-    return { page: 'materials', adviceReview: '' };
-  }
-  if (hash === '#agents' || hash.startsWith('#agents?')) {
-    return { page: 'agents', adviceReview: '' };
-  }
-  if (hash === '#graph' || hash.startsWith('#graph?') || hash.startsWith('#graph/')) {
-    const queryIndex = hash.indexOf('?');
-    const params = queryIndex >= 0 ? new URLSearchParams(hash.slice(queryIndex + 1)) : null;
-    return { page: 'graph', adviceReview: params?.get('advice') || '' };
-  }
-  if (hash === '#home' || hash === '') return { page: 'home', adviceReview: '' };
-  return { page: 'home', adviceReview: '' };
+/** 页面标题里的本体副行：文件名 · 版本 · 计数（缺字段统一显示 —，不编造 0）。 */
+function ontologySubtitle(
+  guide: DomainGuide | null,
+  sourceName: string,
+): string {
+  const runtime = guide?.runtime;
+  const filename = runtime?.ontology_display || runtime?.ontology || sourceName || '—';
+  const version = guide?.guide_version ? `guide v${guide.guide_version}` : '—';
+  const counts = runtime?.counts;
+  const countText = counts
+    ? `${counts.classes} 类 / ${counts.individuals} 个体 / ${counts.triples} 三元组`
+    : '— 类 / — 个体 / — 三元组';
+  return `${filename} · ${version} · ${countText}`;
 }
 
 export default function App() {
+  const route = useHashRoute();
   const backendOk = useAppStore((s) => s.backendOk);
   const backendInfo = useAppStore((s) => s.backendInfo);
   const setBackendOk = useAppStore((s) => s.setBackendOk);
@@ -81,14 +71,12 @@ export default function App() {
   const setGuideHealth = useAppStore((s) => s.setGuideHealth);
   const setSelectedId = useAppStore((s) => s.setSelectedId);
   const error = useAppStore((s) => s.error);
-  const materialized = useAppStore((s) => s.materialized);
-  const graphData = useAppStore((s) => s.graphData);
-  const graphGroups = useAppStore((s) => s.graphGroups);
-  const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const sourceName = useAppStore((s) => s.sourceName);
-  const selectedId = useAppStore((s) => s.selectedId);
   const ontology = useAppStore((s) => s.ontology);
+  const ontologyMode = useAppStore((s) => s.ontologyMode);
+  const setOntologyMode = useAppStore((s) => s.setOntologyMode);
+  const setEditorRequest = useAppStore((s) => s.setEditorRequest);
 
   const [importOpen, setImportOpen] = useState(false);
   const [clearImportedOpen, setClearImportedOpen] = useState(false);
@@ -100,82 +88,12 @@ export default function App() {
   const sysVersion = backendOk
     ? String(backendInfo?.system_version ?? '').trim()
     : '';
-  // 平级页面：首页（#632 默认落地页）/ 智能体名册（#632）/ 图谱工作台 / 当前领域 /
-  // CQ 集 / 资料（#622）。路由解析与下方 hashchange 共用 parseRoute，保证冷启动与
-  // 页内跳转同口径：`#cq/training`、`#materials/{id}`、`#graph?advice=pending` 都保持可用。
-  const [initialRoute] = useState(() => parseRoute(window.location.hash));
-  const [page, setPage] = useState<AppPage>(initialRoute.page);
-  // #137：首次引导收敛到「当前领域」页的一个「带我试一题」入口（一次真试跑），
-  // 页头不再维护第二套提示；本地记忆键沿用 oa.onboarding.dismissed.v1。
-  const gotoHome = () => {
-    setPage('home');
-    window.history.replaceState(null, '', '#home');
-  };
-  const gotoAgents = () => {
-    setPage('agents');
-    window.history.replaceState(null, '', '#agents');
-  };
-  const gotoGuide = () => {
-    setPage('guide');
-    window.history.replaceState(null, '', '#guide');
-  };
-  const gotoCq = () => {
-    setPage('cq');
-    window.history.replaceState(null, '', '#cq');
-  };
-  const gotoMaterials = () => {
-    setPage('materials');
-    window.history.replaceState(null, '', '#materials');
-  };
-  const gotoGraph = () => {
-    setPage('graph');
-    window.history.replaceState(null, '', '#graph');
-  };
-  // 领域页 04「查一条推断依据」：切到图谱的推理视图，并选中一个个体看前提链。
-  const openProofFromGuide = (subject?: string) => {
-    gotoGraph();
-    setViewMode('diff');
-    setSelectedId(subject || null);
-  };
-  // #534：04 规则样例的「填入查询框」——切到图谱、打开 SPARQL 面板并回填，不自动执行。
-  const fillSparqlFromGuide = (query: string) => {
-    gotoGraph();
-    setSparqlText(query);
-    setSparqlOpen(true);
-  };
-  // 图谱概览里的「去当前领域」用普通 <a href="#guide">，这里跟随 hash 切页。
-  // #632：`#graph?advice=pending` 等建议深链在切页的同时打开建议面板并预选审核态。
-  useEffect(() => {
-    const onHashChange = () => {
-      const route = parseRoute(window.location.hash);
-      setPage(route.page);
-      if (route.page === 'graph' && route.adviceReview) {
-        setSuggestCategory('');
-        setSuggestReview(route.adviceReview);
-        setProposalMounted(true);
-        setRightTab('suggest');
-      }
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+
   // 当前领域说明的唯一数据源：随 /api/domains 一起在 loadWorkspace 中刷新
   const [guide, setGuide] = useState<DomainGuide | null>(null);
   const [guideError, setGuideError] = useState<string | null>(null);
   const [guideLoading, setGuideLoading] = useState(false);
-  // 工作区右侧：在线编辑 + 改进建议两个 Tab；mounted 决定是否已挂载（首次打开才拉数据）
-  const [rightTab, setRightTab] = useState<WorkspaceTab | null>(
-    () => (initialRoute.adviceReview ? 'suggest' : null),
-  );
-  const [editorMounted, setEditorMounted] = useState(false);
-  const [proposalMounted, setProposalMounted] = useState(
-    () => Boolean(initialRoute.adviceReview),
-  );
-  // 从领域页体检卡带过来的建议类别（进入面板时预选筛选）
-  const [suggestCategory, setSuggestCategory] = useState('');
-  // #632：首页徽标「待决建议」等深链带入的建议审核态筛选（如 pending）
-  const [suggestReview, setSuggestReview] = useState(initialRoute.adviceReview);
-  // 待审建议数：页头 / tab / 图标条三处同源
+  // 待审建议数：页头 / tab 角标同源
   const [pendingSuggestions, setPendingSuggestions] = useState(0);
   // #395：智能体异步提交的「有新内容」提示（只提示，点一下才刷新）
   const [newContent, setNewContent] = useState(false);
@@ -183,14 +101,16 @@ export default function App() {
   const [contentRefreshToken, setContentRefreshToken] = useState(0);
   // 领域包切换器：清单来自 /api/domains（切换不落盘，进程重启回默认领域）
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
-  // 只有「真的切了领域」才重挂 CQ 页；首次从 null 变成已加载不应该重建整页。
+  // 只有「真的切了领域」才重挂 CQ / 资料 / 接入页；首次从 null 变成已加载不应该重建整页。
   const [domainEpoch, setDomainEpoch] = useState(0);
   // #277：MCP 实际领域与 API 是否一致（未运行时不显示误导性的「已同步」）
   const [mcpSync, setMcpSync] = useState<McpSyncStatus | null>(null);
   const [mcpWarning, setMcpWarning] = useState<string | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);
   const [domainNote, setDomainNote] = useState<string | null>(null);
-  // #374：图谱页内的 SPARQL 查询与命中高亮（查询文本由用户输入，不预置示例）
+
+  // #374：图谱页内的 SPARQL 查询与命中高亮（查询文本由用户输入，不预置示例）。
+  // 状态挂在 App，便于说明 / 质量视图跨视图回填后切到图谱执行。
   const [sparqlOpen, setSparqlOpen] = useState(false);
   const [sparqlText, setSparqlText] = useState('');
   const [sparqlBusy, setSparqlBusy] = useState(false);
@@ -204,244 +124,66 @@ export default function App() {
   // #534：查询口径——推理闭包（缺省，规则派生 / 物化结论可见）或断言图（只看写进去的数据）。
   const [sparqlReasoning, setSparqlReasoning] = useState<'owlrl' | 'none'>('owlrl');
 
-  // #384：两个左上浮层互斥。回调身份必须稳定，否则 GraphView 的 effect 会在
-  // 每次 App 重渲染时重复触发，把刚打开的查询面板又关掉。
-  const handleNodeIndexOpen = useCallback((open: boolean) => {
-    if (open) setSparqlOpen(false);
+  // 独立 selector（zustand getSnapshot 需稳定引用，禁止返回对象字面量）
+  const editorCloseStore = useEditorStore((s) => s.closeEditor);
+  const editorDirty = useEditorStore((s) => s.dirty);
+
+  const domainDisplay = resolveDomainDisplayName(guide, domainInfo);
+
+  // 每次路由变化同步页面标题：视图 · 领域 · 本体图谱工作台（#637）
+  useEffect(() => {
+    document.title = routeTitle(route, domainDisplay);
+  }, [route, domainDisplay]);
+
+  // 离开编辑视图且有未保存改动时拦截并提示（#637 3.2）
+  const prevRouteRef = useRef<AppRoute['name']>(route.name);
+  useEffect(() => {
+    const prev = prevRouteRef.current;
+    prevRouteRef.current = route.name;
+    if (prev === 'ontology-edit' && route.name !== 'ontology-edit' && editorDirty) {
+      const ok = window.confirm('有未保存的编辑修改，确定离开编辑视图？');
+      if (!ok) navigate('#/ontology/edit', { replace: true });
+    }
+  }, [route.name, editorDirty]);
+
+  /** 视图切换：默认 pushState（一级入口 / 视图 / 抽屉）。 */
+  const go = useCallback((hash: string) => {
+    navigate(hash);
   }, []);
 
-  const runSparqlQuery = async (overrideText?: string) => {
-    const text = (overrideText ?? sparqlText).trim();
-    if (!text) {
-      setSparqlError('请先输入一句 SPARQL 查询');
-      setSparqlEscapeFix(null);
-      return;
-    }
-    setSparqlBusy(true);
-    setSparqlError(null);
-    setSparqlEscapeFix(null);
-    try {
-      setSparqlResult(await api.queryVisual(text, sparqlReasoning));
-    } catch (e) {
-      setSparqlError(`查询失败：${e instanceof Error ? e.message : String(e)}`);
-      // #382：只在已经报错后给线索，不拦截、不自动改写；合法字面量内的转义不算命中
-      const escaped = detectEscapedSparql(text);
-      if (escaped) {
-        setSparqlEscapeFix({ unescaped: escaped.unescaped, hint: escapedSparqlHint(escaped.sequences) });
-      }
-    } finally {
-      setSparqlBusy(false);
-    }
+  // 领域页 04「查一条推断依据」：切到图谱的推理视图，并选中一个个体看前提链。
+  const openProofFromGuide = (subject?: string) => {
+    navigate('/ontology/graph');
+    setViewMode('diff');
+    setSelectedId(subject || null);
   };
 
-  // #382：一键还原转义（\n → 真换行、\" → 真引号）并重跑；还原后的文本回填输入框
-  const retrySparqlUnescaped = () => {
-    if (sparqlEscapeFix === null) return;
-    setSparqlText(sparqlEscapeFix.unescaped);
-    void runSparqlQuery(sparqlEscapeFix.unescaped);
+  // #534：04 规则样例的「填入查询框」——切到图谱、打开 SPARQL 面板并回填，不自动执行。
+  const fillSparqlFromGuide = (query: string) => {
+    navigate('/ontology/graph');
+    setSparqlText(query);
+    setSparqlOpen(true);
   };
 
-  // #384：查询面板改为左上浮层（绝对定位，不挤占画布高度）；结果表用原生 details 折叠
-  const sparqlPanel = sparqlOpen ? (
-    <div className="graph-sparql-panel" role="region" aria-label="SPARQL 查询">
-      <div className="graph-sparql-head">
-        <b>SPARQL 查询</b>
-        <button
-          type="button"
-          className="btn ghost"
-          title="收起面板；查询文本与命中高亮都会保留"
-          onClick={() => setSparqlOpen(false)}
-        >
-          收起
-        </button>
-      </div>
-      <div className="graph-sparql-reasoning" role="radiogroup" aria-label="查询口径">
-        <label>
-          <input
-            type="radio"
-            name="sparql-reasoning"
-            checked={sparqlReasoning === 'owlrl'}
-            onChange={() => setSparqlReasoning('owlrl')}
-          />
-          推理闭包
-        </label>
-        <label>
-          <input
-            type="radio"
-            name="sparql-reasoning"
-            checked={sparqlReasoning === 'none'}
-            onChange={() => setSparqlReasoning('none')}
-          />
-          断言图
-        </label>
-      </div>
-      <p className="graph-sparql-hint">推理新增的结论在结果表里，图上只高亮已有节点。</p>
-      <textarea
-        className="graph-sparql-input"
-        rows={3}
-        value={sparqlText}
-        placeholder="SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 50"
-        onChange={(event) => setSparqlText(event.target.value)}
-      />
-      <div className="graph-sparql-actions">
-        <button
-          type="button"
-          className="btn"
-          disabled={sparqlBusy}
-          onClick={() => void runSparqlQuery()}
-        >
-          {sparqlBusy ? '查询中…' : '执行'}
-        </button>
-        {sparqlResult && (
-          <>
-            <span className="graph-sparql-hit">
-              命中 {sparqlResult.nodes.length} 个节点 · {sparqlResult.edges.length} 条边
-            </span>
-            {/* #384 反馈：清除高亮是独立动作，用可见的次按钮，不藏在命中文案里 */}
-            <button
-              type="button"
-              className="btn secondary graph-sparql-clear"
-              title="清除命中高亮；查询文本保留，可再次执行"
-              onClick={() => setSparqlResult(null)}
-            >
-              清除高亮
-            </button>
-          </>
-        )}
-      </div>
-      {sparqlError && (
-        <div className="element-readonly-note" role="alert">
-          <span>{sparqlError}</span>
-          {/* #382：只在报错后补充「输入格式」线索，并给一键还原；不拦截、不改写用户输入 */}
-          {sparqlEscapeFix && (
-            <div className="graph-sparql-escape">
-              <p>{sparqlEscapeFix.hint}</p>
-              <button
-                type="button"
-                className="btn secondary"
-                title={'把字面的 \\n 还原为换行、\\" 还原为引号，回填输入框并重新执行'}
-                onClick={retrySparqlUnescaped}
-              >
-                还原转义后重试
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      {sparqlResult && (
-        <div className="graph-sparql-result">
-          {sparqlResult.askAnswer != null ? (
-            <p>ASK 结果：<b>{String(sparqlResult.askAnswer)}</b></p>
-          ) : (
-            <>
-              <p className="guide-muted">
-                命中项保持原色，其余淡化；共 {sparqlResult.row_count} 行。
-              </p>
-              {sparqlResult.nodes.length > 0 && sparqlResult.edges.length === 0 && (
-                <p className="guide-muted">
-                  只命中节点：SPARQL 只返回投影变量，谓词写成常量或 s/p/o 未全投影时拼不出连线，这是预期行为。
-                </p>
-              )}
-              {sparqlResult.results.length > 0 && (
-                <details className="graph-sparql-results" open>
-                  <summary>查询结果 · {sparqlResult.row_count} 行</summary>
-                  <div className="graph-sparql-table">
-                    <table>
-                      <thead>
-                        <tr>
-                          {Object.keys(sparqlResult.results[0]).map((key) => <th key={key}>{key}</th>)}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {sparqlResult.results.slice(0, 50).map((row, index) => (
-                          <tr key={index}>
-                            {Object.keys(sparqlResult.results[0]).map((key) => (
-                              <td key={key}>{String(row[key] ?? '')}</td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  ) : null;
-
-  // #20：本体模式（default=默认本体/generic=通用模式），存 store 以便导入同步后即时刷新
-  const ontologyMode = useAppStore((s) => s.ontologyMode);
-  const setOntologyMode = useAppStore((s) => s.setOntologyMode);
-  // 独立 selector（zustand getSnapshot 需稳定引用，禁止返回对象字面量）
-  const editorOpenStore = useEditorStore((s) => s.open);
-  const editorSetLoading = useEditorStore((s) => s.setLoading);
-  const editorSetError = useEditorStore((s) => s.setError);
-  const editorDirty = useEditorStore((s) => s.dirty);
-  const editorCloseStore = useEditorStore((s) => s.closeEditor);
-  const setEditorRequest = useAppStore((s) => s.setEditorRequest);
-
-  /** 打开在线编辑器：首次打开才拉取后端编辑模型（重复切 Tab 不能覆盖未保存修改） */
-  const openEditor = async () => {
-    setEditorMounted(true);
-    setRightTab('editor');
-    if (useEditorStore.getState().model) return;
-    editorSetLoading(true);
-    try {
-      const model = await api.editModel();
-      editorOpenStore(model);
-    } catch (e) {
-      editorSetError(`编辑模型加载失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      editorSetLoading(false);
-    }
+  // 打开在线编辑视图：从画布跳转时记下定位请求，编辑器消费后自动切换分类并预填搜索。
+  const openEditorView = (req?: { id: string; name: string; kind: 'class' | 'relation' | 'instance' }) => {
+    if (req) setEditorRequest(req);
+    navigate('/ontology/edit');
   };
 
-  /** 从画布跳转：记下定位请求，再打开在线编辑器（编辑器消费请求后自动切换分类并预填搜索） */
-  const openEditorFor = async (req: { id: string; name: string; kind: 'class' | 'relation' | 'instance' }) => {
-    setEditorRequest(req);
-    await openEditor();
-  };
-
-  const closeEditor = () => {    if (editorDirty && !window.confirm('有未保存的编辑修改，确定关闭编辑器？')) return;
-    editorCloseStore();
-    setRightTab(null);
-  };
-
-  /** 打开改进建议面板：首次打开才挂载（不预先拉建议列表） */
-  const openSuggest = (category = '', review = '') => {
-    setSuggestCategory(category);
-    setSuggestReview(review);
-    setProposalMounted(true);
-    setRightTab('suggest');
-  };
-
-  /** 领域页体检卡的「让智能体提具体方案」：回图谱页并选中建议 tab */
   const proposeFromGuide = (category: string) => {
-    gotoGraph();
-    openSuggest(category);
+    navigate(routeHash('/ontology/advice', { category }));
   };
 
-  /** 关闭右侧工作区：在线编辑走 dirty 确认；建议面板无未保存草稿（组件保活） */
-  const closeRightPane = () => {
-    if (rightTab === 'editor') {
-      closeEditor();
-      return;
-    }
-    setRightTab(null);
+  const openRulesFromGuide = (slug?: string) => {
+    navigate(slug
+      ? routeHash('/ontology/quality', { rule: slug })
+      : routeHash('/ontology/quality', { rules: 'open' }));
   };
 
-  /** 图例聚焦：点一次只看该类/该组，再点一次恢复全图 */
-  const [focus, setFocus] = useState<LegendFocus | null>(null);
-
-  const toggleFocus = (next: LegendFocus) => setFocus((cur) => (sameLegendFocus(cur, next) ? null : next));
-
-  // 换领域/重载本体后分组整体变了，旧焦点可能指向已不存在的组——继续留着会让全图变灰
-  useEffect(() => {
-    setFocus(null);
-  }, [graphGroups]);
+  const openRuleFromGuide = (slug: string) => {
+    navigate(routeHash('/ontology/quality', { rule: slug }));
+  };
 
   // 挂载初始化 / 领域切换后刷新：健康检查 → 本体模式 → 物化数据 → 图谱分组 → 源码 → 领域清单
   // #19：health 失败提示"服务未启动"；materialized/source 失败提示"本体文件/加载问题"，不再误报
@@ -463,7 +205,7 @@ export default function App() {
       setOntologyMode(null);
     }
     // 后端断言图是合并草图的底图；解析源码后要用它重建一份「模型 + 实例事实」的图谱。
-    let baseAsserted: GraphData | null = null;
+    let baseAsserted = null;
     try {
       const mat = await api.materialized();
       setMaterialized(mat);
@@ -511,7 +253,7 @@ export default function App() {
     } catch {
       setMcpSync(null);
     }
-    // 待审建议数：角标要在打开建议 tab 之前就正确，因此随工作区一起刷新。
+    // 待审建议数：角标要在打开建议视图之前就正确，因此随工作区一起刷新。
     try {
       const advice = await api.adviceList();
       setPendingSuggestions(advice.counts.pending);
@@ -540,7 +282,7 @@ export default function App() {
   }, [loadWorkspace]);
 
   /**
-   * #395 内容探测（图谱页）：只比对指纹，不调用任何会改页面的加载函数。
+   * #395 内容探测（图谱视图）：只比对指纹，不调用任何会改页面的加载函数。
    *
    * 信号：
    *  - 建议：`updated_at` + 待审数 + 总数 + 最新一条的 `created_at`；
@@ -548,7 +290,7 @@ export default function App() {
    * 只读、失败静默；编辑态保护由「只挂提示、点了才刷新」保证。
    */
   const graphProbe = useContentProbe({
-    enabled: page === 'graph' && backendOk,
+    enabled: route.name === 'ontology-graph' && backendOk,
     resetKey: `${domainInfo?.current ?? ''}|${sourceName}`,
     probe: async () => {
       const [advice, status] = await Promise.all([api.adviceList(), api.status()]);
@@ -612,7 +354,7 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [setSelectedId]);
 
-  // 在线编辑有未保存修改时，刷新 / 关标签页要拦一道——图谱页不再是唯一的编辑入口，
+  // 在线编辑有未保存修改时，刷新 / 关标签页要拦一道——编辑器不再是唯一的编辑入口，
   // 浏览器的默认关闭行为不能绕过 dirty（P0：改动不许无声消失）。
   useEffect(() => {
     if (!editorDirty) return;
@@ -640,10 +382,8 @@ export default function App() {
     try {
       const res = await action();
       setSelectedId(null);
-      // 上一个领域的编辑模型不能带进新本体：关掉在线编辑，下次打开重新拉取
+      // 上一个领域的编辑模型不能带进新本体：清掉在线编辑，下次进入编辑视图重新拉取
       editorCloseStore();
-      setEditorMounted(false);
-      setRightTab(null);
       setDomainEpoch((value) => value + 1);
       await loadWorkspace();
       setDomainNote(`${label}完成：${res.domain}${typeof res.triples === 'number' ? ` · ${res.triples} 三元组` : ''}`);
@@ -692,114 +432,295 @@ export default function App() {
     return levels;
   }, [ontology]);
 
-  return (
-    <div className="app">
-      <header className="app-header">
-        {/* #134 R1：页头三段式、恒定单行——左品牌 + 页面入口 / 中领域上下文（可压缩）/ 右动作 + 状态 */}
-        <div className="app-brand">
-          <h1>本体图谱工作台</h1>
-          <span className="app-sub">本体推理 · OWL 2 RL</span>
-        </div>
-        {/* 平级入口：内容区整页替换，不弹框、不加遮罩（#203 导航 5→3；#622「资料」；#632 首页 + 智能体名册） */}
-        <nav className="app-nav" aria-label="页面切换">
-          <button className={page === 'home' ? 'active' : ''} onClick={gotoHome}>
-            首页
-          </button>
-          <button className={page === 'agents' ? 'active' : ''} onClick={gotoAgents}>
-            智能体名册
-          </button>
-          <button className={page === 'graph' ? 'active' : ''} onClick={gotoGraph}>
-            图谱工作台
-          </button>
-          <button className={page === 'guide' ? 'active' : ''} onClick={gotoGuide}>
-            当前领域
-          </button>
-          <button className={page === 'cq' ? 'active' : ''} onClick={gotoCq}>
-            CQ 集
-          </button>
-          <button className={page === 'materials' ? 'active' : ''} onClick={gotoMaterials}>
-            资料
-          </button>
-        </nav>
-        {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签，
-            不再复述「导入的本体」，两处 title 也只留短提示。 */}
-        <div className="domain-switch" title="当前领域包（切换不落盘，重启服务回默认领域）">
-          <span className="domain-label">领域</span>
-          <select
-            value={domainInfo?.current ?? ''}
-            disabled={domainBusy || !domainInfo}
-            onChange={(e) => {
-              const next = e.target.value;
-              if (!next || next === domainInfo?.current) return;
-              void runDomainAction('切换领域', () => api.activateDomain(next));
-            }}
-          >
-            {domainInfo ? (
-              <>
-                {/* 当前领域不在 installed 里（「导入的本体」/ 异常状态）也要能
-                    显式显示：展示名用后端给的 display_name，不把 imported 这种
-                    内部标识挂到页头。 */}
-                {!domainInfo.installed.includes(domainInfo.current) && (
-                  <option value={domainInfo.current}>
-                    {domainInfo.display_name || domainInfo.current}
-                  </option>
-                )}
-                {domainInfo.installed.map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </>
-            ) : (
-              <option value="">—</option>
-            )}
-          </select>
-          {/* #517：页头领域区在 1280 只有 172px，长徽章一条都放不下。
-              只读 / 通用模式降级为一枚状态点，完整说明留在 title；
-              「重载」并入宽屏动作组与「更多」（#134 R6），不再常驻领域区。 */}
-          {(ontologyMode === 'generic' || ontologyMode === 'imported') && (
-            <span
-              className="mode-dot"
-              role="img"
-              aria-label={ontologyMode === 'imported' ? '本体只读' : '通用模式'}
-              title={ontologyMode === 'imported'
-                ? '本体是导入的只读副本：本体结构不可改；CQ 题集仍可编辑、评估与导出'
-                : '通用模式：领域专属推理不可用；CQ 题集仍可编辑'}
+  const primaryActive = (object: string | null) => route.object === object;
+
+  const ontologyTabItems = ONTOLOGY_TABS.map((tab) => (
+    tab.key === 'ontology-advice' && pendingSuggestions > 0
+      ? { ...tab, badge: pendingSuggestions }
+      : tab
+  ));
+
+  const accessTitle = route.name === 'access-roster'
+    ? '名册'
+    : route.name === 'access-roles'
+      ? '岗位'
+      : route.name === 'access-mcp'
+        ? 'MCP 配置'
+        : '接入';
+
+  const mainScroll = route.name !== 'ontology-graph'
+    && !route.name.startsWith('cq-')
+    && route.name !== 'materials'
+    && route.name !== 'materials-extracts';
+
+  const renderOverview = () => (
+    <OverviewPage
+      key={`home-${domainEpoch}-${domainInfo?.current ?? ''}`}
+      onImport={() => setImportOpen(true)}
+      activeCardId={route.name === 'capability' ? route.capabilityId ?? null : null}
+      onOpenCard={(id) => go(routeHash(`/overview/capability/${encodeURIComponent(id)}`))}
+      onCloseCard={() => navigate('#/overview', { replace: true })}
+      domainName={domainDisplay}
+      breadcrumbs={route.breadcrumbs}
+    />
+  );
+
+  const renderOntology = () => (
+    <>
+      <PageHeader
+        title="本体"
+        domainName={domainDisplay}
+        breadcrumbs={route.breadcrumbs}
+        subtitle={ontologySubtitle(guide, sourceName)}
+      />
+      <ViewTabs
+        className="ontology-tabs"
+        idPrefix="ontology-view"
+        ariaLabel="本体视图切换"
+        active={route.name}
+        items={ontologyTabItems}
+      />
+      {route.name === 'ontology-graph' && (
+        <>
+          {ontologyMode === 'generic' && (
+            <div className="mode-banner">
+              当前为非默认本体（通用模式）：领域推理（能力匹配 / 任务编排 / 合规冲突检测）不可用；图谱 / 物化 / SPARQL 不受影响。重启服务可恢复默认本体。
+            </div>
+          )}
+          {/* #55：推理提示横幅——Inspector 能给出依据后，才敢说「点任意虚线看依据」 */}
+          <InferenceNotice />
+          {newContent && (
+            <NewContentBanner
+              label="智能体提交了新内容"
+              hint="页面不会自动刷新，编辑中的内容不受影响"
+              onRefresh={() => void refreshGraphContent()}
             />
           )}
-          {/* #277 R11：MCP 实际领域；未运行时不渲染，避免误导 */}
-          {mcpSync?.degraded && (
-            <span
-              className="mode-badge mcp-warn"
-              title={mcpSync.degraded_reason || 'MCP 以 --domain imported 启动但没有导入态本体，已降级到默认领域'}
-            >
-              MCP 降级运行
-            </span>
-          )}
-          {mcpSync?.running && (
-            mcpSync.synced ? (
-              <span
-                className="mode-badge mcp-ok"
-                title={`MCP 已同步（${mcpSync.mcp_domain}）· ${mcpSync.domain_tools ?? 0} 个领域工具 / ${mcpSync.tools ?? 0} 个总数`}
-              >
-                MCP 已同步
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="mode-badge mcp-warn mcp-action"
-                disabled={domainBusy}
-                aria-label="MCP 未同步，点击立即同步"
-                title={`${mcpSync.reason || 'MCP 仍是旧领域'}；点击立即同步`}
-                onClick={() => void syncMcpNow()}
-              >
-                MCP 未同步
-              </button>
-            )
-          )}
-          {domainNote && <span className="domain-note">{domainNote}</span>}
+          <OntologyGraphView
+            refreshing={refreshing}
+            onRefresh={() => void refreshGraphContent()}
+            onEdit={() => openEditorView()}
+            onEditFor={(req) => openEditorView(req)}
+            focusHref={route.hash}
+            issueLevels={issueLevels}
+            sparqlOpen={sparqlOpen}
+            setSparqlOpen={setSparqlOpen}
+            sparqlText={sparqlText}
+            setSparqlText={setSparqlText}
+            sparqlReasoning={sparqlReasoning}
+            setSparqlReasoning={setSparqlReasoning}
+            sparqlBusy={sparqlBusy}
+            setSparqlBusy={setSparqlBusy}
+            sparqlError={sparqlError}
+            setSparqlError={setSparqlError}
+            sparqlEscapeFix={sparqlEscapeFix}
+            setSparqlEscapeFix={setSparqlEscapeFix}
+            sparqlResult={sparqlResult}
+            setSparqlResult={setSparqlResult}
+          />
+        </>
+      )}
+      {route.name === 'ontology-edit' && (
+        <OntologyEditView key={`editor-${domainInfo?.current ?? ''}-${sourceName}`} />
+      )}
+      {route.name === 'ontology-advice' && (
+        <OntologyAdviceView
+          key={`advice-${domainInfo?.current ?? 'domain'}`}
+          review={route.params.get('review') || ''}
+          category={route.params.get('category') || ''}
+          refreshToken={contentRefreshToken}
+          onPendingChange={setPendingSuggestions}
+          onBaselineReset={graphProbe.reset}
+          onApplied={() => void loadWorkspace()}
+        />
+      )}
+      {route.name === 'ontology-quality' && (
+        <OntologyQualityView
+          guide={guide}
+          guideLoading={guideLoading}
+          guideError={guideError}
+          onRetryGuide={() => void loadWorkspace()}
+          domainName={domainDisplay}
+          breadcrumbs={route.breadcrumbs}
+          onFillSparql={fillSparqlFromGuide}
+          onOpenProof={openProofFromGuide}
+          embedded
+        />
+      )}
+      {route.name === 'ontology-guide' && (
+        <OntologyGuideView
+          guide={guide}
+          error={guideError}
+          loading={guideLoading}
+          onRetry={() => void loadWorkspace()}
+          domainName={domainDisplay}
+          breadcrumbs={route.breadcrumbs}
+          onImport={() => setImportOpen(true)}
+          onReloadDomain={() => void runDomainAction('重载领域', () => api.reloadDomain())}
+          onSwitchDomain={(name) => void runDomainAction('切换领域', () => api.activateDomain(name))}
+          mcpSync={mcpSync}
+          onPropose={proposeFromGuide}
+          onOpenProof={openProofFromGuide}
+          onFillSparql={fillSparqlFromGuide}
+          onOpenRules={openRulesFromGuide}
+          onOpenRule={openRuleFromGuide}
+          embedded
+        />
+      )}
+    </>
+  );
+
+  const renderAccess = () => (
+    <>
+      <PageHeader
+        title="接入"
+        domainName={domainDisplay}
+        breadcrumbs={route.breadcrumbs}
+        subtitle={(
+          <span>
+            {accessTitle} · 只读投影与 MCP 配置；配置文本全站只在「MCP 配置」渲染一份。
+          </span>
+        )}
+      />
+      <ViewTabs
+        className="access-tabs"
+        idPrefix="access-view"
+        ariaLabel="接入视图切换"
+        active={route.name}
+        items={ACCESS_TABS}
+      />
+      {route.name === 'access-roster' && (
+        <AgentsPage key={`roster-${domainEpoch}-${domainInfo?.current ?? ''}`} mode="roster" embedded />
+      )}
+      {route.name === 'access-roles' && (
+        <AgentsPage
+          key={`roles-${domainEpoch}-${domainInfo?.current ?? ''}`}
+          mode="roles"
+          embedded
+          roleFilter={route.params.get('role') || ''}
+          onNavigateRole={(code) => navigate(routeHash('/access/roles', { role: code || null }))}
+        />
+      )}
+      {route.name === 'access-mcp' && (
+        <McpConfigPanel
+          key={`mcp-${domainEpoch}-${domainInfo?.current ?? ''}`}
+          guide={guide}
+          loading={guideLoading}
+          error={guideError}
+          onRetryGuide={() => void loadWorkspace()}
+          mcpSync={mcpSync}
+          onSyncMcp={() => void syncMcpNow()}
+          domainName={domainDisplay}
+        />
+      )}
+    </>
+  );
+
+  return (
+    <div className="app">
+      <header className="app-header app-header-ia">
+        {/* #637 页头三层：导航层 / 状态层 / 动作层 */}
+        <div className="app-header-layer app-header-nav-layer">
+          <div className="app-brand">
+            <h1>本体图谱工作台</h1>
+            <span className="app-sub">本体推理 · OWL 2 RL</span>
+          </div>
+          <nav className="app-nav" aria-label="页面切换">
+            {PRIMARY_NAV.map((item) => {
+              const active = primaryActive(item.object);
+              return (
+                <a
+                  key={item.object}
+                  href={item.href}
+                  className={active ? 'active' : ''}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    go(item.href);
+                  }}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
+          </nav>
         </div>
-        <div className="app-header-right">
-          {/* #401：页头常驻短版本；取自后端 system_version，取不到就不渲染（不编 v0.0.0）。
-              窄屏 .health 整体隐藏，版本仍可从「更多 → 关于本系统」查到。 */}
+
+        <div className="app-header-layer app-header-status-layer">
+          {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签。 */}
+          <div className="domain-switch" title="当前领域包（切换不落盘，重启服务回默认领域）">
+            <span className="domain-label">领域</span>
+            <select
+              value={domainInfo?.current ?? ''}
+              disabled={domainBusy || !domainInfo}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (!next || next === domainInfo?.current) return;
+                void runDomainAction('切换领域', () => api.activateDomain(next));
+              }}
+            >
+              {domainInfo ? (
+                <>
+                  {/* 当前领域不在 installed 里（「导入的本体」/ 异常状态）也要能
+                      显式显示：展示名用后端给的 display_name，不把 imported 这种
+                      内部标识挂到页头。 */}
+                  {!domainInfo.installed.includes(domainInfo.current) && (
+                    <option value={domainInfo.current}>
+                      {domainInfo.display_name || domainInfo.current}
+                    </option>
+                  )}
+                  {domainInfo.installed.map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </>
+              ) : (
+                <option value="">—</option>
+              )}
+            </select>
+            {(ontologyMode === 'generic' || ontologyMode === 'imported') && (
+              <span
+                className="mode-dot"
+                role="img"
+                aria-label={ontologyMode === 'imported' ? '本体只读' : '通用模式'}
+                title={ontologyMode === 'imported'
+                  ? '本体是导入的只读副本：本体结构不可改；CQ 题集仍可编辑、评估与导出'
+                  : '通用模式：领域专属推理不可用；CQ 题集仍可编辑'}
+              />
+            )}
+            {mcpSync?.degraded && (
+              <span
+                className="mode-badge mcp-warn"
+                title={mcpSync.degraded_reason || 'MCP 以 --domain imported 启动但没有导入态本体，已降级到默认领域'}
+              >
+                MCP 降级运行
+              </span>
+            )}
+            {mcpSync?.running && (
+              mcpSync.synced ? (
+                <span
+                  className="mode-badge mcp-ok"
+                  title={`MCP 已同步（${mcpSync.mcp_domain}）· ${mcpSync.domain_tools ?? 0} 个领域工具 / ${mcpSync.tools ?? 0} 个总数`}
+                >
+                  MCP 已同步
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="mode-badge mcp-warn mcp-action"
+                  disabled={domainBusy}
+                  aria-label="MCP 未同步，点击立即同步"
+                  title={`${mcpSync.reason || 'MCP 仍是旧领域'}；点击立即同步`}
+                  onClick={() => void syncMcpNow()}
+                >
+                  MCP 未同步
+                </button>
+              )
+            )}
+            {domainNote && <span className="domain-note">{domainNote}</span>}
+          </div>
+        </div>
+
+        <div className="app-header-right app-header-layer app-header-actions-layer">
           <span className={`health ${backendOk ? 'ok' : ''}`}>
             {backendOk ? '后端已连接' : '后端未连接'}
             {backendOk && sysVersion && (
@@ -816,7 +737,6 @@ export default function App() {
               </button>
             )}
             <button className="secondary" onClick={() => setExportOpen(true)}>导出</button>
-            {/* #517：重载从领域区移到动作组：宽屏可用，≤1366 由「更多」接住 */}
             <button
               className="secondary"
               onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
@@ -826,17 +746,20 @@ export default function App() {
               重载
             </button>
             <button className="secondary" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
-            {/* 编辑入口只在工作区：右侧面板 Tab 条 / 40px 图标条 / 窄屏标签页，页头不再重复一份 */}
             <a className="toolbar-link secondary" href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
           </div>
-          {/* #134 R6：≤1200px 页头动作与 ≤1024px 的页面入口收进「更多」，保证恒定单行 */}
+          {/* #134 R6：≤1200px 页头动作与窄屏导航收进「更多」，保证恒定单行；动作全量保留 */}
           <OverflowMenu id="header" className="header-more" title="宽度不足时收起的页头入口">
-            <button type="button" className="menu-nav-item" onClick={gotoHome}>首页</button>
-            <button type="button" className="menu-nav-item" onClick={gotoAgents}>智能体名册</button>
-            <button type="button" className="menu-nav-item" onClick={gotoGraph}>图谱工作台</button>
-            <button type="button" className="menu-nav-item" onClick={gotoGuide}>当前领域</button>
-            <button type="button" className="menu-nav-item" onClick={gotoCq}>CQ 集</button>
-            <button type="button" className="menu-nav-item" onClick={gotoMaterials}>资料</button>
+            {PRIMARY_NAV.map((item) => (
+              <button
+                key={item.object}
+                type="button"
+                className="menu-nav-item"
+                onClick={() => go(item.href)}
+              >
+                {item.label}
+              </button>
+            ))}
             <button type="button" onClick={() => setImportOpen(true)}>导入本体</button>
             {ontologyMode === 'imported' && (
               <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>
@@ -851,13 +774,12 @@ export default function App() {
             </button>
             <button type="button" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
             <a href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
-            {/* #401：窄屏也能查到版本——「关于」不受 .health 隐藏规则影响 */}
             <button type="button" onClick={() => setAboutOpen(true)}>关于本系统</button>
           </OverflowMenu>
         </div>
       </header>
 
-      <main className={`app-main${page === 'home' || page === 'agents' ? ' app-main--scroll' : ''}`}>
+      <main className={`app-main${mainScroll ? ' app-main--scroll' : ''}`}>
         {mcpWarning && (
           <div className="notice-banner warn" role="status">
             <span>{mcpWarning}</span>
@@ -882,161 +804,30 @@ export default function App() {
           </div>
         )}
         {error && <div className="error-banner" role="alert">{error}</div>}
-        {page === 'home' ? (
-          <HomePage
-            key={`home-${domainEpoch}-${domainInfo?.current ?? ''}`}
-            onImport={() => setImportOpen(true)}
+
+        {(route.name === 'overview' || route.name === 'capability') && renderOverview()}
+
+        {route.object === 'ontology' && renderOntology()}
+
+        {route.object === 'materials' && (
+          <MaterialsPage
+            key={`materials-${domainEpoch}`}
+            domainName={domainDisplay}
           />
-        ) : page === 'agents' ? (
-          <AgentsPage
-            key={`agents-${domainEpoch}-${domainInfo?.current ?? ''}`}
-          />
-        ) : page === 'guide' ? (
-          <DomainGuidePage
-            guide={guide}
-            error={guideError}
-            loading={guideLoading}
-            onRetry={() => void loadWorkspace()}
-            onImport={() => setImportOpen(true)}
-            onReloadDomain={() => void runDomainAction('重载领域', () => api.reloadDomain())}
-            onSwitchDomain={(name) => void runDomainAction('切换领域', () => api.activateDomain(name))}
-            mcpSync={mcpSync}
-            onPropose={proposeFromGuide}
-            onOpenProof={openProofFromGuide}
-            onFillSparql={fillSparqlFromGuide}
-          />
-        ) : page === 'cq' ? (
-          // key 跟着当前领域走：切领域后 CQ 集 / 训练现场 / 时间线一起按新身份重读，不跨领域串数据
+        )}
+
+        {route.object === 'cq' && (
           <CqPage key={`cq-${domainEpoch}`} />
-        ) : page === 'materials' ? (
-          // #622：key 同样跟着当前领域走，切领域后资料页按新身份重建、不沿用旧 epoch
-          <MaterialsPage key={`materials-${domainEpoch}`} />
-        ) : (
-          <>
-            {ontologyMode === 'generic' && (
-              <div className="mode-banner">
-                当前为非默认本体（通用模式）：领域推理（能力匹配 / 任务编排 / 合规冲突检测）不可用；图谱 / 物化 / SPARQL 不受影响。重启服务可恢复默认本体。
-              </div>
-            )}
-            {/* #55：推理提示横幅——Inspector 能给出依据后，才敢说「点任意虚线看依据」 */}
-            <InferenceNotice />
+        )}
 
-            {newContent && (
-              <NewContentBanner
-                label="智能体提交了新内容"
-                hint="页面不会自动刷新，编辑中的内容不受影响"
-                onRefresh={() => void refreshGraphContent()}
-              />
-            )}
+        {route.object === 'access' && renderAccess()}
 
-            <WorkspaceSplit
-              graph={(
-                <div className="panel workspace-graph">
-                  <div className="graph-row">
-                    <div className="graph-col">
-                      <GraphErrorBoundary>
-                        <GraphView
-                          viewMode={viewMode}
-                          asserted={viewMode === 'diff' ? null : graphData}
-                          inferred={materialized.inferred}
-                          groups={graphGroups}
-                          focus={focus}
-                          selectedId={selectedId}
-                          issueLevels={issueLevels}
-                          queryHighlight={sparqlResult ? { nodes: sparqlResult.nodes, edges: sparqlResult.edges } : null}
-                          toolbarLeading={
-                            <>
-                              <span className="graph-tool-group graph-tool-group-view">
-                                <ViewModeToggle />
-                                {/* #379：查询入口并入工具栏行，不再独占画布上方一整行 */}
-                                <button
-                                  type="button"
-                                  className="btn secondary graph-toolbar-sparql"
-                                  aria-expanded={sparqlOpen}
-                                  onClick={() => setSparqlOpen((open) => !open)}
-                                  title="执行 SPARQL 并淡化未命中的节点 / 连线"
-                                >
-                                  SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
-                                </button>
-                                {/* 恢复按钮与切换器并列但在组外：三格是互斥视图，不能混进第四个按钮 */}
-                                <NoticeRestoreButton />
-                              </span>
-                              <span className="graph-tool-group graph-tool-group-actions">
-                                <button
-                                  type="button"
-                                  className="btn secondary"
-                                  disabled={refreshing}
-                                  onClick={() => void refreshGraphContent()}
-                                  title="重新读取本体与改进建议；不会重载领域代码，也不会覆盖未保存的编辑"
-                                >
-                                  {refreshing ? '刷新中…' : '刷新'}
-                                </button>
-                                {/* 画布不承载写入：新建与修改统一走右侧在线编辑（唯一保存出口） */}
-                                <span className="graph-toolbar-create">
-                                  <button type="button" className="btn secondary" onClick={() => void openEditor()}>
-                                    编辑本体
-                                  </button>
-                                </span>
-                              </span>
-                            </>
-                          }
-                          toolbarOverflow={
-                            <>
-                              <button type="button" className="btn secondary" disabled={refreshing} onClick={() => void refreshGraphContent()}>
-                                {refreshing ? '刷新中…' : '刷新'}
-                              </button>
-                              <button type="button" className="btn secondary" onClick={() => void openEditor()}>
-                                编辑本体
-                              </button>
-                              <button
-                                type="button"
-                                className="btn secondary"
-                                aria-expanded={sparqlOpen}
-                                onClick={() => setSparqlOpen((open) => !open)}
-                              >
-                                SPARQL 查询
-                              </button>
-                            </>
-                          }
-                          belowToolbar={sparqlPanel}
-                          overlayOpen={sparqlOpen}
-                          onNodeIndexOpen={handleNodeIndexOpen}
-                          onSelect={(id) => setSelectedId(id)}
-                        />
-                      </GraphErrorBoundary>
-                    </div>
-                    <div className="graph-side">
-                      <GraphSidePanel
-                        focus={focus}
-                        onToggleFocus={toggleFocus}
-                        onEditInPanel={(req) => void openEditorFor(req)}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-              activeTab={rightTab}
-              onOpenTab={(tab) => (tab === 'editor' ? void openEditor() : openSuggest())}
-              onCloseTab={closeRightPane}
-              dirty={{ editor: editorDirty }}
-              badges={{ suggest: pendingSuggestions }}
-              panes={{
-                // key 跟着本体文件走：切领域 / 重载本体后重建，避免上一个本体的草稿被带过来
-                editor: editorMounted ? <OntologyEditor key={sourceName} /> : null,
-                suggest: proposalMounted ? (
-                  <OntologyProposalPanel
-                    key={domainInfo?.current ?? 'domain'}
-                    initialCategory={suggestCategory}
-                    initialReview={suggestReview}
-                    refreshToken={contentRefreshToken}
-                    onPendingChange={setPendingSuggestions}
-                    onBaselineReset={graphProbe.reset}
-                    onApplied={() => void loadWorkspace()}
-                  />
-                ) : null,
-              }}
-            />
-          </>
+        {route.name === 'not-found' && (
+          <NotFoundPage
+            attemptedHash={route.hash}
+            breadcrumbs={route.breadcrumbs}
+            domainName={domainDisplay}
+          />
         )}
       </main>
 

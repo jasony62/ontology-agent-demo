@@ -1,3 +1,4 @@
+import { canonicalizeHash, navigate, routeHash } from '../lib/routes';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
@@ -43,10 +44,10 @@ const CATEGORY_LABELS: Record<string, string> = {
   caliber: '口径',
 };
 
-/** #632：首页徽标「待审原料」深链 `#materials/extracts?status=raw`。 */
+/** #632：首页徽标「待审原料」深链 `#/materials/extracts?status=raw`（兼容旧 `#materials/extracts...`）。 */
 function parseExtractStatus(): string {
-  const hash = String(window.location.hash || '');
-  if (!hash.startsWith('#materials/extracts')) return '';
+  const hash = canonicalizeHash(String(window.location.hash || ''));
+  if (!hash.startsWith('#/materials/extracts')) return '';
   const queryIndex = hash.indexOf('?');
   if (queryIndex < 0) return '';
   const value = new URLSearchParams(hash.slice(queryIndex + 1)).get('status') || '';
@@ -54,7 +55,7 @@ function parseExtractStatus(): string {
 }
 
 function extractsHash(status: string): string {
-  return status ? `#materials/extracts?status=${encodeURIComponent(status)}` : '#materials/extracts';
+  return routeHash('/materials/extracts', { status });
 }
 
 function statusLabel(status: string): string {
@@ -268,8 +269,8 @@ export default function ExtractionWorkbench() {
   // #632：hashchange 深链（首页徽标 `#materials/extracts?status=raw`）同步状态筛选
   useEffect(() => {
     const onHashChange = () => {
-      const hash = String(window.location.hash || '');
-      if (!hash.startsWith('#materials/extracts')) return;
+      const hash = canonicalizeHash(String(window.location.hash || ''));
+      if (!hash.startsWith('#/materials/extracts')) return;
       setStatusFilter(parseExtractStatus());
     };
     window.addEventListener('hashchange', onHashChange);
@@ -280,7 +281,7 @@ export default function ExtractionWorkbench() {
     setStatusFilter(next);
     const nextHash = extractsHash(next);
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      navigate(nextHash, { replace: true });
     }
   }, []);
 

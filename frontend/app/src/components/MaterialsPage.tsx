@@ -10,6 +10,10 @@ import type {
 } from '../api/client';
 import ExtractionWorkbench from './ExtractionWorkbench';
 import ExtractionPromptsModal from './ExtractionPromptsModal';
+import PageHeader from './PageHeader';
+import ViewTabs from './ViewTabs';
+import { useDialogA11y } from '../lib/useDialogA11y';
+import { canonicalizeHash, navigate, routeHash } from '../lib/routes';
 
 /**
  * 资料页（#622）：领域包 `materials/` 资产的第四页签。
@@ -53,48 +57,48 @@ function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
 }
 
+function canonicalMaterialsHash(): string {
+  const raw = String(window.location.hash || '');
+  const canonical = canonicalizeHash(raw);
+  return canonical.startsWith('#/materials') ? canonical : '#/materials';
+}
+
 function parsePageView(): PageView {
-  const hash = String(window.location.hash || '');
-  if (
-    hash === '#materials/extracts'
-    || hash.startsWith('#materials/extracts?')
-    || hash.startsWith('#materials/extracts/')
-  ) {
-    return 'extracts';
-  }
+  const canonical = canonicalMaterialsHash();
+  if (canonical.startsWith('#/materials/extracts')) return 'extracts';
   return 'materials';
 }
 
 function parseMaterialHash(): string {
-  const hash = String(window.location.hash || '');
-  if (hash !== '#materials' && !hash.startsWith('#materials/')) return '';
-  const raw = hash.replace(/^#materials\/?/, '');
-  const [segment] = raw.split('?');
+  const canonical = canonicalMaterialsHash();
+  const path = canonical.slice(1).split('?')[0];
+  if (!path.startsWith('/materials/')) return '';
+  const segment = path.slice('/materials/'.length);
+  if (!segment) return '';
   try {
-    const value = decodeURIComponent(segment || '').trim();
+    const value = decodeURIComponent(segment).trim();
     return value === 'extracts' ? '' : value;
   } catch {
-    const value = (segment || '').trim();
-    return value === 'extracts' ? '' : value;
+    return segment === 'extracts' ? '' : segment;
   }
 }
 
 function materialHash(fileId: string): string {
-  return fileId ? `#materials/${encodeURIComponent(fileId)}` : '#materials';
+  return fileId ? routeHash(`/materials/${encodeURIComponent(fileId)}`) : routeHash('/materials');
 }
 
-/** #632：首页徽标「资料转换失败」深链 `#materials?status=failed` 的状态筛选。 */
+/** #632：首页徽标「资料转换失败」深链 `#/materials?status=failed` 的状态筛选。 */
 function parseMaterialStatus(): string {
-  const hash = String(window.location.hash || '');
-  if (!hash.startsWith('#materials')) return '';
-  const queryIndex = hash.indexOf('?');
+  const canonical = canonicalMaterialsHash();
+  if (canonical.startsWith('#/materials/extracts')) return '';
+  const queryIndex = canonical.indexOf('?');
   if (queryIndex < 0) return '';
-  const status = new URLSearchParams(hash.slice(queryIndex + 1)).get('status') || '';
+  const status = new URLSearchParams(canonical.slice(queryIndex + 1)).get('status') || '';
   return STATUS_FILTERS.some((item) => item.value === status) ? status : '';
 }
 
 function materialsStatusHash(status: string): string {
-  return status ? `#materials?status=${encodeURIComponent(status)}` : '#materials';
+  return routeHash('/materials', { status });
 }
 
 function errorDetail(err: unknown): Record<string, unknown> {
@@ -143,7 +147,7 @@ function renderMarkdown(source: string): string {
   }
 }
 
-export default function MaterialsPage() {
+export default function MaterialsPage({ domainName }: { domainName?: string } = {}) {
   const [items, setItems] = useState<MaterialItem[]>([]);
   const [domain, setDomain] = useState('');
   const [epoch, setEpoch] = useState('');
@@ -163,7 +167,9 @@ export default function MaterialsPage() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTags, setUploadTags] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadDialogRef = useDialogA11y(() => setUploadOpen(false), uploadOpen);
 
   const [busyAction, setBusyAction] = useState<'' | 'delete' | 'tags' | 'convert'>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -206,8 +212,8 @@ export default function MaterialsPage() {
   // 页内点击建议里的深链 / 视图切换走 hashchange 或本地切换。
   useEffect(() => {
     const onHashChange = () => {
-      const hash = String(window.location.hash || '');
-      if (hash !== '#materials' && !hash.startsWith('#materials/')) return;
+      const canonical = canonicalizeHash(String(window.location.hash || ''));
+      if (!canonical.startsWith('#/materials')) return;
       const nextView = parsePageView();
       setView(nextView);
       setStatusFilter(nextView === 'extracts' ? '' : parseMaterialStatus());
@@ -226,7 +232,7 @@ export default function MaterialsPage() {
     setContentError('');
     const nextHash = materialsStatusHash(next);
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      navigate(nextHash, { replace: true });
     }
   }, []);
 
@@ -238,16 +244,16 @@ export default function MaterialsPage() {
       setSelectedId('');
       setContent(null);
       setContentError('');
-      const nextHash = '#materials/extracts';
+      const nextHash = routeHash('/materials/extracts');
       if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, '', nextHash);
+        navigate(nextHash);
       }
       return;
     }
     setSelectedId(parseMaterialHash());
     const nextHash = materialHash(parseMaterialHash());
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      navigate(nextHash);
     }
   }, []);
 
@@ -258,7 +264,7 @@ export default function MaterialsPage() {
     setFeedback(null);
     const nextHash = materialHash(fileId);
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      navigate(nextHash);
     }
   }, []);
 
@@ -313,7 +319,7 @@ export default function MaterialsPage() {
       setContent(null);
       setContentError('');
       setConfirmDeleteId(null);
-      window.history.replaceState(null, '', '#materials');
+      window.history.replaceState(null, '', routeHash('/materials'));
       await loadList();
     }
   }, [loadList]);
@@ -354,6 +360,7 @@ export default function MaterialsPage() {
       return;
     }
     setUploading(true);
+    setUploadOpen(false);
     setFeedback(null);
     try {
       const res = await api.materialsUpload(uploadFile, {
@@ -398,7 +405,7 @@ export default function MaterialsPage() {
       if (selectedId === fileId) {
         setSelectedId('');
         setContent(null);
-        window.history.replaceState(null, '', '#materials');
+        window.history.replaceState(null, '', routeHash('/materials'));
       }
       setFeedback({ kind: 'ok', text: `已删除 ${fileId}。` });
     } catch (err) {
@@ -457,31 +464,18 @@ export default function MaterialsPage() {
 
   return (
     <section className="materials-page" aria-label="资料管理">
-      <header className="materials-head">
-        <div>
-          <div className="materials-title-row">
-            <h2>{view === 'extracts' ? '原料审核工作台' : '资料管理'}</h2>
-            <div className="materials-subview-toggle" role="group" aria-label="资料视图切换">
-              <button
-                type="button"
-                className={view === 'materials' ? 'active' : ''}
-                aria-pressed={view === 'materials'}
-                onClick={() => switchView('materials')}
-              >
-                资料
-              </button>
-              <button
-                type="button"
-                className={view === 'extracts' ? 'active' : ''}
-                aria-pressed={view === 'extracts'}
-                onClick={() => switchView('extracts')}
-              >
-                原料审核
-              </button>
-            </div>
-          </div>
-          <p className="materials-meta">
-            当前领域 <code>{domain || '—'}</code> ·{' '}
+      <PageHeader
+        className="materials-head"
+        title={view === 'extracts' ? '原料审核' : '资料'}
+        domainName={domainName || domain}
+        breadcrumbs={view === 'extracts'
+          ? [{ label: '资料', hash: '#/materials' }, { label: '原料审核' }]
+          : selectedId
+            ? [{ label: '资料', hash: '#/materials' }, { label: `资料 ${selectedId}` }]
+            : [{ label: '资料' }]}
+        subtitle={(
+          <span>
+            当前领域 <code>{domainName || domain || '—'}</code> ·{' '}
             {view === 'extracts'
               ? 'evidence 原文 ⇄ payload 左右对照、批量流转与改判'
               : (
@@ -491,28 +485,48 @@ export default function MaterialsPage() {
                   <code>materials_read</code> / <code>materials_search</code>）。
                 </>
               )}
-          </p>
-        </div>
-        <div className="materials-head-actions">
-          <button
-            type="button"
-            className="btn secondary"
-            onClick={() => setPromptsOpen(true)}
-          >
-            抽取提示词
-          </button>
-          {view === 'materials' && (
+          </span>
+        )}
+        actions={(
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              上传资料
+            </button>
             <button
               type="button"
               className="btn secondary"
-              onClick={() => void loadList()}
-              disabled={listLoading}
+              onClick={() => setPromptsOpen(true)}
             >
-              刷新
+              抽取提示词
             </button>
-          )}
-        </div>
-      </header>
+            {view === 'materials' && (
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => void loadList()}
+                disabled={listLoading}
+              >
+                刷新
+              </button>
+            )}
+          </>
+        )}
+      />
+      <ViewTabs
+        className="materials-subview-toggle"
+        idPrefix="materials-view"
+        ariaLabel="资料视图切换"
+        active={view === 'extracts' ? 'materials-extracts' : 'materials'}
+        onSelect={(key) => switchView(key === 'materials-extracts' ? 'extracts' : 'materials')}
+        items={[
+          { key: 'materials', label: '资料' },
+          { key: 'materials-extracts', label: '原料审核' },
+        ]}
+      />
 
       {feedback && (
         <div
@@ -632,80 +646,79 @@ export default function MaterialsPage() {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => {
-                      fileInputRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-                      fileInputRef.current?.click();
-                    }}
+                    onClick={() => setUploadOpen(true)}
                   >
                     上传第一份资料
                   </button>
                 </>
               )}
               {items.map((item) => (
-                <button
-                  key={item.file_id}
-                  type="button"
-                  className={`materials-item${selectedId === item.file_id ? ' active' : ''}`}
-                  onClick={() => selectMaterial(item.file_id)}
-                >
-                  <span className="materials-item-title">
-                    <code>{item.file_id}</code>
-                    <span>{item.filename}</span>
-                  </span>
-                  <span className="materials-item-badges">
-                    <span className="materials-badge">{item.format}</span>
-                    <span className="materials-badge">
-                      {item.track === 'inline' ? 'inline 直读' : 'convert 转码'}
+                <div key={item.file_id} className={`materials-item-row${selectedId === item.file_id ? ' active' : ''}`}>
+                  <button
+                    type="button"
+                    className={`materials-item${selectedId === item.file_id ? ' active' : ''}`}
+                    onClick={() => selectMaterial(item.file_id)}
+                  >
+                    <span className="materials-item-title">
+                      <code>{item.file_id}</code>
+                      <span>{item.filename}</span>
                     </span>
-                    {item.convert_status !== 'native' && (
-                      <span className={`materials-badge ${item.convert_status}`}>
-                        {statusLabel(item.convert_status)}
+                    <span className="materials-item-badges">
+                      <span className="materials-badge">{item.format}</span>
+                      <span className="materials-badge">
+                        {item.track === 'inline' ? 'inline 直读' : 'convert 转码'}
                       </span>
-                    )}
-                  </span>
-                  <span className="materials-item-meta">
-                    {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
-                    {item.referenced_by.length > 0 ? ` · 被引用 ${item.referenced_by.length}` : ''}
-                  </span>
-                </button>
+                      {item.convert_status !== 'native' && (
+                        <span className={`materials-badge ${item.convert_status}`}>
+                          {statusLabel(item.convert_status)}
+                        </span>
+                      )}
+                    </span>
+                    <span className="materials-item-meta">
+                      {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
+                      {item.referenced_by.length > 0 ? ` · 被引用 ${item.referenced_by.length}` : ''}
+                    </span>
+                  </button>
+                  {item.convert_status === 'failed' && (
+                    <div className="materials-item-actions">
+                      <button
+                        type="button"
+                        className="btn link materials-retry"
+                        disabled={busy}
+                        onClick={() => void handleConvert(item.file_id)}
+                      >
+                        {busyAction === 'convert' ? '转换中…' : '重试转换'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn link materials-view-reason"
+                        onClick={() => selectMaterial(item.file_id)}
+                      >
+                        查看原因
+                      </button>
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}
 
-          <form className="materials-upload" onSubmit={handleUpload}>
+          <div className="materials-upload-pointer panel">
             <h3>上传资料</h3>
             <p className="materials-muted">
-              支持 txt / md / sql / json（inline 直读）与 docx / html / xlsx / csv / pdf（convert 转 Markdown）。
+              上传入口已移到页面上方「上传资料」按钮；上传、转换与转换失败重试仍在当前领域内完成。
             </p>
-            <label className="field">
-              <span className="field-label">文件</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
-                aria-label="选择资料文件"
-                onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
-              />
-            </label>
-            <label className="field">
-              <span className="field-label">标签（逗号分隔，选填）</span>
-              <input
-                aria-label="上传标签"
-                value={uploadTags}
-                onChange={(event) => setUploadTags(event.target.value)}
-              />
-            </label>
-            <button className="btn" type="submit" disabled={uploading || !uploadFile}>
-              {uploading ? '上传中…' : '上传资料'}
+            <button type="button" className="btn" onClick={() => setUploadOpen(true)}>
+              打开上传弹窗
             </button>
-          </form>
+          </div>
         </aside>
 
         <section className="materials-detail panel" aria-label="资料详情">
           {!selectedId ? (
             <p className="materials-empty">
               {items.length === 0
-                ? '还没有资料。用「上传资料」表单上传第一份业务文档，智能体就能经 MCP 检索和引用（窄屏上传表单位于列表下方）。'
+                ? '还没有资料。用页头上方「上传资料」按钮上传第一份业务文档，智能体就能经 MCP 检索和引用。'
                 : '从左侧选择一份资料查看正文。'}
             </p>
           ) : (
@@ -749,7 +762,9 @@ export default function MaterialsPage() {
                       disabled={busy}
                       onClick={() => void handleConvert(active.file_id)}
                     >
-                      {busyAction === 'convert' ? '转换中…' : '重新转换'}
+                      {busyAction === 'convert'
+                        ? '转换中…'
+                        : active.convert_status === 'failed' ? '重试转换' : '重新转换'}
                     </button>
                   )}
                   {confirmDeleteId === selectedId ? (
@@ -796,7 +811,7 @@ export default function MaterialsPage() {
               {active?.convert_status === 'failed' && (
                 <div className="materials-failed" role="alert">
                   转换失败（环节：{active.convert_stage || '未知'}）：
-                  {active.convert_error || '未记录原因'}。可修复原件后重新上传，或点击「重新转换」重试。
+                  {active.convert_error || '未记录原因'}。可修复原件后重新上传，或点击「重试转换」重试。
                 </div>
               )}
               {active && active.referenced_by.length > 0 && confirmDeleteId !== selectedId && (
@@ -883,6 +898,68 @@ export default function MaterialsPage() {
           )}
         </section>
       </div>
+      )}
+
+      {uploadOpen && (
+        <div className="modal-backdrop" onClick={() => setUploadOpen(false)}>
+          <div
+            className="modal materials-upload-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="materials-upload-title"
+            tabIndex={-1}
+            ref={uploadDialogRef}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="modal-head">
+              <h3 id="materials-upload-title">上传资料</h3>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="关闭上传弹窗"
+                onClick={() => setUploadOpen(false)}
+              >
+                ×
+              </button>
+            </header>
+            <form className="materials-upload" onSubmit={handleUpload}>
+              <p className="materials-muted">
+                支持 txt / md / sql / json（inline 直读）与 docx / html / xlsx / csv / pdf（convert 转 Markdown）。
+              </p>
+              <label className="field">
+                <span className="field-label">文件</span>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                  aria-label="选择资料文件"
+                  onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">标签（逗号分隔，选填）</span>
+                <input
+                  aria-label="上传标签"
+                  value={uploadTags}
+                  onChange={(event) => setUploadTags(event.target.value)}
+                />
+              </label>
+              <div className="materials-upload-actions">
+                <button className="btn" type="submit" disabled={uploading || !uploadFile}>
+                  {uploading ? '上传中…' : '确认上传'}
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  disabled={uploading}
+                  onClick={() => setUploadOpen(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </section>
   );

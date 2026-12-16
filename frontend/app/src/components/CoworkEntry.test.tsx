@@ -10,7 +10,9 @@ import type {
   AgentsResponse,
   CapabilityCard,
   CapabilityCardsResponse,
+  HomeActivityResponse,
   HomeStatusResponse,
+  McpSyncStatus,
 } from '../api/client';
 import HomePage from './HomePage';
 import AgentsPage from './AgentsPage';
@@ -87,40 +89,66 @@ const HOME: HomeStatusResponse = {
   counts: {
     extracts_pending: 2,
     advice_pending: 1,
-    cq_failed: 3,
+    cq_pending: 2,
     materials_failed: 0,
+    mcp_unsynced: 1,
+    cq_failed: 3,
   },
   badges: [
     {
       key: 'extracts_pending',
       label: '待审原料',
       count: 2,
-      href: '#materials/extracts?status=raw',
+      href: '#/materials/extracts?status=raw',
       filter: { page: 'materials/extracts', param: 'status', value: 'raw' },
     },
     {
       key: 'advice_pending',
       label: '待决建议',
       count: 1,
-      href: '#graph?advice=pending',
-      filter: { page: 'graph', param: 'advice', value: 'pending' },
+      href: '#/ontology/advice?review=pending',
+      filter: { page: 'ontology/advice', param: 'review', value: 'pending' },
     },
     {
-      key: 'cq_failed',
-      label: 'CQ 回归失败',
-      count: 3,
-      href: '#cq/cases?gap=未通过',
-      filter: { page: 'cq/cases', param: 'gap', value: '未通过' },
+      key: 'cq_pending',
+      label: '待裁定 CQ',
+      count: 2,
+      href: '#/cq/cases?gap=待裁定',
+      filter: { page: 'cq/cases', param: 'gap', value: '待裁定' },
     },
     {
       key: 'materials_failed',
       label: '资料转换失败',
       count: 0,
-      href: '#materials?status=failed',
+      href: '#/materials?status=failed',
       filter: { page: 'materials', param: 'status', value: 'failed' },
     },
+    {
+      key: 'mcp_unsynced',
+      label: 'MCP 未同步',
+      count: 1,
+      href: '#/access/mcp',
+      filter: { page: 'access/mcp', param: '', value: '' },
+    },
   ],
-  references: {},
+  references: { materials_total: 4, extracts_total: 2, advice_total: 3 },
+};
+
+const HOME_ACTIVITY: HomeActivityResponse = {
+  domain: 'agent_task',
+  display_name: '智能体任务领域',
+  generated_at: '2026-12-16T08:00:00+00:00',
+  total: 0,
+  items: [],
+};
+
+const MCP_SYNC: McpSyncStatus = {
+  running: true,
+  synced: true,
+  api_domain: 'agent_task',
+  mcp_domain: 'agent_task',
+  tools: 12,
+  domain_tools: 10,
 };
 
 const SESSION: AgentSessionInfo = {
@@ -448,6 +476,8 @@ interface StubOptions {
   home?: HomeStatusResponse;
   agents?: AgentsResponse;
   cards?: CapabilityCard[];
+  activity?: HomeActivityResponse;
+  mcpSync?: McpSyncStatus | null;
 }
 
 function stubCowork(options: StubOptions = {}) {
@@ -460,6 +490,12 @@ function stubCowork(options: StubOptions = {}) {
     const path = parsed.pathname;
     if (path === '/api/home/status') {
       return jsonRes(options.home ?? HOME);
+    }
+    if (path === '/api/home/activity') {
+      return jsonRes(options.activity ?? HOME_ACTIVITY);
+    }
+    if (path === '/api/domains/current/mcp-sync') {
+      return jsonRes(options.mcpSync ?? MCP_SYNC);
     }
     if (path === '/api/agents') {
       return jsonRes(options.agents ?? AGENTS);
@@ -526,39 +562,47 @@ afterEach(() => {
   window.history.replaceState(null, '', '/');
 });
 
-describe('工作台首页（#632）', () => {
-  it('六条能力线服务地图三栏、四状态徽标直达筛选视图，空态指引在有内容时退场', async () => {
+describe('概览（#637，由 #632 首页改写）', () => {
+  it('六条能力线能力地图表、五项待办徽标直达筛选视图，空态指引在有内容时退场', async () => {
     await renderHome();
 
     expect(container!.querySelector('.home-page')).toBeTruthy();
+    const table = container!.querySelector('.home-map-table')!;
+    expect(table.querySelectorAll('thead th').length).toBe(6);
     const cards = [...container!.querySelectorAll('.home-map-card')];
     expect(cards).toHaveLength(6);
-    expect(cards.map((card) => card.querySelector('h4')?.textContent)).toEqual(
+    expect(cards.map((card) => card.querySelector('th a')?.textContent)).toEqual(
       CARD_SEEDS.map(([, name]) => name),
     );
     for (const card of cards) {
-      expect([...card.querySelectorAll('.home-map-col h5')].map((node) => node.textContent))
-        .toEqual(['产物是什么', '谁负责干', '入口在哪']);
-      expect(card.querySelectorAll('.home-tag.human').length).toBeGreaterThanOrEqual(2);
-      expect(card.querySelectorAll('.home-tag.agent').length).toBeGreaterThanOrEqual(2);
+      expect(card.querySelectorAll('.home-tag.human').length).toBe(1);
+      expect(card.querySelectorAll('.home-tag.agent').length).toBe(1);
       expect(card.textContent).toContain('人工职责');
       expect(card.textContent).toContain('智能体职责');
     }
+    const qualityRow = cards.find((card) => card.getAttribute('data-category') === 'quality')!;
+    expect(qualityRow.textContent).toContain('已接通 · 未验历史');
+    const serviceRow = cards.find((card) => card.getAttribute('data-category') === 'service')!;
+    expect(serviceRow.textContent).toContain('12 个工具');
+    const materialsRow = cards.find((card) => card.getAttribute('data-category') === 'materials')!;
+    expect(materialsRow.textContent).toContain('4 份');
 
     const badges = [...container!.querySelectorAll<HTMLAnchorElement>('.home-badge')];
-    expect(badges).toHaveLength(4);
+    expect(badges).toHaveLength(5);
     expect(badges.map((badge) => badge.querySelector('.home-badge-label')?.textContent))
-      .toEqual(['待审原料', '待决建议', 'CQ 回归失败', '资料转换失败']);
+      .toEqual(['待审原料', '待决建议', '待裁定 CQ', '资料转换失败', 'MCP 未同步']);
     expect(badges.map((badge) => badge.querySelector('.home-badge-count')?.textContent))
-      .toEqual(['2', '1', '3', '0']);
+      .toEqual(['2', '1', '2', '0', '1']);
     expect(badges.map((badge) => badge.getAttribute('href'))).toEqual([
-      '#materials/extracts?status=raw',
-      '#graph?advice=pending',
-      '#cq/cases?gap=未通过',
-      '#materials?status=failed',
+      '#/materials/extracts?status=raw',
+      '#/ontology/advice?review=pending',
+      '#/cq/cases?gap=待裁定',
+      '#/materials?status=failed',
+      '#/access/mcp',
     ]);
     expect(badges[0].classList.contains('has-count')).toBe(true);
     expect(badges[3].classList.contains('has-count')).toBe(false);
+    expect(badges[4].classList.contains('has-count')).toBe(true);
 
     // 只呈现现状，不排序不建议：无「建议先做 X」文案
     expect(container!.textContent).not.toContain('建议先做');
@@ -577,13 +621,46 @@ describe('工作台首页（#632）', () => {
     expect(items[0].textContent).toContain('上传第一份资料');
     expect(items[1].textContent).toContain('导入一份 OWL 本体');
     expect(items[2].textContent).toContain('接入外部智能体');
-    expect(items[0].getAttribute('href')).toBe('#materials');
-    expect(items[2].getAttribute('href')).toBe('#agents');
+    expect(items[0].getAttribute('href')).toBe('#/materials');
+    expect(items[2].getAttribute('href')).toBe('#/access/roster');
 
     await act(async () => {
       (items[1] as HTMLButtonElement).click();
     });
     expect(onImport).toHaveBeenCalledTimes(1);
+  });
+
+  it('最近活动按接口顺序渲染，未知计数显示「—」而不是 0', async () => {
+    await renderHome({
+      home: {
+        ...HOME,
+        badges: HOME.badges.map((badge) => (
+          badge.key === 'mcp_unsynced' ? { ...badge, count: null } : badge
+        )),
+      },
+      activity: {
+        ...HOME_ACTIVITY,
+        total: 2,
+        items: [
+          {
+            source: 'training', ts: '2026-12-16T08:00:00+00:00', actor: 'chutiguan',
+            summary: '收轮 r1', action: '查看轮次', href: '#/cq/training',
+          },
+          {
+            source: 'audit', ts: '2026-12-16T07:00:00+00:00', actor: 'yang',
+            summary: '保存本体', action: '查看质量', href: '#/ontology/quality',
+          },
+        ],
+      },
+    });
+
+    const mcpBadge = container!.querySelector('[data-badge-key="mcp_unsynced"]')!;
+    expect(mcpBadge.querySelector('.home-badge-count')?.textContent).toBe('—');
+    const rows = [...container!.querySelectorAll('.home-activity-item')];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('收轮 r1');
+    expect(rows[0].querySelector('.home-activity-link')?.getAttribute('href')).toBe('#/cq/training');
+    expect(rows[1].textContent).toContain('保存本体');
   });
 
   it('打开能力卡抽屉会请求 ?id= 详情并展示全部文档字段，关闭按钮可退出', async () => {
@@ -609,6 +686,27 @@ describe('工作台首页（#632）', () => {
     await act(async () => { close.click(); });
     await flush();
     expect(container!.querySelector('.cards-drawer')).toBeNull();
+  });
+
+  it('抽屉地址进 URL：打开 pushState 到能力卡地址，焦点进入抽屉，Esc 关闭后 replaceState 回概览并归还焦点', async () => {
+    await renderHome();
+    const open = container!.querySelector<HTMLButtonElement>('.home-card-open')!;
+    open.focus();
+    await act(async () => { open.click(); });
+    await flush();
+
+    expect(window.location.hash).toBe('#/overview/capability/modeling-advice');
+    const drawer = container!.querySelector<HTMLElement>('.cards-drawer')!;
+    expect(drawer).toBeTruthy();
+    expect(drawer.contains(document.activeElement)).toBe(true);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await flush();
+    expect(container!.querySelector('.cards-drawer')).toBeNull();
+    expect(window.location.hash).toBe('#/overview');
+    expect(document.activeElement).toBe(open);
   });
 });
 

@@ -798,7 +798,7 @@ describe('CQ 集页（#151 / #203）', () => {
       .find((tab) => tab.textContent === '训练')!;
     await act(async () => { training.click(); });
     await flush();
-    expect(window.location.hash).toBe('#cq/training');
+    expect(window.location.hash).toBe('#/cq/training');
     expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('训练');
 
     act(() => root!.unmount());
@@ -1353,7 +1353,7 @@ describe('CQ 集页（#151 / #203）', () => {
 
     const labels = [...container!.querySelectorAll('.cq-tool-group-label')]
       .map((node) => node.textContent);
-    expect(labels).toEqual(['视图', '出题', '技术', '只读工具', '写操作']);
+    expect(labels).toEqual(['主操作', '出题', '技术', '只读工具', '数据', '批量', '评估']);
     expect(container!.querySelector('.cq-export-menu')).not.toBeNull();
     const links = [...container!.querySelectorAll<HTMLAnchorElement>('.cq-export-list a')];
     const items = links.map((link) => link.textContent ?? '');
@@ -2171,7 +2171,7 @@ describe('CQ 三视图（#389）', () => {
       .find((button) => button.textContent?.includes('去题目'))!;
     await act(async () => { toCases.click(); });
     await flush();
-    expect(window.location.hash).toBe('#cq/cases');
+    expect(window.location.hash).toBe('#/cq/cases');
     expect(container!.querySelector('.cq-funnel')).not.toBeNull();
   });
 
@@ -2186,7 +2186,7 @@ describe('CQ 三视图（#389）', () => {
     await act(async () => { unanchored.click(); });
     await flush();
 
-    expect(window.location.hash).toBe('#cq/cases');
+    expect(window.location.hash.startsWith('#/cq/cases?gap=')).toBe(true);
     expect(container!.querySelector('.cq-list-head')?.textContent).toContain('还差「未对上本体」');
     const clear = container!.querySelector<HTMLButtonElement>('.cq-filter-clear')!;
     expect(clear).toBeTruthy();
@@ -2211,7 +2211,7 @@ describe('CQ 三视图（#389）', () => {
     await act(async () => { step.click(); });
     await flush();
     await new Promise((resolve) => { setTimeout(resolve, 80); });
-    expect(window.location.hash).toBe('#cq/cases');
+    expect(window.location.hash).toBe('#/cq/cases');
     expect(container!.querySelector('.cq-swimlane')).toBeNull();
     expect([...container!.querySelectorAll('button')]
       .some((button) => button.textContent === '术语说明')).toBe(false);
@@ -2360,5 +2360,8 @@ describe('CQ 三视图（#389）', () => {
     expect(details!.textContent).toContain('http://127.0.0.1:9010/mcp/cq');
     expect(details!.textContent).toContain('本体推理工具请用领域页');
     expect(details!.querySelector('.code-copy')?.textContent).toContain('复制');
+    // #637：CQ 概览只保留 cq_url 指针与复制，完整双端点配置只在「接入 › MCP 配置」
+    expect(details!.textContent).not.toContain('mcpServers');
+    expect(details!.querySelector('a[href="#/access/mcp"]')?.textContent).toContain('接入 › MCP 配置');
   });
 });

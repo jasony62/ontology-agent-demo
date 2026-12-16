@@ -124,11 +124,21 @@ class DomainHandle:
 
     @property
     def display_name(self) -> str:
-        """对外展示名；预置包没有声明时回落到内部标识。"""
+        """对外展示名：guide.json 顶层 display_name → 模块 DISPLAY_NAME → 内部标识。"""
         if self.guide_override is not None:
             return str(self.guide_override.get("display_name") or self.name)
         declared = getattr(self.module, "DISPLAY_NAME", None)
-        return declared if isinstance(declared, str) and declared.strip() else self.name
+        if isinstance(declared, str) and declared.strip():
+            return declared
+        try:
+            guide = self.guide
+            if isinstance(guide, dict):
+                name = str(guide.get("display_name") or "").strip()
+                if name:
+                    return name
+        except Exception:  # noqa: BLE001 —— 契约错误由 guide 端点单独报
+            pass
+        return self.name
 
     @property
     def guide(self) -> dict:

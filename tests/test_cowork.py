@@ -330,8 +330,10 @@ def test_mcp_session_middleware_records_initialize_but_not_capability_cards(cowo
 # ---------------------------------------------------------------- 首页状态
 
 
-def test_home_status_empty_system_is_honest_and_read_only(cowork_api):
+def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatch):
     client = cowork_api.client
+    import api.main as M
+    monkeypatch.setattr(M, "_mcp_sync_view", lambda: {"running": True, "synced": True})
     before = sorted(
         str(path.relative_to(cowork_api.ws_root))
         for path in cowork_api.ws_root.rglob("*")
@@ -344,20 +346,31 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api):
     assert body["counts"] == {
         "extracts_pending": 0,
         "advice_pending": 0,
-        "cq_failed": 0,
+        "cq_pending": 2,
         "materials_failed": 0,
+        "mcp_unsynced": 0,
+        "cq_failed": 0,
     }
     assert not any(body["signals"].values())
     assert [b["key"] for b in body["badges"]] == [
-        "extracts_pending", "advice_pending", "cq_failed", "materials_failed",
+        "extracts_pending", "advice_pending", "cq_pending", "materials_failed",
+        "mcp_unsynced",
     ]
+    assert body["badges"][0]["href"] == "#/materials/extracts?status=raw"
+    assert body["badges"][1]["href"] == "#/ontology/advice?review=pending"
+    assert body["badges"][2]["href"] == "#/cq/cases?gap=待裁定"
+    assert body["badges"][3]["href"] == "#/materials?status=failed"
+    assert body["badges"][4]["href"] == "#/access/mcp"
     raw_text = json.dumps(body, ensure_ascii=False)
     assert "建议先做" not in raw_text
     assert "先做" not in raw_text
 
-    # 三种只读 GET 均不落盘（不播种、不写会话、不迁移）
+    # 四种只读 GET 均不落盘（不播种、不写会话、不迁移）
     assert client.get("/api/agents").status_code == 200
     assert client.get("/api/domains/current/capability-cards").status_code == 200
+    activity = client.get("/api/home/activity").json()
+    assert activity["items"] == []
+    assert activity["total"] == 0
     after = sorted(
         str(path.relative_to(cowork_api.ws_root))
         for path in cowork_api.ws_root.rglob("*")
@@ -436,15 +449,103 @@ def test_home_status_badges_match_page_filters(cowork_api):
     assert body["counts"]["materials_failed"] == failed_total
     assert body["counts"]["cq_failed"] == 1
     badge_map = {b["key"]: b for b in body["badges"]}
-    assert badge_map["extracts_pending"]["href"] == "#materials/extracts?status=raw"
-    assert badge_map["advice_pending"]["href"] == "#graph?advice=pending"
-    assert badge_map["cq_failed"]["href"] == "#cq/cases?gap=未通过"
-    assert badge_map["materials_failed"]["href"] == "#materials?status=failed"
+    assert set(badge_map) == {
+        "extracts_pending", "advice_pending", "cq_pending",
+        "materials_failed", "mcp_unsynced",
+    }
+    assert badge_map["extracts_pending"]["href"] == "#/materials/extracts?status=raw"
+    assert badge_map["advice_pending"]["href"] == "#/ontology/advice?review=pending"
+    assert badge_map["cq_pending"]["href"] == "#/cq/cases?gap=待裁定"
+    assert badge_map["materials_failed"]["href"] == "#/materials?status=failed"
+    assert badge_map["mcp_unsynced"]["href"] == "#/access/mcp"
     assert body["signals"]["materials"] is True
     assert body["signals"]["extracts"] is True
     assert body["signals"]["advice"] is True
     assert body["signals"]["cq_set"] is True
     assert body["signals"]["cq_events"] is True
+
+
+def test_home_activity_normalizes_sorts_filters_and_limits(cowork_api):
+    client = cowork_api.client
+    oid = cowork_api.oid
+    # 1) 训练事件带时间（直接写日志行，固定时间便于断言排序）
+    log_path = training_log.log_path(oid)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "ts": "2026-01-03T10:00:00+00:00",
+            "event": "round_opened",
+            "ontology_id": oid,
+            "actor_type": "human",
+            "actor": "web",
+            "content": {"round_id": "r1"},
+        }, ensure_ascii=False) + "\n")
+    # 2) 建议事件 at/action → ts/kind
+    advice_store.create(
+        oid,
+        {"title": "补一条规则", "category": "other", "diff": {"axioms": []}, "source": []},
+        actor_type="agent", actor="jianmuguan",
+    )
+    # 3) 抽取 provenance
+    extraction_store.write(oid, {"extracts": [{
+        "extract_id": "ext_0002",
+        "category": "rule",
+        "source_doc": "mat_0001",
+        "evidence": "evidence",
+        "payload": {},
+        "provenance": {"extractor": "mcp", "time": "2026-01-02T00:00:00+00:00"},
+        "status": "raw",
+    }]})
+    # 4) 本体保存审计
+    from api import ontology_audit
+    ontology_audit.record(
+        oid, domain=cowork_api.name, target="agent_task_ontology.owl", mode="overwrite",
+        outcome="ok", detail="test",
+    )
+
+    body = client.get("/api/home/activity", params={"limit": 8}).json()
+    assert body["domain"] == cowork_api.name
+    assert body["display_name"] == "智能体任务编排"
+    items = body["items"]
+    assert len(items) == 4
+    ts_list = [item["ts"] for item in items]
+    assert ts_list == sorted(ts_list, reverse=True)
+    for item in items:
+        assert item["ts"]
+        assert item["action"]
+        assert item["href"].startswith("#/")
+        assert item["summary"]
+        assert "actor" in item and "source" in item
+    by_source = {item["source"]: item for item in items}
+    assert by_source["training"]["href"] == "#/cq/training"
+    assert by_source["advice"]["action"] == "改进建议"
+    assert by_source["advice"]["href"] == "#/ontology/advice"
+    assert by_source["extraction"]["href"] == "#/materials/extracts"
+    assert by_source["audit"]["href"] == "#/ontology/quality"
+
+    # limit 生效且校验范围
+    assert len(client.get("/api/home/activity", params={"limit": 1}).json()["items"]) == 1
+    assert client.get("/api/home/activity", params={"limit": 0}).status_code == 422
+    assert client.get("/api/home/activity", params={"limit": 51}).status_code == 422
+
+
+def test_home_activity_skips_items_without_timestamp(cowork_api):
+    client = cowork_api.client
+    oid = cowork_api.oid
+    log_path = training_log.log_path(oid)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "ts": "",
+            "event": "round_opened",
+            "ontology_id": oid,
+            "actor_type": "human",
+            "actor": "web",
+            "content": {"round_id": "r1"},
+        }, ensure_ascii=False) + "\n")
+    body = client.get("/api/home/activity").json()
+    assert body["items"] == []
+    assert body["total"] == 0
 
 
 # ---------------------------------------------------------------- 智能体名册

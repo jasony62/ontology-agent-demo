@@ -4,6 +4,7 @@ import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideParadigmCheck
 import { formatLocalTime } from '../lib/time';
 import { GlossaryProvider, TermText } from './TermText';
 import CopyBlock, { pretty } from './CopyBlock';
+import { navigate } from '../lib/routes';
 
 interface Props {
   guide: DomainGuide | null;
@@ -24,6 +25,12 @@ interface Props {
   onOpenProof?: (subject?: string) => void;
   /** #534：04 规则样例的「填入查询框」——把 sample_query 回填到 SPARQL 面板，不自动执行 */
   onFillSparql?: (query: string) => void;
+  /** #637：按信息架构只渲染指定章节；缺省全部六问（兼容旧页面与测试）。 */
+  sections?: SectionId[];
+  /** #637：跨视图规则锚点 /「打开 04 问规则清单」跳转到质量视图。 */
+  onOpenRules?: (slug?: string) => void;
+  /** #637：06 问 R* 跳转目标在质量视图时的回调。 */
+  onOpenRule?: (slug: string) => void;
 }
 
 /*
@@ -49,7 +56,7 @@ const SECTIONS = [
   { id: 'runtime', no: '06', title: '现在跑的是哪一份' },
 ] as const;
 
-type SectionId = (typeof SECTIONS)[number]['id'];
+export type SectionId = (typeof SECTIONS)[number]['id'];
 
 /** 把服务端给的 URL 主机名换成当前访问主机，端口与路径保持不变。 */
 function withCurrentHost(raw: string): string {
@@ -537,11 +544,14 @@ function ExamplePanel({
                         site={`param-hint-${example.id}-${key}`}
                       />
                     ) : typeof value === 'string' && /^\s*(SELECT|ASK|CONSTRUCT|DESCRIBE)\b/i.test(value) ? (
-                      <TermText
-                        text="复制后可到「图谱工作台 → SPARQL 查询」直接粘贴执行"
-                        scope="examples"
-                        site={`param-hint-${example.id}-${key}`}
-                      />
+                      <>
+                        <TermText
+                          text="复制后可到「本体 › 图谱 → SPARQL 查询」直接粘贴执行"
+                          scope="examples"
+                          site={`param-hint-${example.id}-${key}`}
+                        />
+                        <a className="btn link guide-sparql-link" href="#/ontology/graph">打开本体 › 图谱 →</a>
+                      </>
                     ) : example.safe ? (
                       <TermText
                         text="该参数不是本体个体，按原值透传"
@@ -676,7 +686,7 @@ function ExamplePanel({
  * #534：单条规则文件（`<details>`）——标题用业务 label，展开看 comment、
  * 派生样例、可复制查询与只读预览。原先只显示文件名，读者无从判断规则在做什么。
  */
-function RuleFileItem({
+export function RuleFileItem({
   file,
   onFillSparql,
 }: {
@@ -813,7 +823,7 @@ function RuleFileItem({
 }
 
 /** #536：规则文件的稳定锚点（06 的 R* 跳转到 04 的规则清单）。 */
-const ruleSlug = (file: string) => file.replace(/[^A-Za-z0-9_-]+/g, '-');
+export const ruleSlug = (file: string) => file.replace(/[^A-Za-z0-9_-]+/g, '-');
 
 /** #536：R* 导航目标——规则文件存在则跳转展开，否则标「代码校验」。 */
 function ruleRefs(
@@ -849,10 +859,16 @@ function paradigmCheckLabel(check?: GuideParadigmCheck): string {
 
 export default function DomainGuidePage({
   guide, error, loading, onRetry, onImport, onReloadDomain, onSwitchDomain, mcpSync, onPropose,
-  onOpenProof, onFillSparql,
+  onOpenProof, onFillSparql, sections, onOpenRules, onOpenRule,
 }: Props) {
+  const visibleSections = useMemo(
+    () => (sections && sections.length > 0 ? SECTIONS.filter((section) => sections.includes(section.id)) : [...SECTIONS]),
+    [sections],
+  );
+  const visibleIds = useMemo(() => new Set<SectionId>(visibleSections.map((section) => section.id)), [visibleSections]);
+  const sectionCount = String(visibleSections.length || SECTIONS.length).padStart(2, '0');
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [active, setActive] = useState<SectionId>('overview');
+  const [active, setActive] = useState<SectionId>(visibleSections[0]?.id ?? 'overview');
   const [showToc, setShowToc] = useState(true);
   const [openExample, setOpenExample] = useState<string | null>(null);
   // #135：滚动定位请求「排到 DOM 提交之后」再执行，token 让重复请求也能触发一次 effect。
@@ -904,7 +920,7 @@ export default function DomainGuidePage({
     setResults({});
     setOpenExample(null);
     // 滚动容器会被复用：旧包的阅读位置不能带进新包（#135 V6）。
-    setActive('overview');
+    setActive(visibleSections[0]?.id ?? 'overview');
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [guide]);
 
@@ -938,6 +954,12 @@ export default function DomainGuidePage({
   }, [guide]);
 
   const scrollToSection = (id: SectionId) => {
+    if (!visibleIds.has(id)) {
+      if (id === 'trust' && onOpenRules) onOpenRules();
+      else if (id === 'integrations') navigate('#/access/mcp');
+      else if (id === 'runtime' && onOpenRules) onOpenRules();
+      return;
+    }
     setActive(id);
     document.getElementById(`guide-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -946,8 +968,8 @@ export default function DomainGuidePage({
     const container = contentRef.current;
     if (!container) return;
     const top = container.getBoundingClientRect().top;
-    let current: SectionId = 'overview';
-    for (const section of SECTIONS) {
+    let current: SectionId = visibleSections[0]?.id ?? 'overview';
+    for (const section of visibleSections) {
       const el = document.getElementById(`guide-${section.id}`);
       if (el && el.getBoundingClientRect().top - top <= 80) current = section.id;
     }
@@ -980,8 +1002,13 @@ export default function DomainGuidePage({
    * 但定位在展开之后执行，目标位置仍准确。
    */
   const revealRule = (file: GuideRulesFile) => {
+    const slug = ruleSlug(file.file);
+    if (!visibleIds.has('trust') && onOpenRule) {
+      onOpenRule(slug);
+      return;
+    }
     setActive('trust');
-    const target = document.getElementById(`guide-rule-${ruleSlug(file.file)}`);
+    const target = document.getElementById(`guide-rule-${slug}`);
     if (target instanceof HTMLDetailsElement) target.open = true;
     (target ?? undefined)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   };
@@ -991,6 +1018,10 @@ export default function DomainGuidePage({
    * 没有规则文件时退回 04 区顶部（空态本身也说明没有规则层）。
    */
   const revealRules = () => {
+    if (!visibleIds.has('trust') && onOpenRules) {
+      onOpenRules();
+      return;
+    }
     setActive('trust');
     const first = document.querySelector('#guide-trust details.guide-rule-file');
     if (first instanceof HTMLDetailsElement) {
@@ -1324,7 +1355,7 @@ export default function DomainGuidePage({
           )}
         </div>
         <span className="guide-status-pos">
-          正在看 {SECTIONS.find((section) => section.id === active)?.no ?? '01'} / 06
+          正在看 {visibleSections.find((section) => section.id === active)?.no ?? visibleSections[0]?.no ?? '01'} / {sectionCount}
         </span>
         <label className="guide-glossary-toggle guide-glossary-toggle-head">
           <input type="checkbox" checked={glossaryOn} onChange={toggleGlossary} />
@@ -1378,7 +1409,7 @@ export default function DomainGuidePage({
       <div className={`guide-layout ${showToc ? '' : 'no-toc'}`}>
         {showToc && (
           <nav className="guide-toc" aria-label="六问目录">
-            {SECTIONS.map((section) => (
+            {visibleSections.map((section, index) => (
               <button
                 key={section.id}
                 className={`guide-toc-item ${active === section.id ? 'active' : ''}`}
@@ -1387,16 +1418,17 @@ export default function DomainGuidePage({
               >
                 <span className="guide-toc-no">{section.no}</span>
                 <span>{section.title}</span>
-                {active === section.id && <span className="guide-toc-pos">{section.no}/06</span>}
+                {active === section.id && <span className="guide-toc-pos">{String(index + 1).padStart(2, '0')}/{sectionCount}</span>}
               </button>
             ))}
             <div className="guide-toc-progress">
-              正在看 {SECTIONS.find((s) => s.id === active)?.no ?? '01'} / 06
+              正在看 {visibleSections.find((s) => s.id === active)?.no ?? visibleSections[0]?.no ?? '01'} / {sectionCount}
             </div>
           </nav>
         )}
 
         <div className="guide-content" ref={contentRef} onScroll={handleScroll}>
+          {visibleIds.has('overview') && (
           <section id="guide-overview" className="guide-section">
             <div className="guide-section-head"><span>01</span><h2>这个包是干什么的</h2></div>
             <div className="guide-hero">
@@ -1559,8 +1591,10 @@ export default function DomainGuidePage({
                 )}
               </div>
             )}
-          </section>
+          </section>  )}
 
+
+          {visibleIds.has('examples') && (
           <section id="guide-examples" className="guide-section">
             <div className="guide-section-head"><span>02</span><h2>能问它什么</h2></div>
             <p className="guide-section-hint">
@@ -1686,8 +1720,10 @@ export default function DomainGuidePage({
                 )}
               </div>
             )}
-          </section>
+          </section>  )}
 
+
+          {visibleIds.has('capabilities') && (
           <section id="guide-capabilities" className="guide-section">
             <div className="guide-section-head"><span>03</span><h2>能让它做什么</h2></div>
             <p className="guide-section-hint">
@@ -1788,8 +1824,10 @@ export default function DomainGuidePage({
                 </ul>
               </div>
             )}
-          </section>
+          </section>  )}
 
+
+          {visibleIds.has('trust') && (
           <section id="guide-trust" className="guide-section">
             <div className="guide-section-head"><span>04</span><h2>凭什么可信</h2></div>
             <p className="guide-section-hint">
@@ -1909,8 +1947,10 @@ export default function DomainGuidePage({
                 </p>
               </div>
             </div>
-          </section>
+          </section>  )}
 
+
+          {visibleIds.has('integrations') && (
           <section id="guide-integrations" className="guide-section">
             <div className="guide-section-head"><span>05</span><h2>怎么接进去</h2></div>
             {profile.integrations.length ? (
@@ -1974,7 +2014,7 @@ export default function DomainGuidePage({
                 <h4>Streamable HTTP（豆包等连接器）</h4>
                 <p className="guide-muted">
                   连接器传输类型选 HTTP，URL 填 <code>{mcpDisplayUrl}</code>
-                  （本体推理工具；CQ 出题 / 训练工具在 <code>{cqDisplayUrl}</code>，CQ 概览页也有可复制配置）。
+                  （本体推理工具；CQ 出题 / 训练工具在 <code>{cqDisplayUrl}</code>，完整配置见「接入 › MCP 配置」，CQ 概览页保留 cq_url 指针）。
                   主机名已按当前访问地址替换；MCP 与 API 同主机、不同端口，经反向代理时请按实际协议与主机调整。
                 </p>
                 <CopyBlock code={`# 启动 MCP Server\n${runtime.mcp.start_command}`} label="MCP 启动命令" />
@@ -2080,8 +2120,10 @@ export default function DomainGuidePage({
             ) : (
               <div className="guide-empty-inline">该包未提供实体 schema</div>
             )}
-          </section>
+          </section>  )}
 
+
+          {visibleIds.has('runtime') && (
           <section id="guide-runtime" className="guide-section">
             <div className="guide-section-head"><span>06</span><h2>现在跑的是哪一份</h2></div>
             <div className="guide-runtime-grid">
@@ -2228,7 +2270,8 @@ export default function DomainGuidePage({
                 </ul>
               </div>
             </div>
-          </section>
+          </section>  )}
+
 
           <div className="guide-back-top">
             <button className="btn secondary" onClick={() => scrollToSection('overview')}>回到第 01 问</button>

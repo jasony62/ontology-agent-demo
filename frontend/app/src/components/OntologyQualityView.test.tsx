@@ -1,0 +1,401 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CqCoverageResponse, DomainGuide, OntologySaveAuditEntry } from '../api/client';
+import OntologyQualityView from './OntologyQualityView';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = () => {};
+
+const GUIDE: DomainGuide = {
+  domain: 'agent_task',
+  display_name: '智能体任务领域',
+  mode: 'domain',
+  loaded_at: '2026-12-16T00:00:00+00:00',
+  guide_version: '1',
+  contract_ok: true,
+  profile: {
+    display_name: '智能体任务领域',
+    summary: '测试用领域',
+    scenarios: [],
+    covers: [],
+    not_covers: [],
+    capability_notes: {},
+    constraints: ['R1 能力覆盖约束'],
+    examples: [],
+    integrations: [],
+  },
+  runtime: {
+    query_kinds: [],
+    apply_kinds: [],
+    declared_capabilities: [],
+    other_capabilities: [],
+    entity_schema: null,
+    ontology: 'agent_task_ontology.owl',
+    ontology_display: 'agent_task_ontology.owl',
+    mcp: {
+      transport: 'streamable-http',
+      url: 'http://127.0.0.1:9000/mcp/ontology',
+      cq_url: 'http://127.0.0.1:9000/mcp/cq',
+      domain: 'agent_task',
+      port: 9000,
+      start_command: '',
+      stdio_command: '',
+    },
+    counts: { triples: 100, asserted: 80, inferred: 20, classes: 5, individuals: 9 },
+    isolated_individuals: {
+      count: 1,
+      individuals: [{ name: 'ind_orphan', label: '孤点', types: ['Agent'] }],
+    },
+    rules: {
+      ok: true,
+      total_derived: 7,
+      exceeded_iterations: false,
+      elapsed_ms: 12,
+      materialize_ms: 30,
+      files: [{
+        file: 'R1_capability_coverage.ttl',
+        label: '能力覆盖',
+        comment: '推导可执行智能体',
+        rule_count: 1,
+        derived: 7,
+        derived_triples: [{ s: 'dev_agent', p: 'can_execute', o: 't_login' }],
+        derived_truncated: false,
+        sample_query: 'SELECT ?s ?o WHERE { ?s ?p ?o } LIMIT 5',
+        error: null,
+      }],
+      note: null,
+    },
+    gates: {
+      verified: [{ id: 'G1', name: 'DL 格式', enabled: true }],
+      skipped: [{ id: 'G3', name: '物化冒烟', reason: '导入态跳过' }],
+      closed: [{ id: 'G4', name: 'SHACL 形状', reason: 'pipeline 关闭' }],
+    },
+    policy: {
+      available: false,
+      classes: [],
+      predicates: [],
+      channels: [],
+      not_applied: [],
+      error: '未配置语义白名单策略。',
+    },
+    graph_groups: [],
+    individuals: ['ind_orphan'],
+  },
+  reconcile: {
+    notes_without_capability: [],
+    capabilities_without_note: [],
+    unavailable_examples: [],
+  },
+  examples: [],
+};
+
+const AUDIT: OntologySaveAuditEntry = {
+  ts: '2026-12-16T07:00:00+00:00',
+  action: 'save',
+  domain: 'agent_task',
+  ontology_id: 'ws-1',
+  path: 'agent_task_ontology.owl',
+  mode: 'overwrite',
+  actor_type: 'human',
+  actor: 'yang',
+  actor_self_reported: false,
+  reason: '',
+  proposal_id: '',
+  outcome: 'ok',
+  before_hash: '',
+  after_hash: '',
+  before_summary: {},
+  after_summary: {},
+  detail: '保存成功',
+};
+
+const COVERAGE: CqCoverageResponse = {
+  ontology_id: 'ws-1',
+  summary: {
+    cases: 4,
+    elements: 2,
+    mentioned: 1,
+    uncovered: 1,
+    mention_coverage: 0.5,
+    cases_without_anchor: 1,
+    locate_errors: 0,
+    unmatched_anchors: 1,
+  },
+  elements: [
+    { name: 'Agent', label: '智能体', kind: 'class', mentioned: true, case_ids: ['Q1'] },
+    { name: 'Certification', label: '资质认证', kind: 'class', mentioned: false, case_ids: [] },
+  ],
+  uncovered: [
+    { name: 'Certification', label: '资质认证', kind: 'class', mentioned: false, case_ids: [] },
+  ],
+  unmatched_anchors: [{ term: '登录模块开发', source: 'label' }],
+};
+
+interface StubOptions {
+  consistencyUnsupported?: boolean;
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status >= 200 && status < 300 ? 'OK' : 'Bad Request',
+    json: async () => body,
+  } as unknown as Response;
+}
+
+function stubQualityCalls(options: StubOptions = {}) {
+  const calls: Array<{ url: string; method: string }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = String(init?.method || 'GET').toUpperCase();
+    calls.push({ url, method });
+    const parsed = new URL(url, 'http://localhost');
+    const path = parsed.pathname;
+    if (path === '/api/domains/current/consistency') {
+      if (options.consistencyUnsupported) {
+        return jsonRes({ detail: { code: 'NOT_SUPPORTED', message: '当前领域未提供一致性检查' } }, 400);
+      }
+      return jsonRes({
+        consistent: false,
+        assignment_count: 3,
+        conflicts: [{ task: 't_login_dev', summary: '双派给两人' }],
+        notes: ['备注一'],
+      });
+    }
+    if (path === '/api/ontology/audit') {
+      return jsonRes({ ontology_id: 'ws-1', entries: [AUDIT] });
+    }
+    if (path === '/api/domains/current/cq/coverage') {
+      return jsonRes(COVERAGE);
+    }
+    throw new Error(`unexpected fetch ${method} ${url}`);
+  }));
+  return calls;
+}
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+const flush = async () => {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+  });
+};
+
+function renderQuality(guide: DomainGuide | null = GUIDE) {
+  act(() => {
+    root!.render(
+      <OntologyQualityView
+        guide={guide}
+        guideLoading={false}
+        guideError={null}
+        onRetryGuide={() => {}}
+        domainName="智能体任务领域"
+      />,
+    );
+  });
+}
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => { root?.unmount(); });
+  container?.remove();
+  container = null;
+  root = null;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('本体 › 质量（#637 第一期接线）', () => {
+  it('四闸按已接通 / 已跳过 / 已关闭如实呈现，不出现未支持的「通过」文案', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const cards = [...container!.querySelectorAll<HTMLElement>('.quality-gate-card')];
+    expect(cards.map((card) => card.dataset.status)).toEqual(['verified', 'skipped', 'closed']);
+    expect(cards.map((card) => card.querySelector('header')?.textContent)).toEqual([
+      'G1已接通', 'G3已跳过', 'G4已关闭',
+    ]);
+    expect(cards[1].textContent).toContain('导入态跳过');
+    expect(cards[2].textContent).toContain('pipeline 关闭');
+    expect(container!.textContent).not.toContain('通过');
+  });
+
+  it('一致性走 POST、审计带 limit=20、覆盖度与问题清单可定位到图谱 / CQ', async () => {
+    const calls = stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const consistencyCall = calls.find((call) => call.url.endsWith('/api/domains/current/consistency'));
+    expect(consistencyCall?.method).toBe('POST');
+    const auditCall = calls.find((call) => call.url.includes('/api/ontology/audit'));
+    expect(auditCall).toBeTruthy();
+    expect(new URL(auditCall!.url, 'http://localhost').searchParams.get('limit')).toBe('20');
+
+    const cards = [...container!.querySelectorAll<HTMLElement>('.quality-card')];
+    const consistency = cards.find((card) => card.getAttribute('aria-label') === '一致性检查')!;
+    expect(consistency.textContent).toContain('1 条冲突');
+    expect(consistency.textContent).toContain('已检查分配 3');
+    expect(consistency.textContent).toContain('双派给两人');
+    expect(consistency.textContent).toContain('备注一');
+
+    const audit = cards.find((card) => card.getAttribute('aria-label') === '最近审计')!;
+    expect(audit.textContent).toContain('agent_task_ontology.owl');
+    expect(audit.textContent).toContain('yang');
+
+    const coverage = cards.find((card) => card.getAttribute('aria-label') === 'CQ 覆盖')!;
+    expect(coverage.textContent).toContain('已提及 1 / 2 个本体要素');
+    expect(coverage.textContent).toContain('未覆盖 1');
+
+    const isolated = cards.find((card) => card.getAttribute('aria-label') === '孤立个体')!;
+    expect(isolated.querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
+
+    const issueRows = [...container!.querySelectorAll('.quality-issue-row')];
+    expect(issueRows.map((row) => row.querySelector('.quality-issue-type')?.textContent)).toEqual([
+      '一致性冲突', 'CQ 未覆盖', 'CQ 锚点未对上', '孤立个体',
+    ]);
+    expect(issueRows[0].querySelector('a')?.getAttribute('href')).toContain('#/ontology/graph?focus=');
+    expect(issueRows[1].querySelector('a')?.getAttribute('href')).toBe('#/cq');
+    expect(issueRows[3].textContent).toContain('ind_orphan');
+    expect(issueRows[3].querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
+  });
+
+  it('R 编号锚点定位并展开对应规则文件详情', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const anchor = [...container!.querySelectorAll<HTMLButtonElement>('.quality-rule-anchor')]
+      .find((button) => button.textContent === 'R1')!;
+    expect(anchor).toBeTruthy();
+    const details = container!.querySelector<HTMLDetailsElement>('.quality-rule-files details.guide-rule-file')!;
+    expect(details).toBeTruthy();
+    expect(details.open).toBe(false);
+    await act(async () => { anchor.click(); });
+    expect(details.open).toBe(true);
+  });
+
+  it('导出 Markdown 与 JSON：包含闸门状态、一致性、审计、规则与问题清单', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const blobs: Blob[] = [];
+    const names: string[] = [];
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      blobs.push(blob);
+      return `blob:quality-${blobs.length}`;
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn() as typeof URL.revokeObjectURL;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+
+    try {
+      const md = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === '导出 Markdown')!;
+      await act(async () => { md.click(); });
+      expect(blobs).toHaveLength(1);
+      const mdText = await blobs[0].text();
+      expect(mdText).toContain('# 质量与门禁报告 · 智能体任务领域');
+      expect(mdText).toContain('G1 DL 格式：已接通');
+      expect(mdText).toContain('G3 物化冒烟：已跳过（导入态跳过）');
+      expect(mdText).toContain('G4 SHACL 形状：已关闭（pipeline 关闭）');
+      expect(mdText).toContain('一致性检查：1 条冲突');
+      expect(mdText).toContain('游离个体：1');
+      expect(mdText).toContain('覆盖 1/2 · 未覆盖 1');
+      expect(mdText).toContain('agent_task_ontology.owl');
+
+      const json = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === '导出 JSON')!;
+      await act(async () => { json.click(); });
+      expect(blobs).toHaveLength(2);
+      const parsed = JSON.parse(await blobs[1].text());
+      expect(parsed.domain).toBe('智能体任务领域');
+      expect(parsed.gates).toEqual(GUIDE.runtime.gates);
+      expect(parsed.consistency.consistent).toBe(false);
+      expect(parsed.audit).toHaveLength(1);
+      expect(parsed.isolated_individuals.count).toBe(1);
+      expect(parsed.cq_coverage.summary.uncovered).toBe(1);
+      expect(parsed.rules.total_derived).toBe(7);
+      expect(parsed.issues).toHaveLength(4);
+      expect(names).toEqual(['quality-report-agent_task.md', 'quality-report-agent_task.json']);
+    } finally {
+      click.mockRestore();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('领域未提供一致性检查时如实说明，不显示「0 条冲突」', async () => {
+    stubQualityCalls({ consistencyUnsupported: true });
+    renderQuality();
+    await flush();
+
+    const consistency = [...container!.querySelectorAll<HTMLElement>('.quality-card')]
+      .find((card) => card.getAttribute('aria-label') === '一致性检查')!;
+    expect(consistency.querySelector('[data-state="unsupported"]')?.textContent)
+      .toContain('当前领域未提供一致性检查');
+    expect(consistency.textContent).not.toContain('0 条冲突');
+    expect(consistency.textContent).not.toContain('未发现冲突');
+  });
+
+  it('口径说明抽屉：打开聚焦、Esc 关闭并把焦点还给触发按钮', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const trigger = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '口径说明')!;
+    trigger.focus();
+    await act(async () => { trigger.click(); });
+    const drawer = container!.querySelector('.quality-criteria-drawer')!;
+    expect(drawer).toBeTruthy();
+    expect(drawer.getAttribute('role')).toBe('dialog');
+    expect(drawer.textContent).toContain('三个数字不是同一个口径');
+    expect(drawer.textContent).toContain('推理新增');
+    expect(drawer.textContent).toContain('规则派生');
+    expect(drawer.contains(document.activeElement)).toBe(true);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container!.querySelector('.quality-criteria-drawer')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('缺闸门与缺孤立个体数据时显示「—」与未知说明，不编造 0', async () => {
+    stubQualityCalls();
+    const guide: DomainGuide = {
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        gates: undefined,
+        isolated_individuals: undefined,
+      },
+    };
+    renderQuality(guide);
+    await flush();
+
+    const gateSection = container!.querySelector('section[aria-label="四闸接通状态"]')!;
+    expect(gateSection.textContent).toContain('当前领域未提供闸门信息');
+    expect(gateSection.querySelector('.value-or-unknown')?.textContent).toBe('—');
+    expect(gateSection.textContent).not.toContain('G1');
+    const isolated = [...container!.querySelectorAll<HTMLElement>('.quality-card')]
+      .find((card) => card.getAttribute('aria-label') === '孤立个体')!;
+    expect(isolated.textContent).toContain('状态未知');
+    expect(isolated.querySelector('.value-or-unknown')?.textContent).toBe('—');
+  });
+});

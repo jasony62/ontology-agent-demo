@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import { api, ApiError } from '../api/client';
 import type {
   ExtractionPromptsPreviewResponse,
@@ -115,6 +116,8 @@ export default function ExtractionPromptsModal({
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
 
   const applyResponse = useCallback((res: ExtractionPromptsResponse) => {
     const data = (res.config ?? {}) as PromptConfig;
@@ -134,6 +137,8 @@ export default function ExtractionPromptsModal({
     setCategoryPrompts(merged);
     setScoringGuide(guideFromValue(data.scoring_guide));
     setRulesText(rulesToText(data.rules));
+    setDirty(false);
+    setConfirmingClose(false);
   }, [initialEpoch]);
 
   const load = useCallback(async () => {
@@ -272,9 +277,19 @@ export default function ExtractionPromptsModal({
     });
   };
 
+  const handleClose = useCallback(() => {
+    if (dirty) {
+      setConfirmingClose(true);
+      return;
+    }
+    onClose();
+  }, [dirty, onClose]);
+  const dialogRef = useDialogA11y(handleClose);
+
   return (
-    <div className="oa-modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="oa-modal-backdrop" role="presentation" onMouseDown={handleClose}>
       <div
+        ref={dialogRef}
         className="oa-modal materials-prompts"
         role="dialog"
         aria-modal="true"
@@ -290,8 +305,20 @@ export default function ExtractionPromptsModal({
               <code> extraction_spec.json</code> 派生，不可改写。
             </p>
           </div>
-          <button type="button" className="btn ghost" onClick={onClose}>关闭</button>
+          <button type="button" className="btn ghost" onClick={handleClose}>关闭</button>
         </header>
+
+        {confirmingClose && (
+          <div className="materials-confirm" role="alert">
+            <span>有未保存的修改，确定关闭？</span>
+            <button type="button" className="btn secondary" onClick={() => setConfirmingClose(false)}>
+              继续编辑
+            </button>
+            <button type="button" className="btn danger" onClick={onClose}>
+              放弃并关闭
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <p className="oa-proposal-muted">加载抽取提示词配置…</p>
@@ -315,7 +342,7 @@ export default function ExtractionPromptsModal({
                 aria-label="抽取提示词说明"
                 rows={3}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => { setDescription(event.target.value); setDirty(true); }}
                 placeholder="一句话说明本次抽取的目标与范围"
               />
             </section>
@@ -336,7 +363,7 @@ export default function ExtractionPromptsModal({
                         aria-label={`分类要求 ${key}`}
                         rows={3}
                         value={categoryPrompts[key] ?? ''}
-                        onChange={(event) => updateCategoryPrompt(key, event.target.value)}
+                        onChange={(event) => { updateCategoryPrompt(key, event.target.value); setDirty(true); }}
                         placeholder={`${label} 的抽取要求`}
                       />
                     </label>
@@ -355,7 +382,7 @@ export default function ExtractionPromptsModal({
                       aria-label={`评分指南 ${key}`}
                       rows={2}
                       value={value}
-                      onChange={(event) => updateGuideEntry(key, event.target.value)}
+                      onChange={(event) => { updateGuideEntry(key, event.target.value); setDirty(true); }}
                     />
                   </label>
                 ))}
@@ -368,7 +395,7 @@ export default function ExtractionPromptsModal({
                 aria-label="抽取规则"
                 rows={6}
                 value={rulesText}
-                onChange={(event) => setRulesText(event.target.value)}
+                onChange={(event) => { setRulesText(event.target.value); setDirty(true); }}
                 placeholder="一条规则一行，例如：evidence 必须是资料原文摘录……"
               />
             </section>

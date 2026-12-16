@@ -24,6 +24,13 @@ export interface ExtractionPromptsModalProps {
   onSaved?: (res: ExtractionPromptsResponse) => void;
 }
 
+const CATEGORY_ZH: Record<string, string> = {
+  rule: '规则',
+  process: '流程',
+  terminology: '术语',
+  caliber: '口径',
+};
+
 const SOURCE_LABELS: Record<string, string> = {
   default: '框架默认',
   domain: '领域包',
@@ -120,6 +127,13 @@ export default function ExtractionPromptsModal({
   const [confirmingClose, setConfirmingClose] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [tab, setTab] = useState<'basic' | 'scoring' | 'rules' | 'contract' | 'preview'>('basic');
+  const PROMPT_TABS = [
+    ['basic', '说明与分类'],
+    ['scoring', '评分指南'],
+    ['rules', '抽取规则'],
+    ['contract', '只读契约'],
+    ['preview', '提示词预览'],
+  ] as const;
 
   const applyResponse = useCallback((res: ExtractionPromptsResponse) => {
     const data = (res.config ?? {}) as PromptConfig;
@@ -315,20 +329,25 @@ export default function ExtractionPromptsModal({
 
         {config && !loading && (
           <nav className="materials-prompts-tabs" role="tablist" aria-label="提示词配置分区">
-            {([
-              ['basic', '说明与分类'],
-              ['scoring', '评分指南'],
-              ['rules', '抽取规则'],
-              ['contract', '只读契约'],
-              ['preview', '提示词预览'],
-            ] as const).map(([key, label]) => (
+            {PROMPT_TABS.map(([key, label], index) => (
               <button
                 key={key}
                 type="button"
                 role="tab"
+                id={`prompts-tab-${key}`}
+                aria-controls={`prompts-panel-${key}`}
                 aria-selected={tab === key}
+                tabIndex={tab === key ? 0 : -1}
                 className={`materials-prompts-tab${tab === key ? ' active' : ''}`}
                 onClick={() => setTab(key)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+                  event.preventDefault();
+                  const delta = event.key === 'ArrowRight' ? 1 : -1;
+                  const next = PROMPT_TABS[(index + delta + PROMPT_TABS.length) % PROMPT_TABS.length][0];
+                  setTab(next);
+                  document.getElementById(`prompts-tab-${next}`)?.focus();
+                }}
               >
                 {label}
               </button>
@@ -360,7 +379,7 @@ export default function ExtractionPromptsModal({
             {error && <p className="materials-prompts-error" role="alert">{error}</p>}
             {notice && <p className="materials-prompts-notice" role="status">{notice}</p>}
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'basic'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-basic" aria-labelledby="prompts-tab-basic" hidden={tab !== 'basic'}>
               <h3>说明（可改）</h3>
               <p className="oa-proposal-muted">
                 一句话说明本次抽取的目标与范围；详细要求写在各分类与规则里。
@@ -374,16 +393,17 @@ export default function ExtractionPromptsModal({
               />
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'basic'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-basic" aria-labelledby="prompts-tab-basic" hidden={tab !== 'basic'}>
               <h3>分类抽取要求（可改）</h3>
               <div className="materials-prompts-grid">
                 {categoryKeys.map((key) => {
                   const meta = schemaCategories[key] ?? {};
                   const label = String(meta.label || key);
+                  const zh = CATEGORY_ZH[key] || (label !== key ? label : '');
                   return (
                     <label key={key} className="materials-prompts-field">
                       <span>
-                        <code>{key}</code> {label}
+                        <code>{key}</code>{zh ? ` ${zh}` : ''}
                         {meta.base === false ? ' · 领域扩展' : ''}
                       </span>
                       <textarea
@@ -391,7 +411,7 @@ export default function ExtractionPromptsModal({
                         rows={3}
                         value={categoryPrompts[key] ?? ''}
                         onChange={(event) => { updateCategoryPrompt(key, event.target.value); setDirty(true); }}
-                        placeholder={`${label} 的抽取要求`}
+                        placeholder={`${zh || label} 的抽取要求`}
                       />
                     </label>
                   );
@@ -399,7 +419,7 @@ export default function ExtractionPromptsModal({
               </div>
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'scoring'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-scoring" aria-labelledby="prompts-tab-scoring" hidden={tab !== 'scoring'}>
               <h3>伴生评分指南（可改，D4 通用性 / D5 确定性模糊度）</h3>
               <div className="materials-prompts-grid">
                 {scoringEntries.map(([key, value]) => (
@@ -416,7 +436,7 @@ export default function ExtractionPromptsModal({
               </div>
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'rules'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-rules" aria-labelledby="prompts-tab-rules" hidden={tab !== 'rules'}>
               <h3>抽取规则（可改，一行一条）</h3>
               <textarea
                 aria-label="抽取规则"
@@ -427,7 +447,7 @@ export default function ExtractionPromptsModal({
               />
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'contract'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-contract" aria-labelledby="prompts-tab-contract" hidden={tab !== 'contract'}>
               <h3>只读契约段（由 schema / 领域 spec 派生，不可编辑）</h3>
               <p className="oa-proposal-muted">
                 可编辑字段：{editableFields.join(' / ') || '—'}；只读字段：
@@ -449,7 +469,7 @@ export default function ExtractionPromptsModal({
               </div>
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'preview'}>
+            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-preview" aria-labelledby="prompts-tab-preview" hidden={tab !== 'preview'}>
               <h3>提示词预览（只读，与 ontology_extract 同一拼装函数）</h3>
               <p className="oa-proposal-muted">
                 勾选要附带进提示词预览的资料片段（可留空只看提示词与 schema）。

@@ -973,10 +973,14 @@ describe('资料页（#622）', () => {
       .toEqual(['说明与分类', '评分指南', '抽取规则', '只读契约', '提示词预览']);
     expect(dialog.querySelector('.materials-prompts-section:not([hidden])')?.textContent)
       .toContain('说明（可改）');
+    const firstTab = dialog.querySelector('.materials-prompts-tab')!;
+    expect(firstTab.getAttribute('aria-controls')).toBe('prompts-panel-basic');
     expect(dialog.textContent).toContain('schema（只读）');
     expect(dialog.textContent).toContain('contract（只读）');
     expect(dialog.textContent).toContain('output_format（只读）');
     expect(dialog.querySelector('.materials-prompts-pre')?.textContent).toContain('skeleton_fields');
+    expect(dialog.textContent).not.toContain('rule rule');
+    expect(dialog.textContent).toContain('规则');
 
     const desc = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="抽取提示词说明"]')!;
     const ruleCategory = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="分类要求 rule"]')!;
@@ -1064,5 +1068,46 @@ describe('资料页（#622）', () => {
     });
     await flush();
     expect(container!.querySelector('.materials-extracts-batch')?.textContent).toContain('已选 0 条');
+  });
+
+  it('批量动作按所选条目状态收敛，且列表把 reviewed 显示为已审核（评审 P1）', async () => {
+    const state = stubMaterials({
+      extracts: EXTRACTS.map((item) => (
+        item.extract_id === 'ext_0001' ? { ...item, human_disposition: 'reviewed' } : item
+      )),
+    });
+    await renderPage('#materials/extracts');
+    expect(container!.querySelector('[data-extract-id="ext_0001"]')?.textContent).toContain('人工：已审核');
+
+    const rawBox = container!.querySelector<HTMLInputElement>('input[aria-label="选择 ext_0001"]')!;
+    const staleBox = container!.querySelector<HTMLInputElement>('input[aria-label="选择 ext_0002"]')!;
+    await act(async () => { rawBox.click(); });
+    await act(async () => { staleBox.click(); });
+    await flush();
+    // 批量采纳只带尚可采纳的 ext_0001，不含 stale 的 ext_0002
+    await act(async () => { buttonByText('批量采纳').click(); });
+    await flush();
+    const confirm = container!.querySelector('.materials-confirm')!;
+    expect(confirm.textContent).toContain('ext_0001');
+    expect(confirm.textContent).not.toContain('ext_0002');
+    await act(async () => { buttonByText('确认执行').click(); });
+    await flush();
+    const batch = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch')).pop()!;
+    expect(JSON.parse(String(batch.init?.body)).extract_ids).toEqual(['ext_0001']);
+  });
+
+  it('审核详情动作条常驻，下一条待审可跳转（评审 P1）', async () => {
+    stubMaterials({
+      extracts: EXTRACTS.map((item) => (
+        item.extract_id === 'ext_0002' ? { ...item, status: 'raw', stale_notice: '' } : item
+      )),
+    });
+    await renderPage('#materials/extracts');
+    expect(container!.querySelector('.materials-detail-actionbar')?.textContent).toContain('采纳');
+    const next = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.includes('下一条待审'))!;
+    await act(async () => { next.click(); });
+    await flush();
+    expect(container!.querySelector('.materials-extracts-item.active')?.textContent).toContain('ext_0002');
   });
 });

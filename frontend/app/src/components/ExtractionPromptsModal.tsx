@@ -306,7 +306,7 @@ export default function ExtractionPromptsModal({
     <div className="oa-modal-backdrop" role="presentation" onMouseDown={handleClose}>
       <div
         ref={dialogRef}
-        className="oa-modal materials-prompts"
+        className={`oa-modal materials-prompts${config && !loading ? ' has-config' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label="抽取提示词配置"
@@ -391,9 +391,7 @@ export default function ExtractionPromptsModal({
                 onChange={(event) => { setDescription(event.target.value); setDirty(true); }}
                 placeholder="一句话说明本次抽取的目标与范围"
               />
-            </section>
 
-            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-basic" aria-labelledby="prompts-tab-basic" hidden={tab !== 'basic'}>
               <h3>分类抽取要求（可改）</h3>
               <div className="materials-prompts-grid">
                 {categoryKeys.map((key) => {

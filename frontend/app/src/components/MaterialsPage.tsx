@@ -36,6 +36,12 @@ const STATUS_LABELS: Record<string, string> = {
   failed: '转换失败',
 };
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
 }
@@ -570,9 +576,21 @@ export default function MaterialsPage() {
                 </div>
               )}
               {!listLoading && !listError && items.length === 0 && (
-                <p className="materials-empty">
-                  还没有资料。上传业务文档后，智能体就能经 MCP 检索并引用。
-                </p>
+                <>
+                  <p className="materials-empty">
+                    还没有资料。上传业务文档后，智能体就能经 MCP 检索并引用。
+                  </p>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      fileInputRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                      fileInputRef.current?.click();
+                    }}
+                  >
+                    上传第一份资料
+                  </button>
+                </>
               )}
               {items.map((item) => (
                 <button
@@ -638,7 +656,7 @@ export default function MaterialsPage() {
           {!selectedId ? (
             <p className="materials-empty">
               {items.length === 0
-                ? '还没有资料。用左侧「上传资料」上传第一份业务文档，智能体就能经 MCP 检索并引用。'
+                ? '还没有资料。用「上传资料」表单上传第一份业务文档，智能体就能经 MCP 检索和引用（窄屏上传表单位于列表下方）。'
                 : '从左侧选择一份资料查看正文。'}
             </p>
           ) : (
@@ -661,8 +679,15 @@ export default function MaterialsPage() {
                       {active.format} · {active.track === 'inline' ? 'inline 直读轨' : 'convert 转码轨'} ·{' '}
                       {statusLabel(active.convert_status)} · {active.chars} 字
                       {active.created_at ? ` · 上传于 ${formatLocalTime(active.created_at)}` : ''}
-                      {typeof active.size === 'number' ? ` · ${Math.max(1, Math.round(active.size / 1024))} KB` : ''}
-                      {active.sha256 ? ` · sha256 ${active.sha256.slice(0, 12)}…` : ''}
+                      {typeof active.size === 'number' ? ` · ${formatSize(active.size)}` : ''}
+                      {active.sha256 && (
+                        <>
+                          {' · '}
+                          <span className="materials-sha" title={active.sha256}>
+                            sha256 {active.sha256.slice(0, 12)}…
+                          </span>
+                        </>
+                      )}
                       {active.tags.length > 0 ? ` · 标签：${active.tags.join('、')}` : ''}
                     </p>
                   )}
@@ -725,7 +750,7 @@ export default function MaterialsPage() {
                   {active.convert_error || '未记录原因'}。可修复原件后重新上传，或点击「重新转换」重试。
                 </div>
               )}
-              {active && active.referenced_by.length > 0 && (
+              {active && active.referenced_by.length > 0 && confirmDeleteId !== selectedId && (
                 <p className="materials-meta">
                   已被建议引用：
                   {active.referenced_by.map((id) => (

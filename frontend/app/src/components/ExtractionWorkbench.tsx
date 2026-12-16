@@ -96,9 +96,15 @@ function sourceFileId(item: ExtractionItem): string {
 
 function humanActionLabel(value?: string | null): string {
   const raw = String(value || '').trim();
-  if (raw === '通过') return '采纳';
-  if (raw === '拒绝') return '丢弃';
-  return raw;
+  const map: Record<string, string> = {
+    通过: '采纳',
+    拒绝: '丢弃',
+    reviewed: '已审核',
+    adopted: '已采纳',
+    discarded: '已丢弃',
+    stale: '已过期',
+  };
+  return map[raw] ?? raw;
 }
 
 function errorDetail(err: unknown): Record<string, unknown> {
@@ -213,7 +219,9 @@ export default function ExtractionWorkbench() {
     action: string;
     humanDisposition?: string;
     reason: string;
+    scope: 'detail' | 'batch' | 'stale';
   } | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState('');
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const sourceRef = useRef<HTMLPreElement | null>(null);
@@ -248,6 +256,11 @@ export default function ExtractionWorkbench() {
     setReason('');
     setPendingAction(null);
   }, [selectedId]);
+
+  // 确认条出现时把焦点送到「确认执行」，键盘用户不用反向找。
+  useEffect(() => {
+    if (pendingAction) confirmRef.current?.focus();
+  }, [pendingAction]);
 
   // 筛选/搜索变化后剔除不可见勾选，避免批量动作作用于看不见的条目。
   useEffect(() => {
@@ -306,7 +319,7 @@ export default function ExtractionWorkbench() {
   const runBatch = useCallback(async (
     ids: string[],
     action: string,
-    options: { humanDisposition?: string; actionLabel: string; reason?: string },
+    options: { humanDisposition?: string; actionLabel: string; reason?: string; scope?: 'detail' | 'batch' | 'stale' },
   ) => {
     if (ids.length === 0) {
       setFeedback({ kind: 'error', text: '请先勾选或选中一条原料。' });
@@ -335,8 +348,8 @@ export default function ExtractionWorkbench() {
         setDetailRev((value) => value + 1);
       }
       setCheckedIds([]);
-      setReason('');
-      setBatchReason('');
+      if (selectedId && ids.includes(selectedId)) setReason('');
+      if (options.scope === 'batch') setBatchReason('');
       setRefreshRev((value) => value + 1);
     } catch (err) {
       setFeedback({ kind: 'error', text: describeError(err) });
@@ -354,7 +367,7 @@ export default function ExtractionWorkbench() {
   const requestBatch = (
     ids: string[],
     action: string,
-    options: { humanDisposition?: string; actionLabel: string; reason?: string },
+    options: { humanDisposition?: string; actionLabel: string; reason?: string; scope?: 'detail' | 'batch' | 'stale' },
   ) => {
     if (ids.length === 0) {
       setFeedback({ kind: 'error', text: '请先勾选或选中一条原料。' });
@@ -366,6 +379,7 @@ export default function ExtractionWorkbench() {
       action,
       humanDisposition: options.humanDisposition,
       reason: options.reason ?? '',
+      scope: options.scope ?? 'detail',
     });
   };
 
@@ -377,6 +391,7 @@ export default function ExtractionWorkbench() {
       humanDisposition: current.humanDisposition,
       actionLabel: current.label,
       reason: current.reason,
+      scope: current.scope,
     });
   };
 
@@ -416,6 +431,14 @@ export default function ExtractionWorkbench() {
   const hitIndex = evidenceFirstLine
     ? sourceLines.findIndex((line) => line.includes(evidenceFirstLine))
     : -1;
+  const idsFor = (allowed: string[]) => checkedIds.filter((id) => {
+    const item = items.find((entry) => entry.extract_id === id);
+    return item ? allowed.includes(item.status) : false;
+  });
+  const reviewIds = idsFor(['raw']);
+  const adoptIds = idsFor(['raw', 'reviewed', 'discarded']);
+  const discardIds = idsFor(['raw', 'reviewed', 'adopted']);
+  const nextRawId = items.find((item) => item.extract_id !== selectedId && item.status === 'raw')?.extract_id;
   const scrollToHit = useCallback(() => {
     const pre = sourceRef.current;
     if (!pre || hitIndex < 0) return;
@@ -464,7 +487,7 @@ export default function ExtractionWorkbench() {
         </div>
       )}
 
-      {pendingAction && (
+      {pendingAction?.scope === 'batch' && (
         <div className="materials-confirm" role="alert">
           <span>
             确认「{pendingAction.label}」
@@ -476,7 +499,13 @@ export default function ExtractionWorkbench() {
               ? '；改判会留痕。'
               : ''}
           </span>
-          <button type="button" className="btn" disabled={busy !== ''} onClick={confirmPending}>
+          <button
+            type="button"
+            className="btn"
+            ref={confirmRef}
+            disabled={busy !== ''}
+            onClick={confirmPending}
+          >
             {busy ? '处理中…' : '确认执行'}
           </button>
           <button type="button" className="btn secondary" onClick={() => setPendingAction(null)}>
@@ -543,6 +572,8 @@ export default function ExtractionWorkbench() {
           全选
         </label>
         <span className="materials-meta">已选 {checkedIds.length} 条</span>
+        {checkedIds.length > 0 && (
+          <>
         <input
           className="materials-batch-reason"
           aria-label="批量处置理由"
@@ -553,9 +584,10 @@ export default function ExtractionWorkbench() {
         <button
           type="button"
           className="btn secondary"
-          disabled={busy !== '' || checkedIds.length === 0}
-          onClick={() => requestBatch(checkedIds, 'reviewed', {
-            actionLabel: '批量标记已审核', reason: batchReason,
+          disabled={busy !== '' || loading || reviewIds.length === 0}
+          title={reviewIds.length === 0 ? '所选条目没有待审项' : ''}
+          onClick={() => requestBatch(reviewIds, 'reviewed', {
+            actionLabel: '批量标记已审核', reason: batchReason, scope: 'batch',
           })}
         >
           {busy === '批量标记已审核' ? '处理中…' : '批量标记已审核'}
@@ -563,9 +595,10 @@ export default function ExtractionWorkbench() {
         <button
           type="button"
           className="btn"
-          disabled={busy !== '' || checkedIds.length === 0}
-          onClick={() => requestBatch(checkedIds, 'adopted', {
-            humanDisposition: '通过', actionLabel: '批量采纳', reason: batchReason,
+          disabled={busy !== '' || loading || adoptIds.length === 0}
+          title={adoptIds.length === 0 ? '所选条目都已采纳' : ''}
+          onClick={() => requestBatch(adoptIds, 'adopted', {
+            humanDisposition: '通过', actionLabel: '批量采纳', reason: batchReason, scope: 'batch',
           })}
         >
           {busy === '批量采纳' ? '处理中…' : '批量采纳'}
@@ -573,13 +606,16 @@ export default function ExtractionWorkbench() {
         <button
           type="button"
           className="btn secondary"
-          disabled={busy !== '' || checkedIds.length === 0}
-          onClick={() => requestBatch(checkedIds, 'discarded', {
-            humanDisposition: '拒绝', actionLabel: '批量丢弃', reason: batchReason,
+          disabled={busy !== '' || loading || discardIds.length === 0}
+          title={discardIds.length === 0 ? '所选条目都已丢弃' : ''}
+          onClick={() => requestBatch(discardIds, 'discarded', {
+            humanDisposition: '拒绝', actionLabel: '批量丢弃', reason: batchReason, scope: 'batch',
           })}
         >
           {busy === '批量丢弃' ? '处理中…' : '批量丢弃'}
         </button>
+          </>
+        )}
         {checkedIds.length > 0 && (
           <button type="button" className="btn link" onClick={() => setCheckedIds([])}>
             清空选择
@@ -622,63 +658,67 @@ export default function ExtractionWorkbench() {
                   key={item.extract_id}
                   className={`materials-extracts-item${selectedId === item.extract_id ? ' active' : ''}`}
                   data-extract-id={item.extract_id}
-                  role="button"
-                  tabIndex={0}
                   onClick={() => setSelectedId(item.extract_id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      setSelectedId(item.extract_id);
-                    }
-                  }}
                 >
-                  <div className="materials-extracts-item-top">
-                    <input
-                      type="checkbox"
-                      aria-label={`选择 ${item.extract_id}`}
-                      checked={checked}
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                      onChange={() => toggleChecked(item.extract_id)}
-                    />
-                    <code>{item.extract_id}</code>
-                    <span className="materials-badge">{categoryLabel(item.category)}</span>
-                    <span className={`materials-badge status-${item.status}`}>
-                      {statusLabel(item.status)}
+                  <input
+                    type="checkbox"
+                    className="materials-extracts-check"
+                    aria-label={`选择 ${item.extract_id}`}
+                    checked={checked}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={() => toggleChecked(item.extract_id)}
+                  />
+                  <button
+                    type="button"
+                    className="materials-extracts-item-main"
+                    aria-pressed={selectedId === item.extract_id}
+                    onClick={(event) => { event.stopPropagation(); setSelectedId(item.extract_id); }}
+                  >
+                    <span className="materials-extracts-item-top">
+                      <code>{item.extract_id}</code>
+                      <span className="materials-badge">{categoryLabel(item.category)}</span>
+                      <span className={`materials-badge status-${item.status}`}>
+                        {statusLabel(item.status)}
+                      </span>
+                      <span className={`materials-extract-score${score === null ? ' empty' : ''}`}>
+                        {score === null ? '未评分' : score.toFixed(1)}
+                      </span>
                     </span>
-                    <span className={`materials-extract-score${score === null ? ' empty' : ''}`}>
-                      {score === null ? '未评分' : score.toFixed(1)}
+                    <span className="materials-extracts-item-meta">
+                      <span className={`materials-extract-label ${tone}`}>{label}</span>
+                      {item.human_disposition && (
+                        <span className="materials-meta">人工：{humanActionLabel(item.human_disposition)}</span>
+                      )}
+                      {item.scoring?.missing_companion && (
+                        <span
+                          className="materials-extract-missing"
+                          title="D4/D5 未评，合成分只由 D1–D3 归一，强制需人工判断"
+                        >
+                          缺 D4/D5
+                        </span>
+                      )}
+                      {item.evidence_located === false && (
+                        <span className="materials-badge warn">未在原文定位</span>
+                      )}
+                      <span className="materials-meta">{sourceDocText(item)}</span>
                     </span>
-                  </div>
-                  <div className="materials-extracts-item-meta">
-                    <span className={`materials-extract-label ${tone}`}>{label}</span>
-                    {item.human_disposition && (
-                      <span className="materials-meta">人工：{humanActionLabel(item.human_disposition)}</span>
+                    <span className="materials-extracts-evidence">{item.evidence}</span>
+                    {item.stale_notice && (
+                      <span className="materials-extract-stale-notice">{item.stale_notice}</span>
                     )}
-                    {item.scoring?.missing_companion && (
-                      <span className="materials-extract-missing">缺 D4/D5</span>
-                    )}
-                    {item.evidence_located === false && (
-                      <span className="materials-badge warn">未在原文定位</span>
-                    )}
-                    <span className="materials-meta">{sourceDocText(item)}</span>
-                  </div>
-                  <p className="materials-extracts-evidence">{item.evidence}</p>
-                  {item.stale_notice && (
-                    <p className="materials-extract-stale-notice">{item.stale_notice}</p>
-                  )}
+                  </button>
                 </div>
               );
             })}
           </div>
         </aside>
 
-        <section className="materials-detail panel" aria-label="原料详情">
+        <section className="materials-detail materials-extracts-detail panel" aria-label="原料详情">
           {!selectedId ? (
             <p className="materials-empty">
               {items.length === 0
                 ? '还没有可审核的原料。'
-                : '从左侧选择一条原料查看 evidence 原文与 payload 左右对照。'}
+                : '从列表选择一条原料查看 evidence 原文与 payload 左右对照。'}
             </p>
           ) : detailLoading && !detailExtract ? (
             <p className="materials-muted">正在读取原料详情…</p>
@@ -686,6 +726,7 @@ export default function ExtractionWorkbench() {
             <div className="materials-error" role="alert">{detailError}</div>
           ) : detailExtract ? (
             <>
+              <div className="materials-detail-scroll">
               <header className="materials-detail-head">
                 <div>
                   <button
@@ -720,6 +761,15 @@ export default function ExtractionWorkbench() {
                   {detailExtract.evidence_located === false && (
                     <span className="materials-badge warn">未在原文定位</span>
                   )}
+                  {nextRawId && (
+                    <button
+                      type="button"
+                      className="btn link materials-next-pending"
+                      onClick={() => setSelectedId(nextRawId)}
+                    >
+                      下一条待审 →
+                    </button>
+                  )}
                 </div>
               </header>
 
@@ -743,7 +793,7 @@ export default function ExtractionWorkbench() {
                         className="btn secondary"
                         disabled={busy !== ''}
                         onClick={() => requestBatch([detailExtract.extract_id], '重新抽取', {
-                          actionLabel: '重抽覆盖', reason,
+                          actionLabel: '重抽覆盖', reason, scope: 'stale',
                         })}
                       >
                         {busy === '重抽覆盖' ? '处理中…' : '重抽覆盖'}
@@ -756,6 +806,7 @@ export default function ExtractionWorkbench() {
                           humanDisposition: '确认仍有效',
                           actionLabel: '确认仍有效',
                           reason,
+                          scope: 'stale',
                         })}
                       >
                         {busy === '确认仍有效' ? '处理中…' : '确认仍有效'}
@@ -768,11 +819,32 @@ export default function ExtractionWorkbench() {
                           humanDisposition: '拒绝',
                           actionLabel: '不再适用',
                           reason,
+                          scope: 'stale',
                         })}
                       >
                         {busy === '不再适用' ? '处理中…' : '不再适用'}
                       </button>
                     </div>
+                    {pendingAction?.scope === 'stale' && (
+                      <div className="materials-confirm" role="alert">
+                        <span>
+                          确认「{pendingAction.label}」{pendingAction.ids[0]}？
+                          {pendingAction.reason.trim() ? `理由：${pendingAction.reason.trim()}` : '未填理由'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn"
+                          ref={confirmRef}
+                          disabled={busy !== ''}
+                          onClick={confirmPending}
+                        >
+                          {busy ? '处理中…' : '确认执行'}
+                        </button>
+                        <button type="button" className="btn secondary" onClick={() => setPendingAction(null)}>
+                          取消
+                        </button>
+                      </div>
+                    )}
                     </>
                   )}
                 </div>
@@ -849,80 +921,113 @@ export default function ExtractionWorkbench() {
                 </article>
               </div>
 
+              </div>
+
               {['raw', 'reviewed', 'adopted', 'discarded'].includes(detailExtract.status) && (
-                <div className="materials-extracts-actions">
-                  <label className="field">
-                    <span className="field-label">处置理由（选填，改判时写入事件）</span>
-                    <input
-                      aria-label="处置理由"
-                      placeholder="例如：人工判断价值高 / 与现行制度冲突"
-                      value={reason}
-                      onChange={(event) => setReason(event.target.value)}
-                    />
-                  </label>
-                  <div className="materials-detail-actions">
-                    {detailExtract.status === 'raw' && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy !== ''}
-                        onClick={() => requestBatch([detailExtract.extract_id], 'reviewed', {
-                          humanDisposition: 'reviewed', actionLabel: '标记已审核', reason,
-                        })}
-                      >
-                        {busy === '标记已审核' ? '处理中…' : '标记已审核'}
-                      </button>
-                    )}
-                    {(detailExtract.status === 'raw' || detailExtract.status === 'reviewed') && (
+                <div className="materials-detail-actionbar">
+                  {pendingAction?.scope === 'detail' ? (
+                    <div className="materials-confirm" role="alert">
+                      <span>
+                        确认「{pendingAction.label}」{pendingAction.ids[0]}？
+                        {pendingAction.reason.trim() ? `理由：${pendingAction.reason.trim()}` : '未填理由'}
+                        {pendingAction.label.includes('改判') || pendingAction.label.includes('丢弃')
+                          ? '；改判会留痕。'
+                          : ''}
+                      </span>
                       <button
                         type="button"
                         className="btn"
+                        ref={confirmRef}
                         disabled={busy !== ''}
-                        onClick={() => requestBatch([detailExtract.extract_id], 'adopted', {
-                          humanDisposition: '通过', actionLabel: '采纳', reason,
-                        })}
+                        onClick={confirmPending}
                       >
-                        {busy === '采纳' ? '处理中…' : '采纳'}
+                        {busy ? '处理中…' : '确认执行'}
                       </button>
-                    )}
-                    {(detailExtract.status === 'raw' || detailExtract.status === 'reviewed') && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy !== ''}
-                        onClick={() => requestBatch([detailExtract.extract_id], 'discarded', {
-                          humanDisposition: '拒绝', actionLabel: '丢弃', reason,
-                        })}
-                      >
-                        {busy === '丢弃' ? '处理中…' : '丢弃'}
+                      <button type="button" className="btn secondary" onClick={() => setPendingAction(null)}>
+                        取消
                       </button>
-                    )}
-                    {detailExtract.status === 'adopted' && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy !== '' || !reason.trim()}
-                        title={reason.trim() ? '' : '改判丢弃需填写理由'}
-                        onClick={() => requestBatch([detailExtract.extract_id], 'discarded', {
-                          humanDisposition: '拒绝', actionLabel: '改判丢弃', reason,
-                        })}
-                      >
-                        {busy === '改判丢弃' ? '处理中…' : '改判丢弃（需理由）'}
-                      </button>
-                    )}
-                    {detailExtract.status === 'discarded' && (
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busy !== ''}
-                        onClick={() => requestBatch([detailExtract.extract_id], 'adopted', {
-                          humanDisposition: '通过', actionLabel: '改判采纳', reason,
-                        })}
-                      >
-                        {busy === '改判采纳' ? '处理中…' : '改判采纳'}
-                      </button>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="materials-actionbar-row">
+                        <label className="field materials-action-reason">
+                          <span className="field-label">处置理由（选填，改判时写入事件）</span>
+                          <input
+                            aria-label="处置理由"
+                            placeholder="例如：人工判断价值高 / 与现行制度冲突"
+                            value={reason}
+                            onChange={(event) => setReason(event.target.value)}
+                          />
+                        </label>
+                        <div className="materials-detail-actions">
+                          {detailExtract.status === 'raw' && (
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy !== ''}
+                              onClick={() => requestBatch([detailExtract.extract_id], 'reviewed', {
+                                humanDisposition: 'reviewed', actionLabel: '标记已审核', reason, scope: 'detail',
+                              })}
+                            >
+                              {busy === '标记已审核' ? '处理中…' : '标记已审核'}
+                            </button>
+                          )}
+                          {(detailExtract.status === 'raw' || detailExtract.status === 'reviewed') && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={busy !== ''}
+                              onClick={() => requestBatch([detailExtract.extract_id], 'adopted', {
+                                humanDisposition: '通过', actionLabel: '采纳', reason, scope: 'detail',
+                              })}
+                            >
+                              {busy === '采纳' ? '处理中…' : '采纳'}
+                            </button>
+                          )}
+                          {(detailExtract.status === 'raw' || detailExtract.status === 'reviewed') && (
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy !== ''}
+                              onClick={() => requestBatch([detailExtract.extract_id], 'discarded', {
+                                humanDisposition: '拒绝', actionLabel: '丢弃', reason, scope: 'detail',
+                              })}
+                            >
+                              {busy === '丢弃' ? '处理中…' : '丢弃'}
+                            </button>
+                          )}
+                          {detailExtract.status === 'adopted' && (
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy !== '' || !reason.trim()}
+                              title={reason.trim() ? '' : '改判丢弃需填写理由'}
+                              onClick={() => requestBatch([detailExtract.extract_id], 'discarded', {
+                                humanDisposition: '拒绝', actionLabel: '改判丢弃', reason, scope: 'detail',
+                              })}
+                            >
+                              {busy === '改判丢弃' ? '处理中…' : '改判丢弃（需理由）'}
+                            </button>
+                          )}
+                          {detailExtract.status === 'discarded' && (
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy !== ''}
+                              onClick={() => requestBatch([detailExtract.extract_id], 'adopted', {
+                                humanDisposition: '通过', actionLabel: '改判采纳', reason, scope: 'detail',
+                              })}
+                            >
+                              {busy === '改判采纳' ? '处理中…' : '改判采纳'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="materials-action-hint">
+                        标记已审核只记「已读」；采纳 / 丢弃决定是否入库；改判会留痕。
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
             </>

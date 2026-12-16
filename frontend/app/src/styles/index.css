@@ -1524,6 +1524,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 @media (max-width: 1200px) {
   .graph-zoom-btns { display: none; }
+  .graph-settings-toggle { display: none; }
   .graph-more { display: block; }
   .graph-toolbar-create { display: none; }
   .graph-more-create { display: block; }
@@ -2664,6 +2665,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   /* 次要开关与重复入口收进「更多」：它们在菜单里仍可点 */
   .graph-index-toggle,
   .graph-label-toggle,
+  .graph-settings-toggle,
   .graph-toolbar-create,
   .graph-zoom-btns { display: none; }
   /* 被收起的开关都在「更多」里，所以它必须出现（默认只有窄视口才显示） */
@@ -2821,7 +2823,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   font-size: var(--fs-sm2); color: var(--heading);
 }
 /* #384：查询面板改为左上浮层——覆盖画布、不占文档流，和图谱同屏 */
-.graph-sparql-panel {
+/* #635：画布设置浮层沿用同一套浮层样式，两者互斥不叠加 */
+.graph-sparql-panel,
+.graph-settings-panel {
   position: absolute; z-index: 29; top: 42px; left: 8px;
   width: min(520px, calc(100% - 16px));
   max-height: min(420px, 64vh);
@@ -2832,7 +2836,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   border: 1px solid var(--border-strong); border-radius: var(--radius);
   box-shadow: var(--shadow-pop);
 }
-.graph-sparql-head {
+.graph-sparql-head,
+.graph-settings-head {
   position: sticky; top: 0; z-index: 1;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   margin: 0 -10px; padding: 6px 8px 6px 10px;
@@ -2870,6 +2875,37 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .graph-sparql-table td { padding: 3px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
 .graph-sparql-table th { position: sticky; top: 0; background: var(--panel-2); color: var(--heading); font-weight: 600; }
 .graph-sparql-table tr:last-child td { border-bottom: 0; }
+
+/* ============================================================
+   #635：画布设置浮层（节点间距 / 标签字号）
+   ============================================================ */
+.graph-settings-panel { gap: 10px; padding-bottom: 12px; }
+.graph-settings-group { display: flex; flex-direction: column; gap: 6px; }
+.graph-settings-label { font-size: var(--fs-sm2); font-weight: 600; color: var(--heading); }
+.graph-settings-options { display: flex; gap: 6px; flex-wrap: wrap; }
+.graph-settings-options button {
+  height: 30px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--primary);
+  font-size: var(--fs-sm2); font-weight: 500; line-height: 1;
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--t-base), border-color var(--t-base);
+}
+.graph-settings-options button:hover { background: var(--primary-soft); border-color: var(--border-strong); }
+.graph-settings-options button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.graph-settings-options button[aria-pressed='true'] {
+  background: var(--primary-soft); border-color: var(--primary); color: var(--link);
+}
+.graph-settings-hint { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
+.graph-settings-actual {
+  margin: 0; padding: 4px 8px; border-radius: var(--radius-sm);
+  background: var(--panel-2); border: 1px dashed var(--border-strong);
+  font-size: var(--fs-xs); color: var(--heading);
+}
+.graph-settings-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding-top: 8px; border-top: 1px solid var(--border);
+}
 
 /* ============================================================
    #389：CQ 三视图（概览 / 题目 / 训练）

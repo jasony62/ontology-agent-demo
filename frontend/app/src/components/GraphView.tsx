@@ -7,6 +7,9 @@ import type { GraphData, GraphGroup } from '../api/client';
 import { CLASS_COLOR, INDIVIDUAL_COLOR, INFERRED_COLOR, STRUCTURE_EDGE_COLOR, buildGroupView } from '../lib/graphGroups';
 import type { GroupView, LegendFocus } from '../lib/graphGroups';
 import { applyGraphDim } from '../lib/graphSelection';
+import { DEFAULT_GRAPH_PREFS, prefSeparation } from '../lib/graphPrefs';
+import type { GraphPrefs } from '../lib/graphPrefs';
+import { useAppStore } from '../store/appStore';
 import OverflowMenu from './OverflowMenu';
 
 cytoscape.use(fcose);
@@ -49,6 +52,21 @@ function fcoseOptions(separation = 60): LayoutOptions {
   return { name: 'fcose', animate: false, randomize: true, nodeSeparation: separation } as LayoutOptions;
 }
 
+// 兼容从 GraphView 导入纯函数的调用方；实现位于 lib/graphPrefs
+export { prefSeparation };
+
+/** 画布设置面板的三档预设：不提供自由数值滑杆，档位足够覆盖真实需求且便于恢复默认 */
+const SPACING_PRESETS = [
+  { label: '紧凑', value: 40 },
+  { label: '标准', value: 60 },
+  { label: '宽松', value: 90 },
+] as const;
+const FONT_PRESETS = [
+  { label: '小', value: 10 },
+  { label: '标准', value: 11 },
+  { label: '大', value: 13 },
+] as const;
+
 /** 点到线段的距离（渲染坐标）：用于把「点在边附近」也算作命中 */
 function distToSegment(
   p: { x: number; y: number },
@@ -78,7 +96,9 @@ const IconZoomOut = () => <Icon><circle cx="7" cy="7" r="4.2" /><path d="M10.2 1
 const IconFit = () => <Icon><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" /></Icon>;
 const IconRelayout = () => <Icon><path d="M13 8a5 5 0 1 1-1.6-3.7" /><path d="M13 2.5V6h-3.5" /></Icon>;
 
-const stylesheet: StylesheetStyle[] = [
+/** 初始样式表按偏好字号生成；之后字号变化走 cy.style() 增量更新，不重建实例 */
+export function buildStylesheet(fontSize: number): StylesheetStyle[] {
+  return [
   {
     selector: 'node',
     style: {
@@ -89,7 +109,7 @@ const stylesheet: StylesheetStyle[] = [
       'text-valign': 'bottom',
       'text-halign': 'center',
       color: '#33455f',
-      'font-size': 11,
+      'font-size': fontSize,
       'text-wrap': 'wrap',
       'text-max-width': '90px',
     },
@@ -170,7 +190,7 @@ const stylesheet: StylesheetStyle[] = [
       // 边标签默认不显示：137 条边全挂标签会互相压字，读者连线的走向都看不清。
       // 悬停、选中或在「标签」开关打开时才出现。
       label: '',
-      'font-size': 11,
+      'font-size': fontSize,
       color: '#5a6b7f',
       'text-background-color': '#ffffff',
       'text-background-opacity': 0.9,
@@ -215,7 +235,8 @@ const stylesheet: StylesheetStyle[] = [
       'opacity': 0.3,
     },
   },
-];
+  ];
+}
 
 function elementsFromGraphData(
   asserted: GraphData | null | undefined,
@@ -310,6 +331,13 @@ export default function GraphView({
   overlayOpen, onNodeIndexOpen, onSelect,
 }: Props) {
   const groupView = useMemo(() => buildGroupView(groups ?? []), [groups]);
+  // #635：画布偏好直接从 store 读，不新增 props（App 调用点保持不变）
+  const prefs = useAppStore((s) => s.graphPrefs);
+  const setGraphPrefs = useAppStore((s) => s.setGraphPrefs);
+  const resetGraphPrefs = useAppStore((s) => s.resetGraphPrefs);
+  const setOpenOverflow = useAppStore((s) => s.setOpenOverflow);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const laidOutRef = useRef(false);
@@ -326,6 +354,10 @@ export default function GraphView({
   const [search, setSearch] = useState('');
   const [nodeIndexOpen, setNodeIndexOpen] = useState(false);
   const [indexFilter, setIndexFilter] = useState('');
+  // #635：画布设置浮层（与 SPARQL / 元素清单互斥，同一时刻只开一个）
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // 窄屏实际间距提示需要当前画布宽度；容器尺寸变化时同步
+  const [canvasWidth, setCanvasWidth] = useState(0);
   const indexBtnRef = useRef<HTMLButtonElement>(null);
   const indexPanelRef = useRef<HTMLDivElement>(null);
   const nodeIndex = useMemo(() => {
@@ -416,7 +448,7 @@ export default function GraphView({
     if (!containerRef.current) return;
     const cy = cytoscape({
       container: containerRef.current,
-      style: stylesheet,
+      style: buildStylesheet(prefsRef.current.fontSize),
       wheelSensitivity: 0.25,
       panningEnabled: true,
       userPanningEnabled: true,
@@ -445,11 +477,21 @@ export default function GraphView({
     cy.on('mouseover', 'node', (evt) => evt.target.addClass('show-label'));
     cy.on('mouseout', 'node', (evt) => evt.target.removeClass('show-label'));
     cyRef.current = cy;
+    setCanvasWidth(cy.width());
     return () => {
       cy.destroy();
       cyRef.current = null;
     };
   }, []);
+
+  // #635：字号变化只更新样式表，不动节点坐标（不能重建 cy，否则手工拖过的位置全丢）
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    const v = prefs.fontSize;
+    cy.style().selector('node').style({ 'font-size': v }).update();
+    cy.style().selector('edge').style({ 'font-size': v }).update();
+  }, [prefs.fontSize]);
 
   // 语义缩放：默认只显示类名；放大到 1.1 以上再显示个体标签
   useEffect(() => {
@@ -488,6 +530,7 @@ export default function GraphView({
       const height = box?.height ?? el.clientHeight;
       if (width < MIN_RESIZE_WIDTH || height <= 0) return;
       cy.resize();
+      setCanvasWidth(cy.width());
       const narrow = cy.width() < 480;
       cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
       cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.75 || narrow);
@@ -583,7 +626,7 @@ export default function GraphView({
     //    这样既不会「按一个键整图乱跳」，也不会因孤立分量被 fCoSE 打包成网格而看着像乱掉。
     if (!laidOutRef.current) {
       laidOutRef.current = true;
-      cy.layout(fcoseOptions(cy.width() < 480 ? 36 : 60)).run();
+      cy.layout(fcoseOptions(prefSeparation(cy.width(), prefsRef.current))).run();
       cy.fit(undefined, 28);
     }
 
@@ -604,13 +647,27 @@ export default function GraphView({
   }, [focus, selectedId, queryHighlight, viewMode, asserted, inferred, groupView]);
 
   // #384：两个左上浮层互斥——SPARQL 打开时收起「元素」清单
+  // #635：画布设置同样是左上浮层，一并互斥
   useEffect(() => {
-    if (overlayOpen) setNodeIndexOpen(false);
+    if (overlayOpen) {
+      setNodeIndexOpen(false);
+      setSettingsOpen(false);
+    }
   }, [overlayOpen]);
 
   useEffect(() => {
-    if (nodeIndexOpen) onNodeIndexOpen?.(true);
+    if (nodeIndexOpen) {
+      setSettingsOpen(false);
+      onNodeIndexOpen?.(true);
+    }
   }, [nodeIndexOpen, onNodeIndexOpen]);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setNodeIndexOpen(false);
+      onNodeIndexOpen?.(true);
+    }
+  }, [settingsOpen, onNodeIndexOpen]);
 
   // #23：节点搜索/聚焦——输入实体名，匹配节点高亮并居中
   useEffect(() => {
@@ -641,13 +698,39 @@ export default function GraphView({
 
   // 手动重排：整图重新计算节点位置并适应画布。自动布局只在首帧跑一次（见上），
   // 读者觉得节点挤在一起时靠这个按钮主动触发，而不是每次数据变化都乱跳。
-  const relayout = () => {
+  // #635：设置面板改间距也走这里；overrides 用于事件里新值尚未回写到 ref 时显式传入。
+  const applySpacing = (overrides?: GraphPrefs) => {
     const cy = cyRef.current;
     if (!cy) return;
     laidOutRef.current = true;
-    cy.layout(fcoseOptions(cy.width() < 480 ? 36 : 60)).run();
+    cy.layout(fcoseOptions(prefSeparation(cy.width(), overrides ?? prefsRef.current))).run();
     cy.fit(undefined, 28);
   };
+  const relayout = () => applySpacing();
+
+  const changeSpacing = (value: number) => {
+    if (prefs.nodeSeparation === value) return;
+    const next = { ...prefs, nodeSeparation: value };
+    setGraphPrefs(next);
+    // setGraphPrefs 后 React 尚未重渲染，显式把新偏好交给本次布局
+    applySpacing(next);
+  };
+
+  const changeFontSize = (value: number) => {
+    if (prefs.fontSize === value) return;
+    setGraphPrefs({ ...prefs, fontSize: value });
+  };
+
+  const restoreDefaults = () => {
+    const spacingChanged = prefs.nodeSeparation !== DEFAULT_GRAPH_PREFS.nodeSeparation;
+    resetGraphPrefs();
+    if (spacingChanged) applySpacing({ ...DEFAULT_GRAPH_PREFS });
+  };
+
+  const closeSettings = () => setSettingsOpen(false);
+  const effectiveWidth = canvasWidth || containerRef.current?.clientWidth || window.innerWidth;
+  const narrowCanvas = effectiveWidth < 480;
+  const actualSeparation = prefSeparation(effectiveWidth, prefs);
 
   return (
     <div className="graph-shell">
@@ -672,7 +755,7 @@ export default function GraphView({
           className={`secondary graph-index-toggle${nodeIndexOpen ? ' active' : ''}`}
           aria-expanded={nodeIndexOpen}
           aria-controls="graph-node-index"
-          onClick={() => setNodeIndexOpen((v) => !v)}
+          onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}
           title="以列表方式浏览全部节点（键盘与读屏可用）"
         >
           元素
@@ -686,6 +769,17 @@ export default function GraphView({
         >
           标签
         </button>
+        {/* #635：宽屏直接给入口；窄屏 / 较窄画布列由「更多」菜单承接 */}
+        <button
+          type="button"
+          className={`secondary graph-settings-toggle${settingsOpen ? ' active' : ''}`}
+          aria-expanded={settingsOpen}
+          aria-controls="graph-canvas-settings"
+          onClick={() => { setNodeIndexOpen(false); setSettingsOpen((v) => !v); }}
+          title="调整节点间距与标签字号"
+        >
+          画布设置
+        </button>
         <span className="graph-zoom-btns">
           <button className="secondary" onClick={() => zoomBy(1.25)} title="放大" aria-label="放大"><IconZoomIn /></button>
           <button className="secondary" onClick={() => zoomBy(0.8)} title="缩小" aria-label="缩小"><IconZoomOut /></button>
@@ -696,7 +790,7 @@ export default function GraphView({
         <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的缩放与新建入口" closeOnAction={false}>
           {toolbarOverflow && <div className="graph-more-create">{toolbarOverflow}</div>}
           <div className="graph-more-zoom">
-            <button type="button" onClick={() => setNodeIndexOpen((v) => !v)}>
+            <button type="button" onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}>
               {nodeIndexOpen ? '✓ 元素清单' : '元素清单'}
             </button>
             <button type="button" onClick={() => setEdgeLabels((v) => !v)}>
@@ -706,10 +800,68 @@ export default function GraphView({
             <button type="button" onClick={() => zoomBy(0.8)}>缩小</button>
             <button type="button" onClick={() => cyRef.current?.fit(undefined, 28)}>适应画布</button>
             <button type="button" onClick={relayout}>重新布局</button>
+            <button
+              type="button"
+              aria-expanded={settingsOpen}
+              onClick={() => { setOpenOverflow(null); setSettingsOpen(true); }}
+            >
+              画布设置
+            </button>
           </div>
         </OverflowMenu>
       </div>
       {belowToolbar}
+      {settingsOpen && (
+        <div id="graph-canvas-settings" className="graph-settings-panel" role="region" aria-label="画布设置">
+          <div className="graph-settings-head">
+            <b>画布设置</b>
+            <button type="button" className="btn ghost" title="收起画布设置" onClick={closeSettings}>收起</button>
+          </div>
+          <div className="graph-settings-group">
+            <div className="graph-settings-label" id="graph-settings-spacing-label">节点间距</div>
+            <div className="graph-settings-options" role="group" aria-labelledby="graph-settings-spacing-label">
+              {SPACING_PRESETS.map((p) => (
+                <button
+                  key={p.value}
+                  type="button"
+                  className={`secondary${prefs.nodeSeparation === p.value ? ' active' : ''}`}
+                  aria-pressed={prefs.nodeSeparation === p.value}
+                  onClick={() => changeSpacing(p.value)}
+                >
+                  {p.label} {p.value}
+                </button>
+              ))}
+            </div>
+            <p className="graph-settings-hint">调大后节点会重新排布，手工拖过的位置不保留。</p>
+            {narrowCanvas && (
+              <p className="graph-settings-actual">
+                窄屏实际间距：{actualSeparation}（当前档位 {prefs.nodeSeparation} × 0.6）
+              </p>
+            )}
+          </div>
+          <div className="graph-settings-group">
+            <div className="graph-settings-label" id="graph-settings-font-label">标签字号</div>
+            <div className="graph-settings-options" role="group" aria-labelledby="graph-settings-font-label">
+              {FONT_PRESETS.map((p) => (
+                <button
+                  key={p.value}
+                  type="button"
+                  className={`secondary${prefs.fontSize === p.value ? ' active' : ''}`}
+                  aria-pressed={prefs.fontSize === p.value}
+                  onClick={() => changeFontSize(p.value)}
+                >
+                  {p.label} {p.value}
+                </button>
+              ))}
+            </div>
+            <p className="graph-settings-hint">只改字号，不改节点位置。</p>
+          </div>
+          <div className="graph-settings-foot">
+            <button type="button" className="btn secondary" onClick={restoreDefaults}>恢复默认值</button>
+            <span className="graph-settings-hint">只影响画布显示，不改本体数据。</span>
+          </div>
+        </div>
+      )}
       {nodeIndexOpen && (
         <div id="graph-node-index" className="graph-node-index" role="region" aria-label="图谱元素列表" ref={indexPanelRef}>
           <div className="graph-node-index-head">

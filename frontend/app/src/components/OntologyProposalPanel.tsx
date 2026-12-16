@@ -30,6 +30,8 @@ export interface OntologyProposalPanelProps {
   onPendingChange?: (count: number) => void;
   /** 从领域页体检卡带过来的上下文：预选类别筛选。 */
   initialCategory?: string;
+  /** #632：首页徽标 / 深链带入的审核态筛选（如 `pending`）。 */
+  initialReview?: string;
   /** #395：人确认刷新后递增，触发面板重读（不从页面重建） */
   refreshToken?: number;
   /** #395：面板自身的写操作也会改资产指纹，完成后重置父级探测基线 */
@@ -89,13 +91,14 @@ export default function OntologyProposalPanel({
   onApplied,
   onPendingChange,
   initialCategory = '',
+  initialReview = '',
   refreshToken = 0,
   onBaselineReset,
 }: OntologyProposalPanelProps) {
   const [list, setList] = useState<AdviceListResponse | null>(null);
   const [detail, setDetail] = useState<AdviceDetailResponse | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [review, setReview] = useState('');
+  const [review, setReview] = useState(initialReview);
   const [status, setStatus] = useState('');
   const [category, setCategory] = useState(initialCategory);
   const [requestStatus, setRequestStatus] = useState('pending');
@@ -120,6 +123,11 @@ export default function OntologyProposalPanel({
   const [showRequest, setShowRequest] = useState(false);
   const [requestTitle, setRequestTitle] = useState('');
   const [requestDetail, setRequestDetail] = useState('');
+
+  // #632：深链 / 首页徽标再次带入审核态筛选时同步（面板已挂载时也能生效）
+  useEffect(() => {
+    setReview(initialReview);
+  }, [initialReview]);
 
   const currentRoundId = roundList?.current_round || '';
 

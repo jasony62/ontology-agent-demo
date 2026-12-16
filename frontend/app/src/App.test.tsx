@@ -142,6 +142,77 @@ describe('资料页第四页签（#622）', () => {
   });
 });
 
+describe('人机协同入口（#632）', () => {
+  it('默认 / 落工作台首页并高亮首页导航，请求首页状态与能力卡', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('offline'); });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderAt('/');
+
+    expect(container!.querySelector('.home-page')).toBeTruthy();
+    const nav = container!.querySelector('.app-nav')!;
+    expect([...nav.querySelectorAll('button')].map((b) => b.textContent)).toContain('首页');
+    expect(nav.querySelector('button.active')?.textContent).toBe('首页');
+    const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
+    expect(urls.some((url) => url.endsWith('/api/home/status'))).toBe(true);
+    expect(urls.some((url) => url.endsWith('/api/domains/current/capability-cards'))).toBe(true);
+  });
+
+  it('#agents 冷启动进智能体名册并请求名册投影', async () => {
+    const fetchMock = vi.fn(async () => { throw new Error('offline'); });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderAt('#agents');
+
+    expect(container!.querySelector('.agents-page')).toBeTruthy();
+    expect(container!.querySelector('.home-page')).toBeNull();
+    expect(container!.querySelector('.app-nav button.active')?.textContent).toBe('智能体名册');
+    const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
+    expect(urls.some((url) => url.endsWith('/api/agents'))).toBe(true);
+  });
+
+  it('显式 #graph 仍进图谱工作台，不再被默认首页吞掉', async () => {
+    await renderAt('#graph');
+
+    expect(container!.querySelector('.home-page')).toBeNull();
+    expect(container!.querySelector('.app-nav button.active')?.textContent).toBe('图谱工作台');
+  });
+
+  it('#graph?advice=pending 打开建议面板并按审核态 pending 请求列表', async () => {
+    const adviceList = {
+      ontology_id: 'agent_task',
+      counts: {
+        none: 0, pending: 0, approved: 0, rejected: 0, total: 0, applied: 0,
+        requests: { pending: 0, answered: 0, withdrawn: 0, total: 0 },
+      },
+      proposals: [],
+      requests: [],
+      updated_at: null,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/domains/current/advice')) {
+        return { ok: true, status: 200, json: async () => adviceList } as unknown as Response;
+      }
+      if (url.endsWith('/api/cq/rounds?kind=improvement')) {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ ontology_id: 'agent_task', current_round: '', rounds: [] }),
+        } as unknown as Response;
+      }
+      throw new Error('offline');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await renderAt('#graph?advice=pending');
+
+    const panel = container!.querySelector('.oa-proposal-panel');
+    expect(panel).toBeTruthy();
+    const reviewSelect = panel!.querySelector<HTMLSelectElement>('select[aria-label="审核态筛选"]')!;
+    expect(reviewSelect.value).toBe('pending');
+    const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
+    expect(urls.some((url) => url.includes('/api/domains/current/advice?')
+      && new URL(url, 'http://localhost').searchParams.get('review') === 'pending')).toBe(true);
+  });
+});
+
 describe('版本信息（#401）', () => {
   const HEALTH = {
     status: 'ok',

@@ -2302,6 +2302,38 @@ describe('CQ 三视图（#389）', () => {
     }
   });
 
+  it('首页徽标深链 #cq/cases?gap=未通过 直接筛出回归未通过题（#632）', async () => {
+    const gapSet = {
+      ...SET,
+      cases: [
+        {
+          ...SET.cases[0],
+          blockers: [],
+        },
+        {
+          ...SET.cases[1],
+          located: true,
+          answerable: false,
+          coverage_cache: { conclusion: 1, ran_at: '2026-11-14T09:00:00' },
+          blockers: ['未通过'],
+        },
+      ],
+    };
+    window.history.replaceState(null, '', '#cq/cases?gap=%E6%9C%AA%E9%80%9A%E8%BF%87');
+    stubFetch(gapSet as unknown as typeof SET);
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    expect(container!.querySelector('.cq-tab.active')?.textContent).toBe('题目');
+    const rows = [...container!.querySelectorAll('.cq-row')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('这条结论凭什么成立？');
+    expect(container!.querySelector('.cq-list-head')?.textContent).toContain('还差「回归未通过」');
+    const stat = container!.querySelector<HTMLButtonElement>('.cq-gap-stat.active');
+    expect(stat?.textContent).toContain('回归未通过');
+    expect(stat?.getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('概览折叠区给出 /mcp/cq 配置，默认收起且端口随运行态（#398）', async () => {
     stubFetch(SET, LOCATE, {
       mcp: {

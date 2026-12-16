@@ -1,6 +1,6 @@
 # 03 前端工作台与 MCP 接入
 
-## 3.1 前端页面总览（图谱工作台 / 当前领域 / CQ 集 / 资料）
+## 3.1 前端页面总览（工作台首页 / 智能体名册 / 图谱工作台 / 当前领域 / CQ 集 / 资料）
 
 生产构建后由 FastAPI 托管，打开 `http://127.0.0.1:8000` 即可使用；开发模式见 [04 运维](04-运维与本体管理.md) 或 README。
 
@@ -8,6 +8,9 @@
 
 | 功能 | 说明 |
 |---|---|
+| **工作台首页** | 默认落地页（`#home`；显式 `#graph` 仍进图谱工作台）：服务地图六条能力线卡片（建模与建议 / 资料与原料 / 抽取与评分 / 题库与训练 / 质量与门禁 / 服务与开放），每卡三栏——产物是什么、谁负责干（人 / 智能体双标）、入口在哪；状态聚合四计数徽标（待审原料 / 待决建议 / CQ 回归失败 / 资料转换失败）点数字直达对应筛选视图（`#materials/extracts?status=raw` / `#graph?advice=pending` / `#cq/cases?gap=未通过` / `#materials?status=failed`），只呈现现状、不排序不建议；空态指引仅在空系统时显示三条平级起步（传资料 / 导入 OWL / 接入智能体），任一内容生成后整体退场。数据来自 `GET /api/home/status` 与 `GET /api/domains/current/capability-cards`（只读投影，不管理流程） |
+| **智能体名册** | 平级页（`#agents`）：只读投影、可重算，五类卡片穷举——具名智能体 / MCP 会话（未投产 / 已投产）/ 匿名通道桶 / 手工指令 / 空态引导（非身份卡）；human / system / CLI / 测试残留（`verify-*` 等）默认隐藏并按组归并展开（仅视图层，偏好存 `localStorage`，不写账本）。主指标统一两格（最近落账 + 留痕总数），第三格按岗位动态选、数据面未接入显示「—」；七席教学岗位视角（训练管家 / 知识获取 / 建模官 / 出题官 / 证据官 / 断言质检 / 裁定放行岗 AU），actor 对齐岗位代号时显示岗位徽标，AU 没有智能体卡、裁定不可委托，指标挂 human 留痕。接入向导三屏：复制 MCP 配置（双端点 + actor 命名约定）→ 连接验证（会话登记亮灯）→ 第一单（领取能力卡示例指令，教学演示不落账）。名册不是权限系统、不做配额，不托管智能体进程 |
+| **能力卡** | 六张静态教学卡（定义 / 输入 / 产物 / 验收口径 / 责任分工 / 入口 / 示例指令 / 最小调用序列 / 岗位映射），同源四面暴露：REST `GET /api/domains/current/capability-cards`、MCP `capability_cards(category?)`、CLI `ontologyctl cards list/show`、Web 首页「打开能力卡」抽屉；维护形态为仓库根 `capability_cards.json`，不做工作区资产、不提供在线编辑 |
 | **图谱三档视图** | Cytoscape 交互图谱：「原始的」/「推理全貌」（默认）/「推理新增」；推理新增边以虚线+独立色标注 |
 | **图谱内 SPARQL 查询 / 命中高亮** | 画布工具栏「SPARQL 查询」进入，面板为左上浮层（不挤压图谱）；一次执行同时出结果表与命中集合，未命中节点 / 连线淡化；粘贴被转义的查询会提示「还原后再执行」。只点亮不连线的常见原因是谓词写成常量或 s/p/o 未全投影（查询语义决定，见 [02](02-推理与查询.md)） |
 | **工作区结构** | 左「图谱」⇄ 右「编辑区（在线编辑 / 改进建议）」，分栏可拖拽；两侧可收缩为 40px 图标条，窄屏（< 1280px）回退为标签页；编辑入口只在工作区，页头不重复 |
@@ -73,7 +76,7 @@ docker compose up -d mcp
 >
 > **重启时的降级（#438）**：`--domain imported` 启动时若没有可用的导入态本体（例如当前工作区已被删除），不再 `exit 2`，而是回退到配置的默认领域继续服务，并在 `/control/status` 标 `degraded=true` + `degraded_reason`；页面顶部显示「MCP 降级运行」。上传 / 激活新的导入本体后可用 `/control/switch-domain` 切回 `imported`，降级标记随成功切换清除。
 >
-> **换域不丢框架工具（#436）**：工具按「领域工具 / 框架通用工具 / 框架级扩展工具（建议 / 资料 / 抽取工具）」三类生命周期管理。`/control/switch-domain` 只重挂对应注册器，8 个建议工具、3 个 `materials_*` 工具与 2 个抽取工具不会在换域后静默消失；`/control/status` 同时给出 `domain_tools` / `generic_tools` / `extra_tools` 计数。
+> **换域不丢框架工具（#436）**：工具按「领域工具 / 框架通用工具 / 框架级扩展工具（建议 / 资料 / 抽取 / 能力卡工具）」三类生命周期管理。`/control/switch-domain` 只重挂对应注册器，8 个建议工具、3 个 `materials_*` 工具、2 个抽取工具与 1 个能力卡工具不会在换域后静默消失；`/control/status` 同时给出 `domain_tools` / `generic_tools` / `extra_tools` 计数。
 
 ### 接入豆包（连接器）
 
@@ -85,7 +88,7 @@ docker compose up -d mcp
 
 | 端点 | 工具数 | 组成 |
 |---|---|---|
-| `/mcp/ontology` | 39（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2；导入本体时为 29（无领域包，保留通用 + 建议 + 资料 + 抽取） |
+| `/mcp/ontology` | 40（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；导入本体时为 30（无领域包，保留通用 + 建议 + 资料 + 抽取 + 能力卡） |
 | `/mcp/cq` | 18 | CQ 集管理 / 训练决策 / 现场 / 时间线 / 定位 / 质检 / 出题 / TBox 校验 / 回归 / 审计（不依赖领域包） |
 | `/mcp` | 同 `/mcp/ontology` | 旧路径别名，兼容既有客户端 |
 
@@ -155,6 +158,12 @@ docker compose up -d mcp
 |---|---|
 | `ontology_extract(material_ids?, category?, actor?)` | 只读组装包：返回 `{prompt, materials, schema}` 与 `domain` / `epoch`，附带只读评分配置；不调模型、不落盘 |
 | `extraction_save(extracts, actor?)` | 校验七字段骨架、evidence 原文定位与 payload 子 schema 后写 `extraction_drafts.json`；同源重抽将旧 raw 标 `superseded`、保留 reviewed / adopted；尾部调 `score_batch` 写入五维评分与三级标签，并记 `extraction_saved` / `scored` 事件（透传 actor） |
+
+**能力卡工具**（`/mcp/ontology`，框架级只读，导入态同样可用）：
+
+| 工具 | 说明 |
+|---|---|
+| `capability_cards(category?)` | 取能力卡文档（静态教学卡）：返回六条能力线的定义 / 输入 / 产物 / 验收口径 / 责任分工 / 入口 / 示例指令 / 最小调用序列，可按 category 过滤（未知能力线返回 `invalid_category`）。无 actor 参数、不留会话调用痕；与 `capability_match`（按智能体能力查询本体里谁可执行任务的匹配工具）不是一回事；与 REST / CLI / Web 同源逐字一致 |
 
 **CQ 工具**（`/mcp/cq`，框架级，任意本体可用；错误统一 `{ok: false, error: {code, message}}`）：
 

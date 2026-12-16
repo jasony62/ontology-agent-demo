@@ -432,10 +432,14 @@ function stubMaterials(options: StubOptions = {}): StubState {
           epoch: payload.epoch,
         });
       }
+      const status = url.searchParams.get('status') || '';
+      const rows = status
+        ? state.materials.filter((item) => item.convert_status === status)
+        : state.materials;
       return jsonRes({
-        count: state.materials.length,
+        count: rows.length,
         total: state.materials.length,
-        materials: state.materials,
+        materials: rows,
         domain: state.domain,
         epoch: state.epoch,
       });
@@ -1115,5 +1119,44 @@ describe('资料页（#622）', () => {
     await act(async () => { next.click(); });
     await flush();
     expect(container!.querySelector('.materials-extracts-item.active')?.textContent).toContain('ext_0002');
+  });
+
+  it('首页徽标深链 #materials?status=failed 按状态筛选并直达转换失败视图（#632）', async () => {
+    const state = stubMaterials({ materials: [MAT_CONVERT, MAT_INLINE, MAT_FAILED] });
+    await renderPage('#materials?status=failed');
+
+    expect(state.calls.some((call) => call.method === 'GET'
+      && call.url === '/api/domains/current/materials?status=failed')).toBe(true);
+    const select = container!.querySelector<HTMLSelectElement>('select[aria-label="资料状态筛选"]')!;
+    expect(select.value).toBe('failed');
+    const items = [...container!.querySelectorAll('.materials-item')];
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toContain('mat_0003');
+    // 筛选深链不自动改写成单份资料深链
+    expect(window.location.hash).toBe('#materials?status=failed');
+
+    // 切换筛选同步请求与地址栏
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+      setter.call(select, '');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(state.calls.some((call) => call.method === 'GET'
+      && call.url === '/api/domains/current/materials')).toBe(true);
+    expect(window.location.hash).not.toContain('status=');
+    expect(container!.querySelectorAll('.materials-item')).toHaveLength(3);
+  });
+
+  it('首页徽标深链 #materials/extracts?status=raw 直达待审原料筛选（#632）', async () => {
+    const state = stubMaterials();
+    await renderPage('#materials/extracts?status=raw');
+
+    expect(state.calls.some((call) => call.method === 'GET'
+      && call.url.includes('/extracts?') && call.url.includes('status=raw'))).toBe(true);
+    const rawBtn = container!.querySelector<HTMLButtonElement>('[data-status="raw"]')!;
+    expect(rawBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(rawBtn.classList.contains('active')).toBe(true);
+    expect(container!.querySelector('[data-extract-id="ext_0002"]')).toBeNull();
   });
 });

@@ -1788,6 +1788,203 @@ export interface CqCaseExplain {
   proofs?: CqExplainProof[];
 }
 
+/** #632：能力卡（静态教学卡，六条能力线，四面同源）。 */
+export interface CapabilityCard {
+  id: string;
+  name: string;
+  category: string;
+  category_label: string;
+  title: string;
+  definition: string;
+  inputs: string[];
+  outputs: string[];
+  acceptance: string[];
+  responsibility: { human: string; agent: string };
+  entrance: { human: string; agent: string };
+  example_prompt: string;
+  minimal_sequence: string[];
+  roles: string[];
+}
+
+export interface CapabilityCategory {
+  category: string;
+  label: string;
+  card_id: string;
+}
+
+export interface CapabilityCardsResponse {
+  version: number;
+  categories: CapabilityCategory[];
+  count: number;
+  cards: CapabilityCard[];
+}
+
+export interface CapabilityCardDetailResponse {
+  version: number;
+  card: CapabilityCard;
+}
+
+/** #632：工作台首页状态聚合（只读投影，不排序不建议）。 */
+export interface HomeBadge {
+  key: string;
+  label: string;
+  count: number;
+  href: string;
+  filter: { page: string; param: string; value: string };
+}
+
+export interface HomeStatusResponse {
+  domain: string;
+  display_name: string;
+  imported: boolean;
+  generated_at: string;
+  empty: boolean;
+  signals: Record<string, boolean>;
+  counts: Record<string, number>;
+  badges: HomeBadge[];
+  references: Record<string, number>;
+}
+
+/** #632：智能体名册（只读投影、可重算）。 */
+export interface AgentMetric {
+  key: string;
+  label: string;
+  value: unknown;
+  display: string;
+  available: boolean;
+  source: string;
+}
+
+export interface AgentRoleBrief {
+  code: string;
+  name: string;
+  has_agent_card: boolean;
+  non_delegable: boolean;
+}
+
+export interface AgentRoleDef extends AgentRoleBrief {
+  aliases: string[];
+  capability_cards: string[];
+  responsibility: string;
+}
+
+export interface AgentSessionInfo {
+  session_id: string;
+  client_name: string;
+  client_version: string;
+  protocol_version: string;
+  endpoint: string;
+  transport: string;
+  domain: string;
+  initialized_at: string;
+  last_seen_at: string;
+  tool_calls: number;
+  write_actions: number;
+  last_tool: string;
+}
+
+export interface AgentCard {
+  kind: 'agent' | 'session' | 'manual' | 'anonymous' | 'empty' | 'hidden' | string;
+  identity_kind: string;
+  id: string;
+  name: string;
+  actor: string;
+  actor_type: string;
+  role: AgentRoleBrief | null;
+  role_label: string;
+  default_hidden: boolean;
+  hidden_reason: string;
+  hidden_group: string;
+  metrics: AgentMetric[];
+  recent_at: string | null;
+  trace_total: number;
+  third_metric: AgentMetric;
+  sources: string[];
+  event_counts?: Record<string, number>;
+  capability_cards: string[];
+  title?: string;
+  hint?: string;
+  message?: string;
+  non_identity?: boolean;
+  status?: string;
+  production?: boolean;
+  status_label?: string;
+  session?: AgentSessionInfo;
+  anonymous_events?: number;
+  anonymous_ratio?: number | null;
+  anonymous_ratio_display?: string;
+}
+
+export interface AgentsMcpConfig {
+  transport: string;
+  url: string;
+  cq_url: string;
+  domain: string;
+  port: number;
+  start_command: string;
+  stdio_command: string;
+  note?: string;
+}
+
+export interface AgentsWizardStep {
+  id: string;
+  order: number;
+  title: string;
+  description: string;
+  mcp?: AgentsMcpConfig;
+  actor_convention?: string;
+  sessions?: AgentSessionInfo[];
+  sessions_count?: number;
+  example_prompt?: string;
+  example_prompt_hint?: string;
+}
+
+export interface AgentsResponse {
+  version: number;
+  domain: string;
+  display_name: string;
+  imported: boolean;
+  generated_at: string;
+  replayable: boolean;
+  empty: boolean;
+  summary: {
+    total: number;
+    visible: number;
+    hidden: number;
+    named_agents: number;
+    sessions: number;
+    idle_sessions: number;
+    manual: number;
+    anonymous: number;
+    anonymous_events: number;
+    agent_events: number;
+    anonymous_ratio: number | null;
+    anonymous_ratio_display: string;
+    recent_at: string | null;
+    recent_at_display: string;
+    trace_total: number;
+    trace_total_display: string;
+  };
+  metrics: {
+    recent_at: string | null;
+    recent_at_display: string;
+    trace_total: number;
+    trace_total_display: string;
+  };
+  human: {
+    recent_at: string | null;
+    recent_at_display: string;
+    trace_total: number;
+    trace_total_display: string;
+    note: string;
+  };
+  cards: AgentCard[];
+  roles: AgentRoleDef[];
+  actor_convention: string;
+  mcp: AgentsMcpConfig;
+  wizard: { steps: AgentsWizardStep[] };
+}
+
 export const api = {
   health: () => request<Record<string, unknown>>('/api/health'),
 
@@ -2552,6 +2749,26 @@ export const api = {
    * 只读；换包成功后重拉一次即可整体替换，不缓存跨包数据。
    */
   guide: () => request<DomainGuide>('/api/domains/current/guide'),
+
+  /** #632：能力卡文档列表（只读、与 MCP capability_cards / CLI cards / Web 抽屉同源）。 */
+  capabilityCards: (params: { category?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.category) query.set('category', params.category);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<CapabilityCardsResponse>(`/api/domains/current/capability-cards${suffix}`);
+  },
+
+  /** #632：单张能力卡详情（按 id / 中文名 / category）。 */
+  capabilityCard: (id: string) =>
+    request<CapabilityCardDetailResponse>(
+      `/api/domains/current/capability-cards?id=${encodeURIComponent(id)}`,
+    ),
+
+  /** #632：工作台首页状态聚合（四计数徽标 + 空系统判定；只读）。 */
+  homeStatus: () => request<HomeStatusResponse>('/api/home/status'),
+
+  /** #632：智能体名册（只读投影、可重算）。 */
+  agents: () => request<AgentsResponse>('/api/agents'),
 
   /** 发一次只读能力查询（示例题「用示例问一次」）。永不改图、不落盘。 */
   queryCapability: (kind: string, params: Record<string, unknown>) =>

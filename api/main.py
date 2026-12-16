@@ -107,6 +107,9 @@ from domains import DomainManager, DomainContractError, DomainNotFoundError
 from domains.imported import display_filename
 from domains.registry import engine_for_domain
 from . import workspaces
+from . import cowork
+import capability_cards as capability_cards_mod
+import mcp_sessions
 from . import session_graph
 from . import judgement
 from . import ontology_audit
@@ -355,6 +358,7 @@ OPENAPI_TAGS = [
     {"name": "领域管理", "description": "已安装领域清单、L2 重载与 L3 原子切换。"},
     {"name": "资料管理", "description": "领域资料的台账、原始件、转换产物、检索、标签与删除（#622）；写操作仅接受本地回环来源并校验领域 epoch。"},
     {"name": "语义抽取", "description": "语义抽取提示词（可编辑段 / 只读契约段）、原料评分配置与原料人审流转（#623 / #624）；写操作仅接受本地回环来源并校验领域 epoch。"},
+    {"name": "协同入口", "description": "人机协同呈现层（#632）：工作台首页状态聚合、智能体名册只读投影与能力卡静态文档（四面同源）；只读、不管理流程、不落任务资产。"},
 ]
 
 # 业务错误响应：按「会抛的端点」组合，而不是给 30 个装饰器复制粘贴
@@ -1546,6 +1550,148 @@ def _guide_examples(
             **({"simulate": item["simulate"]} if "simulate" in item else {}),
         })
     return out
+
+
+def _cowork_mcp_config(handle) -> dict:
+    """MCP 接入参数（框架级约定，端口来自运行态配置；与 guide 同源）。"""
+    mcp_port = DOMAINS.settings.server_port("mcp_port", 9000)
+    mcp_domain = (
+        DOMAINS.settings.effective_default() or handle.name
+        if handle.is_imported
+        else handle.name
+    )
+    mcp = {
+        "transport": "streamable-http",
+        "url": f"http://127.0.0.1:{mcp_port}/mcp/ontology",
+        "cq_url": f"http://127.0.0.1:{mcp_port}/mcp/cq",
+        "domain": mcp_domain,
+        "port": mcp_port,
+        "start_command": (
+            f".venv/bin/python mcp/mcp_server.py --domain {mcp_domain} "
+            f"--port {mcp_port}"
+        ),
+        "stdio_command": (
+            f".venv/bin/python mcp/mcp_server.py --domain {mcp_domain} "
+            "--transport stdio"
+        ),
+    }
+    if handle.is_imported:
+        mcp["note"] = (
+            "MCP 工具在启动时按领域注册；导入的本体没有领域适配器，"
+            "上面的命令启动的是默认领域的工具，通用查询能力仍可用。"
+        )
+    return mcp
+
+
+@app.get(
+    "/api/domains/current/capability-cards",
+    tags=["协同入口"],
+    summary="能力卡文档（列表 / 详情）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "六条能力线的静态教学卡：定义 / 输入 / 产物 / 验收口径 / 责任分工 / "
+                "入口 / 示例指令 / 最小调用序列 / 岗位映射。传 id 返回单卡详情；只读、"
+                "无 actor 参数、不留痕，与 MCP capability_cards / CLI cards / Web 抽屉同源。"
+            ),
+        },
+        **ERROR_400,
+        **ERROR_404,
+    },
+)
+def capability_cards_endpoint(
+    card_id: str = Query("", alias="id", description="可选卡片 id / 中文名 / category；传则返回单卡详情。"),
+    category: str = Query("", description="可选能力线过滤：modeling / materials / extraction / cq / quality / service。"),
+):
+    """能力卡静态文档只读入口（框架级，不随领域包变化）。"""
+    key = str(card_id or "").strip()
+    try:
+        if key:
+            try:
+                card = capability_cards_mod.get_card(key)
+            except KeyError:
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        f"能力卡不存在：{key}；可用：{', '.join(capability_cards_mod.card_names())}"
+                    ),
+                )
+            doc = capability_cards_mod.load()
+            return {"version": doc["version"], "card": card}
+        return capability_cards_mod.list_cards(category)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        if str(exc).startswith("未知能力线"):
+            raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=500, detail=f"能力卡文件无法读取：{exc}")
+
+
+@app.get(
+    "/api/home/status",
+    tags=["协同入口"],
+    summary="工作台首页状态聚合",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "四项状态计数徽标（待审原料 / 待决建议 / CQ 回归失败 / 资料转换失败）"
+                "与空系统判定；只呈现现状、不排序不建议，计数与各页筛选同口径。只读纯查。"
+            ),
+        },
+    },
+)
+def home_status_endpoint():
+    """工作台首页状态聚合（只读投影；与各页筛选同口径）。"""
+    snap = _runtime_snapshot()
+    handle = DOMAINS.current()
+    cq_identity, cq_seed = _cq_identity()
+    return cowork.home_status(
+        domain_name=snap.domain_name,
+        display_name=handle.display_name or handle.name,
+        imported=handle.is_imported,
+        package_dir=snap.package_dir,
+        engine=snap.engine,
+        cq_identity=cq_identity,
+        cq_seed=cq_seed,
+        advice_identity=_advice_identity(),
+        extraction_identity=_extraction_identity(snap),
+    )
+
+
+@app.get(
+    "/api/agents",
+    tags=["协同入口"],
+    summary="智能体名册（只读投影、可重算）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "五类卡片（具名智能体 / MCP 会话未投产 / 匿名通道桶 / 手工指令 / 空态引导）、"
+                "统一主指标（最近落账 + 留痕总数）与按岗位动态第三指标（缺数据为 —）、"
+                "岗位映射、接入向导（复制配置 / 连接验证 / 第一单）。只读纯查，可重放。"
+            ),
+        },
+    },
+)
+def agents_endpoint():
+    """智能体名册：从会话登记与事件流投影聚合，可重算、可重放。"""
+    snap = _runtime_snapshot()
+    handle = DOMAINS.current()
+    cq_identity, cq_seed = _cq_identity()
+    return cowork.build_agents(
+        domain_name=snap.domain_name,
+        display_name=handle.display_name or handle.name,
+        imported=handle.is_imported,
+        engine=snap.engine,
+        cq_identity=cq_identity,
+        cq_seed=cq_seed,
+        advice_identity=_advice_identity(),
+        extraction_identity=_extraction_identity(snap),
+        mcp_config=_cowork_mcp_config(handle),
+        sessions=mcp_sessions.list_sessions(),
+    )
 
 
 @app.get(

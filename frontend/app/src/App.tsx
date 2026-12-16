@@ -23,6 +23,8 @@ import OntologyEditor from './components/OntologyEditor';
 import DomainGuidePage from './components/DomainGuidePage';
 import CqPage from './components/CqPage';
 import MaterialsPage from './components/MaterialsPage';
+import HomePage from './components/HomePage';
+import AgentsPage from './components/AgentsPage';
 import OverflowMenu from './components/OverflowMenu';
 import WorkspaceSplit from './components/WorkspaceSplit';
 import type { WorkspaceTab } from './components/WorkspaceSplit';
@@ -30,6 +32,39 @@ import OntologyProposalPanel from './components/OntologyProposalPanel';
 import NewContentBanner from './components/NewContentBanner';
 import useContentProbe from './hooks/useContentProbe';
 import { useEditorStore } from './store/editorStore';
+
+type AppPage = 'home' | 'agents' | 'graph' | 'guide' | 'cq' | 'materials';
+
+/**
+ * 地址栏 hash → 页面的唯一路由解析（#632）。
+ *
+ * 默认落地页改为首页 `#home`：空 hash、`/`、未知 hash 一律落首页；
+ * `#graph?advice=pending` 除切到图谱页外还带出建议面板的初始审核态筛选；
+ * 既有 `#guide` / `#cq*` / `#materials*` 深链保持原样。
+ */
+function parseRoute(hash: string): { page: AppPage; adviceReview: string } {
+  if (hash === '#guide') return { page: 'guide', adviceReview: '' };
+  if (hash === '#cq' || hash.startsWith('#cq/') || hash.startsWith('#cq?')) {
+    return { page: 'cq', adviceReview: '' };
+  }
+  if (
+    hash === '#materials'
+    || hash.startsWith('#materials/')
+    || hash.startsWith('#materials?')
+  ) {
+    return { page: 'materials', adviceReview: '' };
+  }
+  if (hash === '#agents' || hash.startsWith('#agents?')) {
+    return { page: 'agents', adviceReview: '' };
+  }
+  if (hash === '#graph' || hash.startsWith('#graph?') || hash.startsWith('#graph/')) {
+    const queryIndex = hash.indexOf('?');
+    const params = queryIndex >= 0 ? new URLSearchParams(hash.slice(queryIndex + 1)) : null;
+    return { page: 'graph', adviceReview: params?.get('advice') || '' };
+  }
+  if (hash === '#home' || hash === '') return { page: 'home', adviceReview: '' };
+  return { page: 'home', adviceReview: '' };
+}
 
 export default function App() {
   const backendOk = useAppStore((s) => s.backendOk);
@@ -65,21 +100,21 @@ export default function App() {
   const sysVersion = backendOk
     ? String(backendInfo?.system_version ?? '').trim()
     : '';
-  // 四个平级页面：图谱工作台 / 当前领域（正式单页，不用弹框）/ CQ 集 / 资料（#622）。
-  // #203：训练现场与时间线收进 CQ 集页内的「训练」标签，页头导航由 5 项收敛为 3 项；
-  // 旧的 #cq-timeline / #cq-iterations 深链不做兼容跳转，一律落到默认页。
-  // #344：首屏判断必须与下方 hashchange 同口径——`#cq/training`、`#cq/cases`
-  // 都是 CQ 页深链，只认精确 `#cq` 会让分享链接冷启动落到图谱页。
-  // #622：`#materials/{file_id}` 是资料页深链（建议详情里的素材引用跳这里）。
-  const [page, setPage] = useState<'graph' | 'guide' | 'cq' | 'materials'>(() => {
-    const hash = window.location.hash;
-    if (hash === '#guide') return 'guide';
-    if (hash === '#cq' || hash.startsWith('#cq/')) return 'cq';
-    if (hash === '#materials' || hash.startsWith('#materials/')) return 'materials';
-    return 'graph';
-  });
+  // 平级页面：首页（#632 默认落地页）/ 智能体名册（#632）/ 图谱工作台 / 当前领域 /
+  // CQ 集 / 资料（#622）。路由解析与下方 hashchange 共用 parseRoute，保证冷启动与
+  // 页内跳转同口径：`#cq/training`、`#materials/{id}`、`#graph?advice=pending` 都保持可用。
+  const [initialRoute] = useState(() => parseRoute(window.location.hash));
+  const [page, setPage] = useState<AppPage>(initialRoute.page);
   // #137：首次引导收敛到「当前领域」页的一个「带我试一题」入口（一次真试跑），
   // 页头不再维护第二套提示；本地记忆键沿用 oa.onboarding.dismissed.v1。
+  const gotoHome = () => {
+    setPage('home');
+    window.history.replaceState(null, '', '#home');
+  };
+  const gotoAgents = () => {
+    setPage('agents');
+    window.history.replaceState(null, '', '#agents');
+  };
   const gotoGuide = () => {
     setPage('guide');
     window.history.replaceState(null, '', '#guide');
@@ -94,7 +129,7 @@ export default function App() {
   };
   const gotoGraph = () => {
     setPage('graph');
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    window.history.replaceState(null, '', '#graph');
   };
   // 领域页 04「查一条推断依据」：切到图谱的推理视图，并选中一个个体看前提链。
   const openProofFromGuide = (subject?: string) => {
@@ -109,13 +144,17 @@ export default function App() {
     setSparqlOpen(true);
   };
   // 图谱概览里的「去当前领域」用普通 <a href="#guide">，这里跟随 hash 切页。
+  // #632：`#graph?advice=pending` 等建议深链在切页的同时打开建议面板并预选审核态。
   useEffect(() => {
     const onHashChange = () => {
-      const hash = window.location.hash;
-      if (hash === '#guide') setPage('guide');
-      else if (hash === '#cq' || hash.startsWith('#cq/')) setPage('cq');
-      else if (hash === '#materials' || hash.startsWith('#materials/')) setPage('materials');
-      else setPage('graph');
+      const route = parseRoute(window.location.hash);
+      setPage(route.page);
+      if (route.page === 'graph' && route.adviceReview) {
+        setSuggestCategory('');
+        setSuggestReview(route.adviceReview);
+        setProposalMounted(true);
+        setRightTab('suggest');
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -125,11 +164,17 @@ export default function App() {
   const [guideError, setGuideError] = useState<string | null>(null);
   const [guideLoading, setGuideLoading] = useState(false);
   // 工作区右侧：在线编辑 + 改进建议两个 Tab；mounted 决定是否已挂载（首次打开才拉数据）
-  const [rightTab, setRightTab] = useState<WorkspaceTab | null>(null);
+  const [rightTab, setRightTab] = useState<WorkspaceTab | null>(
+    () => (initialRoute.adviceReview ? 'suggest' : null),
+  );
   const [editorMounted, setEditorMounted] = useState(false);
-  const [proposalMounted, setProposalMounted] = useState(false);
+  const [proposalMounted, setProposalMounted] = useState(
+    () => Boolean(initialRoute.adviceReview),
+  );
   // 从领域页体检卡带过来的建议类别（进入面板时预选筛选）
   const [suggestCategory, setSuggestCategory] = useState('');
+  // #632：首页徽标「待决建议」等深链带入的建议审核态筛选（如 pending）
+  const [suggestReview, setSuggestReview] = useState(initialRoute.adviceReview);
   // 待审建议数：页头 / tab / 图标条三处同源
   const [pendingSuggestions, setPendingSuggestions] = useState(0);
   // #395：智能体异步提交的「有新内容」提示（只提示，点一下才刷新）
@@ -366,8 +411,9 @@ export default function App() {
   };
 
   /** 打开改进建议面板：首次打开才挂载（不预先拉建议列表） */
-  const openSuggest = (category = '') => {
+  const openSuggest = (category = '', review = '') => {
     setSuggestCategory(category);
+    setSuggestReview(review);
     setProposalMounted(true);
     setRightTab('suggest');
   };
@@ -654,8 +700,14 @@ export default function App() {
           <h1>本体图谱工作台</h1>
           <span className="app-sub">本体推理 · OWL 2 RL</span>
         </div>
-        {/* 四个平级入口：内容区整页替换，不弹框、不加遮罩（#203 导航 5→3；#622 增第四页签「资料」） */}
+        {/* 平级入口：内容区整页替换，不弹框、不加遮罩（#203 导航 5→3；#622「资料」；#632 首页 + 智能体名册） */}
         <nav className="app-nav" aria-label="页面切换">
+          <button className={page === 'home' ? 'active' : ''} onClick={gotoHome}>
+            首页
+          </button>
+          <button className={page === 'agents' ? 'active' : ''} onClick={gotoAgents}>
+            智能体名册
+          </button>
           <button className={page === 'graph' ? 'active' : ''} onClick={gotoGraph}>
             图谱工作台
           </button>
@@ -779,6 +831,8 @@ export default function App() {
           </div>
           {/* #134 R6：≤1200px 页头动作与 ≤1024px 的页面入口收进「更多」，保证恒定单行 */}
           <OverflowMenu id="header" className="header-more" title="宽度不足时收起的页头入口">
+            <button type="button" className="menu-nav-item" onClick={gotoHome}>首页</button>
+            <button type="button" className="menu-nav-item" onClick={gotoAgents}>智能体名册</button>
             <button type="button" className="menu-nav-item" onClick={gotoGraph}>图谱工作台</button>
             <button type="button" className="menu-nav-item" onClick={gotoGuide}>当前领域</button>
             <button type="button" className="menu-nav-item" onClick={gotoCq}>CQ 集</button>
@@ -803,7 +857,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="app-main">
+      <main className={`app-main${page === 'home' || page === 'agents' ? ' app-main--scroll' : ''}`}>
         {mcpWarning && (
           <div className="notice-banner warn" role="status">
             <span>{mcpWarning}</span>
@@ -828,7 +882,16 @@ export default function App() {
           </div>
         )}
         {error && <div className="error-banner" role="alert">{error}</div>}
-        {page === 'guide' ? (
+        {page === 'home' ? (
+          <HomePage
+            key={`home-${domainEpoch}-${domainInfo?.current ?? ''}`}
+            onImport={() => setImportOpen(true)}
+          />
+        ) : page === 'agents' ? (
+          <AgentsPage
+            key={`agents-${domainEpoch}-${domainInfo?.current ?? ''}`}
+          />
+        ) : page === 'guide' ? (
           <DomainGuidePage
             guide={guide}
             error={guideError}
@@ -964,6 +1027,7 @@ export default function App() {
                   <OntologyProposalPanel
                     key={domainInfo?.current ?? 'domain'}
                     initialCategory={suggestCategory}
+                    initialReview={suggestReview}
                     refreshToken={contentRefreshToken}
                     onPendingChange={setPendingSuggestions}
                     onBaselineReset={graphProbe.reset}

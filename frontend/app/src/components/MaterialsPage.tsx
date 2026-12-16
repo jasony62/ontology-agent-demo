@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { marked } from 'marked';
 import { api, ApiError } from '../api/client';
+import { formatLocalTime } from '../lib/time';
 import type {
   MaterialItem,
   MaterialReadResponse,
@@ -151,9 +152,14 @@ export default function MaterialsPage() {
     setListError('');
     try {
       const res = await api.materialsList();
-      setItems(res.materials ?? []);
+      const list = res.materials ?? [];
+      setItems(list);
       setDomain(res.domain || '');
       setEpoch(res.epoch || '');
+      if (list.length > 0 && !parseMaterialHash() && window.innerWidth > 900) {
+        setSelectedId(list[0].file_id);
+        window.history.replaceState(null, '', materialHash(list[0].file_id));
+      }
     } catch (err) {
       setListError(describeError(err));
     } finally {
@@ -260,6 +266,11 @@ export default function MaterialsPage() {
   const reportError = useCallback(async (err: unknown) => {
     setFeedback({ kind: 'error', text: describeError(err) });
     if (err instanceof ApiError && err.code === 'EPOCH_MISMATCH') {
+      setSelectedId('');
+      setContent(null);
+      setContentError('');
+      setConfirmDeleteId(null);
+      window.history.replaceState(null, '', '#materials');
       await loadList();
     }
   }, [loadList]);
@@ -293,6 +304,10 @@ export default function MaterialsPage() {
     event.preventDefault();
     if (!uploadFile) {
       setFeedback({ kind: 'error', text: '请先选择要上传的文件。' });
+      return;
+    }
+    if (uploadFile.size === 0) {
+      setFeedback({ kind: 'error', text: '文件为空，无法上传；请检查原件后重试。' });
       return;
     }
     setUploading(true);
@@ -401,11 +416,31 @@ export default function MaterialsPage() {
     <section className="materials-page" aria-label="资料管理">
       <header className="materials-head">
         <div>
-          <h2>资料管理</h2>
+          <div className="materials-title-row">
+            <h2>{view === 'extracts' ? '原料审核工作台' : '资料管理'}</h2>
+            <div className="materials-subview-toggle" role="group" aria-label="资料视图切换">
+              <button
+                type="button"
+                className={view === 'materials' ? 'active' : ''}
+                aria-pressed={view === 'materials'}
+                onClick={() => switchView('materials')}
+              >
+                资料
+              </button>
+              <button
+                type="button"
+                className={view === 'extracts' ? 'active' : ''}
+                aria-pressed={view === 'extracts'}
+                onClick={() => switchView('extracts')}
+              >
+                原料审核
+              </button>
+            </div>
+          </div>
           <p className="materials-meta">
             当前领域 <code>{domain || '—'}</code> ·{' '}
             {view === 'extracts'
-              ? '原料审核工作台（evidence 原文 ⇄ payload 左右对照、批量流转与改判）'
+              ? 'evidence 原文 ⇄ payload 左右对照、批量流转与改判'
               : (
                 <>
                   资料 {items.length} 份 · 上传 / 删除仅人工操作，
@@ -416,24 +451,6 @@ export default function MaterialsPage() {
           </p>
         </div>
         <div className="materials-head-actions">
-          <div className="materials-subview-toggle" role="group" aria-label="资料视图切换">
-            <button
-              type="button"
-              className={view === 'materials' ? 'active' : ''}
-              aria-pressed={view === 'materials'}
-              onClick={() => switchView('materials')}
-            >
-              资料
-            </button>
-            <button
-              type="button"
-              className={view === 'extracts' ? 'active' : ''}
-              aria-pressed={view === 'extracts'}
-              onClick={() => switchView('extracts')}
-            >
-              原料审核
-            </button>
-          </div>
           <button
             type="button"
             className="btn secondary"
@@ -489,7 +506,7 @@ export default function MaterialsPage() {
       {view === 'extracts' ? (
         <ExtractionWorkbench />
       ) : (
-      <div className="materials-layout">
+      <div className={`materials-layout${selectedId ? ' has-selection' : ''}`}>
         <aside className="materials-side panel">
           <form className="materials-search" onSubmit={runSearch}>
             <input
@@ -573,9 +590,11 @@ export default function MaterialsPage() {
                     <span className="materials-badge">
                       {item.track === 'inline' ? 'inline 直读' : 'convert 转码'}
                     </span>
-                    <span className={`materials-badge ${item.convert_status}`}>
-                      {statusLabel(item.convert_status)}
-                    </span>
+                    {item.convert_status !== 'native' && (
+                      <span className={`materials-badge ${item.convert_status}`}>
+                        {statusLabel(item.convert_status)}
+                      </span>
+                    )}
                   </span>
                   <span className="materials-item-meta">
                     {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
@@ -592,16 +611,17 @@ export default function MaterialsPage() {
               支持 txt / md / sql / json（inline 直读）与 docx / html / xlsx / csv / pdf（convert 转 Markdown）。
             </p>
             <label className="field">
-              <span>文件</span>
+              <span className="field-label">文件</span>
               <input
                 ref={fileInputRef}
                 type="file"
+                accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
                 aria-label="选择资料文件"
                 onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
               />
             </label>
             <label className="field">
-              <span>标签（逗号分隔，选填）</span>
+              <span className="field-label">标签（逗号分隔，选填）</span>
               <input
                 aria-label="上传标签"
                 value={uploadTags}
@@ -617,12 +637,21 @@ export default function MaterialsPage() {
         <section className="materials-detail panel" aria-label="资料详情">
           {!selectedId ? (
             <p className="materials-empty">
-              从左侧选择一份资料查看正文；也可以用 <code>#materials/mat_0001</code> 深链直接打开。
+              {items.length === 0
+                ? '还没有资料。用左侧「上传资料」上传第一份业务文档，智能体就能经 MCP 检索并引用。'
+                : '从左侧选择一份资料查看正文。'}
             </p>
           ) : (
             <>
               <header className="materials-detail-head">
                 <div>
+                  <button
+                    type="button"
+                    className="btn link materials-back"
+                    onClick={() => selectMaterial('')}
+                  >
+                    ← 返回列表
+                  </button>
                   <h3>
                     <code>{selectedId}</code>
                     {active ? ` ${active.filename}` : ''}
@@ -631,6 +660,9 @@ export default function MaterialsPage() {
                     <p className="materials-meta">
                       {active.format} · {active.track === 'inline' ? 'inline 直读轨' : 'convert 转码轨'} ·{' '}
                       {statusLabel(active.convert_status)} · {active.chars} 字
+                      {active.created_at ? ` · 上传于 ${formatLocalTime(active.created_at)}` : ''}
+                      {typeof active.size === 'number' ? ` · ${Math.max(1, Math.round(active.size / 1024))} KB` : ''}
+                      {active.sha256 ? ` · sha256 ${active.sha256.slice(0, 12)}…` : ''}
                       {active.tags.length > 0 ? ` · 标签：${active.tags.join('、')}` : ''}
                     </p>
                   )}
@@ -668,7 +700,7 @@ export default function MaterialsPage() {
                   ) : (
                     <button
                       type="button"
-                      className="btn secondary"
+                      className="btn danger"
                       disabled={busy}
                       onClick={() => setConfirmDeleteId(selectedId)}
                     >
@@ -677,6 +709,15 @@ export default function MaterialsPage() {
                   )}
                 </div>
               </header>
+              {confirmDeleteId === selectedId && active && active.referenced_by.length > 0 && (
+                <div className="materials-delete-warn" role="alert">
+                  这份资料被 {active.referenced_by.length} 条建议引用：
+                  {active.referenced_by.map((id) => (
+                    <code key={id} className="materials-ref-id">{id}</code>
+                  ))}
+                  ；删除后这些引用会失效。
+                </div>
+              )}
 
               {active?.convert_status === 'failed' && (
                 <div className="materials-failed" role="alert">
@@ -697,7 +738,7 @@ export default function MaterialsPage() {
               {active && (
                 <form className="materials-tags" onSubmit={handleSaveTags}>
                   <label className="field">
-                    <span>标签（逗号分隔）</span>
+                    <span className="field-label">标签（逗号分隔）</span>
                     <input
                       aria-label="资料标签"
                       value={tagDraft}
@@ -750,8 +791,8 @@ export default function MaterialsPage() {
                 <div className="materials-error" role="alert">{contentError}</div>
               ) : content ? (
                 content.content_base64 ? (
-                  <div className="materials-error">
-                    该原始件为二进制内容（base64），无法文本预览。
+                  <div className="materials-muted-box">
+                    该原始件为二进制内容，无法文本预览。
                   </div>
                 ) : track === 'convert' && viewMode === 'rendered' ? (
                   <div

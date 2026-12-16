@@ -16,6 +16,11 @@
 - **抽取提示词 Web 维护入口（#623）**：资料页页头新增「抽取提示词」按钮，弹窗内可查看三层合并来源（框架默认 / 领域包 / 工作区覆盖）与只读契约段（`schema` / `contract` / `output_format`），直接编辑 `description` / `category_prompts`（含领域扩展分类）/ `scoring_guide` / `rules`，按当前领域 `epoch` 保存或恢复默认；可勾选资料生成与 `ontology_extract` 同一拼装函数的提示词预览（提示词 + 资料片段统计）。
 - **依赖与文档同步（#622）**：`requirements.txt` / `pyproject.toml` 新增 mammoth、markdownify、beautifulsoup4、openpyxl、pypdfium2、pypdf（`packages.find` 加 `advice*`、`materials*`）；前端新增 `marked ^18.4.2`。README、CONTRIBUTING、手册 02/03/06/11/附录、MCP 指南与架构图、`docs/DESIGN.md` 同步端点数（112）、MCP 工具数（55 = 本体 37 + CQ 18）、资料 CLI / REST / MCP 工具表与发布账本字段说明；新增专项测试 `tests/test_materials.py` 与前端 `MaterialsPage.test.tsx` / `OntologyProposalCard.test.tsx`，回归基线更新为后端 1557 / 前端 542。
 
+### Changed
+
+- **资料管理页复评收尾**：审核动作按状态显隐并统一为「采纳 / 丢弃」（去重改判按钮、stale 只留三处置）；`reason` 切条清空、批量独立理由、筛选后剔除隐藏勾选、执行前确认摘要、409 清空详情、删除显示引用影响、提示词弹窗接入 `useDialogA11y` 与脏检查；页头合并为单一标题并把二级切换移入标题行，默认选中首条、空态给上传引导；≤900px 改主从切换（返回列表、隐藏对侧、44px 触控、16px 输入）；evidence 自动定位/高亮行、来源行号可点回资料页、未定位徽标；补 `.field-label`、文件 `accept` 与空文件校验、危险删除样式、二进制中性提示、对比度修正与缺 D4/D5 列表提示。
+- **抽取提示词弹窗优化**：改为「说明与分类 / 评分指南 / 抽取规则 / 只读契约 / 提示词预览」五个分区 tab；头部与「恢复默认 / 保存状态 / 保存」底部常驻不随内容滚动；顶部字段清单移入只读契约页、schema 默认折叠；恢复默认改内联确认；未保存时显示徽标与「有未保存的修改」并启用保存。
+
 ## [0.13.7] - 2026-12-15
 
 ### Added

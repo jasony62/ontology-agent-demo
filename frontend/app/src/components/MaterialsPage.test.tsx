@@ -618,7 +618,8 @@ describe('资料页（#622）', () => {
   it('页内 hashchange 深链切到另一份资料并重新读取正文', async () => {
     const state = stubMaterials();
     await renderPage('#materials');
-    expect(container!.querySelector('.materials-empty')?.textContent).toContain('#materials/mat_0001');
+    // 桌面端默认选中第一条，右栏不再是大片空白提示
+    expect(container!.querySelector('.materials-detail')?.textContent).toContain('mat_0001');
 
     await act(async () => {
       window.history.replaceState(null, '', '#materials/mat_0002');
@@ -895,6 +896,8 @@ describe('资料页（#622）', () => {
     expect(buttonByText('不再适用')).toBeTruthy();
     await act(async () => { buttonByText('确认仍有效').click(); });
     await flush();
+    await act(async () => { buttonByText('确认执行').click(); });
+    await flush();
     const batchCall = state.calls.find((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch'))!;
     expect(batchCall).toBeTruthy();
     expect(JSON.parse(String(batchCall.init?.body))).toMatchObject({
@@ -919,7 +922,9 @@ describe('资料页（#622）', () => {
     // 勾选 + 批量通过（带 epoch）
     const checkbox = container!.querySelector<HTMLInputElement>('input[aria-label="选择 ext_0001"]')!;
     await act(async () => { checkbox.click(); });
-    await act(async () => { buttonByText('批量通过').click(); });
+    await act(async () => { buttonByText('批量采纳').click(); });
+    await flush();
+    await act(async () => { buttonByText('确认执行').click(); });
     await flush();
     const batch = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch')).pop()!;
     expect(JSON.parse(String(batch.init?.body))).toMatchObject({
@@ -940,7 +945,9 @@ describe('资料页（#622）', () => {
     await flush();
     const reasonInput = container!.querySelector<HTMLInputElement>('input[aria-label="处置理由"]')!;
     act(() => { setInputValue(reasonInput, '与现行制度冲突'); });
-    await act(async () => { buttonByText('改判拒绝').click(); });
+    await act(async () => { buttonByText('改判丢弃（需理由）').click(); });
+    await flush();
+    await act(async () => { buttonByText('确认执行').click(); });
     await flush();
     const override = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch')).pop()!;
     expect(JSON.parse(String(override.init?.body))).toMatchObject({
@@ -962,6 +969,10 @@ describe('资料页（#622）', () => {
     const dialog = container!.querySelector<HTMLElement>('[role="dialog"][aria-label="抽取提示词配置"]')!;
     expect(dialog).toBeTruthy();
     expect(dialog.textContent).toContain('框架默认');
+    expect([...dialog.querySelectorAll('.materials-prompts-tab')].map((tab) => tab.textContent))
+      .toEqual(['说明与分类', '评分指南', '抽取规则', '只读契约', '提示词预览']);
+    expect(dialog.querySelector('.materials-prompts-section:not([hidden])')?.textContent)
+      .toContain('说明（可改）');
     expect(dialog.textContent).toContain('schema（只读）');
     expect(dialog.textContent).toContain('contract（只读）');
     expect(dialog.textContent).toContain('output_format（只读）');
@@ -1006,9 +1017,52 @@ describe('资料页（#622）', () => {
 
     await act(async () => { buttonByText('恢复默认').click(); });
     await flush();
+    await act(async () => { buttonByText('确认恢复').click(); });
+    await flush();
     const resetCall = state.calls.find((call) => call.method === 'DELETE' && call.url.includes('/extraction/prompts'))!;
     expect(resetCall.url).toContain('epoch=agent_task%3Ahash1');
     expect(dialog.querySelector('.materials-prompts-notice')?.textContent).toContain('已恢复默认提示词');
     expect((dialog.querySelector('textarea[aria-label="抽取提示词说明"]') as HTMLTextAreaElement).value).toBe('默认说明');
+  });
+
+  it('审核动作先出确认条，取消不发请求（评审 P0）', async () => {
+    const state = stubMaterials();
+    await renderPage('#materials/extracts');
+    await act(async () => { buttonByText('采纳').click(); });
+    await flush();
+    const postsBefore = state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch'));
+    expect(postsBefore).toHaveLength(0);
+    const confirm = container!.querySelector('.materials-confirm')!;
+    expect(confirm.textContent).toContain('确认「采纳」');
+    await act(async () => { buttonByText('取消').click(); });
+    await flush();
+    expect(state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch'))).toHaveLength(0);
+
+    await act(async () => { buttonByText('采纳').click(); });
+    await flush();
+    await act(async () => { buttonByText('确认执行').click(); });
+    await flush();
+    expect(state.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/extracts/batch'))).toHaveLength(1);
+  });
+
+  it('切换原料清空处置理由；筛选后隐藏勾选被剔除（评审 P0）', async () => {
+    stubMaterials();
+    await renderPage('#materials/extracts');
+    const reasonInput = container!.querySelector<HTMLInputElement>('input[aria-label="处置理由"]')!;
+    act(() => { setInputValue(reasonInput, '只针对第一条'); });
+    const second = container!.querySelector<HTMLElement>('[data-extract-id="ext_0002"]')!;
+    await act(async () => { second.click(); });
+    await flush();
+    expect(container!.querySelector<HTMLInputElement>('input[aria-label="处置理由"]')!.value).toBe('');
+
+    const checkbox = container!.querySelector<HTMLInputElement>('input[aria-label="选择 ext_0001"]')!;
+    await act(async () => { checkbox.click(); });
+    await flush();
+    expect(container!.querySelector('.materials-extracts-batch')?.textContent).toContain('已选 1 条');
+    await act(async () => {
+      (container!.querySelector('[data-status="stale"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(container!.querySelector('.materials-extracts-batch')?.textContent).toContain('已选 0 条');
   });
 });

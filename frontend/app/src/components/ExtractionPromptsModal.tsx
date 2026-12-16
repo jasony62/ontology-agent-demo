@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import { api, ApiError } from '../api/client';
 import type {
   ExtractionPromptsPreviewResponse,
@@ -115,6 +116,10 @@ export default function ExtractionPromptsModal({
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [tab, setTab] = useState<'basic' | 'scoring' | 'rules' | 'contract' | 'preview'>('basic');
 
   const applyResponse = useCallback((res: ExtractionPromptsResponse) => {
     const data = (res.config ?? {}) as PromptConfig;
@@ -134,6 +139,8 @@ export default function ExtractionPromptsModal({
     setCategoryPrompts(merged);
     setScoringGuide(guideFromValue(data.scoring_guide));
     setRulesText(rulesToText(data.rules));
+    setDirty(false);
+    setConfirmingClose(false);
   }, [initialEpoch]);
 
   const load = useCallback(async () => {
@@ -238,7 +245,7 @@ export default function ExtractionPromptsModal({
   };
 
   const reset = async () => {
-    if (!window.confirm('恢复默认会删除当前工作区对抽取提示词的覆盖，确定继续？')) return;
+    setConfirmingReset(false);
     setBusy('reset');
     setError('');
     setNotice('');
@@ -272,9 +279,19 @@ export default function ExtractionPromptsModal({
     });
   };
 
+  const handleClose = useCallback(() => {
+    if (dirty) {
+      setConfirmingClose(true);
+      return;
+    }
+    onClose();
+  }, [dirty, onClose]);
+  const dialogRef = useDialogA11y(handleClose);
+
   return (
-    <div className="oa-modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="oa-modal-backdrop" role="presentation" onMouseDown={handleClose}>
       <div
+        ref={dialogRef}
         className="oa-modal materials-prompts"
         role="dialog"
         aria-modal="true"
@@ -290,8 +307,46 @@ export default function ExtractionPromptsModal({
               <code> extraction_spec.json</code> 派生，不可改写。
             </p>
           </div>
-          <button type="button" className="btn ghost" onClick={onClose}>关闭</button>
+          <div className="materials-prompts-head-actions">
+            {dirty && <span className="materials-badge warn">未保存</span>}
+            <button type="button" className="btn ghost" onClick={handleClose}>关闭</button>
+          </div>
         </header>
+
+        {config && !loading && (
+          <nav className="materials-prompts-tabs" role="tablist" aria-label="提示词配置分区">
+            {([
+              ['basic', '说明与分类'],
+              ['scoring', '评分指南'],
+              ['rules', '抽取规则'],
+              ['contract', '只读契约'],
+              ['preview', '提示词预览'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                className={`materials-prompts-tab${tab === key ? ' active' : ''}`}
+                onClick={() => setTab(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
+
+        {confirmingClose && (
+          <div className="materials-confirm" role="alert">
+            <span>有未保存的修改，确定关闭？</span>
+            <button type="button" className="btn secondary" onClick={() => setConfirmingClose(false)}>
+              继续编辑
+            </button>
+            <button type="button" className="btn danger" onClick={onClose}>
+              放弃并关闭
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <p className="oa-proposal-muted">加载抽取提示词配置…</p>
@@ -305,22 +360,21 @@ export default function ExtractionPromptsModal({
             {error && <p className="materials-prompts-error" role="alert">{error}</p>}
             {notice && <p className="materials-prompts-notice" role="status">{notice}</p>}
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'basic'}>
               <h3>说明（可改）</h3>
               <p className="oa-proposal-muted">
-                可编辑字段：{editableFields.join(' / ') || '—'}；只读字段：
-                {readonlyFields.join(' / ') || '—'}
+                一句话说明本次抽取的目标与范围；详细要求写在各分类与规则里。
               </p>
               <textarea
                 aria-label="抽取提示词说明"
                 rows={3}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => { setDescription(event.target.value); setDirty(true); }}
                 placeholder="一句话说明本次抽取的目标与范围"
               />
             </section>
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'basic'}>
               <h3>分类抽取要求（可改）</h3>
               <div className="materials-prompts-grid">
                 {categoryKeys.map((key) => {
@@ -336,7 +390,7 @@ export default function ExtractionPromptsModal({
                         aria-label={`分类要求 ${key}`}
                         rows={3}
                         value={categoryPrompts[key] ?? ''}
-                        onChange={(event) => updateCategoryPrompt(key, event.target.value)}
+                        onChange={(event) => { updateCategoryPrompt(key, event.target.value); setDirty(true); }}
                         placeholder={`${label} 的抽取要求`}
                       />
                     </label>
@@ -345,7 +399,7 @@ export default function ExtractionPromptsModal({
               </div>
             </section>
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'scoring'}>
               <h3>伴生评分指南（可改，D4 通用性 / D5 确定性模糊度）</h3>
               <div className="materials-prompts-grid">
                 {scoringEntries.map(([key, value]) => (
@@ -355,28 +409,32 @@ export default function ExtractionPromptsModal({
                       aria-label={`评分指南 ${key}`}
                       rows={2}
                       value={value}
-                      onChange={(event) => updateGuideEntry(key, event.target.value)}
+                      onChange={(event) => { updateGuideEntry(key, event.target.value); setDirty(true); }}
                     />
                   </label>
                 ))}
               </div>
             </section>
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'rules'}>
               <h3>抽取规则（可改，一行一条）</h3>
               <textarea
                 aria-label="抽取规则"
                 rows={6}
                 value={rulesText}
-                onChange={(event) => setRulesText(event.target.value)}
+                onChange={(event) => { setRulesText(event.target.value); setDirty(true); }}
                 placeholder="一条规则一行，例如：evidence 必须是资料原文摘录……"
               />
             </section>
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'contract'}>
               <h3>只读契约段（由 schema / 领域 spec 派生，不可编辑）</h3>
+              <p className="oa-proposal-muted">
+                可编辑字段：{editableFields.join(' / ') || '—'}；只读字段：
+                {readonlyFields.join(' / ') || '—'}
+              </p>
               <div className="materials-prompts-readonly-grid">
-                <details open>
+                <details>
                   <summary>schema（只读）</summary>
                   <pre className="materials-prompts-pre">{jsonText(schema)}</pre>
                 </details>
@@ -391,7 +449,7 @@ export default function ExtractionPromptsModal({
               </div>
             </section>
 
-            <section className="materials-prompts-section">
+            <section className="materials-prompts-section" role="tabpanel" hidden={tab !== 'preview'}>
               <h3>提示词预览（只读，与 ontology_extract 同一拼装函数）</h3>
               <p className="oa-proposal-muted">
                 勾选要附带进提示词预览的资料片段（可留空只看提示词与 schema）。
@@ -419,7 +477,7 @@ export default function ExtractionPromptsModal({
                   type="button"
                   className="btn secondary"
                   disabled={busy !== ''}
-                  onClick={() => void runPreview()}
+                  onClick={() => { setTab('preview'); void runPreview(); }}
                 >
                   {busy === 'preview' ? '预览中…' : '生成预览'}
                 </button>
@@ -439,23 +497,40 @@ export default function ExtractionPromptsModal({
           </div>
         )}
 
-        <footer className="oa-modal-actions">
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={busy !== '' || loading || !config}
-            onClick={() => void reset()}
-          >
-            {busy === 'reset' ? '恢复中…' : '恢复默认'}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={busy !== '' || loading || !config}
-            onClick={() => void save()}
-          >
-            {busy === 'save' ? '保存中…' : '保存'}
-          </button>
+        <footer className="materials-prompts-foot">
+          {confirmingReset && (
+            <div className="materials-confirm" role="alert">
+              <span>恢复默认会删除当前工作区对抽取提示词的覆盖，回落到领域包 / 框架默认。</span>
+              <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void reset()}>
+                确认恢复
+              </button>
+              <button type="button" className="btn secondary" onClick={() => setConfirmingReset(false)}>
+                取消
+              </button>
+            </div>
+          )}
+          <div className="oa-modal-actions">
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={busy !== '' || loading || !config}
+              onClick={() => setConfirmingReset(true)}
+            >
+              {busy === 'reset' ? '恢复中…' : '恢复默认'}
+            </button>
+            <span className="materials-prompts-foot-state oa-proposal-muted">
+              {dirty ? '有未保存的修改' : '已与当前来源一致'}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy !== '' || loading || !config || !dirty}
+              title={dirty ? '' : '没有未保存的修改'}
+              onClick={() => void save()}
+            >
+              {busy === 'save' ? '保存中…' : '保存'}
+            </button>
+          </div>
         </footer>
       </div>
     </div>

@@ -49,7 +49,7 @@ export default function GraphSidePanel({ focus, onToggleFocus, onEditInPanel }: 
   if (selectedId.startsWith('sketch|rel|')) {
     const rel = ontology.relationships.find((r) => r.id === selectedId.slice('sketch|rel|'.length));
     if (!rel) return <Inspector onJump={setSelectedId} />;
-    return <ElementDetail ontology={ontology} target={{ kind: 'relation', rel }} onEdit={onEditInPanel} />;
+    return <ElementDetail ontology={ontology} target={{ kind: 'relation', rel }} onEdit={onEditInPanel} onNavigate={setSelectedId} onBack={() => setSelectedId(null)} />;
   }
 
   if (selectedId.startsWith('edge|')) {
@@ -57,7 +57,7 @@ export default function GraphSidePanel({ focus, onToggleFocus, onEditInPanel }: 
     if (!edge || edge.kind === 'structure') return <Inspector onJump={setSelectedId} />;
     const rel = findRelationshipByEdge(ontology, edge);
     if (!rel) return <Inspector onJump={setSelectedId} />;
-    return <ElementDetail ontology={ontology} target={{ kind: 'relation', rel }} onEdit={onEditInPanel} />;
+    return <ElementDetail ontology={ontology} target={{ kind: 'relation', rel }} onEdit={onEditInPanel} onNavigate={setSelectedId} onBack={() => setSelectedId(null)} />;
   }
 
   const node = graphData?.nodes.find((n) => n.id === selectedId);
@@ -66,10 +66,10 @@ export default function GraphSidePanel({ focus, onToggleFocus, onEditInPanel }: 
   if (node.type === 'class') {
     const entity = findEntityByGraphId(ontology, selectedId);
     if (!entity) return <Inspector onJump={setSelectedId} />;
-    return <ElementDetail ontology={ontology} target={{ kind: 'class', entity }} onEdit={onEditInPanel} />;
+    return <ElementDetail ontology={ontology} target={{ kind: 'class', entity }} onEdit={onEditInPanel} onNavigate={setSelectedId} onBack={() => setSelectedId(null)} />;
   }
 
   const instance = findInstanceByGraphId(ontology, selectedId);
   if (!instance) return <Inspector onJump={setSelectedId} />;
-  return <ElementDetail ontology={ontology} target={{ kind: 'instance', instance }} onEdit={onEditInPanel} />;
+  return <ElementDetail ontology={ontology} target={{ kind: 'instance', instance }} onEdit={onEditInPanel} onNavigate={setSelectedId} onBack={() => setSelectedId(null)} />;
 }

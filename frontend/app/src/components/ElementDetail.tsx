@@ -11,6 +11,10 @@ interface Props {
   target: ElementTarget;
   /** 打开在线编辑器并定位到该元素（画布本身不写入） */
   onEdit: (req: { id: string; name: string; kind: 'class' | 'relation' | 'instance' }) => void;
+  /** 在详情里顺着关系 / 子类 / 父类跳到对应元素 */
+  onNavigate?: (id: string) => void;
+  /** 返回图谱概览（清空选中） */
+  onBack?: () => void;
 }
 
 function nameOfClass(ontology: Ontology, id: string | undefined): string {
@@ -34,7 +38,15 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
  * 「去在线编辑修改 →」。改造前这里是一张和在线编辑长得一样、但改动
  * 只存在于内存草图里的表单，切领域 / 重载即静默丢弃（评审 P0）。
  */
-export default function ElementDetail({ ontology, target, onEdit }: Props) {
+export default function ElementDetail({ ontology, target, onEdit, onNavigate, onBack }: Props) {
+  const nav = (id: string, label: string) => (
+    onNavigate ? (
+      <button type="button" className="element-link-btn" onClick={() => onNavigate(id)}>{label}</button>
+    ) : <>{label}</>
+  );
+  const back = onBack ? (
+    <button type="button" className="btn link element-detail-back" onClick={onBack}>← 返回概览</button>
+  ) : null;
   if (target.kind === 'class') {
     const { entity } = target;
     const parentName = entity.parent ? nameOfClass(ontology, entity.parent) : null;
@@ -48,6 +60,7 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
     return (
       <section className="element-detail panel" aria-label={`类 · ${entity.name}`}>
         <header className="element-detail-head">
+          {back}
           <span className="element-detail-kind">类</span>
           <h2 className="element-detail-title">{entity.name}</h2>
           <span className="element-detail-chip">只读</span>
@@ -59,10 +72,14 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
         </div>
 
         <dl className="element-detail-fields">
-          <Field label="父类">{parentName ?? '顶层类（无父类）'}</Field>
+          <Field label="父类">
+            {entity.parent ? nav(entity.parent, parentName ?? entity.parent) : '顶层类（无父类）'}
+          </Field>
           <Field label="描述">{entity.description?.trim() || '（未填写）'}</Field>
           <Field label="子类">
-            {subclasses.length ? subclasses.map((c) => c.name).join('、') : '（无）'}
+            {subclasses.length ? subclasses.map((c, i) => (
+              <span key={c.id}>{i > 0 ? '、' : ''}{nav(c.id, c.name)}</span>
+            )) : '（无）'}
           </Field>
           <Field label="属性">
             {entity.properties.length
@@ -70,18 +87,27 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
               : '（未声明属性）'}
           </Field>
           <Field label="个体">
-            {instances.length ? `${instances.length} 个（${instances.map((i) => i.label || i.id).join('、')}）` : '（无）'}
+            {instances.length ? (
+              <>{instances.length} 个（{instances.map((i, idx) => (
+                <span key={i.id}>{idx > 0 ? '、' : ''}{nav(i.id, i.label || i.id)}</span>
+              ))}）</>
+            ) : '（无）'}
           </Field>
           <Field label="关系">
             {relatedRelations.length ? (
               <ul className="element-detail-assertions">
-                {relatedRelations.map((r) => (
-                  <li key={r.id}>
-                    {r.from === entity.id ? '→' : '←'} <code>{r.name || r.id}</code>
-                    {' '}
-                    {r.from === entity.id ? nameOfClass(ontology, r.to) : nameOfClass(ontology, r.from)}
-                  </li>
-                ))}
+                {relatedRelations.map((r) => {
+                  const outgoing = r.from === entity.id;
+                  const otherId = outgoing ? r.to : r.from;
+                  return (
+                    <li key={r.id}>
+                      <span aria-label={outgoing ? '出边' : '入边'}>{outgoing ? '→' : '←'}</span>{' '}
+                      {nav(`edge|rel--${r.id}`, r.name || r.id)}
+                      {' '}
+                      {nav(otherId, nameOfClass(ontology, otherId))}
+                    </li>
+                  );
+                })}
               </ul>
             ) : '（无）'}
           </Field>
@@ -103,6 +129,7 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
     return (
       <section className="element-detail panel" aria-label={`关系 · ${rel.name}`}>
         <header className="element-detail-head">
+          {back}
           <span className="element-detail-kind">关系</span>
           <h2 className="element-detail-title">{rel.name || rel.id}</h2>
           <span className="element-detail-chip">只读</span>
@@ -114,8 +141,8 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
         </div>
 
         <dl className="element-detail-fields">
-          <Field label="起点">{nameOfClass(ontology, rel.from)}</Field>
-          <Field label="终点">{nameOfClass(ontology, rel.to)}</Field>
+          <Field label="起点">{nav(rel.from, nameOfClass(ontology, rel.from))}</Field>
+          <Field label="终点">{nav(rel.to, nameOfClass(ontology, rel.to))}</Field>
           <Field label="基数">{rel.cardinality}</Field>
           <Field label="描述">{rel.description?.trim() || '（未填写）'}</Field>
           <Field label="关系属性">
@@ -141,6 +168,7 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
   return (
     <section className="element-detail panel" aria-label={`个体 · ${instance.label || instance.id}`}>
       <header className="element-detail-head">
+        {back}
         <span className="element-detail-kind">个体</span>
         <h2 className="element-detail-title">{instance.label || instance.id}</h2>
         <span className="element-detail-chip">只读</span>
@@ -152,7 +180,11 @@ export default function ElementDetail({ ontology, target, onEdit }: Props) {
       </div>
 
       <dl className="element-detail-fields">
-        <Field label="所属类型">{types.map((t) => nameOfClass(ontology, t)).join('、')}</Field>
+        <Field label="所属类型">
+          {types.map((t, i) => (
+            <span key={t}>{i > 0 ? '、' : ''}{nav(t, nameOfClass(ontology, t))}</span>
+          ))}
+        </Field>
         <Field label="属性断言">
           {instance.assertions?.length
             ? (

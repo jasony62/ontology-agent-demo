@@ -141,7 +141,8 @@ body {
 .inference-banner { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .inference-banner-text { flex: 1 1 auto; }
 /* #131：结论一行、动作一行；口径细节在 banner 的 title 里，不占版面。 */
-.inference-banner-action { margin-top: 2px; font-size: 12px; color: #8a5a2a; }
+.inference-banner-action { margin-top: 2px; font-size: 12.5px; color: #8a5a2a; }
+.inference-banner-sample { margin-left: 6px; font-size: 12.5px; color: #0b57a0; }
 .inference-banner-close {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
   border: none; background: transparent; color: #7a3b12; font-size: 16px; line-height: 1;
@@ -157,6 +158,8 @@ body {
 .graph-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; max-width: 100%; }
 /* #516：容器查询只在「画布列」上算宽度；子项允许收缩，任何宽度下都不越过列右边界 */
 .graph-toolbar > * { min-width: 0; }
+.graph-tool-group { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }
+.graph-tool-group-actions { padding-left: 8px; border-left: 1px solid var(--border); }
 .graph-search { flex: 1 1 180px; min-width: 90px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
 .graph-hit { font-size: 12px; color: #0b57a0; background: #eef3f8; padding: 2px 8px; border-radius: 10px; flex: 0 0 auto; }
 .graph-toolbar-create { display: inline-flex; flex: 0 0 auto; }
@@ -173,8 +176,8 @@ body {
   padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap;
 }
 .overflow-toggle:hover { background: #3a6280; }
-.graph-toolbar .overflow-toggle { background: var(--primary); border-color: var(--primary); }
-.graph-toolbar .overflow-toggle:hover { background: var(--primary-hover); }
+.graph-toolbar .overflow-toggle { background: #fff; border-color: var(--border); color: var(--primary); }
+.graph-toolbar .overflow-toggle:hover { background: var(--primary-soft); border-color: var(--border-strong); }
 .overflow-panel {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 160px;
   display: flex; flex-direction: column; gap: 2px; padding: 6px;
@@ -193,7 +196,7 @@ body {
 .overflow-panel .graph-more-zoom { display: flex; flex-direction: column; gap: 2px; }
 /* 页头「更多」（≤1200px）与工具栏「更多」默认隐藏，由下方断点打开 */
 .header-more, .graph-more { display: none; }
-.menu-nav-item { display: none; }
+.overflow-panel .menu-nav-item { display: none; }
 .graph-more-create { display: none; }
 /* #25：导入提示 */
 .import-hint { font-size: 12.5px; color: #7a3b12; background: #fdf1e9; border: 1px solid #f0c7a8; border-radius: 6px; padding: 8px 10px; line-height: 1.6; margin: 4px 0 10px; }
@@ -254,12 +257,12 @@ body {
 .legend .legend-sep:first-child { margin-left: 0; }
 
 /* ---- 右侧「图谱概览」：统计 + 图例，替代原来横铺在图谱上方的信息条 ---- */
-.graph-overview { display: flex; flex-direction: column; gap: 12px; }
+.graph-overview { display: flex; flex-direction: column; gap: 12px; padding: 2px 2px 10px; }
 .graph-overview h2 { margin-bottom: 0; }
 /* #516：侧栏内容装不下靠滚动，标题吸顶保证滚动时仍知道自己在哪一块。
    背景必须与 .panel 一致，否则滚过的文字会从标题下透出。 */
 .graph-overview h2 { position: sticky; top: 0; z-index: 1; background: var(--panel); }
-.graph-overview h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #44566b; }
+.graph-overview h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #44566b; }
 .overview-stats { display: flex; flex-direction: column; gap: 6px; }
 .overview-stat {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
@@ -267,12 +270,12 @@ body {
   border: 1px solid var(--border); border-radius: 8px;
 }
 .overview-stat .label { font-size: 12px; color: var(--muted); }
-.overview-stat .num { font-size: 18px; font-weight: 700; color: #0069bd; font-variant-numeric: tabular-nums; }
+.overview-stat .num { font-size: 18px; font-weight: 700; color: #33455f; font-variant-numeric: tabular-nums; }
 .overview-stat .num.inferred { color: #1f6f52; }
 .overview-empty { font-size: 12.5px; color: var(--muted); line-height: 1.6; }
 /* #134 R5：本体身份 / 结构规模两组，字段名与值左右对齐，长文件名省略并进悬停提示 */
 .overview-kv { display: flex; flex-direction: column; gap: 4px; }
-.overview-kv-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.overview-kv-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
 .overview-kv-row .label { color: var(--muted); flex: 0 0 auto; }
 .overview-kv-row .value {
   color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -289,25 +292,26 @@ body {
 }
 .overview-view-btn:hover { background: var(--surface-hover); color: var(--text); }
 .overview-view-btn.active { background: var(--primary-soft); border-color: #cfe1f7; color: var(--link); font-weight: 600; }
-.overview-next { margin: 8px 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--muted); }
+.overview-next { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
 .overview-next a { color: #0b57a0; }
 .overview-hint {
-  font-size: 12px; line-height: 1.6; color: #7a3b12;
+  font-size: 13px; line-height: 1.6; color: #7a3b12;
   background: #fdf1e9; border: 1px solid #f0c7a8; border-radius: 8px; padding: 7px 9px;
 }
+.overview-hint--neutral { color: var(--muted); background: transparent; border: 0; padding: 0; }
 .overview-hint-action {
   display: inline; padding: 0; margin-left: 2px; border: 0; background: none;
   color: #0b57a0; font: inherit; cursor: pointer; text-decoration: underline;
 }
 .overview-section { border-top: 1px solid var(--border); padding-top: 10px; }
-.legend.overview-legend { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 8px; margin: 0; }
+.legend.overview-legend { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 8px; margin: 0; font-size: 13px; }
 .overview-legend-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .overview-legend-title {
   flex: 0 0 100%;
-  font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .04em;
+  font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em;
 }
-.overview-footnote { margin: 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--muted); }
-.overview-legend-note { margin: 4px 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--muted); }
+.overview-footnote { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.overview-legend-note { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
 .overview-legend-note code { font-size: 11px; }
 
 .graph-wrap { position: relative; width: 100%; height: 520px; background: #fff; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -1526,7 +1530,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 @media (max-width: 900px) {
   .app-nav { display: none; }
-  .menu-nav-item { display: block; }
+  .overflow-panel .menu-nav-item { display: block; }
 }
 
 /* ============================================================
@@ -2329,6 +2333,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .mode-badge.mcp-ok { background: #e9f7f0; color: #1f6b4a; border: 1px solid #9fd4b8; }
 .mode-badge.mcp-warn { background: #fff4e5; color: #8a5a00; border: 1px solid #e6b36b; cursor: pointer; }
+.mode-badge.mcp-action { box-shadow: 0 0 0 1px rgba(230, 179, 107, .35); }
+.mode-badge.mcp-action:hover:not(:disabled) { background: #ffe9cc; border-color: #d99a3c; }
 .mcp-warn-text { color: #8a5a00; }
 .cq-training-stat.review b { color: #8a5a00; }
 .cq-breadcrumb { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 8px; }
@@ -2530,6 +2536,14 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .element-detail-value { font-size: var(--fs-md); color: var(--text); line-height: 1.6; }
 .element-detail-assertions { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; }
 .element-detail-cta { align-self: flex-start; margin-top: var(--sp-1); }
+.element-detail-back { margin-right: auto; font-size: 12.5px; }
+.element-link-btn {
+  display: inline; padding: 0; border: 0; background: none;
+  color: #0b57a0; font: inherit; cursor: pointer; text-align: left; text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.element-link-btn:hover { color: var(--primary-hover); }
+.element-link-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 
 /* 图谱工具栏：连线标签开关（默认关，悬停单条边仍会显示） */
 .graph-label-toggle.active {
@@ -2572,19 +2586,26 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .graph-node-index {
   position: absolute; z-index: 30; top: 42px; left: 8px;
-  width: min(340px, calc(100% - 16px)); max-height: min(360px, 60vh);
-  display: flex; flex-direction: column;
+  width: min(380px, calc(100% - 16px)); max-height: min(460px, 72vh);
+  display: flex; flex-direction: column; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--border-strong);
   border-radius: var(--radius); box-shadow: var(--shadow-pop);
 }
+.graph-node-index-filter { flex: 0 0 auto; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.graph-node-index-filter input {
+  width: 100%; box-sizing: border-box; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: 13px; color: var(--text); background: #fff;
+}
+.graph-node-index-empty { padding: 8px 10px; font-size: 12.5px; color: var(--muted); }
 .graph-node-index-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 8px 6px 10px; font-size: var(--fs-sm); color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
 .graph-node-index ul {
-  list-style: none; margin: 0; padding: 4px; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 2px;
+  list-style: none; margin: 0; padding: 4px; overflow: visible;
+  display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto;
 }
 .graph-node-item {
   width: 100%; display: flex; align-items: baseline; gap: 8px;
@@ -2597,7 +2618,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .graph-node-item[aria-current='true'] { background: var(--primary-soft); border-color: #cfe1f7; }
 .graph-node-kind { flex: 0 0 auto; font-size: var(--fs-xs); color: var(--muted); }
 .graph-node-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.graph-node-item code { flex: 0 0 auto; margin-left: auto; font-size: var(--fs-xs); color: var(--muted); }
+.graph-node-item code { flex: 0 1 auto; margin-left: auto; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+.graph-node-item--edge .graph-node-label { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.4; }
 
 /* ============================================================
    图谱左栏容器查询（P0 编辑落点）
@@ -2654,8 +2676,19 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 
 /* 极窄容器：工具栏允许横向滚动，保证「更多」与视图档位都够得到 */
 @container graph-pane (max-width: 520px) {
-  .graph-toolbar { overflow-x: auto; scrollbar-width: thin; }
-  .graph-search { flex: 1 0 90px; }
+  .graph-toolbar { flex-wrap: wrap; overflow: visible; padding-right: 0; row-gap: 6px; }
+  .graph-toolbar .graph-tool-group-view { order: 1; flex: 1 1 auto; }
+  .graph-toolbar .graph-tool-group-view > .graph-toolbar-sparql,
+  .graph-toolbar .graph-tool-group-actions { display: none; }
+  .graph-toolbar .graph-more { display: block; order: 2; margin-left: auto; }
+  .graph-toolbar .graph-search { order: 3; flex: 1 1 120px; min-width: 100px; min-height: 44px; font-size: 16px; }
+  .graph-toolbar .graph-index-toggle { order: 4; display: inline-flex; padding: 0 8px; min-width: 44px; white-space: nowrap; }
+  .graph-toolbar .graph-label-toggle { order: 5; display: inline-flex; padding: 0 8px; min-width: 44px; white-space: nowrap; }
+  .graph-toolbar button.secondary,
+  .graph-toolbar .overflow-toggle { height: auto; min-height: 44px; padding: 0 12px; font-size: 13px; }
+  .view-toggle--toolbar button { min-height: 44px; padding: 6px 10px; font-size: 13px; }
+  .graph-node-item { min-height: 44px; align-items: center; font-size: 13px; }
+  .graph-node-index { top: 8px; left: 4px; width: calc(100% - 8px); max-height: calc(100% - 16px); }
 }
 
 /* 元素清单里的「关系」分组标题 */

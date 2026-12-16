@@ -61,6 +61,7 @@ export default function App() {
   const [sourceOpen, setSourceOpen] = useState(false);
   // #401：关于 / 版本信息弹层（数据来自 store 里的 health，不额外请求）
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const sysVersion = backendOk
     ? String(backendInfo?.system_version ?? '').trim()
     : '';
@@ -520,11 +521,17 @@ export default function App() {
 
   /** 人确认后刷新：重读工作区 + 重读建议面板 + 清提示 / 重置基线 */
   const refreshGraphContent = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
     setNewContent(false);
     graphProbe.reset();
     setContentRefreshToken((value) => value + 1);
-    await loadWorkspace();
-  }, [graphProbe.reset, loadWorkspace]);
+    try {
+      await loadWorkspace();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [graphProbe.reset, loadWorkspace, refreshing]);
 
   // 换领域 / 换本体后旧提示没有意义（基线由 resetKey 负责重建）
   useEffect(() => {
@@ -726,8 +733,9 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                className="mode-badge mcp-warn"
+                className="mode-badge mcp-warn mcp-action"
                 disabled={domainBusy}
+                aria-label="MCP 未同步，点击立即同步"
                 title={`${mcpSync.reason || 'MCP 仍是旧领域'}；点击立即同步`}
                 onClick={() => void syncMcpNow()}
               >
@@ -755,16 +763,17 @@ export default function App() {
                 管理导入数据
               </button>
             )}
-            <button onClick={() => setExportOpen(true)}>导出</button>
+            <button className="secondary" onClick={() => setExportOpen(true)}>导出</button>
             {/* #517：重载从领域区移到动作组：宽屏可用，≤1366 由「更多」接住 */}
             <button
+              className="secondary"
               onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
               disabled={domainBusy || !domainInfo}
               title="L2 重载：重读领域代码（adapter.py）并重建引擎；改了领域 Python 代码后用它（L1 重载本体不会重跑包代码）"
             >
               重载
             </button>
-            <button onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
+            <button className="secondary" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
             {/* 编辑入口只在工作区：右侧面板 Tab 条 / 40px 图标条 / 窄屏标签页，页头不再重复一份 */}
             <a className="toolbar-link secondary" href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
           </div>
@@ -818,7 +827,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {error && <div className="error-banner">{error}</div>}
+        {error && <div className="error-banner" role="alert">{error}</div>}
         {page === 'guide' ? (
           <DomainGuidePage
             guide={guide}
@@ -874,39 +883,44 @@ export default function App() {
                           queryHighlight={sparqlResult ? { nodes: sparqlResult.nodes, edges: sparqlResult.edges } : null}
                           toolbarLeading={
                             <>
-                              <button
-                                type="button"
-                                className="btn secondary"
-                                onClick={() => void refreshGraphContent()}
-                                title="重新读取本体与改进建议；不会重载领域代码，也不会覆盖未保存的编辑"
-                              >
-                                刷新
-                              </button>
-                              <ViewModeToggle />
-                              {/* #379：查询入口并入工具栏行，不再独占画布上方一整行 */}
-                              <button
-                                type="button"
-                                className="btn secondary"
-                                aria-expanded={sparqlOpen}
-                                onClick={() => setSparqlOpen((open) => !open)}
-                                title="执行 SPARQL 并淡化未命中的节点 / 连线"
-                              >
-                                SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
-                              </button>
-                              {/* 恢复按钮与切换器并列但在组外：三格是互斥视图，不能混进第四个按钮 */}
-                              <NoticeRestoreButton />
-                              {/* 画布不承载写入：新建与修改统一走右侧在线编辑（唯一保存出口） */}
-                              <span className="graph-toolbar-create">
-                                <button type="button" className="btn secondary" onClick={() => void openEditor()}>
-                                  编辑本体
+                              <span className="graph-tool-group graph-tool-group-view">
+                                <ViewModeToggle />
+                                {/* #379：查询入口并入工具栏行，不再独占画布上方一整行 */}
+                                <button
+                                  type="button"
+                                  className="btn secondary graph-toolbar-sparql"
+                                  aria-expanded={sparqlOpen}
+                                  onClick={() => setSparqlOpen((open) => !open)}
+                                  title="执行 SPARQL 并淡化未命中的节点 / 连线"
+                                >
+                                  SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
                                 </button>
+                                {/* 恢复按钮与切换器并列但在组外：三格是互斥视图，不能混进第四个按钮 */}
+                                <NoticeRestoreButton />
+                              </span>
+                              <span className="graph-tool-group graph-tool-group-actions">
+                                <button
+                                  type="button"
+                                  className="btn secondary"
+                                  disabled={refreshing}
+                                  onClick={() => void refreshGraphContent()}
+                                  title="重新读取本体与改进建议；不会重载领域代码，也不会覆盖未保存的编辑"
+                                >
+                                  {refreshing ? '刷新中…' : '刷新'}
+                                </button>
+                                {/* 画布不承载写入：新建与修改统一走右侧在线编辑（唯一保存出口） */}
+                                <span className="graph-toolbar-create">
+                                  <button type="button" className="btn secondary" onClick={() => void openEditor()}>
+                                    编辑本体
+                                  </button>
+                                </span>
                               </span>
                             </>
                           }
                           toolbarOverflow={
                             <>
-                              <button type="button" className="btn secondary" onClick={() => void refreshGraphContent()}>
-                                刷新
+                              <button type="button" className="btn secondary" disabled={refreshing} onClick={() => void refreshGraphContent()}>
+                                {refreshing ? '刷新中…' : '刷新'}
                               </button>
                               <button type="button" className="btn secondary" onClick={() => void openEditor()}>
                                 编辑本体

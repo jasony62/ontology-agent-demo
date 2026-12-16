@@ -13,15 +13,14 @@ interface Props {
 /**
  * 图谱概览：右侧栏在「未选中任何元素」时展示的整体信息。
  *
- * 原先这些内容横铺在图谱上方（物化统计 + 图例），加上工具栏后画布只剩半屏；
- * 移到右侧后纵向空间全部还给画布，概览与检视器共用同一列、同一时刻只显示一个。
- *
- * #134 R5：从「三个统计数字」扩成四组——本体身份 / 结构规模 / 推理结果 /
- * 可用性与下一步。每组回答一个用户真正会问的问题，且在 320px 侧栏内同屏可见。
+ * 首屏先给读图规则（图例）与下一步，再给规模与三元组统计；原先图例被四组统计
+ * 挤到滚动线以下，用户读图前必须先滚侧栏。统计口径写成可对账的算式，避免
+ * 137 / 107 / 811 几个数字同屏互相打架。
  */
 export default function GraphOverview({ focus, onToggleFocus }: Props) {
   const groups = useAppStore((s) => s.graphGroups);
-  const stats = useAppStore((s) => s.materialized.stats);
+  const materialized = useAppStore((s) => s.materialized);
+  const stats = materialized.stats;
   const graphData = useAppStore((s) => s.graphData);
   const sourceName = useAppStore((s) => s.sourceName);
   const ontologyMode = useAppStore((s) => s.ontologyMode);
@@ -38,6 +37,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
   const classes = graphData?.nodes.filter((n) => n.type === 'class').length ?? 0;
   const individuals = graphData?.nodes.filter((n) => n.type === 'individual').length ?? 0;
   const edges = graphData?.edges.length ?? 0;
+  const inferredEdges = materialized.inferred?.edges.length ?? 0;
   const modeLabel = ontologyMode === 'imported'
     ? '导入的本体（只读副本）'
     : ontologyMode === 'generic'
@@ -45,118 +45,13 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
       : ontologyMode === 'default'
         ? '预置领域包'
         : '读取中';
+  const showModeRow = modeLabel !== '预置领域包' && modeLabel !== '读取中';
 
   return (
-    <div className="panel graph-overview">
+    <div className="graph-overview">
       <h2>图谱概览</h2>
 
-      <section className="overview-section">
-        <h3>本体身份</h3>
-        <div className="overview-kv">
-          <div className="overview-kv-row">
-            <span className="label">当前本体</span>
-            <span className="value" title={sourceName || undefined}>{sourceName || '—'}</span>
-          </div>
-          <div className="overview-kv-row">
-            <span className="label">来源</span>
-            <span className="value">{imported ? '导入 / 自定义' : '预置领域包'}</span>
-          </div>
-          <div className="overview-kv-row">
-            <span className="label">运行模式</span>
-            <span className="value">{modeLabel}</span>
-          </div>
-        </div>
-      </section>
-
-      <section className="overview-section">
-        <h3>本体规模</h3>
-        <div className="overview-stats overview-stats--compact" aria-label="本体规模（不随视图切换变化）">
-          <div className="overview-stat">
-            <span className="label">类</span>
-            <span className="num">{classes}</span>
-          </div>
-          <div className="overview-stat">
-            <span className="label">个体</span>
-            <span className="num">{individuals}</span>
-          </div>
-          <div className="overview-stat">
-            <span className="label" title="含结构边；不随视图切换变化">连线</span>
-            <span className="num">{edges}</span>
-          </div>
-        </div>
-      </section>
-
-      <section className="overview-section">
-        <h3>推理结果</h3>
-        {stats ? (
-          <div className="overview-stats" aria-label="三元组统计">
-            <div className="overview-stat">
-              <span className="label">文件里声明的</span>
-              <span className="num">{stats.triples_asserted}</span>
-            </div>
-            <div className="overview-stat">
-              <span className="label">推理后的全部</span>
-              <span className="num">{stats.triples_materialized}</span>
-            </div>
-            <div className="overview-stat">
-              <span className="label">推出来的</span>
-              <span className="num inferred">{stats.inferred_added}</span>
-            </div>
-            <p className="overview-legend-note">
-              以上为三元组口径（物化统计）。「当前领域」里的「推理新增」是推理明细口径，
-              两者会因自反 / 元层是否计入而差几十条。
-            </p>
-          </div>
-        ) : (
-          <div className="overview-empty">暂无物化统计（图谱加载后自动计算）。</div>
-        )}
-      </section>
-
-      <section className="overview-section">
-        <h3>可用性与下一步</h3>
-        {imported ? (
-          <div className="overview-hint" role="note">
-            {health && <b className="overview-hint-title">{health.profile_label}</b>}
-            {ontologyMode === 'imported' ? (
-              <>
-                {' '}导入的本体为只读副本：可查看、可推理，编辑请先导出本体。
-                领域专属推理（能力匹配 / 编排 / 合规检测）需要领域包，导入的本体没有适配器。
-              </>
-            ) : (
-              <> 通用模式：领域专属推理不可用；图谱 / 物化 / SPARQL 不受影响。</>
-            )}
-            {health && (
-              <>
-                {' '}
-                {health.profile === 'reasoning_ready' ? (
-                  viewMode === 'diff' ? (
-                    <>正在看推理新增；切回「推理全貌」可看两者叠加。</>
-                  ) : (
-                    <>
-                      想看推理给模型新增了什么？
-                      <button
-                        type="button"
-                        className="overview-hint-action"
-                        onClick={() => setViewMode('diff')}
-                      >
-                        切到「推理新增」
-                      </button>
-                    </>
-                  )
-                ) : (
-                  <> 原因与下一步见「当前领域」页的说明，不必重复导入。</>
-                )}
-              </>
-            )}
-          </div>
-        ) : null}
-
-        <p className="overview-next">
-          <a href="#guide">去「当前领域」页</a> 看这份本体能问什么、怎么接进去。
-        </p>
-      </section>
-
-      <section className="overview-section">
+      <section className="overview-section overview-section--legend">
         <h3>图例</h3>
         <div className="legend overview-legend">
           <div className="overview-legend-group">
@@ -205,10 +100,132 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
 
           <p className="overview-legend-note">
             节点色 = 所属分组，形状 = 类（方）还是个体（圆）；线色 = 来源：紫虚线是结构边，灰实线是原始断言，绿虚线是推理新增。
+            Thing（<code>owl:Thing</code>）= 兜底类：出现在这里说明有元素没归到具体类。
           </p>
-          <p className="overview-legend-note">
-            Thing（<code>owl:Thing</code>）= 兜底类：它出现在这里，说明有元素没归到具体类。
-          </p>
+        </div>
+      </section>
+
+      <section className="overview-section">
+        <h3>可用性与下一步</h3>
+        {imported ? (
+          <div className="overview-hint" role="note">
+            {health && <b className="overview-hint-title">{health.profile_label}</b>}
+            {ontologyMode === 'imported' ? (
+              <>
+                {' '}导入的本体为只读副本：可查看、可推理，编辑请先导出本体。
+                领域专属推理（能力匹配 / 编排 / 合规检测）需要领域包，导入的本体没有适配器。
+              </>
+            ) : (
+              <> 通用模式：领域专属推理不可用；图谱 / 物化 / SPARQL 不受影响。</>
+            )}
+            {health && (
+              <>
+                {' '}
+                {health.profile === 'reasoning_ready' ? (
+                  viewMode === 'diff' ? (
+                    <>正在看推理新增；切回「推理全貌」可看两者叠加。</>
+                  ) : (
+                    <>
+                      想看推理给模型新增了什么？
+                      <button
+                        type="button"
+                        className="overview-hint-action"
+                        onClick={() => setViewMode('diff')}
+                      >
+                        切到「推理新增」
+                      </button>
+                    </>
+                  )
+                ) : (
+                  <> 原因与下一步见「当前领域」页的说明，不必重复导入。</>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="overview-hint overview-hint--neutral" role="note">
+            {viewMode === 'diff'
+              ? '当前只看推理新增（绿色虚线）；切回「推理全貌」可看声明与推理叠加。'
+              : '想只看推理结论？切到「推理新增」视图，绿色虚线即新增连线。'}
+            <button
+              type="button"
+              className="overview-hint-action"
+              onClick={() => setViewMode(viewMode === 'diff' ? 'materialized' : 'diff')}
+            >
+              {viewMode === 'diff' ? '切回「推理全貌」' : '切到「推理新增」'}
+            </button>
+          </div>
+        )}
+
+        <p className="overview-next">
+          <a href="#guide">去「当前领域」页</a> 看这份本体能问什么、怎么接进去。
+        </p>
+      </section>
+
+      <section className="overview-section">
+        <h3>推理结果</h3>
+        {stats ? (
+          <div className="overview-stats" aria-label="三元组统计">
+            <div className="overview-stat">
+              <span className="label">文件里声明的</span>
+              <span className="num">{stats.triples_asserted}</span>
+            </div>
+            <div className="overview-stat">
+              <span className="label">推理后的全部</span>
+              <span className="num">{stats.triples_materialized}</span>
+            </div>
+            <div className="overview-stat">
+              <span className="label">推理新增</span>
+              <span className="num inferred">{stats.inferred_added}</span>
+            </div>
+            <p className="overview-legend-note">
+              三元组口径：{stats.triples_asserted} + {stats.inferred_added} = {stats.triples_materialized}；
+              推理新增在画布上表现为 {inferredEdges} 条连线（类型 / 父子类骨架折叠进节点）。
+            </p>
+          </div>
+        ) : (
+          <div className="overview-empty">暂无物化统计（图谱加载后自动计算）。</div>
+        )}
+      </section>
+
+      <section className="overview-section">
+        <h3>本体规模</h3>
+        <div className="overview-stats overview-stats--compact" aria-label="本体规模（不随视图切换变化）">
+          <div className="overview-stat">
+            <span className="label">类</span>
+            <span className="num">{classes}</span>
+          </div>
+          <div className="overview-stat">
+            <span className="label">个体</span>
+            <span className="num">{individuals}</span>
+          </div>
+          <div className="overview-stat">
+            <span className="label" title="本体图断言连线（含结构边）；不随视图切换变化">连线</span>
+            <span className="num">{edges}</span>
+          </div>
+        </div>
+        <p className="overview-legend-note">
+          「连线」是本体图断言连线（含结构边）；「推理全貌」会再叠加 {inferredEdges} 条推理新增连线。
+        </p>
+      </section>
+
+      <section className="overview-section">
+        <h3>本体身份</h3>
+        <div className="overview-kv">
+          <div className="overview-kv-row">
+            <span className="label">当前本体</span>
+            <span className="value" title={sourceName || undefined}>{sourceName || '—'}</span>
+          </div>
+          <div className="overview-kv-row">
+            <span className="label">来源</span>
+            <span className="value">{imported ? '导入 / 自定义' : '预置领域包'}</span>
+          </div>
+          {showModeRow && (
+            <div className="overview-kv-row">
+              <span className="label">运行模式</span>
+              <span className="value">{modeLabel}</span>
+            </div>
+          )}
         </div>
       </section>
 

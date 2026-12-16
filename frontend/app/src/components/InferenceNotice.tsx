@@ -15,18 +15,39 @@ export default function InferenceNotice() {
   const ontologyMode = useAppStore((s) => s.ontologyMode);
   const dismissed = useAppStore((s) => s.noticeDismissed);
   const setNoticeDismissed = useAppStore((s) => s.setNoticeDismissed);
+  const setSelectedId = useAppStore((s) => s.setSelectedId);
+  const setViewMode = useAppStore((s) => s.setViewMode);
 
   // 错误横幅优先，不叠加；已被用户关闭也不再出现（跨视图一个全局开关）
   if (error || dismissed) return null;
   const customOntology = ontologyMode === 'generic' || ontologyMode === 'imported';
   const notice = buildInferenceNotice(materialized, viewMode, customOntology);
   if (!notice) return null;
+  const inferredEdges = materialized.inferred?.edges ?? [];
+  const sampleEdge = inferredEdges.find((e) => e.label === 'can_execute')
+    ?? inferredEdges.find((e) => e.label !== 'subClassOf' && e.label !== 'rdf:type')
+    ?? inferredEdges[0];
+  const sampleEdgeId = sampleEdge
+    ? `edge|${sampleEdge.id || `${sampleEdge.source}--${sampleEdge.label}--${sampleEdge.target}`}`
+    : null;
+  const inspectSample = () => {
+    if (!sampleEdgeId) return;
+    if (viewMode === 'asserted') setViewMode('diff');
+    setSelectedId(sampleEdgeId);
+  };
 
   return (
     <div className="mode-banner inference-banner" title={notice.detail}>
       <div className="inference-banner-text">
         <div className="inference-banner-lead">{notice.lead}</div>
-        <div className="inference-banner-action">{notice.action}</div>
+        <div className="inference-banner-action">
+          {notice.action}
+          {sampleEdgeId && viewMode !== 'asserted' && (
+            <button type="button" className="btn link inference-banner-sample" onClick={inspectSample}>
+              看一条推理依据 →
+            </button>
+          )}
+        </div>
       </div>
       <button
         type="button"
@@ -65,7 +86,7 @@ export function NoticeRestoreButton() {
         setNoticeDismissed(false);
       }}
     >
-      ?
+      提示
     </button>
   );
 }

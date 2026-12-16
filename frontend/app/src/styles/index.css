@@ -3497,6 +3497,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .materials-badge.status-superseded { opacity: .75; }
 /* #623 E2 Web 入口：抽取提示词配置弹窗 */
 .materials-prompts { width: min(920px, 94vw); padding: 0; gap: 0; overflow: hidden; }
+/* 加载完成后固定弹窗高度，切换 tab 只滚动内容区，头尾与高度不跳动 */
+.materials-prompts.has-config { height: min(720px, 86vh); max-height: 86vh; }
 .materials-prompts .oa-modal-head { padding: 16px 18px 10px; flex: 0 0 auto; background: var(--panel); }
 .materials-prompts-head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .materials-prompts-tabs {
@@ -3635,6 +3637,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .materials-extract-compare { grid-template-columns: 1fr; }
   .materials-prompts-grid { grid-template-columns: 1fr; }
   .materials-prompts { width: 96vw; max-height: 92vh; }
+  .materials-prompts.has-config { height: 92vh; max-height: 92vh; }
   .materials-prompts .oa-modal-head { padding: 12px 14px 8px; }
   .materials-prompts-tabs { padding: 0 8px; }
   .materials-prompts-body { padding: 10px 14px 14px; }

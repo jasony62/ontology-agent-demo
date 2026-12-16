@@ -975,6 +975,12 @@ describe('资料页（#622）', () => {
       .toContain('说明（可改）');
     const firstTab = dialog.querySelector('.materials-prompts-tab')!;
     expect(firstTab.getAttribute('aria-controls')).toBe('prompts-panel-basic');
+    expect(dialog.classList.contains('has-config')).toBe(true);
+    const panelIds = [...dialog.querySelectorAll('[role="tabpanel"]')].map((panel) => panel.id);
+    expect(panelIds).toEqual([
+      'prompts-panel-basic', 'prompts-panel-scoring', 'prompts-panel-rules',
+      'prompts-panel-contract', 'prompts-panel-preview',
+    ]);
     expect(dialog.textContent).toContain('schema（只读）');
     expect(dialog.textContent).toContain('contract（只读）');
     expect(dialog.textContent).toContain('output_format（只读）');

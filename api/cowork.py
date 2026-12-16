@@ -1,0 +1,1096 @@
+"""人机协同入口层的只读投影（#632）：首页状态 + 智能体名册。
+
+设计约束（第一原则：系统管理能力，不管理流程）：
+  - 只读投影、可重算：不从事件流 / 会话登记之外引入任何新资产；
+  - 纯读：不播种、不刷新 stale、不写盘（名册与状态页可安全重复调用）；
+  - 流程面（任务实例 / 派发回执 / 状态机 / 优先级排序）一概不做；
+  - 指标诚实缺省：数据面未接入一律 `—`（None），不编造。
+
+名册的唯一数据源：
+  1. `cq.training_log.read_events`（训练 / 资料 / 抽取事件，带 actor）；
+  2. `advice/store.py` 的 proposal events / requests 的 created_by / created_at；
+  3. `extraction/store.py` 的 `provenance.extractor`（手工指令留痕）；
+  4. `mcp_sessions.py` 的 initialize 会话登记。
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from advice import store as advice_store
+from cq import cq_store, training_log
+from extraction import store as extraction_store
+from materials import store as materials_store
+from api import workspaces
+import mcp_sessions
+
+# ---------------------------------------------------------------- 岗位映射（教学层，不设绑定）
+
+ROLE_DEFS: list[dict] = [
+    {
+        "code": "guanjia",
+        "name": "训练管家",
+        "aliases": ["guanjia", "训练管家"],
+        "has_agent_card": True,
+        "capability_cards": ["cq-training", "service-open"],
+        "responsibility": "跟踪轮次与回归结果、整理现状与时间线。",
+    },
+    {
+        "code": "MD",
+        "name": "知识获取",
+        "aliases": ["zhishihuoqu", "zhishi", "md", "知识获取", "知识获取岗"],
+        "has_agent_card": True,
+        "capability_cards": ["materials-extracts", "extraction-scoring"],
+        "responsibility": "上传 / 整理资料并抽取带证据定位的原料。",
+    },
+    {
+        "code": "jianmuguan",
+        "name": "建模官",
+        "aliases": ["jianmuguan", "建模", "建模官"],
+        "has_agent_card": True,
+        "capability_cards": ["modeling-advice", "quality-gates"],
+        "responsibility": "按账本与指南提出本体改进建议，走预检与人工裁定。",
+    },
+    {
+        "code": "chutiguan",
+        "name": "出题官",
+        "aliases": ["chutiguan", "出题", "出题官"],
+        "has_agent_card": True,
+        "capability_cards": ["cq-training"],
+        "responsibility": "按出题配置与要求补充能力问题并做回归。",
+    },
+    {
+        "code": "zhengjuguan",
+        "name": "证据官",
+        "aliases": ["zhengjuguan", "证据", "证据官"],
+        "has_agent_card": True,
+        "capability_cards": ["quality-gates"],
+        "responsibility": "核对证据定位、题集覆盖与资料引用。",
+    },
+    {
+        "code": "AD",
+        "name": "断言质检",
+        "aliases": ["duanyanguan", "断言质检", "断言官", "ad"],
+        "has_agent_card": True,
+        "capability_cards": ["extraction-scoring", "quality-gates"],
+        "responsibility": "复核机器标签与人工改判，守住质量门禁。",
+    },
+    {
+        "code": "AU",
+        "name": "裁定放行岗",
+        "aliases": ["au", "caiding", "caidingfangxing", "裁定放行", "裁定放行岗"],
+        "has_agent_card": False,
+        "capability_cards": [],
+        "responsibility": "最终裁定不可委托：没有智能体卡，指标挂在 human 留痕上。",
+        "non_delegable": True,
+    },
+]
+
+_ACTOR_ROLE_MAP: dict[str, dict] = {}
+for _role in ROLE_DEFS:
+    for _alias in _role["aliases"]:
+        _ACTOR_ROLE_MAP[str(_alias).lower()] = _role
+
+_TEST_RESIDUE_RE = re.compile(
+    r"^(verify[-_]|verify$|test$|test[-_]|pytest|unittest)|[-_](test|verify)$",
+    re.IGNORECASE,
+)
+
+ANONYMOUS_ACTORS = frozenset({"", "mcp", "anonymous", "unknown"})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _safe_str(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _role_for(actor: str) -> dict | None:
+    return _ACTOR_ROLE_MAP.get(_safe_str(actor).lower())
+
+
+def _role_view(role: dict | None) -> dict | None:
+    if role is None:
+        return None
+    return {
+        "code": role["code"],
+        "name": role["name"],
+        "has_agent_card": bool(role.get("has_agent_card", True)),
+        "non_delegable": bool(role.get("non_delegable", False)),
+    }
+
+
+def is_test_residue(name: str) -> bool:
+    return bool(_TEST_RESIDUE_RE.search(_safe_str(name)))
+
+
+def classify_actor(actor_type: str, actor: str) -> tuple[str, bool, str, str]:
+    """归一化 actor 归属：返回 (bucket_kind, default_hidden, hidden_reason, hidden_group)。
+
+    bucket_kind: named / anonymous / human / system / cli / test / other。
+    """
+    at = _safe_str(actor_type).lower() or "unknown"
+    ac = _safe_str(actor)
+    ac_low = ac.lower()
+    if at in {"agent", "ai", "bot", "assistant"}:
+        if ac_low in ANONYMOUS_ACTORS:
+            return "anonymous", False, "", ""
+        if is_test_residue(ac):
+            return "test", True, "测试残留（verify-* / test* 等）", "test"
+        return "named", False, "", ""
+    if at in {"human", "user", "operator"}:
+        if ac_low in {"cli", "script", "ontologyctl"} or ac_low.startswith("cli"):
+            return "cli", True, "CLI 脚本留痕（人类通道）", "cli"
+        if is_test_residue(ac):
+            return "test", True, "测试残留（verify-* / test* 等）", "test"
+        return "human", True, "人类操作留痕（human）", "human"
+    if at in {"system", "internal"}:
+        return "system", True, "系统自动事件（system）", "system"
+    if at in {"cli", "script", "shell"}:
+        if is_test_residue(ac):
+            return "test", True, "测试残留（verify-* / test* 等）", "test"
+        return "cli", True, "CLI 脚本留痕", "cli"
+    if at in {"test", "tester", "verify", "verifier"}:
+        return "test", True, "测试残留（verify-* / test* 等）", "test"
+    if is_test_residue(ac):
+        return "test", True, "测试残留（verify-* / test* 等）", "test"
+    return "other", True, "非智能体留痕", "other"
+
+
+def _display_pct(value: float | None) -> str:
+    if value is None:
+        return "—"
+    pct = round(float(value) * 100, 1)
+    text = f"{pct:.1f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _third_metric(
+    key: str,
+    label: str,
+    value: Any = None,
+    *,
+    display: str | None = None,
+    source: str = "",
+    available: bool | None = None,
+) -> dict:
+    if available is None:
+        available = value is not None
+    if display is None:
+        if value is None:
+            display = "—"
+        elif isinstance(value, float) and 0.0 <= value <= 1.0 and key.endswith("_rate"):
+            display = _display_pct(value)
+        else:
+            display = str(value)
+    return {
+        "key": key or "third",
+        "label": label,
+        "value": value,
+        "display": display,
+        "available": bool(available),
+        "source": source,
+    }
+
+
+def _collect_events(
+    *,
+    cq_identity: str,
+    advice_identity: str,
+) -> tuple[list[dict], dict]:
+    """聚合账本事件（只读）：训练事件流 + 建议事件 / 请求。"""
+    events: list[dict] = []
+    stats = {"training": 0, "advice": 0, "requests": 0}
+    for raw in training_log.read_events(cq_identity):
+        content = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+        events.append({
+            "ts": _safe_str(raw.get("ts")),
+            "event": _safe_str(raw.get("event")),
+            "actor_type": _safe_str(raw.get("actor_type")),
+            "actor": _safe_str(raw.get("actor")),
+            "source": "training_log",
+            "content": content,
+        })
+        stats["training"] += 1
+    data = advice_store.read(advice_identity)
+    for proposal in data.get("proposals") or []:
+        if not isinstance(proposal, dict):
+            continue
+        item_events = proposal.get("events")
+        if isinstance(item_events, list) and item_events:
+            for ev in item_events:
+                if not isinstance(ev, dict):
+                    continue
+                events.append({
+                    "ts": _safe_str(ev.get("at") or ev.get("ts")),
+                    "event": f"advice:{_safe_str(ev.get('action')) or 'event'}",
+                    "actor_type": _safe_str(ev.get("actor_type")),
+                    "actor": _safe_str(ev.get("actor")),
+                    "source": "advice",
+                    "content": ev,
+                })
+                stats["advice"] += 1
+        else:
+            created_by = proposal.get("created_by")
+            if isinstance(created_by, dict):
+                events.append({
+                    "ts": _safe_str(proposal.get("created_at")),
+                    "event": "advice:submit",
+                    "actor_type": _safe_str(created_by.get("type")),
+                    "actor": _safe_str(created_by.get("name")),
+                    "source": "advice",
+                    "content": {},
+                })
+                stats["advice"] += 1
+    for request in data.get("requests") or []:
+        if not isinstance(request, dict):
+            continue
+        created_by = request.get("created_by")
+        if isinstance(created_by, dict):
+            events.append({
+                "ts": _safe_str(request.get("created_at")),
+                "event": "advice:request",
+                "actor_type": _safe_str(created_by.get("type")),
+                "actor": _safe_str(created_by.get("name")),
+                "source": "advice_request",
+                "content": {},
+            })
+            stats["requests"] += 1
+    return events, stats
+
+
+def _latest_ts(values: list[str]) -> str | None:
+    cleaned = [value for value in values if value]
+    if not cleaned:
+        return None
+    return max(cleaned)
+
+
+def _cq_facts(engine, cq_identity: str, cq_seed: Path | None) -> dict:
+    """CQ 现状：失败计数与通过率 / 可答率（与前端 blockerKeys 同口径的纯读）。"""
+    facts: dict = {
+        "failed": 0,
+        "total": 0,
+        "pass_rate": None,
+        "coverage_real": None,
+        "run_pass_rate": None,
+    }
+    view: dict = {}
+    try:
+        data = cq_store.read_set(cq_identity, cq_seed)
+        view = cq_store.build_view(engine, data) if engine is not None else {}
+    except Exception:  # noqa: BLE001 —— 只读投影失败如实缺省
+        view = {}
+    if isinstance(view, dict):
+        summary = view.get("summary") if isinstance(view.get("summary"), dict) else {}
+        facts["total"] = int(summary.get("total") or 0)
+        if facts["total"]:
+            coverage = summary.get("coverage_real")
+            if isinstance(coverage, (int, float)):
+                facts["coverage_real"] = float(coverage)
+        failed = 0
+        for item in view.get("cases") or []:
+            if not isinstance(item, dict):
+                continue
+            keys = item.get("missing")
+            if keys is None:
+                keys = item.get("blockers")
+            if not isinstance(keys, list):
+                keys = []
+            has_run = bool((item.get("coverage_cache") or {}).get("ran_at"))
+            if has_run and "未通过" in {str(key) for key in keys}:
+                failed += 1
+        facts["failed"] = failed
+    # 最近一次回归 run（只读）；没有 run 时回落到训练事件里的 regression_run。
+    try:
+        runs = cq_store.list_runs(cq_identity, limit=1)
+        if runs and isinstance(runs[0], dict):
+            run = runs[0]
+            total = int(run.get("total") or 0)
+            passed = int(run.get("pass") or 0)
+            if total > 0:
+                facts["pass_rate"] = round(passed / total, 4)
+                facts["run_pass_rate"] = facts["pass_rate"]
+    except Exception:  # noqa: BLE001
+        pass
+    if facts["pass_rate"] is None:
+        try:
+            latest = None
+            for raw in training_log.read_events(cq_identity):
+                if raw.get("event") != "regression_run":
+                    continue
+                content = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+                total = int(content.get("total") or 0)
+                if total <= 0:
+                    continue
+                candidate = {
+                    "ts": _safe_str(raw.get("ts")),
+                    "rate": round(int(content.get("pass") or 0) / total, 4),
+                }
+                if latest is None or candidate["ts"] >= latest["ts"]:
+                    latest = candidate
+            if latest is not None:
+                facts["pass_rate"] = latest["rate"]
+        except Exception:  # noqa: BLE001
+            pass
+    return facts
+
+
+# ---------------------------------------------------------------- 首页状态聚合
+
+
+def home_status(
+    *,
+    domain_name: str,
+    display_name: str,
+    imported: bool,
+    package_dir: str | Path | None,
+    engine,
+    cq_identity: str,
+    cq_seed: Path | None,
+    advice_identity: str,
+    extraction_identity: str,
+) -> dict:
+    """`GET /api/home/status`：四项计数徽标 + 空系统判定（纯读）。"""
+    extraction_stats: dict = {}
+    try:
+        extraction_stats = extraction_store.stats(extraction_identity)
+    except Exception:  # noqa: BLE001
+        extraction_stats = {}
+    extraction_counts = extraction_stats.get("status_counts") or {}
+    pending_extracts = int(extraction_counts.get("raw") or 0)
+
+    advice_counts: dict = {}
+    try:
+        advice_view = advice_store.view(advice_identity)
+        advice_counts = advice_view.get("counts") or {}
+    except Exception:  # noqa: BLE001
+        advice_view = {}
+        advice_counts = {}
+    pending_advice = int(advice_counts.get("pending") or 0)
+
+    cq_facts = _cq_facts(engine, cq_identity, cq_seed)
+    cq_failed = int(cq_facts["failed"])
+
+    materials_failed = 0
+    materials_total = 0
+    materials: dict = {}
+    if package_dir:
+        try:
+            materials = materials_store.list_materials(Path(package_dir))
+            materials_total = int(materials.get("total") or 0)
+            failed_list = materials_store.list_materials(Path(package_dir), status="failed")
+            materials_failed = int(failed_list.get("count") or 0)
+        except Exception:  # noqa: BLE001
+            materials_failed = 0
+            materials_total = 0
+
+    badges = [
+        {
+            "key": "extracts_pending",
+            "label": "待审原料",
+            "count": pending_extracts,
+            "href": "#materials/extracts?status=raw",
+            "filter": {"page": "materials/extracts", "param": "status", "value": "raw"},
+        },
+        {
+            "key": "advice_pending",
+            "label": "待决建议",
+            "count": pending_advice,
+            "href": "#graph?advice=pending",
+            "filter": {"page": "graph", "param": "advice", "value": "pending"},
+        },
+        {
+            "key": "cq_failed",
+            "label": "CQ 回归失败",
+            "count": cq_failed,
+            "href": "#cq/cases?gap=未通过",
+            "filter": {"page": "cq/cases", "param": "gap", "value": "未通过"},
+        },
+        {
+            "key": "materials_failed",
+            "label": "资料转换失败",
+            "count": materials_failed,
+            "href": "#materials?status=failed",
+            "filter": {"page": "materials", "param": "status", "value": "failed"},
+        },
+    ]
+    counts = {badge["key"]: badge["count"] for badge in badges}
+
+    # 空系统判定：仅看用户生成内容信号；领域种子 / 静态能力卡不算内容。
+    try:
+        sessions_count = len(mcp_sessions.list_sessions())
+    except Exception:  # noqa: BLE001
+        sessions_count = 0
+    try:
+        event_count = len(training_log.read_events(cq_identity))
+    except Exception:  # noqa: BLE001
+        event_count = 0
+    try:
+        cq_set_exists = cq_store.set_path(cq_identity).is_file()
+    except Exception:  # noqa: BLE001
+        cq_set_exists = False
+    try:
+        workspaces_count = len(workspaces.list_workspaces())
+    except Exception:  # noqa: BLE001
+        workspaces_count = 0
+    signals = {
+        "materials": materials_total > 0,
+        "extracts": int(extraction_stats.get("total") or 0) > 0,
+        "advice": (
+            int(advice_counts.get("total") or 0) > 0
+            or int((advice_counts.get("requests") or {}).get("total") or 0) > 0
+        ),
+        "cq_events": event_count > 0,
+        "cq_set": cq_set_exists,
+        "mcp_sessions": sessions_count > 0,
+        "imported_workspace": bool(imported) or workspaces_count > 0,
+    }
+    empty = not any(signals.values())
+
+    return {
+        "domain": domain_name,
+        "display_name": display_name,
+        "imported": bool(imported),
+        "generated_at": _now(),
+        "empty": empty,
+        "signals": signals,
+        "counts": counts,
+        "badges": badges,
+        "references": {
+            "materials_total": materials_total,
+            "extracts_total": int(extraction_stats.get("total") or 0),
+            "advice_total": int(advice_counts.get("total") or 0),
+            "cq_total": int(cq_facts.get("total") or 0),
+            "sessions": sessions_count,
+        },
+    }
+
+
+# ---------------------------------------------------------------- 智能体名册投影
+
+
+def _agent_third_metric(
+    role: dict | None,
+    *,
+    extraction_stats: dict,
+    advice_counts: dict,
+    cq_facts: dict,
+    session_count: int,
+) -> dict:
+    code = role["code"] if role else ""
+    if code == "guanjia" or code == "chutiguan":
+        return _third_metric(
+            "regression_pass_rate",
+            "回归通过率",
+            cq_facts.get("pass_rate"),
+            source="cq.runs / training_log.regression_run",
+        )
+    if code == "MD":
+        status_counts = extraction_stats.get("status_counts") or {}
+        value = int(status_counts.get("raw") or 0)
+        return _third_metric(
+            "extracts_pending",
+            "原料待审",
+            value,
+            display=str(value),
+            source="extraction_store.stats.status_counts.raw",
+            available=bool(extraction_stats),
+        )
+    if code == "jianmuguan":
+        total = int(advice_counts.get("total") or 0)
+        applied = int(advice_counts.get("applied") or 0)
+        value = round(applied / total, 4) if total > 0 else None
+        return _third_metric(
+            "advice_adopted_rate",
+            "建议采纳率",
+            value,
+            source="advice_store.view.counts.applied / total",
+        )
+    if code == "AD":
+        total = int(extraction_stats.get("total") or 0)
+        disposition = extraction_stats.get("disposition") or {}
+        changed = int(disposition.get("disposition_changed") or 0)
+        value = round(changed / total, 4) if total > 0 else None
+        return _third_metric(
+            "disposition_changed_rate",
+            "改判率",
+            value,
+            source="extraction_store.stats.disposition.disposition_changed / total",
+        )
+    if code == "zhengjuguan":
+        value = cq_facts.get("coverage_real")
+        return _third_metric(
+            "cq_coverage_real",
+            "题集可答率",
+            value,
+            source="cq_store.build_view.summary.coverage_real",
+        )
+    if code == "lianluoguan":
+        return _third_metric(
+            "mcp_sessions",
+            "MCP 会话数",
+            int(session_count),
+            display=str(int(session_count)),
+            source="mcp_sessions.list_sessions",
+            available=True,
+        )
+    if code == "AU":
+        return _third_metric(
+            "human_traces",
+            "—",
+            None,
+            source="AU 无智能体卡：指标挂在 human 留痕",
+        )
+    return _third_metric("third", "第三指标", None, source="数据面未接入")
+
+
+def _make_metrics(
+    *,
+    recent_at: str | None,
+    trace_total: int,
+    third: dict,
+) -> tuple[list[dict], dict]:
+    recent = {
+        "key": "recent_at",
+        "label": "最近落账",
+        "value": recent_at,
+        "display": recent_at or "—",
+        "available": recent_at is not None,
+        "source": "ledger",
+    }
+    total = {
+        "key": "trace_total",
+        "label": "留痕总数",
+        "value": int(trace_total),
+        "display": str(int(trace_total)),
+        "available": True,
+        "source": "ledger",
+    }
+    return [recent, total, third], third
+
+
+def build_agents(
+    *,
+    domain_name: str,
+    display_name: str,
+    imported: bool,
+    engine,
+    cq_identity: str,
+    cq_seed: Path | None,
+    advice_identity: str,
+    extraction_identity: str,
+    mcp_config: dict,
+    sessions: list[dict] | None = None,
+) -> dict:
+    """`GET /api/agents`：五类卡片投影（只读、可重算）。"""
+    events, _stats = _collect_events(cq_identity=cq_identity, advice_identity=advice_identity)
+    session_items = list(sessions) if sessions is not None else mcp_sessions.list_sessions()
+
+    # 聚合事件归属
+    buckets: dict[str, dict] = {}
+    for event in events:
+        bucket_kind, hidden, reason, hidden_group = classify_actor(
+            event["actor_type"], event["actor"]
+        )
+        actor_type = event["actor_type"]
+        actor = event["actor"]
+        if bucket_kind == "anonymous":
+            key = "anonymous"
+            display = "匿名通道（mcp）"
+            actor_key = ""
+        else:
+            actor_key = actor.lower() if actor else actor_type.lower()
+            key = f"{bucket_kind}:{actor_key}"
+            display = actor or actor_type or "未命名"
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "kind": bucket_kind,
+                "key": key,
+                "actor": actor if bucket_kind != "anonymous" else "",
+                "actor_type": actor_type or ("agent" if bucket_kind == "anonymous" else ""),
+                "name": display,
+                "default_hidden": hidden,
+                "hidden_reason": reason,
+                "hidden_group": hidden_group,
+                "ts": [],
+                "events": [],
+                "sources": set(),
+                "actors": set(),
+                "actor_types": set(),
+            }
+            buckets[key] = bucket
+        if bucket_kind == "anonymous":
+            bucket["actors"].add(actor)
+            bucket["actor_types"].add(actor_type or "agent")
+            bucket["kind"] = "anonymous"
+        bucket["ts"].append(event["ts"])
+        bucket["events"].append(event["event"])
+        bucket["sources"].add(event["source"])
+        if not bucket["actor_type"] and actor_type:
+            bucket["actor_type"] = actor_type
+
+    # extraction provenance → 手工指令卡（未被具名智能体事件覆盖的 extractor）
+    named_actors = {
+        actor.lower()
+        for item in buckets.values()
+        if item["kind"] == "named" for actor in item.get("actors") or {item["actor"]}
+    }
+    # 具名智能体 bucket 目前没填 actors 集合，补一次归一化收集
+    for item in buckets.values():
+        if item["kind"] == "named":
+            actors = item.get("actors") or set()
+            if item.get("actor"):
+                actors.add(item["actor"])
+            item["actors"] = actors
+            named_actors.add(str(item.get("actor") or "").lower())
+    try:
+        extract_data = extraction_store.read(extraction_identity)
+    except Exception:  # noqa: BLE001
+        extract_data = {"extracts": [], "updated_at": None}
+    manifest_map: dict[str, dict] = {}
+    anonymous_provenance = {"count": 0, "ts": []}
+    for raw_item in extract_data.get("extracts") or []:
+        if not isinstance(raw_item, dict):
+            continue
+        provenance = raw_item.get("provenance") if isinstance(raw_item.get("provenance"), dict) else {}
+        extractor = _safe_str(provenance.get("extractor"))
+        ts = _safe_str(
+            provenance.get("time")
+            or provenance.get("extracted_at")
+            or extract_data.get("updated_at")
+        )
+        if extractor.lower() in ANONYMOUS_ACTORS:
+            anonymous_provenance["count"] += 1
+            if ts:
+                anonymous_provenance["ts"].append(ts)
+            continue
+        if extractor.lower() in named_actors:
+            continue
+        entry = manifest_map.get(extractor) or {
+            "count": 0,
+            "ts": [],
+        }
+        entry["count"] += 1
+        if ts:
+            entry["ts"].append(ts)
+        manifest_map[extractor] = entry
+
+    # 匿名桶若只有 provenance（无事件），补入占比统计
+    anonymous_item = buckets.get("anonymous")
+    if anonymous_item is None and anonymous_provenance["count"] > 0:
+        anonymous_item = {
+            "kind": "anonymous",
+            "key": "anonymous",
+            "actor": "",
+            "actor_type": "agent",
+            "name": "匿名通道（mcp）",
+            "default_hidden": False,
+            "hidden_reason": "",
+            "hidden_group": "",
+            "ts": list(anonymous_provenance["ts"]),
+            "events": ["extraction_provenance"] * anonymous_provenance["count"],
+            "sources": {"extraction_provenance"},
+            "actors": {""},
+            "actor_types": {"agent"},
+        }
+        buckets["anonymous"] = anonymous_item
+    elif anonymous_item is not None and anonymous_provenance["count"] > 0:
+        # 已有事件时不再重复计入事件总数，只补时间锚点保证最新落账不丢。
+        if anonymous_provenance["ts"]:
+            anonymous_item["ts"].extend(anonymous_provenance["ts"])
+
+    # 共享事实（只读）
+    try:
+        extraction_stats = extraction_store.stats(extraction_identity)
+    except Exception:  # noqa: BLE001
+        extraction_stats = {}
+    try:
+        advice_counts = advice_store.view(advice_identity).get("counts") or {}
+    except Exception:  # noqa: BLE001
+        advice_counts = {}
+    cq_facts = _cq_facts(engine, cq_identity, cq_seed)
+    session_count = len(session_items)
+
+    cards: list[dict] = []
+    total_agent_events = 0
+    anonymous_events = 0
+
+    # ① 具名智能体 / ③ 匿名通道桶 / 隐藏的 human/system/cli/test/other
+    for bucket in buckets.values():
+        kind = bucket["kind"]
+        if kind == "anonymous":
+            continue  # 稍后单独生成，保证排序与占比一致
+        recent = _latest_ts(bucket["ts"])
+        trace_total = len(bucket["events"])
+        role = _role_for(bucket["actor"]) if kind != "named" else _role_for(bucket["actor"])
+        third = _agent_third_metric(
+            role,
+            extraction_stats=extraction_stats,
+            advice_counts=advice_counts,
+            cq_facts=cq_facts,
+            session_count=session_count,
+        )
+        default_hidden = bool(bucket["default_hidden"])
+        hidden_reason = bucket["hidden_reason"]
+        hidden_group = bucket["hidden_group"]
+        # AU 没有智能体卡：自报裁定放行岗的 agent 卡默认隐藏。
+        if kind == "named" and role and not role.get("has_agent_card", True):
+            default_hidden = True
+            hidden_reason = "裁定放行岗（AU）不可委托：无智能体卡，指标挂 human 留痕"
+            hidden_group = "non_delegable"
+        metrics, _ = _make_metrics(
+            recent_at=recent, trace_total=trace_total, third=third,
+        )
+        card_kind = "agent" if kind == "named" else (
+            "hidden" if kind in {"human", "system", "cli", "test", "other"} else kind
+        )
+        card = {
+            "kind": "agent" if bucket is not None and bucket["kind"] == "named" else "hidden",
+            "identity_kind": kind,
+            "id": f"{kind}:{bucket['key']}",
+            "name": bucket["name"],
+            "actor": bucket["actor"],
+            "actor_type": bucket["actor_type"],
+            "role": _role_view(role),
+            "role_label": role["name"] if role else "",
+            "default_hidden": default_hidden,
+            "hidden_reason": hidden_reason,
+            "hidden_group": hidden_group,
+            "metrics": metrics,
+            "recent_at": recent,
+            "trace_total": trace_total,
+            "third_metric": third,
+            "sources": sorted(bucket["sources"]),
+            "event_counts": _count_events(bucket["events"]),
+            "capability_cards": list(role.get("capability_cards") or []) if role else [],
+        }
+        if kind == "named":
+            total_agent_events += trace_total
+            if card["kind"] == "agent":
+                card["title"] = bucket["name"]
+        cards.append(card)
+
+    # ② MCP 会话未投产 / 已投产
+    for session in session_items:
+        if not isinstance(session, dict):
+            continue
+        session_id = _safe_str(session.get("session_id"))
+        client_name = _safe_str(session.get("client_name"))
+        write_actions = int(session.get("write_actions") or 0)
+        tool_calls = int(session.get("tool_calls") or 0)
+        last_seen = _safe_str(session.get("last_seen_at") or session.get("initialized_at"))
+        hidden = is_test_residue(client_name) or is_test_residue(session_id)
+        role = _role_for(client_name)
+        third = _third_metric(
+            "write_actions",
+            "写入动作",
+            write_actions,
+            display=f"{write_actions}（{'未投产' if write_actions == 0 else '已投产'}）",
+            source="mcp_sessions.write_actions",
+            available=True,
+        )
+        metrics, _ = _make_metrics(
+            recent_at=last_seen or None,
+            trace_total=tool_calls,
+            third=third,
+        )
+        cards.append({
+            "kind": "session",
+            "identity_kind": "session",
+            "id": f"session:{session_id}",
+            "name": client_name or f"MCP 会话 {session_id[:8]}",
+            "actor": "",
+            "actor_type": "session",
+            "role": _role_view(role),
+            "role_label": role["name"] if role else "",
+            "default_hidden": bool(hidden),
+            "hidden_reason": "测试残留（verify-* / test* 等）" if hidden else "",
+            "hidden_group": "test" if hidden else "",
+            "metrics": metrics,
+            "recent_at": last_seen or None,
+            "trace_total": tool_calls,
+            "third_metric": third,
+            "sources": ["mcp_sessions"],
+            "capability_cards": list(role.get("capability_cards") or []) if role else [],
+            "status": "idle" if write_actions == 0 else "active",
+            "production": write_actions > 0,
+            "status_label": "未投产（initialize 登记、零写动作）" if write_actions == 0 else "已投产（已有写动作）",
+            "session": {
+                "session_id": session_id,
+                "client_name": client_name,
+                "client_version": _safe_str(session.get("client_version")),
+                "protocol_version": _safe_str(session.get("protocol_version")),
+                "endpoint": _safe_str(session.get("endpoint")),
+                "transport": _safe_str(session.get("transport")),
+                "domain": _safe_str(session.get("domain")),
+                "initialized_at": _safe_str(session.get("initialized_at")),
+                "last_seen_at": _safe_str(session.get("last_seen_at")),
+                "tool_calls": tool_calls,
+                "write_actions": write_actions,
+                "last_tool": _safe_str(session.get("last_tool")),
+            },
+        })
+
+    # ④ 手工指令（extraction provenance 留痕）
+    for extractor, info in sorted(manifest_map.items()):
+        hidden = is_test_residue(extractor)
+        role = _role_for(extractor)
+        recent = _latest_ts(info["ts"])
+        count = int(info["count"])
+        third = _third_metric(
+            "extract_count",
+            "抽取原料数",
+            count,
+            display=str(count),
+            source="extraction.provenance.extractor",
+            available=True,
+        )
+        metrics, _ = _make_metrics(recent_at=recent, trace_total=count, third=third)
+        cards.append({
+            "kind": "manual",
+            "identity_kind": "manual",
+            "id": f"manual:{extractor.lower()}",
+            "name": extractor,
+            "actor": extractor,
+            "actor_type": "manual",
+            "role": _role_view(role),
+            "role_label": role["name"] if role else "",
+            "default_hidden": bool(hidden),
+            "hidden_reason": "测试残留（verify-* / test* 等）" if hidden else "",
+            "hidden_group": "test" if hidden else "",
+            "metrics": metrics,
+            "recent_at": recent,
+            "trace_total": count,
+            "third_metric": third,
+            "sources": ["extraction_provenance"],
+            "capability_cards": list(role.get("capability_cards") or []) if role else [],
+            "hint": "手工指令 / 脚本在抽取 provenance.extractor 留痕。",
+        })
+
+    # ③ 匿名通道桶（存在即列出）
+    if anonymous_item is not None:
+        recent = _latest_ts(anonymous_item["ts"])
+        trace_total = len(anonymous_item["events"])
+        anonymous_events = trace_total
+        total_agent_events += trace_total
+        ratio = round(anonymous_events / total_agent_events, 4) if total_agent_events else None
+        third = _third_metric(
+            "anonymous_ratio",
+            "未归因占比",
+            ratio,
+            display=_display_pct(ratio),
+            source="anonymous_events / agent_events",
+            available=ratio is not None,
+        )
+        metrics, _ = _make_metrics(recent_at=recent, trace_total=trace_total, third=third)
+        cards.append({
+            "kind": "anonymous",
+            "identity_kind": "anonymous",
+            "id": "anonymous",
+            "name": "匿名通道（mcp）",
+            "actor": "",
+            "actor_type": "agent",
+            "role": None,
+            "role_label": "",
+            "default_hidden": False,
+            "hidden_reason": "",
+            "hidden_group": "",
+            "metrics": metrics,
+            "recent_at": recent,
+            "trace_total": trace_total,
+            "third_metric": third,
+            "anonymous_events": anonymous_events,
+            "anonymous_ratio": ratio,
+            "anonymous_ratio_display": _display_pct(ratio),
+            "sources": sorted(anonymous_item["sources"]),
+            "capability_cards": [],
+            "hint": (
+                "写操作未自报 actor，回落到默认通道 mcp。补齐方式：调用写工具时带上 "
+                "actor（如 guanjia / chutiguan / zhishihuoqu）；后续留痕会自动归因到具名智能体卡，"
+                "历史匿名事件仅做占比呈现，不迁移、不改写账本。"
+            ),
+        })
+
+    # ⑤ 空态引导（非身份卡）：没有任何可见身份卡时出现
+    visible_cards = [
+        card for card in cards
+        if not card.get("default_hidden") and card.get("kind") != "hidden"
+    ]
+    if not visible_cards:
+        third = _third_metric("third", "第三指标", None, source="尚未接入")
+        metrics, _ = _make_metrics(recent_at=None, trace_total=0, third=third)
+        cards.append({
+            "kind": "empty",
+            "identity_kind": "empty",
+            "id": "empty",
+            "name": "尚未接入智能体",
+            "actor": "",
+            "actor_type": "",
+            "role": None,
+            "role_label": "",
+            "default_hidden": False,
+            "hidden_reason": "",
+            "hidden_group": "",
+            "metrics": metrics,
+            "recent_at": None,
+            "trace_total": 0,
+            "third_metric": third,
+            "sources": [],
+            "capability_cards": [],
+            "non_identity": True,
+            "message": "尚无智能体连接或留痕：在接入向导复制 MCP 配置，或先把能力卡示例指令交给外部智能体。",
+        })
+
+    # 排序：可见卡（agent → session → manual → anonymous）在前，空态最后，隐藏卡在后。
+    order = {"agent": 0, "session": 1, "manual": 2, "anonymous": 3, "empty": 4, "hidden": 5}
+    cards.sort(key=lambda item: (
+        order.get(item.get("kind"), 9),
+        -int(item.get("trace_total") or 0),
+        str(item.get("id") or ""),
+    ))
+
+    # 过滤后可见/隐藏统计
+    hidden_cards = [card for card in cards if card.get("default_hidden")]
+    visible_ids = [card for card in cards if not card.get("default_hidden")]
+    recent_all = _latest_ts([
+        str(card.get("recent_at") or "") for card in cards if card.get("recent_at")
+    ])
+    trace_total_all = sum(int(card.get("trace_total") or 0) for card in cards if card.get("kind") != "empty")
+    if not cards or (len(cards) == 1 and cards[0].get("kind") == "empty"):
+        trace_total_all = 0
+        recent_all = None
+
+    # 只有 human/system 留痕时，human 指标（AU 的指标挂这里）
+    human_buckets = [item for item in buckets.values() if item["kind"] == "human"]
+    human_recent = _latest_ts([ts for item in human_buckets for ts in item["ts"]])
+    human_total = sum(len(item["events"]) for item in human_buckets)
+
+    roles_view = []
+    for role in ROLE_DEFS:
+        roles_view.append({
+            "code": role["code"],
+            "name": role["name"],
+            "aliases": list(role["aliases"]),
+            "has_agent_card": bool(role.get("has_agent_card", True)),
+            "non_delegable": bool(role.get("non_delegable", False)),
+            "capability_cards": list(role.get("capability_cards") or []),
+            "responsibility": role["responsibility"],
+        })
+
+    sessions_sorted = sorted(
+        session_items,
+        key=lambda item: str(item.get("initialized_at") or ""),
+        reverse=True,
+    )
+    actor_convention = (
+        "写工具 actor 用小写字母开头、最长 32 位 [a-z0-9_-]，例如 guanjia / chutiguan / "
+        "zhishihuoqu；留空回落 mcp（匿名通道桶）。"
+    )
+    wizard = {
+        "steps": [
+            {
+                "id": "connect",
+                "order": 1,
+                "title": "复制 MCP 配置",
+                "description": "把双端点配置写入外部智能体的 MCP 客户端；actor 按岗位代号命名。",
+                "mcp": mcp_config,
+                "actor_convention": actor_convention,
+            },
+            {
+                "id": "verify",
+                "order": 2,
+                "title": "连接验证",
+                "description": "启用 MCP 后客户端会发 initialize；会话登记亮灯即连接成功（不落任务台账）。",
+                "sessions": sessions_sorted,
+                "sessions_count": len(sessions_sorted),
+            },
+            {
+                "id": "first_task",
+                "order": 3,
+                "title": "第一单",
+                "description": "复制一段能力卡示例指令给外部智能体试跑；教学演示不落账、不生成任务实例。",
+                "example_prompt": "",
+                "example_prompt_hint": "打开能力卡复制示例指令；产物经既有通道回流，裁定留痕在账本。",
+            },
+        ],
+    }
+
+    return {
+        "version": 1,
+        "domain": domain_name,
+        "display_name": display_name,
+        "imported": bool(imported),
+        "generated_at": _now(),
+        "replayable": True,
+        "empty": not visible_cards or all(card.get("kind") == "empty" for card in visible_cards),
+        "summary": {
+            "total": len(cards),
+            "visible": len(visible_ids),
+            "hidden": len(hidden_cards),
+            "named_agents": sum(1 for card in cards if card.get("kind") == "agent"),
+            "sessions": len(session_items),
+            "idle_sessions": sum(
+                1 for card in cards
+                if card.get("kind") == "session" and not card.get("default_hidden")
+                and card.get("status") == "idle"
+            ),
+            "manual": sum(1 for card in cards if card.get("kind") == "manual"),
+            "anonymous": 1 if anonymous_item is not None else 0,
+            "anonymous_events": anonymous_events,
+            "agent_events": total_agent_events,
+            "anonymous_ratio": (
+                round(anonymous_events / total_agent_events, 4)
+                if total_agent_events else None
+            ),
+            "anonymous_ratio_display": _display_pct(
+                anonymous_events / total_agent_events if total_agent_events else None
+            ),
+            "recent_at": recent_all,
+            "recent_at_display": recent_all or "—",
+            "trace_total": trace_total_all,
+            "trace_total_display": str(trace_total_all),
+        },
+        "metrics": {
+            "recent_at": recent_all,
+            "recent_at_display": recent_all or "—",
+            "trace_total": trace_total_all,
+            "trace_total_display": str(trace_total_all),
+        },
+        "human": {
+            "recent_at": human_recent,
+            "recent_at_display": human_recent or "—",
+            "trace_total": human_total,
+            "trace_total_display": str(human_total),
+            "note": "裁定放行岗（AU）没有智能体卡；裁定与放行指标挂在 human 留痕上。",
+        },
+        "cards": cards,
+        "roles": roles_view,
+        "actor_convention": actor_convention,
+        "mcp": mcp_config,
+        "wizard": wizard,
+    }
+
+
+def _count_events(events: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for event in events:
+        key = str(event or "")
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+__all__ = [
+    "ANONYMOUS_ACTORS",
+    "ROLE_DEFS",
+    "build_agents",
+    "classify_actor",
+    "home_status",
+    "is_test_residue",
+]

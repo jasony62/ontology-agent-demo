@@ -36,6 +36,13 @@ const STATUS_LABELS: Record<string, string> = {
   failed: '转换失败',
 };
 
+const STATUS_FILTERS: Array<{ value: string; label: string }> = [
+  { value: '', label: '全部状态' },
+  { value: 'native', label: '原文直读' },
+  { value: 'converted', label: '已转换' },
+  { value: 'failed', label: '转换失败' },
+];
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -74,6 +81,20 @@ function parseMaterialHash(): string {
 
 function materialHash(fileId: string): string {
   return fileId ? `#materials/${encodeURIComponent(fileId)}` : '#materials';
+}
+
+/** #632：首页徽标「资料转换失败」深链 `#materials?status=failed` 的状态筛选。 */
+function parseMaterialStatus(): string {
+  const hash = String(window.location.hash || '');
+  if (!hash.startsWith('#materials')) return '';
+  const queryIndex = hash.indexOf('?');
+  if (queryIndex < 0) return '';
+  const status = new URLSearchParams(hash.slice(queryIndex + 1)).get('status') || '';
+  return STATUS_FILTERS.some((item) => item.value === status) ? status : '';
+}
+
+function materialsStatusHash(status: string): string {
+  return status ? `#materials?status=${encodeURIComponent(status)}` : '#materials';
 }
 
 function errorDetail(err: unknown): Record<string, unknown> {
@@ -130,6 +151,7 @@ export default function MaterialsPage() {
   const [listError, setListError] = useState('');
   const [view, setView] = useState<PageView>(() => parsePageView());
   const [selectedId, setSelectedId] = useState<string>(() => parseMaterialHash());
+  const [statusFilter, setStatusFilter] = useState<string>(() => parseMaterialStatus());
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [promptsOpen, setPromptsOpen] = useState(false);
 
@@ -157,21 +179,24 @@ export default function MaterialsPage() {
     setListLoading(true);
     setListError('');
     try {
-      const res = await api.materialsList();
+      const res = await api.materialsList({ status: statusFilter });
       const list = res.materials ?? [];
       setItems(list);
       setDomain(res.domain || '');
       setEpoch(res.epoch || '');
       if (list.length > 0 && !parseMaterialHash() && window.innerWidth > 900) {
         setSelectedId(list[0].file_id);
-        window.history.replaceState(null, '', materialHash(list[0].file_id));
+        // 带状态筛选深链时保留 `?status=`，不把筛选视图改写成单份资料深链
+        if (!statusFilter) {
+          window.history.replaceState(null, '', materialHash(list[0].file_id));
+        }
       }
     } catch (err) {
       setListError(describeError(err));
     } finally {
       setListLoading(false);
     }
-  }, []);
+  }, [statusFilter]);
 
   useEffect(() => {
     if (view === 'materials') void loadList();
@@ -185,12 +210,24 @@ export default function MaterialsPage() {
       if (hash !== '#materials' && !hash.startsWith('#materials/')) return;
       const nextView = parsePageView();
       setView(nextView);
+      setStatusFilter(nextView === 'extracts' ? '' : parseMaterialStatus());
       setSelectedId(nextView === 'extracts' ? '' : parseMaterialHash());
       setConfirmDeleteId(null);
       setFeedback(null);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const changeStatusFilter = useCallback((next: string) => {
+    setStatusFilter(next);
+    setSelectedId('');
+    setContent(null);
+    setContentError('');
+    const nextHash = materialsStatusHash(next);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
   }, []);
 
   const switchView = useCallback((next: PageView) => {
@@ -514,6 +551,18 @@ export default function MaterialsPage() {
       ) : (
       <div className={`materials-layout${selectedId ? ' has-selection' : ''}`}>
         <aside className="materials-side panel">
+          <label className="field materials-status-filter">
+            <span className="field-label">转换状态</span>
+            <select
+              aria-label="资料状态筛选"
+              value={statusFilter}
+              onChange={(event) => changeStatusFilter(event.target.value)}
+            >
+              {STATUS_FILTERS.map((item) => (
+                <option key={item.value} value={item.value}>{item.label}</option>
+              ))}
+            </select>
+          </label>
           <form className="materials-search" onSubmit={runSearch}>
             <input
               aria-label="搜索资料"

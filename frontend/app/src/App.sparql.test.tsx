@@ -46,6 +46,8 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  // #632：默认落地页改为 #home；这些用例验证图谱页 SPARQL，显式进入 #graph。
+  window.history.replaceState(null, '', '#graph');
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
 });
 

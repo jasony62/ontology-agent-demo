@@ -29,7 +29,7 @@
 | ---- | ---- | ---- |
 | **OWL 2 RL 推理引擎** | 加载 OWL 本体并物化推理；SPARQL / 类层次 / 个体 / 属性查询 | `scripts/query.py classes --local` |
 | **业务规则 R1 / R2 / R2a / R2b / R5 / R6** | 能力匹配、任务委派、认证有效期、担责判定、人工介入、双人复核与复核候选；R4 合规冲突由适配器在分配时校验。规则层可审查、可改口径，输出可解释推导链 | `make demo` |
-| **REST API** | 126 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / 语义抽取与原料评分 / 人机协同入口（首页状态 / 智能体名册 / 能力卡）/ OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
+| **REST API** | 127 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / 语义抽取与原料评分 / 人机协同入口（首页状态 / 智能体名册 / 能力卡）/ OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
 | **资料管理** | 领域包 `materials/` 资产：docx / html / xlsx / csv / pdf 转 Markdown、txt / md / sql / json 原文直读；sha256 幂等、关键词检索、台账与生命周期协同（重装保留） | 页头「资料」/ `ontologyctl materials --help` |
 | **语义抽取与原料评分** | 资料 → 待审原料（七字段骨架 + evidence 原文定位 + payload 子 schema）→ 人审工作台（五态筛选 / evidence ⇄ payload 对照 / stale 三处置 / 批量流转）→ 建议；五维双层评分与三级标签仅预填分流，人工可改判并留痕 | 页头「资料 → 原料审核」/ `ontologyctl extraction --help` |
 | **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）与 `/mcp/cq`（CQ 18），合计 58，智能体（豆包等）一行配置接入 | `make mcp` |

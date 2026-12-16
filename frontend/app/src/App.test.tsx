@@ -101,10 +101,10 @@ describe('资料页第四页签（#622）', () => {
     await renderAt('#materials');
 
     expect(container!.querySelector('.materials-page')).toBeTruthy();
-    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料管理');
+    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料');
     const nav = container!.querySelector('.app-nav')!;
-    expect([...nav.querySelectorAll('button')].map((b) => b.textContent)).toContain('资料');
-    expect(nav.querySelector('button.active')?.textContent).toBe('资料');
+    expect([...nav.querySelectorAll('a')].map((b) => b.textContent)).toContain('资料');
+    expect(nav.querySelector('a.active')?.textContent).toBe('资料');
   });
 
   it('#materials/mat_0001 深链冷启动打开资料页并请求该资料正文', async () => {
@@ -138,7 +138,7 @@ describe('资料页第四页签（#622）', () => {
     act(() => entry.click());
     await flush();
     expect(container!.querySelector('.materials-page')).toBeTruthy();
-    expect(window.location.hash).toBe('#materials');
+    expect(window.location.hash).toBe('#/materials');
   });
 });
 
@@ -150,11 +150,12 @@ describe('人机协同入口（#632）', () => {
 
     expect(container!.querySelector('.home-page')).toBeTruthy();
     const nav = container!.querySelector('.app-nav')!;
-    expect([...nav.querySelectorAll('button')].map((b) => b.textContent)).toContain('首页');
-    expect(nav.querySelector('button.active')?.textContent).toBe('首页');
+    expect([...nav.querySelectorAll('a')].map((b) => b.textContent)).toContain('概览');
+    expect(nav.querySelector('a.active')?.textContent).toBe('概览');
     const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
     expect(urls.some((url) => url.endsWith('/api/home/status'))).toBe(true);
     expect(urls.some((url) => url.endsWith('/api/domains/current/capability-cards'))).toBe(true);
+    expect(urls.some((url) => url.includes('/api/home/activity'))).toBe(true);
   });
 
   it('#agents 冷启动进智能体名册并请求名册投影', async () => {
@@ -164,7 +165,9 @@ describe('人机协同入口（#632）', () => {
 
     expect(container!.querySelector('.agents-page')).toBeTruthy();
     expect(container!.querySelector('.home-page')).toBeNull();
-    expect(container!.querySelector('.app-nav button.active')?.textContent).toBe('智能体名册');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('接入');
+    expect(container!.querySelector('.page-header h2')?.textContent).toBe('接入');
+    expect(container!.querySelector('.view-tab.active')?.textContent).toBe('名册');
     const urls = fetchMock.mock.calls.map((call) => String((call as unknown as [string])[0]));
     expect(urls.some((url) => url.endsWith('/api/agents'))).toBe(true);
   });
@@ -173,7 +176,8 @@ describe('人机协同入口（#632）', () => {
     await renderAt('#graph');
 
     expect(container!.querySelector('.home-page')).toBeNull();
-    expect(container!.querySelector('.app-nav button.active')?.textContent).toBe('图谱工作台');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('本体');
+    expect(container!.querySelector('.page-header h2')?.textContent).toBe('本体');
   });
 
   it('#graph?advice=pending 打开建议面板并按审核态 pending 请求列表', async () => {
@@ -272,5 +276,92 @@ describe('版本信息（#401）', () => {
     act(() => close.click());
     await flush();
     expect(container!.querySelector('.about-dialog')).toBeNull();
+  });
+});
+
+describe('五对象信息架构（#637）', () => {
+  it('一级导航固定五项，当前对象高亮并带 aria-current，标题同步为「视图 · 领域 · 本体图谱工作台」', async () => {
+    await renderAt('#/overview');
+
+    const nav = container!.querySelector('.app-nav')!;
+    const links = [...nav.querySelectorAll('a')];
+    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '接入']);
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/access/roster',
+    ]);
+    expect(nav.querySelector('a.active')?.textContent).toBe('概览');
+    expect(nav.querySelector('a.active')?.getAttribute('aria-current')).toBe('page');
+    expect(container!.querySelector('.page-header h2')?.textContent).toBe('概览');
+    expect(document.title).toBe('概览 · — · 本体图谱工作台');
+  });
+
+  it('点击一级导航切到本体，push 规范地址并渲染对象壳与共享 Tabs', async () => {
+    await renderAt('#/overview');
+
+    const ontologyLink = [...container!.querySelectorAll<HTMLAnchorElement>('.app-nav a')]
+      .find((link) => link.textContent === '本体')!;
+    await act(async () => { ontologyLink.click(); });
+    await flush();
+
+    expect(window.location.hash).toBe('#/ontology/graph');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('本体');
+    expect(container!.querySelector('.page-header h2')?.textContent).toBe('本体');
+    const tabs = [...container!.querySelectorAll<HTMLButtonElement>('.ontology-tabs [role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['图谱', '编辑', '改进建议', '质量', '说明']);
+    expect(tabs.find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent).toBe('图谱');
+    expect(document.title).toBe('图谱 · — · 本体图谱工作台');
+  });
+
+  it.each([
+    ['#/ontology/quality', '本体', '质量', '.ontology-quality-view', '质量 · — · 本体图谱工作台'],
+    ['#/ontology/guide', '本体', '说明', '.ontology-guide-view', '说明 · — · 本体图谱工作台'],
+    ['#/materials/extracts?status=raw', '资料', '原料审核', '.materials-page', '原料审核 · — · 本体图谱工作台'],
+    ['#/cq/cases', 'CQ', '题目', '.cq-page', '题目 · — · 本体图谱工作台'],
+    ['#/access/roles', '接入', '岗位', '.agents-page', '岗位 · — · 本体图谱工作台'],
+    ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体图谱工作台'],
+  ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
+    await renderAt(hash);
+
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe(navLabel);
+    expect(container!.querySelector(`${selector}`)).toBeTruthy();
+    expect(container!.querySelector('.view-tab.active')?.textContent).toBe(tabLabel);
+    expect(document.title).toBe(title);
+  });
+
+  it('#/cq/overview 作为别名打开 CQ 概览', async () => {
+    await renderAt('#/cq/overview');
+
+    expect(container!.querySelector('.cq-page')).toBeTruthy();
+    expect(container!.querySelector('.cq-tab.active')?.textContent).toBe('概览');
+    expect(container!.querySelector('.cq-overview')).toBeTruthy();
+    expect(document.title).toBe('概览 · — · 本体图谱工作台');
+  });
+
+  it.each([
+    ['#home', '#/overview', '.home-page'],
+    ['#graph', '#/ontology/graph', '.graph-view, .ontology-graph-view'],
+    ['#graph?advice=pending', '#/ontology/advice?review=pending', '.ontology-advice-view'],
+    ['#guide', '#/ontology/guide', '.ontology-guide-view'],
+    ['#agents', '#/access/roster', '.agents-page'],
+    ['#cq/training', '#/cq/training', '.cq-page'],
+    ['#materials?status=failed', '#/materials?status=failed', '.materials-page'],
+  ])('旧地址 %s 一次性规范化为 %s 并保留 query', async (legacy, canonical, selector) => {
+    await renderAt(legacy);
+
+    expect(window.location.hash).toBe(canonical);
+    expect(container!.querySelector(selector)).toBeTruthy();
+  });
+
+  it('未知地址显示 404 视图与返回概览入口，不静默回首页', async () => {
+    await renderAt('#/nope?x=1');
+
+    const page = container!.querySelector('.not-found-page');
+    expect(page).toBeTruthy();
+    expect(page!.textContent).toContain('#/nope?x=1');
+    expect(page!.textContent).toContain('404');
+    const back = page!.querySelector<HTMLAnchorElement>('a[href="#/overview"]');
+    expect(back).toBeTruthy();
+    expect(container!.querySelector('.app-nav a.active')).toBeNull();
+    expect(document.title).toBe('未找到页面 · — · 本体图谱工作台');
   });
 });

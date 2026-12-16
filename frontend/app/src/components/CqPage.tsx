@@ -27,7 +27,9 @@ import CqDemoPanel from './CqDemoPanel';
 import HelpTip from './HelpTip';
 import TechDetails from './TechDetails';
 import NewContentBanner from './NewContentBanner';
-import CopyBlock, { pretty } from './CopyBlock';
+import CopyBlock from './CopyBlock';
+import ViewTabs from './ViewTabs';
+import { canonicalizeHash, navigate, routeHash } from '../lib/routes';
 import useContentProbe from '../hooks/useContentProbe';
 
 // 处置动作的屏上名；后端 label 仍是「修改」，所有出口统一走这里。
@@ -100,35 +102,37 @@ const CASE_WRITE_FIELDS = ['id', 'cq', 'expected_type', 'status', 'requirement',
 type CqTabName = 'overview' | 'cases' | 'training';
 
 /** #290 / #292：视图与搜索词都在 hash 里，刷新 / 分享 / 前进后退都保持。
- * #632：`gap` 深链（首页徽标 `#cq/cases?gap=未通过`）同样从 hash 恢复。 */
+ * #632：`gap` 深链同样从 hash 恢复。
+ * #637：规范地址 `#/cq`、`#/cq/cases`、`#/cq/training`；旧 `#cq*` 经兼容层映射。 */
 function parseCqHash(): { tab: CqTabName; query: string; gap: string } {
   const hash = String(window.location.hash || '');
-  const raw = hash.replace(/^#cq\/?/, '');
-  const [segment, search = ''] = raw.split('?');
-  const tab: CqTabName = segment === 'training'
-    ? 'training'
-    : segment === 'cases'
-      ? 'cases'
-      : segment === 'overview'
-        ? 'overview'
-        // #389：真实入口 `#cq` 默认进概览；仅在没有 #cq 的独立渲染（测试）里保留题目视图
-        : hash.startsWith('#cq') ? 'overview' : 'cases';
+  if (!hash || hash === '#' || hash === '#/' || hash === '/') {
+    // 独立渲染（旧测试）没有 hash 时保持题目视图；App 冷启动空 hash 会先规范化到概览。
+    return { tab: 'cases', query: '', gap: '' };
+  }
+  const canonical = canonicalizeHash(hash);
+  const raw = canonical.slice(1);
+  const [path, search = ''] = raw.split('?');
+  let tab: CqTabName;
+  if (path === '/cq' || path === '/cq/' || path === '/cq/overview') tab = 'overview';
+  else if (path === '/cq/training') tab = 'training';
+  else if (path === '/cq/cases') tab = 'cases';
+  else return { tab: 'cases', query: '', gap: '' };
   const params = new URLSearchParams(search);
   return { tab, query: params.get('q') || '', gap: params.get('gap') || '' };
 }
 
 function cqHash(tab: CqTabName, query: string, gap = ''): string {
   const base = tab === 'training'
-    ? '#cq/training'
+    ? '/cq/training'
     : tab === 'overview'
-      ? '#cq/overview'
-      : '#cq/cases';
-  const params = new URLSearchParams();
+      ? '/cq'
+      : '/cq/cases';
   const trimmed = query.trim();
-  if (trimmed) params.set('q', trimmed);
-  if (tab === 'cases' && gap) params.set('gap', gap);
-  const suffix = params.toString();
-  return suffix ? `${base}?${suffix}` : base;
+  return routeHash(base, {
+    q: trimmed || null,
+    gap: tab === 'cases' ? (gap || null) : null,
+  });
 }
 
 // #466：轮次结束结论的人话；与后端 ROUND_OUTCOMES 一一对应。
@@ -291,11 +295,12 @@ export default function CqPage() {
     onChanged: () => setNewContent(true),
   });
 
-  const selectTab = useCallback((next: CqTabName) => {
+  const selectTab = useCallback((next: CqTabName, gapOverride?: string | null) => {
+    const gap = gapOverride !== undefined ? (gapOverride || '') : (gapFilter || '');
     setTab(next);
-    const nextHash = cqHash(next, query, gapFilter || '');
-    if (window.location.hash !== nextHash) {
-      window.history.pushState(null, '', nextHash);
+    const nextHash = cqHash(next, query, gap);
+    if (canonicalizeHash(window.location.hash) !== nextHash) {
+      navigate(nextHash);
     }
   }, [query, gapFilter]);
 
@@ -314,7 +319,7 @@ export default function CqPage() {
 
   const updateQuery = (next: string) => {
     setQuery(next);
-    window.history.replaceState(null, '', cqHash(tab, next, gapFilter || ''));
+    navigate(cqHash(tab, next, gapFilter || ''), { replace: true });
   };
 
   useEffect(() => {
@@ -962,7 +967,7 @@ export default function CqPage() {
 
   return (
     <div className="cq-page" ref={pageRef}>
-      <div className="cq-toolbar">
+      <div className="cq-toolbar cq-toolbar-ia">
         <div className="cq-toolbar-main">
           <h2>
             CQ 集
@@ -971,76 +976,49 @@ export default function CqPage() {
               › {tab === 'training' ? '训练' : tab === 'overview' ? '概览' : '题目'}
             </span>
           </h2>
+          <ViewTabs
+            className="cq-tabs"
+            tabClassName="cq-tab"
+            idPrefix="cq-tab"
+            ariaLabel="CQ 集视图"
+            active={tab === 'training' ? 'cq-training' : tab === 'overview' ? 'cq-overview' : 'cq-cases'}
+            onSelect={(key) => selectTab(key === 'cq-overview' ? 'overview' : key === 'cq-training' ? 'training' : 'cases')}
+            items={[
+              { key: 'cq-overview', label: '概览' },
+              { key: 'cq-cases', label: '题目' },
+              { key: 'cq-training', label: '训练' },
+            ]}
+          />
         </div>
         <div className="cq-toolbar-actions">
-          <div className="cq-tool-group">
-            <span className="cq-tool-group-label">视图</span>
-            <div className="cq-tabs" role="tablist" aria-label="CQ 集视图">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'overview'}
-                className={`cq-tab${tab === 'overview' ? ' active' : ''}`}
-                onClick={() => selectTab('overview')}
-              >
-                概览
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'cases'}
-                className={`cq-tab${tab === 'cases' ? ' active' : ''}`}
-                onClick={() => selectTab('cases')}
-              >
-                题目
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'training'}
-                className={`cq-tab${tab === 'training' ? ' active' : ''}`}
-                onClick={() => selectTab('training')}
-              >
-                训练
-              </button>
-            </div>
-          </div>
-          {/* #351 / #389：术语说明只在概览出现，题目 / 训练保持工具行精简 */}
-          {tab === 'overview' && (
-            <div className="cq-tool-group">
-              <span className="cq-tool-group-label">帮助</span>
-              <button type="button" className="btn link" onClick={() => setShowGlossary((value) => !value)}>
-                {showGlossary ? '收起术语说明' : '术语说明'}
-              </button>
-            </div>
-          )}
           {tab === 'cases' && (
             <>
-              <div className="cq-tool-group">
-                <span className="cq-tool-group-label">出题</span>
-                <button type="button" className="btn secondary" onClick={() => setShowPrompts(true)}>
-                  出题配置
+              <div className="cq-tool-group writes cq-primary-actions">
+                <span className="cq-tool-group-label">主操作</span>
+                <button
+                  id="cq-step-create"
+                  type="button"
+                  className="btn secondary"
+                  disabled={busy != null}
+                  onClick={() => setEditing({ mode: 'create', draft: { cq: '', status: 'draft', expected_type: 'retrieval' } })}
+                >
+                  新增题目
                 </button>
-              </div>
-              <div className="cq-tool-group">
-                <span className="cq-tool-group-label">技术</span>
-                <label className="cq-tech-switch" title="显示 SPARQL、内部枚举与证据原文；状态会记住">
-                  <input
-                    type="checkbox"
-                    checked={showTech}
-                    onChange={(event) => toggleTech(event.target.checked)}
-                  />
-                  显示技术细节
-                </label>
-              </div>
-              <div className="cq-tool-group readonly">
-                <span className="cq-tool-group-label">只读工具</span>
-                <button type="button" className="btn secondary" onClick={() => void refreshFromProbe()} disabled={loading || busy != null}>
-                  刷新
-                </button>
-                <button type="button" className="btn secondary" onClick={() => void toggleAudit()}>
-                  {showAudit ? '收起变更记录' : '变更记录'}
-                </button>
+                {!evaluationFresh && !delivery?.verdict?.startsWith('尚未评估') && (
+                  <button
+                    id="cq-step-run"
+                    type="button"
+                    className="btn"
+                    onClick={() => void runRegression()}
+                    disabled={busy != null || !summary || summary.total === 0
+                      || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
+                    title={preflight.total > 0 && preflight.noAssertion === preflight.total
+                      ? '所有题都没有回归断言，先补断言再评估'
+                      : ''}
+                  >
+                    {busy === 'run' ? '评估中…' : '跑一轮评估'}
+                  </button>
+                )}
                 <details className="cq-export-menu">
                   <summary className="btn secondary">导出 ▾</summary>
                   <div className="cq-export-list">
@@ -1059,66 +1037,119 @@ export default function CqPage() {
                   </div>
                 </details>
               </div>
-              <div className="cq-tool-group writes">
-                <span className="cq-tool-group-label">写操作</span>
-                <button
-                  id="cq-step-create"
-                  type="button"
-                  className="btn secondary"
-                  disabled={busy != null}
-                  onClick={() => setEditing({ mode: 'create', draft: { cq: '', status: 'draft', expected_type: 'retrieval' } })}
-                >
-                  新增题目
-                </button>
-                <label className="btn secondary cq-import">
-                    导入 JSON
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={(event) => {
-                        void importFile(event.target.files?.[0] ?? null);
-                        event.target.value = '';
-                      }}
-                    />
-                </label>
-                {!evaluationFresh && !delivery?.verdict?.startsWith('尚未评估') && (
-                  <>
-                    <button
-                      id="cq-step-run"
-                      type="button"
-                      className="btn"
-                      onClick={() => void runRegression()}
-                      disabled={busy != null || !summary || summary.total === 0
-                        || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
-                      title={preflight.total > 0 && preflight.noAssertion === preflight.total
-                        ? '所有题都没有回归断言，先补断言再评估'
-                        : ''}
-                    >
-                      {busy === 'run' ? '评估中…' : '跑一轮评估'}
+              <details className="cq-more-menu">
+                <summary className="btn secondary">更多 ▾</summary>
+                <div className="cq-more-panel">
+                  <div className="cq-tool-group">
+                    <span className="cq-tool-group-label">出题</span>
+                    <button type="button" className="btn secondary" onClick={() => setShowPrompts(true)}>
+                      出题配置
                     </button>
-                    <details className="cq-run-preflight">
-                      <summary>
-                        预检 · {preflight.total} 题
-                        {preflight.pendingReview > 0 ? ` · 待审核 ${preflight.pendingReview}` : ''}
-                      </summary>
-                      <span>
-                        无断言 {preflight.noAssertion}、未确认 {preflight.unconfirmed}
-                        {preflight.pendingReview > 0
-                          ? `、待审核 ${preflight.pendingReview}（仍会参与评估）`
-                          : ''}；
-                        会写本轮记录并更新回归通过覆盖，不改本体和题干。
-                      </span>
-                    </details>
-                  </>
-                )}
-                {evaluationFresh && (
-                  <details className="cq-run-preflight">
-                    <summary>评估有效（{formatLocalTime(evaluation?.ran_at)}）</summary>
-                    <span>无需重跑；题集或本体改动后这里会出现「重新验证」。</span>
-                  </details>
-                )}
-              </div>
+                  </div>
+                  <div className="cq-tool-group">
+                    <span className="cq-tool-group-label">技术</span>
+                    <label className="cq-tech-switch" title="显示 SPARQL、内部枚举与证据原文；状态会记住">
+                      <input
+                        type="checkbox"
+                        checked={showTech}
+                        onChange={(event) => toggleTech(event.target.checked)}
+                      />
+                      显示技术细节
+                    </label>
+                  </div>
+                  <div className="cq-tool-group readonly">
+                    <span className="cq-tool-group-label">只读工具</span>
+                    <button type="button" className="btn secondary" onClick={() => void refreshFromProbe()} disabled={loading || busy != null}>
+                      刷新
+                    </button>
+                    <button type="button" className="btn secondary" onClick={() => void toggleAudit()}>
+                      {showAudit ? '收起变更记录' : '变更记录'}
+                    </button>
+                  </div>
+                  <div className="cq-tool-group">
+                    <span className="cq-tool-group-label">数据</span>
+                    <label className="btn secondary cq-import">
+                      导入 JSON
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        onChange={(event) => {
+                          void importFile(event.target.files?.[0] ?? null);
+                          event.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="cq-tool-group">
+                    <span className="cq-tool-group-label">批量</span>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => setBatchSelected(allVisibleSelected
+                        ? new Set()
+                        : new Set(visibleCases.map(({ item, index }) => caseKey(item, index))))}
+                    >
+                      批量处置
+                    </button>
+                  </div>
+                  <div className="cq-tool-group">
+                    <span className="cq-tool-group-label">评估</span>
+                    {evaluationFresh ? (
+                      <details className="cq-run-preflight">
+                        <summary>评估有效（{formatLocalTime(evaluation?.ran_at)}）</summary>
+                        <span>无需重跑；题集或本体改动后这里会出现「重新验证」。</span>
+                      </details>
+                    ) : (
+                      <details className="cq-run-preflight">
+                        <summary>
+                          预检 · {preflight.total} 题
+                          {preflight.pendingReview > 0 ? ` · 待审核 ${preflight.pendingReview}` : ''}
+                        </summary>
+                        <span>
+                          无断言 {preflight.noAssertion}、未确认 {preflight.unconfirmed}
+                          {preflight.pendingReview > 0
+                            ? `、待审核 ${preflight.pendingReview}（仍会参与评估）`
+                            : ''}；
+                          会写本轮记录并更新回归通过覆盖，不改本体和题干。
+                        </span>
+                      </details>
+                    )}
+                  </div>
+                </div>
+              </details>
             </>
+          )}
+          {tab === 'overview' && (
+            <details className="cq-more-menu">
+              <summary className="btn secondary">更多 ▾</summary>
+              <div className="cq-more-panel">
+                <div className="cq-tool-group">
+                  <span className="cq-tool-group-label">帮助</span>
+                  <button type="button" className="btn link" onClick={() => setShowGlossary((value) => !value)}>
+                    {showGlossary ? '收起术语说明' : '术语说明'}
+                  </button>
+                </div>
+                <div className="cq-tool-group readonly">
+                  <span className="cq-tool-group-label">只读工具</span>
+                  <button type="button" className="btn secondary" onClick={() => void refreshFromProbe()} disabled={loading || busy != null}>
+                    刷新
+                  </button>
+                </div>
+              </div>
+            </details>
+          )}
+          {tab === 'training' && (
+            <details className="cq-more-menu">
+              <summary className="btn secondary">更多 ▾</summary>
+              <div className="cq-more-panel">
+                <div className="cq-tool-group readonly">
+                  <span className="cq-tool-group-label">只读工具</span>
+                  <button type="button" className="btn secondary" onClick={() => void refreshFromProbe()} disabled={loading || busy != null}>
+                    刷新
+                  </button>
+                </div>
+              </div>
+            </details>
           )}
         </div>
       </div>
@@ -1348,26 +1379,20 @@ export default function CqPage() {
             provenanceKnown={Boolean(provenance?.known)}
             onGoCases={() => selectTab('cases')}
             onGoTraining={() => selectTab('training')}
-            onGapCases={(gap) => { setGapFilter(gap); selectTab('cases'); }}
+            onGapCases={(gap) => { setGapFilter(gap); selectTab('cases', gap); }}
           />
           {/* #398：MCP 是知识不是待办，收进概览底部的折叠区，不占首屏 */}
           {mcp && (
             <details className="cq-mcp-config">
               <summary>接智能体管题（MCP · CQ 工具）</summary>
               <p className="cq-mcp-hint">
-                出题、跑回归、做裁决用的是 CQ 端点；本体推理工具请用领域页「怎么接进去」里的
-                {' '}<code>{mcp.url}</code>。本地 stdio 客户端只有一份命令，同时含两类工具。
+                出题、跑回归、做裁决用的是 CQ 端点（下面可直接复制）；本体推理工具请用领域页，
+                完整 MCP 配置见 <a href="#/access/mcp">接入 › MCP 配置</a>。本地 stdio 客户端只有一份命令，同时含两类工具。
               </p>
               <CopyBlock
-                code={pretty({
-                  mcpServers: {
-                    'ontology-agent-demo-cq': {
-                      type: 'http',
-                      url: mcp.cq_url,
-                    },
-                  },
-                })}
-                note="通用 MCP 客户端配置；字段名以客户端为准（部分客户端用 transport 替代 type）"
+                code={mcp.cq_url}
+                label="CQ MCP 端点"
+                note="只复制 CQ 端点；完整双端点配置只在「接入 › MCP 配置」维护一份"
               />
             </details>
           )}

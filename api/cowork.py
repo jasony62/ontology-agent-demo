@@ -25,6 +25,7 @@ from cq import cq_store, training_log
 from extraction import store as extraction_store
 from materials import store as materials_store
 from api import workspaces
+from ontology_plugin_sdk import process as process_sdk
 import mcp_sessions
 
 # ---------------------------------------------------------------- 岗位映射（教学层，不设绑定）
@@ -341,6 +342,322 @@ def _cq_facts(engine, cq_identity: str, cq_seed: Path | None) -> dict:
     return facts
 
 
+def _cq_pending_questions(engine, cq_identity: str, cq_seed: Path | None) -> int | None:
+    """待裁定 CQ 题数（与 CQ 概览同源：cq/lifecycle.py summary.pending_questions）。
+
+    纯读、不播种：只读题集 + 事件流，经 lifecycle 投影计算；任何一步失败返回
+    None（前端显示「—」，不编造 0）。
+    """
+    try:
+        from cq import lifecycle, training_state
+        from cq import agenda as agenda_mod
+
+        data = cq_store.read_set(cq_identity, cq_seed)
+        view = cq_store.build_view(engine, data) if engine is not None else {}
+        raw_events = training_log.read_events(cq_identity)
+        events = []
+        for raw in raw_events:
+            if not isinstance(raw, dict):
+                continue
+            content = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+            events.append({**raw, "content": content})
+        state = training_state.project_training_state(events)
+        runs = cq_store.list_runs(cq_identity, limit=1)
+        last_regression = runs[0] if runs else None
+        agenda_items = agenda_mod.build_agenda(
+            engine, cq_identity, cq_seed, view=view, state=state,
+        )
+        board = lifecycle.build_lifecycle(
+            view=view,
+            state=state,
+            last_regression=last_regression,
+            events=events,
+            agenda_items=agenda_items,
+        )
+        summary = board.get("summary") if isinstance(board, dict) else None
+        if not isinstance(summary, dict):
+            return None
+        value = summary.get("pending_questions")
+        return int(value) if isinstance(value, (int, float)) else None
+    except Exception:  # noqa: BLE001 —— 只读投影失败如实缺省
+        return None
+
+
+def home_activity(
+    *,
+    domain_name: str,
+    display_name: str,
+    cq_identity: str,
+    advice_identity: str,
+    extraction_identity: str,
+    limit: int = 8,
+) -> dict:
+    """`GET /api/home/activity`：最近活动（时间倒序，纯读）。
+
+    统一经 `process.normalize_event` 适配为信封（training / advice / extraction），
+    不另造事件模型；advice 的 `at/action` 映射为 `ts/kind`。第 1 期只按时间倒序，
+    不按 actor 过滤。
+    """
+    from cq import training_service as cq_training_service
+
+    collected: list[dict] = []
+
+    # 1) 训练 / 资料 / 抽取事件流
+    try:
+        for raw in training_log.read_events(cq_identity):
+            if not isinstance(raw, dict):
+                continue
+            content = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+            event_name = _safe_str(raw.get("event") or raw.get("kind"))
+            raw_envelope = {
+                "event": event_name,
+                "ts": _safe_str(raw.get("ts")),
+                "event_id": _safe_str(raw.get("event_id") or content.get("event_id")),
+                "round_id": _safe_str(content.get("round_id") or raw.get("round_id")),
+                "subject_ref": _safe_str(content.get("case_id") or raw.get("subject_ref")),
+                "actor_type": _safe_str(raw.get("actor_type")),
+                "actor": _safe_str(raw.get("actor")),
+                "content": content,
+            }
+            envelope = process_sdk.normalize_event(raw_envelope)
+            summary = ""
+            try:
+                summary = str(cq_training_service._event_summary(
+                    {"event": event_name, "content": content}, {}
+                ))
+            except Exception:  # noqa: BLE001
+                summary = event_name
+            collected.append({
+                "source": "training",
+                "kind": envelope["kind"],
+                "ts": envelope["ts"],
+                "actor_type": envelope["actor_type"],
+                "actor": envelope["actor"],
+                "round_id": envelope["round_id"],
+                "subject_ref": envelope["subject_ref"],
+                "event_id": envelope["event_id"],
+                "summary": summary or envelope["kind"],
+                "content": envelope["content"],
+            })
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2) 改进建议事件 + 请求（at/action → ts/kind）
+    try:
+        advice_data = advice_store.read(advice_identity)
+    except Exception:  # noqa: BLE001
+        advice_data = {}
+    for proposal in advice_data.get("proposals") or []:
+        if not isinstance(proposal, dict):
+            continue
+        pid = _safe_str(proposal.get("id"))
+        for ev in proposal.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            action = _safe_str(ev.get("action")) or "event"
+            raw_envelope = {
+                "kind": f"advice:{action}",
+                "ts": _safe_str(ev.get("at") or ev.get("ts")),
+                "round_id": _safe_str(ev.get("round_id") or proposal.get("round_id")),
+                "subject_ref": pid,
+                "actor_type": _safe_str(ev.get("actor_type")),
+                "actor": _safe_str(ev.get("actor")),
+                "content": {**ev, "proposal_id": pid, "action": action},
+            }
+            envelope = process_sdk.normalize_event(raw_envelope)
+            summary = ""
+            try:
+                summary = str(cq_training_service._advice_summary(proposal, ev))
+            except Exception:  # noqa: BLE001
+                summary = f"改进建议：{action}"
+            collected.append({
+                "source": "advice",
+                "kind": envelope["kind"],
+                "ts": envelope["ts"],
+                "actor_type": envelope["actor_type"],
+                "actor": envelope["actor"],
+                "round_id": envelope["round_id"],
+                "subject_ref": envelope["subject_ref"],
+                "event_id": envelope["event_id"],
+                "summary": summary or f"改进建议：{action}",
+                "content": envelope["content"],
+            })
+        if not proposal.get("events"):
+            created_by = proposal.get("created_by") if isinstance(proposal.get("created_by"), dict) else {}
+            raw_envelope = {
+                "kind": "advice:submit",
+                "ts": _safe_str(proposal.get("created_at")),
+                "subject_ref": pid,
+                "actor_type": _safe_str(created_by.get("type")),
+                "actor": _safe_str(created_by.get("name")),
+                "content": {"proposal_id": pid, "title": _safe_str(proposal.get("title"))},
+            }
+            envelope = process_sdk.normalize_event(raw_envelope)
+            title = _safe_str(proposal.get("title"))
+            collected.append({
+                "source": "advice",
+                "kind": envelope["kind"],
+                "ts": envelope["ts"],
+                "actor_type": envelope["actor_type"],
+                "actor": envelope["actor"],
+                "round_id": envelope["round_id"],
+                "subject_ref": envelope["subject_ref"],
+                "event_id": envelope["event_id"],
+                "summary": f"提交改进建议：{title}" if title else "提交改进建议",
+                "content": envelope["content"],
+            })
+    for request in advice_data.get("requests") or []:
+        if not isinstance(request, dict):
+            continue
+        created_by = request.get("created_by") if isinstance(request.get("created_by"), dict) else {}
+        raw_envelope = {
+            "kind": "advice:request",
+            "ts": _safe_str(request.get("created_at")),
+            "subject_ref": _safe_str(request.get("id")),
+            "actor_type": _safe_str(created_by.get("type")),
+            "actor": _safe_str(created_by.get("name")),
+            "content": {
+                "request_id": _safe_str(request.get("id")),
+                "title": _safe_str(request.get("title")),
+            },
+        }
+        envelope = process_sdk.normalize_event(raw_envelope)
+        title = _safe_str(request.get("title"))
+        collected.append({
+            "source": "advice_request",
+            "kind": envelope["kind"],
+            "ts": envelope["ts"],
+            "actor_type": envelope["actor_type"],
+            "actor": envelope["actor"],
+            "round_id": envelope["round_id"],
+            "subject_ref": envelope["subject_ref"],
+            "event_id": envelope["event_id"],
+            "summary": f"登记建议请求：{title}" if title else "登记建议请求",
+            "content": envelope["content"],
+        })
+
+    # 3) 抽取 provenance（手工指令 / 脚本留痕）
+    try:
+        extract_data = extraction_store.read(extraction_identity)
+    except Exception:  # noqa: BLE001
+        extract_data = {}
+    for item in extract_data.get("extracts") or []:
+        if not isinstance(item, dict):
+            continue
+        provenance = item.get("provenance") if isinstance(item.get("provenance"), dict) else {}
+        raw_envelope = {
+            "kind": "extraction_recorded",
+            "ts": _safe_str(provenance.get("time") or provenance.get("extracted_at")),
+            "subject_ref": _safe_str(item.get("extract_id")),
+            "actor_type": "manual",
+            "actor": _safe_str(provenance.get("extractor")),
+            "content": {
+                "extract_id": _safe_str(item.get("extract_id")),
+                "category": _safe_str(item.get("category")),
+                "source_doc": _safe_str(item.get("source_doc")),
+                "status": _safe_str(item.get("status")),
+            },
+        }
+        envelope = process_sdk.normalize_event(raw_envelope)
+        extract_id = _safe_str(item.get("extract_id"))
+        category = _safe_str(item.get("category"))
+        summary = f"抽取原料：{extract_id}" + (f"（{category}）" if category else "")
+        collected.append({
+            "source": "extraction",
+            "kind": envelope["kind"],
+            "ts": envelope["ts"],
+            "actor_type": envelope["actor_type"],
+            "actor": envelope["actor"],
+            "round_id": envelope["round_id"],
+            "subject_ref": envelope["subject_ref"],
+            "event_id": envelope["event_id"],
+            "summary": summary,
+            "content": envelope["content"],
+        })
+
+    # 4) 本体重载 / 保存审计流
+    try:
+        from api import ontology_audit
+
+        audit_entries = ontology_audit.read(cq_identity, limit=50)
+    except Exception:  # noqa: BLE001
+        audit_entries = []
+    for entry in audit_entries:
+        if not isinstance(entry, dict):
+            continue
+        action = _safe_str(entry.get("action")) or "save"
+        raw_envelope = {
+            "kind": f"ontology:{action}",
+            "ts": _safe_str(entry.get("ts")),
+            "subject_ref": _safe_str(entry.get("ontology_id")),
+            "actor_type": _safe_str(entry.get("actor_type")),
+            "actor": _safe_str(entry.get("actor")),
+            "content": {
+                "path": _safe_str(entry.get("path")),
+                "mode": _safe_str(entry.get("mode")),
+                "outcome": _safe_str(entry.get("outcome")),
+            },
+        }
+        envelope = process_sdk.normalize_event(raw_envelope)
+        outcome = _safe_str(entry.get("outcome"))
+        mode = _safe_str(entry.get("mode"))
+        path_name = _safe_str(entry.get("path"))
+        summary = "本体保存" + (f"（{path_name}）" if path_name else "")
+        if mode == "overwrite":
+            summary = "覆盖保存本体" + (f"（{path_name}）" if path_name else "")
+        if outcome == "blocked":
+            summary += " · 已拦截"
+        collected.append({
+            "source": "audit",
+            "kind": envelope["kind"],
+            "ts": envelope["ts"],
+            "actor_type": envelope["actor_type"],
+            "actor": envelope["actor"],
+            "round_id": envelope["round_id"],
+            "subject_ref": envelope["subject_ref"],
+            "event_id": envelope["event_id"],
+            "summary": summary,
+            "content": envelope["content"],
+        })
+
+    # 源无时间戳就不展示（不拿当前时间填充）；按时间倒序，第 1 期不按 actor 过滤。
+    filtered = [item for item in collected if _safe_str(item.get("ts"))]
+    filtered.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+    items = []
+    for item in filtered:
+        source = item["source"]
+        if source == "training":
+            action_label, href = "CQ 训练", "#/cq/training"
+        elif source in ("advice", "advice_request"):
+            action_label, href = "改进建议", "#/ontology/advice"
+        elif source == "extraction":
+            action_label, href = "原料抽取", "#/materials/extracts"
+        elif source == "audit":
+            action_label, href = "本体保存", "#/ontology/quality"
+        else:
+            action_label, href = source or "活动", "#/overview"
+        actor = _safe_str(item.get("actor")) or _safe_str(item.get("actor_type")) or "—"
+        items.append({
+            **item,
+            "actor": actor,
+            "action": action_label,
+            "href": href,
+        })
+    try:
+        wanted = max(1, min(int(limit or 8), 50))
+    except (TypeError, ValueError):
+        wanted = 8
+    total = len(items)
+    items = items[:wanted]
+    return {
+        "domain": domain_name,
+        "display_name": display_name,
+        "generated_at": _now(),
+        "total": total,
+        "items": items,
+    }
+
+
 # ---------------------------------------------------------------- 首页状态聚合
 
 
@@ -355,8 +672,9 @@ def home_status(
     cq_seed: Path | None,
     advice_identity: str,
     extraction_identity: str,
+    mcp_synced: bool | None = None,
 ) -> dict:
-    """`GET /api/home/status`：四项计数徽标 + 空系统判定（纯读）。"""
+    """`GET /api/home/status`：五项计数徽标 + 空系统判定（纯读）。"""
     extraction_stats: dict = {}
     try:
         extraction_stats = extraction_store.stats(extraction_identity)
@@ -376,6 +694,7 @@ def home_status(
 
     cq_facts = _cq_facts(engine, cq_identity, cq_seed)
     cq_failed = int(cq_facts["failed"])
+    cq_pending = _cq_pending_questions(engine, cq_identity, cq_seed)
 
     materials_failed = 0
     materials_total = 0
@@ -390,37 +709,47 @@ def home_status(
             materials_failed = 0
             materials_total = 0
 
+    # #637：概览待办 5 条——「CQ 回归失败」换成「待裁定 CQ」；cq_failed 退出待办
+    # 但保留在 counts（兼容旧口径与对账），待裁定未知时 count 为 None。
     badges = [
         {
             "key": "extracts_pending",
             "label": "待审原料",
             "count": pending_extracts,
-            "href": "#materials/extracts?status=raw",
+            "href": "#/materials/extracts?status=raw",
             "filter": {"page": "materials/extracts", "param": "status", "value": "raw"},
         },
         {
             "key": "advice_pending",
             "label": "待决建议",
             "count": pending_advice,
-            "href": "#graph?advice=pending",
-            "filter": {"page": "graph", "param": "advice", "value": "pending"},
+            "href": "#/ontology/advice?review=pending",
+            "filter": {"page": "ontology/advice", "param": "review", "value": "pending"},
         },
         {
-            "key": "cq_failed",
-            "label": "CQ 回归失败",
-            "count": cq_failed,
-            "href": "#cq/cases?gap=未通过",
-            "filter": {"page": "cq/cases", "param": "gap", "value": "未通过"},
+            "key": "cq_pending",
+            "label": "待裁定 CQ",
+            "count": cq_pending,
+            "href": "#/cq/cases?gap=待裁定",
+            "filter": {"page": "cq/cases", "param": "gap", "value": "待裁定"},
         },
         {
             "key": "materials_failed",
             "label": "资料转换失败",
             "count": materials_failed,
-            "href": "#materials?status=failed",
+            "href": "#/materials?status=failed",
             "filter": {"page": "materials", "param": "status", "value": "failed"},
+        },
+        {
+            "key": "mcp_unsynced",
+            "label": "MCP 未同步",
+            "count": (None if mcp_synced is None else (0 if mcp_synced else 1)),
+            "href": "#/access/mcp",
+            "filter": {"page": "access/mcp", "param": "", "value": ""},
         },
     ]
     counts = {badge["key"]: badge["count"] for badge in badges}
+    counts["cq_failed"] = cq_failed
 
     # 空系统判定：仅看用户生成内容信号；领域种子 / 静态能力卡不算内容。
     try:

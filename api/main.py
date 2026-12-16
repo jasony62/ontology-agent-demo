@@ -1552,6 +1552,24 @@ def _guide_examples(
     return out
 
 
+def _domain_display_name(handle) -> str:
+    """当前领域的统一展示名：#637 全站只读这一口径。
+
+    优先级：guide.json 顶层 display_name → handle.display_name（模块
+    DISPLAY_NAME / 导入态生成名）→ 内部标识 handle.name。读 guide 失败时
+    不阻断端点，按后两层回落。
+    """
+    try:
+        guide = handle.guide
+        if isinstance(guide, dict):
+            declared = str(guide.get("display_name") or "").strip()
+            if declared:
+                return declared
+    except Exception:  # noqa: BLE001 —— 契约错误由 guide 端点单独报，这里只取展示名
+        pass
+    return handle.display_name or handle.name
+
+
 def _cowork_mcp_config(handle) -> dict:
     """MCP 接入参数（框架级约定，端口来自运行态配置；与 guide 同源）。"""
     mcp_port = DOMAINS.settings.server_port("mcp_port", 9000)
@@ -1636,7 +1654,7 @@ def capability_cards_endpoint(
         200: {
             "model": OpenEnvelope,
             "description": (
-                "四项状态计数徽标（待审原料 / 待决建议 / CQ 回归失败 / 资料转换失败）"
+                "五项状态计数徽标（待审原料 / 待决建议 / 待裁定 CQ / 资料转换失败 等）"
                 "与空系统判定；只呈现现状、不排序不建议，计数与各页筛选同口径。只读纯查。"
             ),
         },
@@ -1647,9 +1665,10 @@ def home_status_endpoint():
     snap = _runtime_snapshot()
     handle = DOMAINS.current()
     cq_identity, cq_seed = _cq_identity()
+    mcp_synced = bool(_mcp_sync_view().get("synced"))
     return cowork.home_status(
         domain_name=snap.domain_name,
-        display_name=handle.display_name or handle.name,
+        display_name=_domain_display_name(handle),
         imported=handle.is_imported,
         package_dir=snap.package_dir,
         engine=snap.engine,
@@ -1657,6 +1676,38 @@ def home_status_endpoint():
         cq_seed=cq_seed,
         advice_identity=_advice_identity(),
         extraction_identity=_extraction_identity(snap),
+        mcp_synced=mcp_synced,
+    )
+
+
+@app.get(
+    "/api/home/activity",
+    tags=["协同入口"],
+    summary="最近活动（时间倒序）",
+    responses={
+        200: {
+            "model": OpenEnvelope,
+            "description": (
+                "最近活动条目（训练事件 / 建议事件与请求 / 抽取 provenance / 本体保存审计），"
+                "经 process.normalize_event 归一后按时间倒序；只读纯查。"
+            ),
+        },
+    },
+)
+def home_activity_endpoint(
+    limit: int = Query(8, ge=1, le=50, description="返回条数，默认 8。"),
+):
+    """工作台概览最近活动（#637）：只读、按时间倒序，不按 actor 过滤。"""
+    snap = _runtime_snapshot()
+    handle = DOMAINS.current()
+    cq_identity, _cq_seed = _cq_identity()
+    return cowork.home_activity(
+        domain_name=snap.domain_name,
+        display_name=_domain_display_name(handle),
+        cq_identity=cq_identity,
+        advice_identity=_advice_identity(),
+        extraction_identity=_extraction_identity(snap),
+        limit=limit,
     )
 
 
@@ -1682,7 +1733,7 @@ def agents_endpoint():
     cq_identity, cq_seed = _cq_identity()
     return cowork.build_agents(
         domain_name=snap.domain_name,
-        display_name=handle.display_name or handle.name,
+        display_name=_domain_display_name(handle),
         imported=handle.is_imported,
         engine=snap.engine,
         cq_identity=cq_identity,
@@ -1764,7 +1815,7 @@ def domain_guide():
     # #539：与 /entities/schema 共用同一份可写判定，guide 不再绕过 create 门禁。
     try:
         entity_schema_view = _entity_schema_view(
-            current_adapter(), handle.display_name or handle.name
+            current_adapter(), _domain_display_name(handle)
         )
     except (TypeError, ValueError):
         # 声明不合法：说明页不能 500，前端拿不到 schema 区块。
@@ -1809,7 +1860,7 @@ def domain_guide():
 
     return {
         "domain": handle.name,
-        "display_name": handle.display_name,
+        "display_name": _domain_display_name(handle),
         "imported": handle.is_imported,
         "mode": "domain" if domain_mode else "generic",
         "loaded_at": handle.loaded_at,

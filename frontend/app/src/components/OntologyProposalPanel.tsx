@@ -36,6 +36,9 @@ export interface OntologyProposalPanelProps {
   refreshToken?: number;
   /** #395：面板自身的写操作也会改资产指纹，完成后重置父级探测基线 */
   onBaselineReset?: () => void;
+  /** #637：筛选变化同步到路由 query（同视图 replaceState）。 */
+  onReviewChange?: (review: string) => void;
+  onCategoryChange?: (category: string) => void;
 }
 
 const REVIEW_OPTIONS = [
@@ -94,6 +97,8 @@ export default function OntologyProposalPanel({
   initialReview = '',
   refreshToken = 0,
   onBaselineReset,
+  onReviewChange,
+  onCategoryChange,
 }: OntologyProposalPanelProps) {
   const [list, setList] = useState<AdviceListResponse | null>(null);
   const [detail, setDetail] = useState<AdviceDetailResponse | null>(null);
@@ -128,6 +133,10 @@ export default function OntologyProposalPanel({
   useEffect(() => {
     setReview(initialReview);
   }, [initialReview]);
+
+  useEffect(() => {
+    if (initialCategory) setCategory(initialCategory);
+  }, [initialCategory]);
 
   const currentRoundId = roundList?.current_round || '';
 
@@ -556,13 +565,27 @@ export default function OntologyProposalPanel({
       <div className="oa-proposal-body">
         <aside className="oa-proposal-list" aria-label="建议列表">
           <div className="oa-proposal-filters">
-            <select value={review} aria-label="审核态筛选" onChange={(event) => setReview(event.target.value)}>
+            <select
+              value={review}
+              aria-label="审核态筛选"
+              onChange={(event) => {
+                setReview(event.target.value);
+                onReviewChange?.(event.target.value);
+              }}
+            >
               {REVIEW_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
             <select value={status} aria-label="运营态筛选" onChange={(event) => setStatus(event.target.value)}>
               {STATUS_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
-            <select value={category} aria-label="类别筛选" onChange={(event) => setCategory(event.target.value)}>
+            <select
+              value={category}
+              aria-label="类别筛选"
+              onChange={(event) => {
+                setCategory(event.target.value);
+                onCategoryChange?.(event.target.value);
+              }}
+            >
               {CATEGORY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
             <select

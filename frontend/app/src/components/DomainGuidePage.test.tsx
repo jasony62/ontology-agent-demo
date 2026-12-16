@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DomainGuidePage from './DomainGuidePage';
+import OntologyGuideView from './OntologyGuideView';
 
 const callUrl = (call: unknown) => String((call as unknown as [string])[0]);
 import type { DomainGuide, GuideExample } from '../api/client';
@@ -199,6 +200,48 @@ function runtimeGroup(title: string): HTMLElement {
   return [...container!.querySelectorAll<HTMLElement>('#guide-runtime .guide-runtime-group')]
     .find((group) => group.querySelector('.guide-runtime-group-title')?.textContent?.includes(title))!;
 }
+
+describe('本体 › 说明（#637）', () => {
+  it('sections 裁剪时只渲染保留章节，不再输出完整 MCP 配置', () => {
+    render(
+      <DomainGuidePage
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+        sections={['overview', 'examples', 'capabilities']}
+      />,
+    );
+    const text = container!.textContent ?? '';
+    expect(text).toContain('这个包是干什么的');
+    expect(text).toContain('能问它什么');
+    expect(text).toContain('能让它做什么');
+    expect(text).not.toContain('怎么接进去');
+    expect(text).not.toContain('现在跑的是哪一份');
+    expect(text).not.toContain('mcpServers');
+  });
+
+  it('OntologyGuideView 保留三行速读与 01–03 问，旧入口指向质量与接入 MCP 配置', () => {
+    render(
+      <OntologyGuideView
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+      />,
+    );
+    const text = container!.textContent ?? '';
+    expect(text).toContain('三行速读');
+    expect(text).toContain('智能体任务编排');
+    expect(text).not.toContain('mcpServers');
+    const headings = [...container!.querySelectorAll('h2')].map((node) => node.textContent);
+    expect(headings).not.toContain('怎么接进去');
+    expect(headings).not.toContain('现在跑的是哪一份');
+    const pointers = container!.querySelector('.ontology-guide-pointers')!;
+    expect(pointers.querySelector('a[href="#/ontology/quality"]')?.textContent).toContain('本体 › 质量');
+    expect(pointers.querySelector('a[href="#/access/mcp"]')?.textContent).toContain('接入 › MCP 配置');
+  });
+});
 
 describe('DomainGuidePage（#103 当前领域单页）', () => {
   it('渲染六问目录、覆盖 / 不覆盖与示例题，safe 由响应决定', () => {
@@ -681,7 +724,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
     // SPARQL 文本不是本体个体：不给下拉，按原文静态展示，并指路图谱页
     expect(card.querySelector('select')).toBeNull();
-    expect(card.textContent).toContain('复制后可到「图谱工作台 → SPARQL 查询」直接粘贴执行');
+    expect(card.textContent).toContain('复制后可到「本体 › 图谱 → SPARQL 查询」直接粘贴执行');
     // 请求预览指向真实端点，而不是能力查询端点
     expect(card.textContent).toContain('/api/query');
     expect(card.textContent).not.toContain('/api/domains/current/capabilities/query');
@@ -1100,7 +1143,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     const copy = [...card.querySelectorAll('button')]
       .find((button) => button.textContent === '复制') as HTMLButtonElement;
     expect(copy).toBeTruthy();
-    expect(card.textContent).toContain('图谱工作台 → SPARQL 查询');
+    expect(card.textContent).toContain('本体 › 图谱 → SPARQL 查询');
 
     // 剪贴板内容必须是原文，粘贴到图谱页即可直接执行
     const writeText = vi.fn(async () => undefined);

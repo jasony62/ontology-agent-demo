@@ -175,6 +175,50 @@ const EXTRACTS: ExtractionItem[] = [
   },
 ];
 
+const PROMPTS_CONFIG: Record<string, unknown> = {
+  version: 1,
+  description: '从资料抽取业务规则、流程、术语与口径',
+  category_prompts: {
+    rule: '抽取业务规则',
+    process: '抽取业务流程',
+    terminology: '抽取业务术语',
+    caliber: '抽取统计口径',
+  },
+  scoring_guide: {
+    summary: '同趟给出 D4 / D5 伴生分',
+    D4: '通用性说明',
+    D5: '确定性模糊度说明',
+  },
+  rules: ['evidence 必须是原文摘录'],
+  schema: {
+    skeleton_fields: ['extract_id', 'category', 'source_doc', 'evidence', 'payload', 'provenance', 'status'],
+    categories: {
+      rule: { label: '规则', base: true },
+      process: { label: '流程', base: true },
+      terminology: { label: '术语', base: true },
+      caliber: { label: '口径', base: true },
+    },
+  },
+  contract: {
+    skeleton_fields: ['extract_id', 'category', 'source_doc', 'evidence', 'payload', 'provenance', 'status'],
+    statuses: ['raw', 'reviewed', 'adopted', 'discarded', 'stale', 'superseded'],
+    evidence_required: true,
+  },
+  output_format: '输出 JSON 对象：{"extracts": [...]}',
+};
+
+const DEFAULT_PROMPTS_CONFIG: Record<string, unknown> = {
+  ...PROMPTS_CONFIG,
+  description: '默认说明',
+  category_prompts: {
+    rule: '默认规则要求',
+    process: '默认流程要求',
+    terminology: '默认术语要求',
+    caliber: '默认口径要求',
+  },
+  rules: ['默认规则'],
+};
+
 const EXTRACT_DETAILS: Record<string, ExtractDetailResponse> = Object.fromEntries(
   EXTRACTS.map((item) => [
     item.extract_id,
@@ -191,6 +235,8 @@ const EXTRACT_DETAILS: Record<string, ExtractDetailResponse> = Object.fromEntrie
 
 interface StubOptions {
   materials?: MaterialItem[];
+  promptsConfig?: Record<string, unknown>;
+  promptsSource?: string;
   content?: Record<string, MaterialReadResponse>;
   listEpoch?: { domain: string; epoch: string };
   /** 每次 GET 清单按顺序取的响应；越界后取最后一个。 */
@@ -207,6 +253,8 @@ interface StubOptions {
 interface StubState {
   materials: MaterialItem[];
   extracts: ExtractionItem[];
+  promptsConfig: Record<string, unknown>;
+  promptsSource: string;
   domain: string;
   epoch: string;
   listCalls: number;
@@ -217,6 +265,8 @@ function stubMaterials(options: StubOptions = {}): StubState {
   const state: StubState = {
     materials: [...(options.materials ?? [MAT_CONVERT, MAT_INLINE])],
     extracts: [...(options.extracts ?? EXTRACTS)],
+    promptsConfig: { ...PROMPTS_CONFIG, ...(options.promptsConfig ?? {}) },
+    promptsSource: options.promptsSource ?? 'default',
     domain: options.listEpoch?.domain ?? 'agent_task',
     epoch: options.listEpoch?.epoch ?? 'agent_task:hash1',
     listCalls: 0,
@@ -231,6 +281,73 @@ function stubMaterials(options: StubOptions = {}): StubState {
     state.calls.push({ url: url.pathname + url.search, method, init });
     const path = url.pathname;
 
+    if (path.endsWith('/api/domains/current/extraction/prompts') && method === 'GET') {
+      return jsonRes({
+        ontology_id: 'agent_task',
+        domain: state.domain,
+        epoch: state.epoch,
+        source: state.promptsSource,
+        config: state.promptsConfig,
+        editable_fields: ['version', 'description', 'category_prompts', 'scoring_guide', 'rules'],
+        readonly_fields: ['schema', 'contract', 'output_format'],
+      });
+    }
+    if (path.endsWith('/api/domains/current/extraction/prompts') && method === 'PUT') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      state.promptsConfig = {
+        ...state.promptsConfig,
+        ...(body.config || {}),
+        schema: state.promptsConfig.schema,
+        contract: state.promptsConfig.contract,
+        output_format: state.promptsConfig.output_format,
+      };
+      state.promptsSource = 'workspace';
+      return jsonRes({
+        ontology_id: 'agent_task',
+        domain: state.domain,
+        epoch: state.epoch,
+        source: state.promptsSource,
+        config: state.promptsConfig,
+        editable_fields: ['version', 'description', 'category_prompts', 'scoring_guide', 'rules'],
+        readonly_fields: ['schema', 'contract', 'output_format'],
+      });
+    }
+    if (path.endsWith('/api/domains/current/extraction/prompts') && method === 'DELETE') {
+      state.promptsConfig = { ...DEFAULT_PROMPTS_CONFIG };
+      state.promptsSource = 'default';
+      return jsonRes({
+        ontology_id: 'agent_task',
+        domain: state.domain,
+        epoch: state.epoch,
+        source: state.promptsSource,
+        config: state.promptsConfig,
+        editable_fields: ['version', 'description', 'category_prompts', 'scoring_guide', 'rules'],
+        readonly_fields: ['schema', 'contract', 'output_format'],
+      });
+    }
+    if (path.endsWith('/extraction/prompts/preview') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const ids: string[] = body.material_ids ?? [];
+      const draft = body.config ?? state.promptsConfig;
+      const prompt = [
+        String(draft.description || ''),
+        `规则：${(Array.isArray(draft.rules) ? draft.rules : []).join(' / ')}`,
+        String((draft.category_prompts as Record<string, string> | undefined)?.rule || ''),
+        `资料：${ids.join(',')}`,
+      ].join('\n');
+      return jsonRes({
+        ontology_id: 'agent_task',
+        source: 'draft',
+        prompt,
+        prompt_chars: prompt.length,
+        config: draft,
+        materials: ids.map((id) => ({ file_id: id, filename: `${id}.txt` })),
+        material_count: ids.length,
+        schema: state.promptsConfig.schema,
+        domain: state.domain,
+        epoch: state.epoch,
+      });
+    }
     if (path.endsWith('/api/domains/current/extracts') && method === 'GET') {
       const status = url.searchParams.get('status') || '';
       const rows = status
@@ -427,6 +544,12 @@ function buttonByText(text: string): HTMLButtonElement {
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function setTextareaValue(input: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
   setter.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -827,5 +950,65 @@ describe('资料页（#622）', () => {
       reason: '与现行制度冲突',
     });
     expect(container!.querySelector('.materials-feedback')?.textContent).toContain('改判留痕 1 条');
+  });
+
+  it('抽取提示词 Web 入口：查看只读契约、编辑、预览、保存与恢复默认', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const state = stubMaterials();
+    await renderPage('#materials');
+    await act(async () => { buttonByText('抽取提示词').click(); });
+    await flush();
+
+    const dialog = container!.querySelector<HTMLElement>('[role="dialog"][aria-label="抽取提示词配置"]')!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain('框架默认');
+    expect(dialog.textContent).toContain('schema（只读）');
+    expect(dialog.textContent).toContain('contract（只读）');
+    expect(dialog.textContent).toContain('output_format（只读）');
+    expect(dialog.querySelector('.materials-prompts-pre')?.textContent).toContain('skeleton_fields');
+
+    const desc = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="抽取提示词说明"]')!;
+    const ruleCategory = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="分类要求 rule"]')!;
+    const ruleGuide = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="抽取规则"]')!;
+    const d4 = dialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="评分指南 D4"]')!;
+    act(() => { setTextareaValue(desc, '新的抽取目标'); });
+    act(() => { setTextareaValue(ruleCategory, '只抽可验证规则'); });
+    act(() => { setTextareaValue(ruleGuide, '规则 A\n规则 B'); });
+    act(() => { setTextareaValue(d4, '新版通用性说明'); });
+
+    const materialCheck = dialog.querySelector<HTMLInputElement>('input[aria-label="预览资料 mat_0001"]')!;
+    await act(async () => { materialCheck.click(); });
+    await act(async () => { buttonByText('生成预览').click(); });
+    await flush();
+
+    const previewCall = state.calls.find((call) => call.method === 'POST' && call.url.endsWith('/extraction/prompts/preview'))!;
+    const previewBody = JSON.parse(String(previewCall.init?.body));
+    expect(previewBody.material_ids).toEqual(['mat_0001']);
+    expect(previewBody.config).toMatchObject({
+      description: '新的抽取目标',
+      rules: ['规则 A', '规则 B'],
+      category_prompts: { rule: '只抽可验证规则' },
+      scoring_guide: { D4: '新版通用性说明' },
+    });
+    expect(dialog.querySelector('[aria-label="抽取提示词预览结果"]')?.textContent).toContain('新的抽取目标');
+
+    await act(async () => { buttonByText('保存').click(); });
+    await flush();
+    const saveCall = state.calls.find((call) => call.method === 'PUT' && call.url.endsWith('/extraction/prompts'))!;
+    const saveBody = JSON.parse(String(saveCall.init?.body));
+    expect(saveBody.epoch).toBe('agent_task:hash1');
+    expect(saveBody.config).toMatchObject({
+      description: '新的抽取目标',
+      rules: ['规则 A', '规则 B'],
+    });
+    expect(dialog.querySelector('.materials-prompts-notice')?.textContent).toContain('已保存到当前工作区');
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('抽取提示词已更新');
+
+    await act(async () => { buttonByText('恢复默认').click(); });
+    await flush();
+    const resetCall = state.calls.find((call) => call.method === 'DELETE' && call.url.includes('/extraction/prompts'))!;
+    expect(resetCall.url).toContain('epoch=agent_task%3Ahash1');
+    expect(dialog.querySelector('.materials-prompts-notice')?.textContent).toContain('已恢复默认提示词');
+    expect((dialog.querySelector('textarea[aria-label="抽取提示词说明"]') as HTMLTextAreaElement).value).toBe('默认说明');
   });
 });

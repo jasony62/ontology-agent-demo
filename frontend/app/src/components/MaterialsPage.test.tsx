@@ -969,6 +969,10 @@ describe('资料页（#622）', () => {
     const dialog = container!.querySelector<HTMLElement>('[role="dialog"][aria-label="抽取提示词配置"]')!;
     expect(dialog).toBeTruthy();
     expect(dialog.textContent).toContain('框架默认');
+    expect([...dialog.querySelectorAll('.materials-prompts-tab')].map((tab) => tab.textContent))
+      .toEqual(['说明与分类', '评分指南', '抽取规则', '只读契约', '提示词预览']);
+    expect(dialog.querySelector('.materials-prompts-section:not([hidden])')?.textContent)
+      .toContain('说明（可改）');
     expect(dialog.textContent).toContain('schema（只读）');
     expect(dialog.textContent).toContain('contract（只读）');
     expect(dialog.textContent).toContain('output_format（只读）');
@@ -1012,6 +1016,8 @@ describe('资料页（#622）', () => {
     expect(container!.querySelector('.materials-feedback')?.textContent).toContain('抽取提示词已更新');
 
     await act(async () => { buttonByText('恢复默认').click(); });
+    await flush();
+    await act(async () => { buttonByText('确认恢复').click(); });
     await flush();
     const resetCall = state.calls.find((call) => call.method === 'DELETE' && call.url.includes('/extraction/prompts'))!;
     expect(resetCall.url).toContain('epoch=agent_task%3Ahash1');

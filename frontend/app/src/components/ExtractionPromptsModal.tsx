@@ -31,6 +31,14 @@ const CATEGORY_ZH: Record<string, string> = {
   caliber: '口径',
 };
 
+const SCORING_ZH: Record<string, string> = {
+  summary: '概述',
+  D4: '通用性',
+  D5: '确定性模糊度',
+  basis_rule: '依据要求',
+  missing_rule: '缺失处理',
+};
+
 const SOURCE_LABELS: Record<string, string> = {
   default: '框架默认',
   domain: '领域包',
@@ -406,7 +414,7 @@ export default function ExtractionPromptsModal({
                       </span>
                       <textarea
                         aria-label={`分类要求 ${key}`}
-                        rows={3}
+                        rows={4}
                         value={categoryPrompts[key] ?? ''}
                         onChange={(event) => { updateCategoryPrompt(key, event.target.value); setDirty(true); }}
                         placeholder={`${zh || label} 的抽取要求`}
@@ -420,21 +428,27 @@ export default function ExtractionPromptsModal({
             <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-scoring" aria-labelledby="prompts-tab-scoring" hidden={tab !== 'scoring'}>
               <h3>伴生评分指南（可改，D4 通用性 / D5 确定性模糊度）</h3>
               <div className="materials-prompts-grid">
-                {scoringEntries.map(([key, value]) => (
-                  <label key={key} className="materials-prompts-field">
-                    <span><code>{key}</code></span>
-                    <textarea
-                      aria-label={`评分指南 ${key}`}
-                      rows={2}
-                      value={value}
-                      onChange={(event) => { updateGuideEntry(key, event.target.value); setDirty(true); }}
-                    />
-                  </label>
-                ))}
+                {scoringEntries.map(([key, value]) => {
+                  const zh = SCORING_ZH[key];
+                  return (
+                    <label
+                      key={key}
+                      className={`materials-prompts-field${key === 'summary' ? ' materials-prompts-field-wide' : ''}`}
+                    >
+                      <span><code>{key}</code>{zh ? ` ${zh}` : ''}</span>
+                      <textarea
+                        aria-label={`评分指南 ${key}`}
+                        rows={key === 'summary' ? 3 : 4}
+                        value={value}
+                        onChange={(event) => { updateGuideEntry(key, event.target.value); setDirty(true); }}
+                      />
+                    </label>
+                  );
+                })}
               </div>
             </section>
 
-            <section className="materials-prompts-section" role="tabpanel" id="prompts-panel-rules" aria-labelledby="prompts-tab-rules" hidden={tab !== 'rules'}>
+            <section className="materials-prompts-section materials-prompts-rules-section" role="tabpanel" id="prompts-panel-rules" aria-labelledby="prompts-tab-rules" hidden={tab !== 'rules'}>
               <h3>抽取规则（可改，一行一条）</h3>
               <textarea
                 aria-label="抽取规则"

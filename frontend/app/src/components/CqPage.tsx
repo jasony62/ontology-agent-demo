@@ -99,8 +99,9 @@ const CASE_WRITE_FIELDS = ['id', 'cq', 'expected_type', 'status', 'requirement',
 
 type CqTabName = 'overview' | 'cases' | 'training';
 
-/** #290 / #292：视图与搜索词都在 hash 里，刷新 / 分享 / 前进后退都保持。 */
-function parseCqHash(): { tab: CqTabName; query: string } {
+/** #290 / #292：视图与搜索词都在 hash 里，刷新 / 分享 / 前进后退都保持。
+ * #632：`gap` 深链（首页徽标 `#cq/cases?gap=未通过`）同样从 hash 恢复。 */
+function parseCqHash(): { tab: CqTabName; query: string; gap: string } {
   const hash = String(window.location.hash || '');
   const raw = hash.replace(/^#cq\/?/, '');
   const [segment, search = ''] = raw.split('?');
@@ -112,17 +113,22 @@ function parseCqHash(): { tab: CqTabName; query: string } {
         ? 'overview'
         // #389：真实入口 `#cq` 默认进概览；仅在没有 #cq 的独立渲染（测试）里保留题目视图
         : hash.startsWith('#cq') ? 'overview' : 'cases';
-  return { tab, query: new URLSearchParams(search).get('q') || '' };
+  const params = new URLSearchParams(search);
+  return { tab, query: params.get('q') || '', gap: params.get('gap') || '' };
 }
 
-function cqHash(tab: CqTabName, query: string): string {
+function cqHash(tab: CqTabName, query: string, gap = ''): string {
   const base = tab === 'training'
     ? '#cq/training'
     : tab === 'overview'
       ? '#cq/overview'
       : '#cq/cases';
+  const params = new URLSearchParams();
   const trimmed = query.trim();
-  return trimmed ? `${base}?q=${encodeURIComponent(trimmed)}` : base;
+  if (trimmed) params.set('q', trimmed);
+  if (tab === 'cases' && gap) params.set('gap', gap);
+  const suffix = params.toString();
+  return suffix ? `${base}?${suffix}` : base;
 }
 
 // #466：轮次结束结论的人话；与后端 ROUND_OUTCOMES 一一对应。
@@ -245,7 +251,8 @@ export default function CqPage() {
   // 0/20 的结果不该用成功色播报
   const [noticeTone, setNoticeTone] = useState<'ok' | 'warn'>('ok');
   // #250 R6：点击整体缺口统计，把下方题目列表筛到对应题
-  const [gapFilter, setGapFilter] = useState<string | null>(null);
+  // #632：初始值支持 `#cq/cases?gap=未通过` 深链（首页徽标直达筛选视图）
+  const [gapFilter, setGapFilter] = useState<string | null>(initialHash.gap || null);
   // 从训练页「去处置」过来时，题目页给一个回训练队列的出口，避免成为单向门。
   const [disposeReturn, setDisposeReturn] = useState(false);
   // #437：按来源筛题 / 只评估某一来源。
@@ -286,10 +293,11 @@ export default function CqPage() {
 
   const selectTab = useCallback((next: CqTabName) => {
     setTab(next);
-    if (window.location.hash !== cqHash(next, query)) {
-      window.history.pushState(null, '', cqHash(next, query));
+    const nextHash = cqHash(next, query, gapFilter || '');
+    if (window.location.hash !== nextHash) {
+      window.history.pushState(null, '', nextHash);
     }
-  }, [query]);
+  }, [query, gapFilter]);
 
   // #389：概览里的五步引导点击后先切到「题目」，再滚动到对应区块
   const navigateToStep = useCallback((id: string) => {
@@ -306,7 +314,7 @@ export default function CqPage() {
 
   const updateQuery = (next: string) => {
     setQuery(next);
-    window.history.replaceState(null, '', cqHash(tab, next));
+    window.history.replaceState(null, '', cqHash(tab, next, gapFilter || ''));
   };
 
   useEffect(() => {
@@ -314,6 +322,7 @@ export default function CqPage() {
       const next = parseCqHash();
       setTab(next.tab);
       setQuery(next.query);
+      setGapFilter(next.gap || null);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);

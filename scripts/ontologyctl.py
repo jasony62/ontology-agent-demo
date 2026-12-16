@@ -2740,6 +2740,59 @@ def cmd_candidates(args) -> dict:
     )
 
 
+def _add_cards_actions(parser, common) -> None:
+    """#632：能力卡静态文档（本地只读；REST / MCP / Web 同源）。"""
+    parser.description = (
+        "能力卡静态文档：list 列出六条能力线，show 查看单卡（含定义 / 验收口径 / 示例指令 / "
+        "最小调用序列）。本地只读、不依赖服务；show --prompt 输出示例指令到 stdout 供管道复制。"
+    )
+    csub = parser.add_subparsers(dest="cards_action", required=True)
+    lst = csub.add_parser("list", parents=[common], help="列出能力卡（可按能力线过滤）")
+    lst.add_argument(
+        "--category", default="",
+        help="按能力线过滤：modeling / materials / extraction / cq / quality / service",
+    )
+    show = csub.add_parser("show", parents=[common], help="查看单张能力卡（id / 中文名 / category）")
+    show.add_argument("name", help="能力卡 id / 中文名 / category（如 modeling-advice）")
+    show.add_argument(
+        "--prompt", action="store_true",
+        help="只把示例指令输出到 stdout（纯文本，支持管道 / 复制即走）",
+    )
+
+
+def cmd_cards(args) -> dict:
+    import capability_cards
+
+    action = getattr(args, "cards_action", None)
+    fix = "python scripts/ontologyctl.py cards list"
+    try:
+        if action == "list":
+            data = capability_cards.list_cards(getattr(args, "category", "") or "")
+            return {"ok": True, "channel": "local", **data}
+        if action == "show":
+            key = str(getattr(args, "name", "") or "").strip()
+            try:
+                card = capability_cards.get_card(key)
+            except KeyError:
+                return cli_contract.fail(
+                    "NOT_FOUND",
+                    f"能力卡不存在：{key}；可用：{', '.join(capability_cards.card_names())}",
+                    fix=fix,
+                )
+            doc = capability_cards.load()
+            return {
+                "ok": True,
+                "channel": "local",
+                "version": doc["version"],
+                "card": card,
+            }
+        return cli_contract.fail(
+            "UNSUPPORTED_KIND", f"不支持的 cards 操作：{action}", fix=fix,
+        )
+    except ValueError as exc:
+        return cli_contract.fail("INVALID_ARGUMENT", str(exc), fix=fix)
+
+
 SUBCOMMANDS = {
     "status": (cmd_status, "聚合 health + 本体状态 + MCP 探测；--require 指定参与判定的依赖（缺省 api,ontology）"),
     "reload": (cmd_reload, "API reload + MCP 热重载（Unix 走 SIGHUP；Windows 报 unsupported）"),
@@ -2756,6 +2809,7 @@ SUBCOMMANDS = {
     "extraction": (cmd_extraction, "语义抽取与原料评分：rescore / stats / eval（第 15 组子命令）"),
     "rules": (cmd_rules, "规则登记与覆盖对账，只读：check 核验 manifest / coverage 出覆盖矩阵"),
     "verdict": (cmd_verdict, "结论类型学对账，只读：check 扫描存量判据结论，列出映射表外的取值"),
+    "cards": (cmd_cards, "能力卡静态文档：list / show <name>（show --prompt 输出示例指令，本地只读）"),
 }
 
 
@@ -2823,6 +2877,8 @@ def main() -> int:
             _add_rules_actions(p, common)
         if name == "verdict":
             _add_verdict_actions(p, common)
+        if name == "cards":
+            _add_cards_actions(p, common)
     args = ap.parse_args()
 
     fn = SUBCOMMANDS[args.cmd][0]
@@ -2838,7 +2894,16 @@ def main() -> int:
             f"{type(exc).__name__}: {exc}",
             hint="加 --debug 查看完整堆栈",
         )
-    cli_contract.emit(result, pretty=getattr(args, "pretty", False))
+    if (
+        getattr(args, "cmd", None) == "cards"
+        and getattr(args, "cards_action", None) == "show"
+        and getattr(args, "prompt", False)
+        and result.get("ok")
+    ):
+        card = result.get("card") if isinstance(result.get("card"), dict) else {}
+        sys.stdout.write(str(card.get("example_prompt") or "") + "\n")
+    else:
+        cli_contract.emit(result, pretty=getattr(args, "pretty", False))
     return cli_contract.exit_code(result)
 
 

@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "categories": [
+    {"category": "modeling", "label": "建模与建议", "card_id": "modeling-advice"},
+    {"category": "materials", "label": "资料与原料", "card_id": "materials-extracts"},
+    {"category": "extraction", "label": "抽取与评分", "card_id": "extraction-scoring"},
+    {"category": "cq", "label": "题库与训练", "card_id": "cq-training"},
+    {"category": "quality", "label": "质量与门禁", "card_id": "quality-gates"},
+    {"category": "service", "label": "服务与开放", "card_id": "service-open"}
+  ],
+  "cards": [
+    {
+      "id": "modeling-advice",
+      "name": "建模与建议",
+      "category": "modeling",
+      "category_label": "建模与建议",
+      "title": "把本体改进整理成可审核的建议",
+      "definition": "把资料、访谈或建模判断转成结构化的本体改进建议（补公理、术语层级、实例数据、命名注释等）。建议只是待审草稿，不直接修改活图；由人审核后决定是否采纳写入。",
+      "inputs": [
+        "当前本体上下文（ontology_advice_context / ontology_advice_shape）",
+        "可核验的来源引用（IRI、资料编号或原文摘录）",
+        "结构化的 diff（字段形状以 ontology_advice_shape 为准）"
+      ],
+      "outputs": [
+        "一条待审改进建议（P编号，review=pending、status=draft）",
+        "预检结果与可追溯的来源引用",
+        "采纳并应用后的本体变更与备份记录"
+      ],
+      "acceptance": [
+        "建议必须通过 ontology_advice_validate / 预检：diff 能转成编辑模型且 source 引用真实存在",
+        "不把实测字段（gates / preflight / business_inferred / approved / applied）写进提交体",
+        "不调用 infer() 污染活图；提交只落草稿，不碰活图",
+        "采纳写入必须过四道闸门 G1–G4（DL 格式 / 一致性 / 物化冒烟 / SHACL + 测试）",
+        "建议链路不新增任务状态机或派发回执：审核与裁定始终由人完成"
+      ],
+      "responsibility": {
+        "human": "提出建模目标、审核建议、裁定采纳或驳回、确认写入",
+        "agent": "阅读上下文与形状、构造并校验 diff、提交待审草稿、跟踪回执"
+      },
+      "entrance": {
+        "human": "图谱工作台右侧「改进建议」面板；接口 GET /api/domains/current/advice",
+        "agent": "MCP 工具 ontology_advice_context / ontology_advice_shape / ontology_advice_validate / ontology_advice_submit"
+      },
+      "example_prompt": "请先调用 ontology_advice_context 和 ontology_advice_shape 了解当前本体与可提交的建议形状，再阅读 materials_read 中的资料；基于真实来源构造一条补公理或术语层级的改进建议，先用 ontology_advice_validate 校验，通过后以 actor=jianmuguan 调用 ontology_advice_submit 提交，并回报建议编号与校验结果。",
+      "minimal_sequence": [
+        "ontology_advice_context",
+        "ontology_advice_shape",
+        "ontology_advice_validate",
+        "ontology_advice_submit"
+      ],
+      "roles": ["jianmuguan"]
+    },
+    {
+      "id": "materials-extracts",
+      "name": "资料与原料",
+      "category": "materials",
+      "category_label": "资料与原料",
+      "title": "把原始资料整理成可检索、可引用的素材库",
+      "definition": "管理工作区资料台账：上传原始件、格式识别、双轨处理（inline 原文直读 / convert 转 Markdown）、打标签、检索与引用。资料是抽取与建模的原料来源，智能体只读，上传 / 删除 / 重转由人操作。",
+      "inputs": [
+        "原始资料文件（txt / md / sql / json / docx / html / xlsx / csv / pdf）",
+        "可选标签与领域 epoch"
+      ],
+      "outputs": [
+        "资料台账条目（mat_编号、格式、sha256、处理轨、转换状态、标签）",
+        "可检索的正文（convert 轨的 Markdown 产物或 inline 轨原文）",
+        "资料引用回链（referenced_by）"
+      ],
+      "acceptance": [
+        "上传大小不超过上限（默认由 ONTOLOGY_MATERIALS_MAX_BYTES 控制），按扩展名 + magic bytes 识别格式",
+        "同一内容 sha256 幂等复用，不产生重复条目",
+        "转换失败保留 failed 台账条目与错误阶段，不静默丢弃",
+        "MCP 资料工具只读（materials_list / materials_read / materials_search），不提供写动作",
+        "写操作仅接受本地回环来源并校验领域 epoch，旧 epoch 返回 409"
+      ],
+      "responsibility": {
+        "human": "上传、删除、改标签、重转资料，确认资料完整性",
+        "agent": "列目录、读正文、关键词检索，为抽取和建议提供真实来源"
+      },
+      "entrance": {
+        "human": "工作台「资料」页；接口 /api/domains/current/materials",
+        "agent": "MCP 工具 materials_list / materials_read / materials_search"
+      },
+      "example_prompt": "请调用 materials_list 列出当前领域资料，挑选与建模目标相关的一份，再用 materials_search 定位关键段落，并用 materials_read 读取原文；整理出可引用的 mat 编号、原文摘录与要点清单，不要修改或删除任何资料。",
+      "minimal_sequence": [
+        "materials_list",
+        "materials_search",
+        "materials_read"
+      ],
+      "roles": ["zhishihuoqu"]
+    },
+    {
+      "id": "extraction-scoring",
+      "name": "抽取与评分",
+      "category": "extraction",
+      "category_label": "抽取与评分",
+      "title": "从资料抽取结构化原料并做确定性评分预填",
+      "definition": "把资料原文抽取为七字段原料草稿（extract_id / category / source_doc / evidence / payload / provenance / status），经校验后尾部做确定性评分与三级预填标签。模型调用发生在外部智能体一侧，系统只提供抽取输入包、校验与评分，不调用 LLM。",
+      "inputs": [
+        "资料原文（materials_read / ontology_extract 输入包）",
+        "抽取分类 schema 与提示词配置（可编辑段 / 只读契约段）",
+        "每条原料的 evidence 原文摘录与 provenance"
+      ],
+      "outputs": [
+        "待审原料草稿（extraction_drafts.json，默认 status=raw）",
+        "确定性维度分、合成分与三级预填标签（推荐入库 / 需人工判断 / 不建议入库）",
+        "extraction_saved / scored 事件留痕"
+      ],
+      "acceptance": [
+        "evidence 必须是资料原文摘录且可定位；不可定位直接拒收",
+        "严格七字段骨架；provenance 缺项由保存入口补齐 source_sha256 / extractor / time",
+        "三级标签只是预填排序分流，不是门禁；人审状态由人流转（reviewed / adopted / discarded）",
+        "双盲抽检口径：术语与口径 ≥90%，规则 ≥85%，人为编造率 ≤5%（否决项），流程采用评审制",
+        "同资料重抽时旧 raw / stale 标 superseded，reviewed / adopted 保留；写事件透传 actor"
+      ],
+      "responsibility": {
+        "human": "配置抽取提示词与权重、审核原料、处置 stale、采纳或丢弃",
+        "agent": "拉取 ontology_extract 输入包、在外部完成抽取、按证据定位规则调用 extraction_save"
+      },
+      "entrance": {
+        "human": "工作台「资料 → 原料审核」；接口 /api/domains/current/extraction/*",
+        "agent": "MCP 工具 ontology_extract / extraction_save"
+      },
+      "example_prompt": "请调用 ontology_extract 获取抽取输入包（prompt、materials、schema），只基于给定资料原文逐条抽取原料：每条都必须包含可定位的 evidence 原文摘录、正确的 source_doc 和七字段骨架；完成后以 actor=zhishihuoqu 调用 extraction_save 保存草稿，并汇报保存条数、标签分布与缺失伴生分数量。",
+      "minimal_sequence": [
+        "ontology_extract",
+        "extraction_save"
+      ],
+      "roles": ["zhishihuoqu", "duanyanguan"]
+    },
+    {
+      "id": "cq-training",
+      "name": "题库与训练",
+      "category": "cq",
+      "category_label": "题库与训练",
+      "title": "用能力问题集驱动可验证的本体训练闭环",
+      "definition": "管理当前本体的 CQ（能力问题）题集：读题、定位、增改删题、出题质检、回归评估、审计与训练事件留痕。CQ 用于检验本体是否真的能回答问题，训练过程由事件流与回归 run 记录，不隐藏状态机。",
+      "inputs": [
+        "当前本体 CQ 集与种子 cq_tests.json",
+        "题干与锚点词，预期类型、状态与回归断言",
+        "人工决策与训练事件（可选）"
+      ],
+      "outputs": [
+        "CQ 题集（cq_set.json）与审计日志",
+        "回归 run 与覆盖率（已定位 / 可答）",
+        "训练事件流与改动回执"
+      ],
+      "acceptance": [
+        "题干锚点应命中当前本体词表；零证据给 warn，不与现有集重复",
+        "回归基于当前内存引擎确定性运行，LLM-free；结果写 runs/ 并回写 coverage_cache",
+        "CQ 质检与回归不伪造通过：未评估显示「未评估」，不显示「未通过」",
+        "写工具接受 actor 自报（仅校验格式、不做白名单），事件与审计记录同一 actor",
+        "回归通过率的统计只从 run / 事件账本读取；数据面未接入时显示「—」"
+      ],
+      "responsibility": {
+        "human": "定义出题要求、裁定候选题、审核处置动作与训练轮次",
+        "agent": "读题、起草与质检候选 CQ、跑回归、按结论写回题集或训练事件"
+      },
+      "entrance": {
+        "human": "工作台「CQ 集」页；接口 /api/domains/current/cq/*",
+        "agent": "MCP /mcp/cq 工具 cq_set_read / cq_author / cq_case_upsert / cq_regression"
+      },
+      "example_prompt": "请调用 cq_set_read 查看当前 CQ 集与缺口，先调用 cq_author 获取出题指引并起草符合 Q4OE 四类能力问题的候选题；用 cq_validate 做质检与去重，确认锚点命中当前本体后再以 actor=chutiguan 调用 cq_case_upsert 写入，最后汇报新增题号与质检结果。",
+      "minimal_sequence": [
+        "cq_set_read",
+        "cq_author",
+        "cq_validate",
+        "cq_case_upsert"
+      ],
+      "roles": ["guanjia", "chutiguan"]
+    },
+    {
+      "id": "quality-gates",
+      "name": "质量与门禁",
+      "category": "quality",
+      "category_label": "质量与门禁",
+      "title": "用四道闸门与可验证断言守住本体质量",
+      "definition": "对本体变更与数据做确定性质量检查：管线四闸（G1 DL 格式 / G2 一致性 / G3 物化冒烟 / G4 SHACL + 测试）、语义护栏自省、规则执行与 SHACL 数据体检。检查只读，不修改主图。",
+      "inputs": [
+        "待检本体草稿或当前本体（Turtle）",
+        "可选 ABox 数据",
+        "领域冒烟断言集 gates_smoke.json 与 shapes/<domain>.ttl"
+      ],
+      "outputs": [
+        "逐闸结果（pass / fail / skipped + 证据）",
+        "一致性冲突与数据形状违规清单",
+        "护栏状态与规则运行报告"
+      ],
+      "acceptance": [
+        "fail-fast 过闸：依次执行，遇 fail 即停，未执行闸门标 not_run",
+        "诚实降级：HermiT 未启用标 degraded；冒烟集为空 / shapes 缺失标 skipped，绝不假通过",
+        "只读：草稿在拷贝图上物化，不写回主图，不调用 infer() 改动活图",
+        "任何结论必须附证据路径或断言来源，不编造通过结论",
+        "断言与质检岗没有裁定权：裁定与放行由人完成"
+      ],
+      "responsibility": {
+        "human": "制定质量口径、确认失败的闸门是否需要修复、裁定放行",
+        "agent": "运行闸门与体检、定位失败原因、给出带证据的修复建议"
+      },
+      "entrance": {
+        "human": "工作台「当前领域」体检卡与「图谱工作台」校验；接口 POST /api/ontology/pipeline-gate",
+        "agent": "MCP 工具 pipeline_gate / guard_status / validate_shapes / run_rules"
+      },
+      "example_prompt": "请调用 pipeline_gate 对当前本体草稿依次执行四道闸门，再调用 validate_shapes 做 SHACL 数据体检；逐项汇报 pass / fail / skipped 与证据，若某闸门失败，只定位原因并给出带具体条目与依据的修复建议，不要声称已通过未执行的闸门。",
+      "minimal_sequence": [
+        "pipeline_gate",
+        "validate_shapes",
+        "guard_status"
+      ],
+      "roles": ["duanyanguan", "zhengjuguan"]
+    },
+    {
+      "id": "service-open",
+      "name": "服务与开放",
+      "category": "service",
+      "category_label": "服务与开放",
+      "title": "通过 REST / MCP / CLI 把本体能力开放给外部智能体",
+      "definition": "把当前本体以确定性的查询、推理、结构化数据与工具协议对外开放：REST API、MCP 双端点（/mcp/ontology 与 /mcp/cq）、CLI 与通用查询工具。智能体通过连接和自报 actor 参与，系统不托管智能体进程、不做 IM、不是权限系统。",
+      "inputs": [
+        "MCP 客户端配置（ontology 端点与 CQ 端点，或 stdio 命令）",
+        "自报的 actor 名（小写字母开头、最长 32 位 [a-z0-9_-]，缺省回落 mcp）",
+        "查询、推理或工具调用参数"
+      ],
+      "outputs": [
+        "SPARQL / 个体 / 类 / 类型 / 属性 / 推理证明结果",
+        "MCP 工具调用回执与事件留痕",
+        "可重放的智能体名册与能力卡文档"
+      ],
+      "acceptance": [
+        "REST 与 MCP 使用同一引擎、同一资产身份与同一口径；换领域后由管理器同步",
+        "只读工具不留痕、不写盘；写工具事件透传 actor，actor 只是自报不构成鉴权",
+        "能力卡四面同源：REST / MCP / CLI / Web 取到的定义、验收口径与示例逐字一致",
+        "名册是只读投影、可重算：存在 = 连接 + 留痕，不注册审批、不做配额",
+        "无任务实例、状态机、派发回执与优先级排序；流程编排留给外部"
+      ],
+      "responsibility": {
+        "human": "配置 MCP 连接、定义 actor 约定、查看名册与账本、决定开放范围",
+        "agent": "按能力卡拉取文档与工具清单、调用查询/推理/写工具并回报结果"
+      },
+      "entrance": {
+        "human": "工作台「智能体名册」接入向导；接口 GET /api/agents 与 /api/domains/current/capability-cards",
+        "agent": "MCP 工具 capability_cards / query_sparql / mcp_status；CLI ontologyctl cards"
+      },
+      "example_prompt": "请先调用 capability_cards 拉取六条能力线的验收口径与最小调用序列，再调用 mcp_status 确认当前领域与已注册工具数，然后按你被分配的岗位（actor 见连接配置）选择对应能力卡执行任务；每次写操作都带上 actor 并回报事件结果。",
+      "minimal_sequence": [
+        "capability_cards",
+        "mcp_status",
+        "query_sparql"
+      ],
+      "roles": ["lianluoguan"]
+    }
+  ]
+}

@@ -9,9 +9,12 @@
 |---|---|---|
 | OWL 2 RL 推理引擎 | REST API / CLI / MCP | [02 推理与查询](02-推理与查询.md) |
 | 业务规则 R1–R4 + 可解释推导链 / 结构化证明 | `/api/domains/current/capabilities/query`、`/api/domains/current/capabilities/apply`、`explain`、MCP | [02 推理与查询](02-推理与查询.md) |
-| REST API（123 个端点） | `http://127.0.0.1:8000/api-docs`（在线文档）/ `/docs`（Swagger UI） | [02 推理与查询](02-推理与查询.md) |
+| REST API（126 个端点） | `http://127.0.0.1:8000/api-docs`（在线文档）/ `/docs`（Swagger UI） | [02 推理与查询](02-推理与查询.md) |
 | CLI 双通道（query.py / ontologyctl） | `scripts/` | [02 推理与查询](02-推理与查询.md) / [04 运维](04-运维与本体管理.md) |
-| 图谱工作台（三档视图 + 右侧编辑框 + 在线编辑） | `http://127.0.0.1:8000`（前端） | [03 前端与 MCP](03-前端与MCP.md) |
+| 工作台首页（服务地图六条能力线 + 四状态徽标 + 空态起步） | `http://127.0.0.1:8000`（默认 `#home`）/ `GET /api/home/status` | [03 前端与 MCP](03-前端与MCP.md) |
+| 智能体名册（只读投影：五类卡片 + 岗位视角 + 三屏接入向导） | `http://127.0.0.1:8000`（`#agents`）/ `GET /api/agents` | [03 前端与 MCP](03-前端与MCP.md) |
+| 能力卡静态教学卡（REST / MCP / CLI / Web 同源） | `GET /api/domains/current/capability-cards` / MCP `capability_cards` / `ontologyctl cards *` | [03 前端与 MCP](03-前端与MCP.md) / [附录 C](附录-速查表.md) |
+| 图谱工作台（三档视图 + 右侧编辑框 + 在线编辑） | `http://127.0.0.1:8000`（前端 `#graph`） | [03 前端与 MCP](03-前端与MCP.md) |
 | 当前领域使用视角（六问 + 示例题试跑） | `http://127.0.0.1:8000`（页头「当前领域」） | [03 前端与 MCP](03-前端与MCP.md) |
 | 语义抽取与原料评分（资料 → 待审原料 → 建议；五维评分与三级标签仅预填分流） | 页头「资料 → 原料审核」/ `ontologyctl extraction *` / MCP `ontology_extract` / `extraction_save` | [03 前端与 MCP](03-前端与MCP.md) / [附录 C](附录-速查表.md) |
 | 资料管理（领域包 `materials/` 资产：双轨转换 / 检索 / 台账） | 页头「资料」/ `ontologyctl materials *` / MCP `materials_list` / `materials_read` / `materials_search` | [03 前端与 MCP](03-前端与MCP.md) / [附录 C](附录-速查表.md) |
@@ -35,7 +38,7 @@
 │   领域推理 R1–R4 · 通用查询 · 本体管理 · 托管前端图谱工作台    │
 ├─────────────────────────────────────────────────────────┤
 │  mcp  :9000   MCP Server（streamable-http / stdio）       │
-│   面向智能体：/mcp/ontology（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2）+ /mcp/cq（CQ 18） │
+│   面向智能体：/mcp/ontology（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）+ /mcp/cq（CQ 18） │
 │   调用护栏、CQ 出题质检；可经豆包连接器一行配置接入             │
 └─────────────────────────────────────────────────────────┘
 ```

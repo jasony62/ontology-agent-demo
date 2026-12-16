@@ -90,6 +90,7 @@ from domains.registry import (
     package_content_hash,
 )
 from mcp.server.mcpserver import MCPServer
+import mcp_sessions
 
 # 本地受控语义策略与调用护栏（mcp/policy.py、mcp/tool_guard.py）。注：仓库的 mcp/ 目录
 # 与 pip 的 mcp SDK 同名，`from mcp import policy` 会被 SDK 包遮蔽——改为从本文件
@@ -134,6 +135,13 @@ _extraction_spec = importlib.util.spec_from_file_location(
 _extraction_mod = importlib.util.module_from_spec(_extraction_spec)
 _extraction_spec.loader.exec_module(_extraction_mod)
 extraction_tools_mod = _extraction_mod
+
+# 能力卡只读工具面（#632）：框架级静态教学文档，随本体走，换域后重挂。
+_cards_spec = importlib.util.spec_from_file_location(
+    "_mcp_capability_cards_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "capability_cards_tools.py"))
+_cards_mod = importlib.util.module_from_spec(_cards_spec)
+_cards_spec.loader.exec_module(_cards_mod)
+capability_cards_tools_mod = _cards_mod
 
 
 class _ToolNameGuard:
@@ -189,7 +197,9 @@ class _ToolNameGuard:
 
 
 def build_server(get_engine, get_adapter, domain_name: str, description: str,
-                 *, with_domain_tools: bool = True) -> MCPServer:
+                 *, with_domain_tools: bool = True, domain_provider=None,
+                 session_transport: str = "streamable-http",
+                 session_endpoint: str = "/mcp/ontology") -> MCPServer:
     """组装本体推理 MCP Server：领域工具（随领域包）+ 通用工具（引擎直接提供）。
 
     get_engine / get_adapter 为无参工厂（返回当前生效实例），闭包不绑定实例，
@@ -232,7 +242,119 @@ def build_server(get_engine, get_adapter, domain_name: str, description: str,
     _register_generic_tools(server, get_engine,
                              policy_mod.load_policy(domain_name),
                              guard_mod.load_guard_config(domain_name))
+    install_session_middleware(
+        server,
+        endpoint=session_endpoint,
+        transport=session_transport,
+        domain_provider=domain_provider or (lambda: domain_name),
+    )
     return server
+
+
+def _ctx_param(params, key: str, default=None):
+    """从原始 params（dict / pydantic 模型）稳当读字段。"""
+    if params is None:
+        return default
+    if isinstance(params, dict):
+        return params.get(key, default)
+    getter = getattr(params, "get", None)
+    if callable(getter):
+        try:
+            return getter(key, default)
+        except Exception:  # noqa: BLE001
+            pass
+    return getattr(params, key, default)
+
+
+def _session_id_for(ctx) -> str:
+    """取当前请求的 MCP 会话 id；stdio / 无头请求按连接对象生成稳定兜底。"""
+    session = getattr(ctx, "session", None)
+    sid = ""
+    if session is not None:
+        sid = str(getattr(session, "_ontology_mcp_session_id", "") or "")
+        if not sid:
+            connection = getattr(session, "_connection", None)
+            if connection is None:
+                connection = getattr(session, "connection", None)
+            if connection is not None:
+                sid = str(getattr(connection, "session_id", "") or "")
+        if not sid:
+            request = getattr(ctx, "request", None)
+            headers = getattr(request, "headers", None)
+            if headers:
+                sid = str(
+                    headers.get("mcp-session-id")
+                    or headers.get("Mcp-Session-Id")
+                    or ""
+                )
+        if not sid:
+            import uuid
+            sid = f"local-{uuid.uuid4().hex[:16]}"
+        try:
+            setattr(session, "_ontology_mcp_session_id", sid)
+        except Exception:  # noqa: BLE001
+            pass
+        return sid
+    request = getattr(ctx, "request", None)
+    headers = getattr(request, "headers", None)
+    if headers:
+        sid = str(
+            headers.get("mcp-session-id")
+            or headers.get("Mcp-Session-Id")
+            or ""
+        )
+    if not sid:
+        import uuid
+        sid = f"local-{uuid.uuid4().hex[:16]}"
+    return sid
+
+
+def install_session_middleware(server, *, endpoint: str, transport: str,
+                               domain_provider=None) -> None:
+    """挂会话登记中间件（#632）：initialize 登记、tools/call 更新计数。
+
+    旁路纪律：登记失败绝不影响 MCP 协议；`capability_cards` 等无痕工具完全跳过。
+    不在 initialize 里 await 服务端到客户端请求（会死锁）。
+    """
+    async def _session_middleware(ctx, call_next):
+        method = str(getattr(ctx, "method", "") or "")
+        response = await call_next(ctx)
+        try:
+            if method == "initialize":
+                params = getattr(ctx, "params", None)
+                client_name, client_version = mcp_sessions.client_info_text(params)
+                protocol_version = str(
+                    _ctx_param(params, "protocolVersion", "")
+                    or getattr(ctx, "protocol_version", "")
+                    or ""
+                )
+                domain = ""
+                if domain_provider is not None:
+                    try:
+                        domain = str(domain_provider() or "")
+                    except Exception:  # noqa: BLE001
+                        domain = ""
+                mcp_sessions.record_session(
+                    session_id=_session_id_for(ctx),
+                    client_name=client_name,
+                    client_version=client_version,
+                    protocol_version=protocol_version,
+                    endpoint=endpoint,
+                    transport=transport,
+                    domain=domain,
+                )
+            elif method == "tools/call":
+                params = getattr(ctx, "params", None)
+                tool_name = str(_ctx_param(params, "name", "") or "")
+                if tool_name and tool_name not in mcp_sessions.NO_TRACE_TOOLS:
+                    mcp_sessions.record_tool_call(
+                        tool_name, session_id=_session_id_for(ctx),
+                    )
+        except Exception:  # noqa: BLE001 —— 会话登记是旁路，不影响协议
+            pass
+        return response
+
+    server.middleware.append(_session_middleware)
 
 
 def _tool_names(server) -> set[str]:
@@ -364,7 +486,9 @@ def reregister_tools(server, runtime: dict, *, get_engine, get_adapter,
         runtime["extra_tools"] |= _tool_names(server) - before
 
 
-def build_cq_server(get_engine, get_cq_context) -> MCPServer:
+def build_cq_server(get_engine, get_cq_context, *, domain_provider=None,
+                    session_transport: str = "streamable-http",
+                    session_endpoint: str = "/mcp/cq") -> MCPServer:
     """组装 CQ 集 MCP Server（#171/#172），与本体推理端点共享同一引擎。
 
     `get_cq_context()` → (ontology_id, seed_path|None)，由主进程按当前领域 /
@@ -377,6 +501,12 @@ def build_cq_server(get_engine, get_cq_context) -> MCPServer:
         version=project_version(),  # 与发版号同源（#364）
     )
     cq_tools_mod.register_tools(_ToolNameGuard(server), get_engine, get_cq_context)
+    install_session_middleware(
+        server,
+        endpoint=session_endpoint,
+        transport=session_transport,
+        domain_provider=domain_provider or (lambda: "cq"),
+    )
     return server
 
 
@@ -1152,6 +1282,9 @@ def main() -> int:
     ontology_server = build_server(
         get_engine, get_adapter, runtime["domain"], runtime["description"],
         with_domain_tools=not runtime["imported"],
+        domain_provider=lambda: runtime["domain"],
+        session_transport=args.transport,
+        session_endpoint="stdio" if args.transport == "stdio" else "/mcp/ontology",
     )
     runtime["server"] = ontology_server
     runtime["domain_tools"] = set(getattr(ontology_server, "_domain_tool_names", set()))
@@ -1170,6 +1303,9 @@ def main() -> int:
         lambda srv: extraction_tools_mod.register_tools(
             _ToolNameGuard(srv), get_extraction_context,
         ),
+        lambda srv: capability_cards_tools_mod.register_tools(
+            _ToolNameGuard(srv),
+        ),
     ]
     for registrar in runtime["extra_tool_registrars"]:
         registrar(ontology_server)
@@ -1178,7 +1314,12 @@ def main() -> int:
     runtime["generic_tools"] = (
         _tool_names(ontology_server) - runtime["domain_tools"] - runtime["extra_tools"]
     )
-    cq_server = build_cq_server(get_engine, get_cq_context)
+    cq_server = build_cq_server(
+        get_engine, get_cq_context,
+        domain_provider=lambda: runtime["domain"],
+        session_transport=args.transport,
+        session_endpoint="stdio" if args.transport == "stdio" else "/mcp/cq",
+    )
 
     label = _label()
     if runtime["imported"]:

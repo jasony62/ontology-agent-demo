@@ -43,6 +43,20 @@ const CATEGORY_LABELS: Record<string, string> = {
   caliber: '口径',
 };
 
+/** #632：首页徽标「待审原料」深链 `#materials/extracts?status=raw`。 */
+function parseExtractStatus(): string {
+  const hash = String(window.location.hash || '');
+  if (!hash.startsWith('#materials/extracts')) return '';
+  const queryIndex = hash.indexOf('?');
+  if (queryIndex < 0) return '';
+  const value = new URLSearchParams(hash.slice(queryIndex + 1)).get('status') || '';
+  return STATUS_FILTERS.some((item) => item.value === value) ? value : '';
+}
+
+function extractsHash(status: string): string {
+  return status ? `#materials/extracts?status=${encodeURIComponent(status)}` : '#materials/extracts';
+}
+
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
 }
@@ -198,7 +212,7 @@ export default function ExtractionWorkbench() {
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
 
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>(() => parseExtractStatus());
   const [categoryFilter, setCategoryFilter] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
@@ -250,6 +264,25 @@ export default function ExtractionWorkbench() {
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  // #632：hashchange 深链（首页徽标 `#materials/extracts?status=raw`）同步状态筛选
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = String(window.location.hash || '');
+      if (!hash.startsWith('#materials/extracts')) return;
+      setStatusFilter(parseExtractStatus());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const changeStatusFilter = useCallback((next: string) => {
+    setStatusFilter(next);
+    const nextHash = extractsHash(next);
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
 
   // 切条目时清空理由，避免把上一条的处置理由带到下一条。
   useEffect(() => {
@@ -524,7 +557,7 @@ export default function ExtractionWorkbench() {
               aria-label={`筛选状态 ${filter.label}`}
               aria-pressed={statusFilter === filter.value}
               className={`materials-extract-filter${statusFilter === filter.value ? ' active' : ''}`}
-              onClick={() => setStatusFilter(filter.value)}
+              onClick={() => changeStatusFilter(filter.value)}
             >
               {filter.label}
               {filter.value && statusCounts[filter.value] ? ` ${statusCounts[filter.value]}` : ''}

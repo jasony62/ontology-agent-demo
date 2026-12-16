@@ -8,6 +8,7 @@ import type {
   MaterialSearchResponse,
 } from '../api/client';
 import ExtractionWorkbench from './ExtractionWorkbench';
+import ExtractionPromptsModal from './ExtractionPromptsModal';
 
 /**
  * 资料页（#622）：领域包 `materials/` 资产的第四页签。
@@ -123,6 +124,7 @@ export default function MaterialsPage() {
   const [view, setView] = useState<PageView>(() => parsePageView());
   const [selectedId, setSelectedId] = useState<string>(() => parseMaterialHash());
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [promptsOpen, setPromptsOpen] = useState(false);
 
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -432,6 +434,13 @@ export default function MaterialsPage() {
               原料审核
             </button>
           </div>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setPromptsOpen(true)}
+          >
+            抽取提示词
+          </button>
           {view === 'materials' && (
             <button
               type="button"
@@ -460,6 +469,21 @@ export default function MaterialsPage() {
             ×
           </button>
         </div>
+      )}
+
+      {promptsOpen && (
+        <ExtractionPromptsModal
+          epoch={epoch}
+          onClose={() => setPromptsOpen(false)}
+          onSaved={(saved) => {
+            if (saved.epoch) setEpoch(saved.epoch);
+            if (saved.domain) setDomain(saved.domain);
+            setFeedback({
+              kind: 'ok',
+              text: `抽取提示词已更新（来源：${saved.source || 'workspace'}）。`,
+            });
+          }}
+        />
       )}
 
       {view === 'extracts' ? (

@@ -3483,8 +3483,56 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .materials-badge.status-adopted { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
 .materials-badge.status-discarded,
 .materials-badge.status-superseded { opacity: .75; }
+/* #623 E2 Web 入口：抽取提示词配置弹窗 */
+.materials-prompts { width: min(880px, 94vw); }
+.materials-prompts-body { display: flex; flex-direction: column; gap: 12px; }
+.materials-prompts-section { display: flex; flex-direction: column; gap: 6px; }
+.materials-prompts-section h3 {
+  font-size: var(--fs-md); color: var(--heading);
+  border-bottom: 1px solid var(--border); padding-bottom: 4px;
+}
+.materials-prompts-section textarea {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px;
+  font: inherit; color: var(--text); resize: vertical; width: 100%; box-sizing: border-box;
+}
+.materials-prompts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.materials-prompts-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm2); color: var(--muted); }
+.materials-prompts-field code,
+.materials-prompts-head code {
+  font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.92em;
+  background: var(--panel-2); padding: 1px 4px; border-radius: 3px;
+}
+.materials-prompts-readonly-grid { display: flex; flex-direction: column; gap: 6px; }
+.materials-prompts-readonly-grid summary { cursor: pointer; font-size: var(--fs-sm2); color: var(--muted); }
+.materials-prompts-pre,
+.materials-prompts-preview {
+  margin: 6px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); color: var(--text); font-size: var(--fs-xs);
+  line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.materials-prompts-preview { max-height: 360px; }
+.materials-prompts-materials { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow: auto; }
+.materials-prompts-material {
+  display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm2); color: var(--text);
+}
+.materials-prompts-material code {
+  font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.92em;
+}
+.materials-prompts-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.materials-prompts-error {
+  margin: 0; padding: 8px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger);
+  font-size: var(--fs-sm2);
+}
+.materials-prompts-notice {
+  margin: 0; padding: 8px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--success-border); background: var(--success-bg); color: var(--success);
+  font-size: var(--fs-sm2);
+}
 @media (max-width: 900px) {
   .materials-layout { grid-template-columns: 1fr; }
   .materials-extracts-layout { grid-template-columns: 1fr; }
   .materials-extract-compare { grid-template-columns: 1fr; }
+  .materials-prompts-grid { grid-template-columns: 1fr; }
 }

@@ -9,8 +9,9 @@ import {
   saveGraphPrefs,
 } from '../lib/graphPrefs';
 import type { GraphPrefs } from '../lib/graphPrefs';
+import type { GraphViewMode } from '../lib/graphLayout/types';
 
-export type ViewMode = 'asserted' | 'materialized' | 'diff';
+export type ViewMode = GraphViewMode;
 
 interface AppState {
   // 后端连接状态
@@ -98,8 +99,8 @@ export const useAppStore = create<AppState>((set) => ({
   sourceXml: '',
   sourceName: '',
   sourceFormat: 'xml',
-  // #640 P1-4：画布默认「推理全貌」（materialized）——#634 的首页统计口径保持不变，
-  // 但 diff 态首屏绿色虚线铺满、标签难读；三档视图与切换按钮全部保留。
+  // #640 裁定：画布默认「推理全貌」（materialized）——结构优先、默认推理全貌，
+  // 三档视图与切换按钮全部保留，用户可主动切到「推理新增」。
   viewMode: 'materialized',
   syncedToBackend: false,
   error: null,

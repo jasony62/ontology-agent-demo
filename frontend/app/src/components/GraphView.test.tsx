@@ -17,6 +17,7 @@ const mock = vi.hoisted(() => ({
     fits: [] as unknown[][],
     styleCalls: [] as { selector: string; decl: Record<string, unknown> }[],
     styleUpdates: [] as string[],
+    styleSheets: [] as { selector: string; style: Record<string, unknown> }[][],
   },
 }));
 
@@ -40,7 +41,9 @@ vi.mock('cytoscape', () => {
     map: () => [],
     position: () => collection,
     renderedPosition: () => ({ x: 0, y: 0 }),
+    renderedBoundingBox: () => ({ x1: -100, y1: -100, x2: 100, y2: 100, w: 200, h: 200 }),
     empty: () => true,
+    toArray: () => [],
   };
   const styleApi = {
     selector: (selector: string) => ({
@@ -60,6 +63,7 @@ vi.mock('cytoscape', () => {
     height: () => 600,
     zoom: () => 1,
     pan: () => ({ x: 0, y: 0 }),
+    panBy: () => {},
     nodes: () => collection,
     edges: () => collection,
     elements: () => collection,
@@ -70,11 +74,22 @@ vi.mock('cytoscape', () => {
       run: () => { mock.state.layouts.push(options); },
     }),
     fit: (...args: unknown[]) => { mock.state.fits.push(args); },
-    style: () => styleApi,
+    style: (sheet?: unknown) => {
+      if (Array.isArray(sheet)) {
+        mock.state.styleSheets.push(sheet as { selector: string; style: Record<string, unknown> }[]);
+      }
+      return styleApi;
+    },
     resize: () => {},
     center: () => {},
   };
-  return { default: Object.assign(vi.fn(() => core), { use: vi.fn() }) };
+  const cytoscape = vi.fn((options?: { style?: unknown }) => {
+    if (Array.isArray(options?.style)) {
+      mock.state.styleSheets.push(options.style as { selector: string; style: Record<string, unknown> }[]);
+    }
+    return core;
+  });
+  return { default: Object.assign(cytoscape, { use: vi.fn() }) };
 });
 
 vi.mock('cytoscape-fcose', () => ({ default: {} }));
@@ -82,6 +97,7 @@ vi.mock('cytoscape-fcose', () => ({ default: {} }));
 import GraphView, { buildStylesheet, greedyLabelPlacement, prefSeparation } from './GraphView';
 import { useAppStore } from '../store/appStore';
 import { GRAPH_PREFS_KEY } from '../lib/graphPrefs';
+import { AGENT_TASK_DIFF } from '../lib/graphLayout/profiles';
 import type { GraphData } from '../api/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -152,6 +168,7 @@ function clearSignals() {
   mock.state.fits.length = 0;
   mock.state.styleCalls.length = 0;
   mock.state.styleUpdates.length = 0;
+  mock.state.styleSheets.length = 0;
 }
 
 beforeEach(() => {
@@ -218,6 +235,33 @@ describe('#635 图谱画布偏好纯函数', () => {
     const edge = sheet.find((s) => s.selector === 'edge')!;
     expect((node.style as Record<string, unknown>)['font-size']).toBe(13);
     expect((edge.style as Record<string, unknown>)['font-size']).toBe(13);
+  });
+
+  it('#659 命中 profile 时样式表由 profile 生成标签朝向、白底与推理边透明度', () => {
+    const plain = buildStylesheet(11);
+    expect(plain.some((s) => s.selector.includes('layer ='))).toBe(false);
+    expect((plain.find((s) => s.selector === 'node')!.style as Record<string, unknown>))
+      .not.toHaveProperty('text-background-color');
+    expect((plain.find((s) => s.selector === 'edge.inferred')!.style as Record<string, unknown>))
+      .not.toHaveProperty('opacity');
+
+    const sheet = buildStylesheet(11, AGENT_TASK_DIFF);
+    const styleOf = (selector: string) => sheet.find((s) => s.selector === selector)!.style as Record<string, unknown>;
+    expect(styleOf('node[layer = "agent"]')).toMatchObject({
+      'text-halign': 'right', 'text-valign': 'center', 'text-margin-x': 8,
+    });
+    expect(styleOf('node[layer = "capability"]')).toMatchObject({
+      'text-halign': 'left', 'text-valign': 'center', 'text-margin-x': -8,
+    });
+    expect(styleOf('node[layer = "task"]')).toMatchObject({
+      'text-halign': 'center', 'text-valign': 'bottom',
+    });
+    expect(styleOf('node')).toMatchObject({
+      'text-background-color': '#ffffff',
+      'text-background-opacity': 0.88,
+    });
+    expect(styleOf('edge.inferred')).toMatchObject({ width: 1.5, opacity: 0.55 });
+    expect(styleOf('edge.inferred.show-label')).toMatchObject({ opacity: 1 });
   });
 });
 
@@ -450,6 +494,32 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(mock.state.layouts.length).toBeGreaterThan(0);
     expect(mock.state.fits.length).toBeGreaterThan(0);
     expect(container!.querySelector('.graph-inference-guide')).toBeTruthy();
+  });
+
+  it('#659 命中 agent_task + diff profile：走 semantic-layers、显示三栏图例、不跑 fcose', () => {
+    act(() => root!.render(
+      <GraphView viewMode="diff" domain="agent_task" inferred={INFERRED_GRAPH} />,
+    ));
+    const legend = container!.querySelector('.graph-layer-legend')!;
+    expect(legend).toBeTruthy();
+    expect(legend.textContent).toContain('Agent');
+    expect(legend.textContent).toContain('Task');
+    expect(legend.textContent).toContain('Capability');
+    expect(mock.state.layouts).toHaveLength(0);
+    // 初始与 profile 变化两次建表都应带上 profile 的分栏样式。
+    expect(mock.state.styleSheets.some((sheet) => sheet.some(
+      (entry) => entry.selector === 'node[layer = "agent"]'
+        && (entry.style as Record<string, unknown>)['text-halign'] === 'right',
+    ))).toBe(true);
+  });
+
+  it('#659 未命中 profile 的领域按原 fcose 路径布局且不显示三栏图例', () => {
+    act(() => root!.render(
+      <GraphView viewMode="diff" domain="ontology_playground" inferred={INFERRED_GRAPH} />,
+    ));
+    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    expect(mock.state.layouts).toHaveLength(1);
+    expect(mock.state.layouts[0]).toMatchObject({ name: 'fcose' });
   });
 
   it('#650 P1-2 上报当前视图可见边数：默认折叠结构边并去重，开结构边后增加', () => {

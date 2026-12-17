@@ -455,6 +455,32 @@ def test_guide_endpoint_returns_one_complete_response():
     assert {i["id"] for i in reconcile["unavailable_examples"]} <= set(examples)
 
 
+def test_guide_runtime_exposes_domain_graph_layout():
+    """#666：领域 config.json 的 graph_layout 原样透传到 runtime，前端据此配置布局。"""
+    from fastapi.testclient import TestClient
+
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    layout = body["runtime"]["graph_layout"]
+    expected = json.loads(
+        (EXAMPLES / "agent_task" / "config.json").read_text(encoding="utf-8")
+    )["graph_layout"]
+    assert layout == expected
+    assert layout["default_view"] == "materialized"
+    assert [layer["key"] for layer in layout["profiles"]["diff"]["layers"]] == [
+        "agent", "task", "capability",
+    ]
+
+
+def test_guide_runtime_graph_layout_empty_in_generic_mode(monkeypatch):
+    """#666：通用模式不沿用上一个领域包的 graph_layout。"""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(M, "_in_domain_mode", lambda: False)
+    body = TestClient(M.app).get("/api/domains/current/guide").json()
+    assert body["mode"] == "generic"
+    assert body["runtime"]["graph_layout"] == {}
+
+
 def test_capability_slots_cover_declared_capabilities():
     """#139：02 区按槽位渲染——能力全集固定、题目挂在槽位下、状态与指引自洽。"""
     from fastapi.testclient import TestClient

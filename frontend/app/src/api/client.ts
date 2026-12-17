@@ -3,6 +3,8 @@
  * 开发期经 Vite proxy 转发（/api → http://127.0.0.1:8000）。
  */
 
+import type { GraphLayoutConfig } from '../lib/graphLayout/types';
+
 export interface GraphNode {
   id: string;
   label: string;
@@ -569,6 +571,8 @@ export interface GuideRuntime {
   /** 本体体检（#129）：分型 / 预期 / 下一步；旧后端不发时前端不渲染该区块 */
   health?: GuideHealth;
   graph_groups: GraphGroup[];
+  /** #666：领域 config.json 顶层 graph_layout（仅领域包链路；导入的本体 / 通用模式为空） */
+  graph_layout?: GraphLayoutConfig;
   /** 当前图里的个体短名：示例题参数下拉的真实候选值 */
   individuals: string[];
 }

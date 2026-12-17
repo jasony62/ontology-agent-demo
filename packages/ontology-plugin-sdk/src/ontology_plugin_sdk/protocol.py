@@ -91,6 +91,7 @@ __all__ = [
     "default_graph_export",
     "entity_schema",
     "graph_group_members",
+    "graph_layout_config",
     "missing_methods",
     "normalize_entity_payload",
     "validate_entity_schema",
@@ -1011,6 +1012,23 @@ def graph_group_members(adapter: Any) -> list[dict]:
             "members": engine.individuals_of(cls),
         })
     return out
+
+
+def graph_layout_config(adapter: Any) -> dict:
+    """领域 config.json 顶层 `graph_layout`（#666）。
+
+    与 `graph_group_members` 走同一条取数路径：读适配器持有的
+    `SemanticConfig`。导入的本体（`domains/imported.py`）没有领域包
+    `config.json`，`SemanticConfig()` 为空容器，这里安全返回 `{}`；
+    领域未声明该键或取值不是对象时同样返回 `{}`，交由前端自动推导。
+    """
+    cfg = getattr(adapter, "c", None)
+    if cfg is None:
+        return {}
+    raw = cfg.get("graph_layout", {}) if hasattr(cfg, "get") else {}
+    if not isinstance(raw, dict):
+        return {}
+    return raw
 
 
 def default_graph_export(adapter: Any) -> dict:

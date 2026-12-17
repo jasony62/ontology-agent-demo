@@ -68,6 +68,42 @@ def test_sdk_imports_without_touching_host(tmp_path):
     assert r.returncode == 0, f"stdout={r.stdout}\nstderr={r.stderr}"
 
 
+def test_load_domain_config_carries_graph_layout(tmp_path):
+    """#666：顶层 graph_layout 与 semantic 平级透传；未声明时不补空对象。"""
+    layout = {
+        "default_view": "materialized",
+        "profiles": {
+            "diff": {
+                "strategy": "semantic-layers",
+                "layers": [{"key": "agent", "label": "Agent", "match": {"typesAny": ["agent"]}}],
+            },
+        },
+    }
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"semantic": {"agent_class": "Agent"}, "graph_layout": layout}),
+        encoding="utf-8",
+    )
+    cfg = sdk.load_domain_config(path)
+    assert cfg.config.agent_class == "Agent"
+    assert cfg.config.get("graph_layout") == layout
+
+    undeclared = tmp_path / "config-no-layout.json"
+    undeclared.write_text(json.dumps({"semantic": {"agent_class": "Agent"}}), encoding="utf-8")
+    assert "graph_layout" not in sdk.load_domain_config(undeclared).config
+
+
+def test_load_domain_config_rejects_non_object_graph_layout(tmp_path):
+    """#666：graph_layout 写成数组 / 字符串等非对象时加载即报错。"""
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"semantic": {}, "graph_layout": ["semantic-layers"]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="graph_layout"):
+        sdk.load_domain_config(path)
+
+
 def test_host_shims_are_reexports_not_copies():
     """宿主侧的兼容模块必须 re-export 同一个对象。
 

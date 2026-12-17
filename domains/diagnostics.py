@@ -597,6 +597,19 @@ _SCAFFOLD_CONFIG = '''{
     "item_class": "Entity",
     "top_classes": ["Entity"],
     "graph_groups": {"Entity": "entity_class"}
+  },
+  "graph_layout": {
+    "default_view": "materialized",
+    "profiles": {
+      "materialized": {
+        "strategy": "semantic-layers",
+        "layers": [
+          {"key": "class", "label": "类", "match": {"kind": "class"}, "axis": "x", "at": 0.3, "labelPlacement": "right"},
+          {"key": "individual", "label": "个体", "match": {"kind": "individual"}, "axis": "x", "at": 0.7, "labelPlacement": "left"}
+        ],
+        "labels": {"mode": "topN", "topN": 12}
+      }
+    }
   }
 }
 '''

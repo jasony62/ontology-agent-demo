@@ -455,6 +455,16 @@ def test_scaffold_defaults_to_workspace_and_installs(ctl, tmp_path, monkeypatch)
     assert installed["name"] == "acme_demo"
     assert (runtime / "acme_demo" / "acme_demo.owl").is_file()
 
+    # #666：骨架自带可加载的 graph_layout，新领域默认按类 / 个体两栏梳理
+    from ontology_plugin_sdk import load_domain_config
+
+    config = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    layout = config["graph_layout"]
+    assert layout["default_view"] == "materialized"
+    layers = layout["profiles"]["materialized"]["layers"]
+    assert [layer["key"] for layer in layers] == ["class", "individual"]
+    assert load_domain_config(target / "config.json").config.get("graph_layout") == layout
+
 
 def test_scaffold_honours_dir_option(ctl, tmp_path):
     parent = tmp_path / "workspace"

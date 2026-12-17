@@ -9,10 +9,29 @@ import type { GroupView, LegendFocus } from '../lib/graphGroups';
 import { applyGraphDim } from '../lib/graphSelection';
 import { DEFAULT_GRAPH_PREFS, prefSeparation } from '../lib/graphPrefs';
 import type { GraphPrefs } from '../lib/graphPrefs';
-import { resolveProfile } from '../lib/graphLayout/resolver';
-import { applyReadableDiffLayout, matchLayerKey } from '../lib/graphLayout/semanticLayers';
-import type { GraphLayoutProfile, GraphViewMode, LayoutStrategy } from '../lib/graphLayout/types';
+import { LAYOUT_SELECTOR_OPTIONS, resolveLayout } from '../lib/graphLayout/resolver';
+import type { ResolvedLayout } from '../lib/graphLayout/resolver';
+import { buildSnapshot } from '../lib/graphLayout/infer';
+import type { GraphSnapshot } from '../lib/graphLayout/infer';
+import { applySemanticLayersLayout, matchLayerKey } from '../lib/graphLayout/semanticLayers';
+import { applyHierarchyLayout } from '../lib/graphLayout/hierarchy';
+import { clusterPositions, expandCluster } from '../lib/graphLayout/clusterOverview';
+import { egoPositions } from '../lib/graphLayout/ego';
+import type { EgoHops } from '../lib/graphLayout/ego';
+import {
+  getManualStrategy,
+  manualStrategyKey,
+  withManualStrategy,
+} from '../lib/graphLayout/preferences';
+import type {
+  GraphLayoutConfig,
+  GraphLayoutProfile,
+  GraphViewMode,
+  LayoutStrategy,
+  ManualLayoutStrategy,
+} from '../lib/graphLayout/types';
 import { useAppStore } from '../store/appStore';
+import GraphTableOverview from './GraphTableOverview';
 import OverflowMenu from './OverflowMenu';
 
 cytoscape.use(fcose);
@@ -23,6 +42,10 @@ interface Props {
   viewMode: GraphViewMode;
   /** 当前领域标识；用于解析布局 profile（缺省不命中，走默认力导向） */
   domain?: string;
+  /** #665：导入工作区 id；手动布局记忆键包含它，换本体不继承上次策略 */
+  workspaceId?: string;
+  /** #666：领域 config.json 的 graph_layout（仅领域包链路；导入本体为空） */
+  graphLayout?: GraphLayoutConfig | null;
   asserted?: GraphData | null;
   inferred?: GraphData | null;
   /** 领域声明的分组（上色用）；缺省或空 = 按 类/个体 两色 */
@@ -84,6 +107,46 @@ function fitWithProfile(cy: Core, profile: GraphLayoutProfile): void {
     profile.fit?.padding ?? 28,
     profile.fit?.includeLabels ?? true,
   );
+}
+
+function applyNodePositions(cy: Core, positions: Map<string, { x: number; y: number }>): void {
+  positions.forEach((pos, id) => {
+    const node = cy.getElementById(id);
+    if (!node || (typeof node.nonempty === 'function' && !node.nonempty())) return;
+    node.position(pos);
+  });
+}
+
+/** #663 展开簇：簇内节点内圈、一跳邻居外圈，不重跑全图力导向。 */
+function applyClusterExpandedPositions(
+  cy: Core,
+  snapshot: GraphSnapshot,
+  expansion: { memberIds: Set<string>; neighborIds: Set<string> },
+): void {
+  const width = Math.max(cy.width(), 320);
+  const height = Math.max(cy.height(), 320);
+  const cx = width / 2;
+  const cyCenter = height / 2;
+  const base = Math.min(width, height) * 0.24;
+  const placeRing = (ids: string[], radius: number) => {
+    const sorted = ids.slice().sort((a, b) => (
+      (snapshot.nodeById.get(a)?.label ?? a).localeCompare(snapshot.nodeById.get(b)?.label ?? b)
+      || a.localeCompare(b)
+    ));
+    sorted.forEach((id, index) => {
+      const node = cy.getElementById(id);
+      if (!node || (typeof node.nonempty === 'function' && !node.nonempty())) return;
+      const angle = sorted.length <= 1
+        ? -Math.PI / 2
+        : (2 * Math.PI * index) / sorted.length - Math.PI / 2;
+      node.position({
+        x: Math.round(cx + Math.cos(angle) * radius),
+        y: Math.round(cyCenter + Math.sin(angle) * radius),
+      });
+    });
+  };
+  placeRing(Array.from(expansion.memberIds), base * 0.55);
+  placeRing(Array.from(expansion.neighborIds), base * 1.15);
 }
 
 // 兼容从 GraphView 导入纯函数的调用方；实现位于 lib/graphPrefs
@@ -419,113 +482,146 @@ export function buildStylesheet(
       'opacity': 0.3,
     },
   },
+  // #663/#664/#665：布局态隐藏元素、聚合簇节点与聚合边、层级回边弧线
+  {
+    selector: 'node.layout-hidden',
+    style: { display: 'none' },
+  },
+  {
+    selector: 'edge.layout-hidden',
+    style: { display: 'none' },
+  },
+  {
+    selector: 'node.cluster-node',
+    style: {
+      shape: 'round-rectangle',
+      width: 104,
+      height: 46,
+      label: 'data(label)',
+      'text-valign': 'center',
+      'text-halign': 'center',
+      color: '#ffffff',
+      'font-size': fontSize,
+      'font-weight': 'bold',
+      'text-wrap': 'wrap',
+      'text-max-width': '92px',
+      'border-width': 2,
+      'border-color': '#ffffff',
+      'border-opacity': 0.9,
+    },
+  },
+  {
+    selector: 'edge.cluster-edge',
+    style: {
+      width: 'data(weight)',
+      label: 'data(label)',
+      'font-size': fontSize,
+      'line-color': '#7a8ea3',
+      'target-arrow-color': '#7a8ea3',
+      'text-background-color': '#ffffff',
+      'text-background-opacity': 0.9,
+      'text-background-padding': '2px',
+      color: '#5a6b7f',
+    },
+  },
+  {
+    selector: 'edge.hierarchy-back',
+    style: {
+      'curve-style': 'unbundled-bezier',
+      'control-point-distances': '56',
+      'control-point-weights': '0.5',
+      opacity: 0.35,
+    },
+  },
   ];
 }
 
-function elementsFromGraphData(
-  asserted: GraphData | null | undefined,
-  inferred: GraphData | null | undefined,
+function baseElements(
+  snapshot: GraphSnapshot,
   viewMode: GraphViewMode,
   groupView: GroupView,
-  issueLevels: Record<string, 'blocker' | 'required'> = {},
-  profile: GraphLayoutProfile | null = null,
+  issueLevels: Record<string, 'blocker' | 'required'> | undefined,
+  profile: GraphLayoutProfile | null,
 ): ElementDefinition[] {
   const elements: ElementDefinition[] = [];
-  const seenNodes = new Set<string>();
-  const seenEdges = new Set<string>();
-  const colorOf = groupView.colorOf;
-
-  // 推理图的节点 id 来自后端短名（Coding / Agent），草图的类 id 是小写
-  // （coding / agent）。推理图只补充「新增结论」，不应把同一个类画成两个节点：
-  // 展示时把后端短名映射回断言图里的节点 id。边 id 仍保留后端形态，
-  // 检视器查依据时要拿它回后端。
-  const canonicalId = new Map<string, string>();
-  for (const n of asserted?.nodes ?? []) {
-    if (n.id) canonicalId.set(n.id.toLowerCase(), n.id);
+  for (const node of snapshot.nodes) {
+    const issue = !node.inferred
+      ? issueLevels?.[node.id] ?? issueLevels?.[node.id.toLowerCase()]
+      : undefined;
+    const layer = matchLayerKey(profile, { types: node.types, kind: node.type, group: node.group });
+    const classes = [
+      node.inferred ? 'inferred' : '',
+      issue ? `issue-${issue}` : '',
+      node.type === 'class' ? 'kind-class' : 'kind-individual',
+      layer !== 'other' ? `layer-${layer}` : '',
+    ].filter(Boolean).join(' ');
+    elements.push({
+      data: {
+        id: node.id,
+        kind: node.type === 'class' ? 'class' : 'individual',
+        layer,
+        group: node.group,
+        label: `${node.label}${issue ? ' ⚠' : ''}`,
+        color: node.inferred && viewMode === 'diff'
+          ? INFERRED_COLOR
+          : node.type === 'class'
+            ? CLASS_COLOR
+            : groupView.colorOf.get(node.id) ?? INDIVIDUAL_COLOR,
+      },
+      classes: classes || undefined,
+    });
   }
-  const mapId = (id: string) => canonicalId.get(id.toLowerCase()) ?? id;
-
-  const addData = (graph: GraphData | null | undefined, isInferred: boolean) => {
-    if (!graph) return;
-    for (const n of graph.nodes) {
-      // 空 id 会让 cytoscape 抛 "Can not create element with invalid string ID"，
-      // 这里直接跳过（实体 id 在编辑过程中可能被清空）。
-      const rawId = (n.id ?? '').trim();
-      const id = isInferred ? mapId(rawId) : rawId;
-      if (!id || seenNodes.has(id)) continue;
-      seenNodes.add(id);
-      const issue = !isInferred ? issueLevels[id] ?? issueLevels[id.toLowerCase()] : undefined;
-      // 分栏归属由布局 profile 的 layers[].match 决定；未命中 profile 的图不消费该字段。
-      const types = (n.types ?? []).map((t) => String(t).toLowerCase());
-      const layer = matchLayerKey(profile, types);
-      const classes = [
-        isInferred ? 'inferred' : '',
-        issue ? `issue-${issue}` : '',
-        n.type === 'class' ? 'kind-class' : 'kind-individual',
-        layer !== 'other' ? `layer-${layer}` : '',
-      ].filter(Boolean).join(' ');
-      elements.push({
-        data: {
-          id,
-          // kind / group 是给「图例点击聚焦」用的筛选键：渲染只看 color，
-          // 但聚焦要按「类型 / 分组」判断，靠颜色反推不行（分组可能同色）
-          kind: n.type === 'class' ? 'class' : 'individual',
-          layer,
-          group: groupView.groupOf.get(id) ?? '',
-          label: `${(n.label ?? '').trim() || id}${issue ? ' ⚠' : ''}`,
-          // diff 视图里推理新增一律走绿色（读者要一眼看出"这是新冒出来的"）；
-          // 其余情况：类一种色、个体按领域声明的分组上色，未声明分组回落单色
-          color: isInferred && viewMode === 'diff'
-            ? INFERRED_COLOR
-            : n.type === 'class'
-              ? CLASS_COLOR
-              : colorOf.get(id) ?? INDIVIDUAL_COLOR,
-        },
-        classes: classes || undefined,
-      });
-    }
-    for (const e of graph.edges) {
-      const source = isInferred ? mapId(e.source) : e.source;
-      const target = isInferred ? mapId(e.target) : e.target;
-      if (!seenNodes.has(source) || !seenNodes.has(target)) continue;
-      // 用数据里的稳定 id：模型关系是 `rel--id`（改名不换边），后端边保持
-      // `src--label--dst`。不按 label 反查，避免改名后旧边残留（#91 §4.1）。
-      const eid = e.id || `${e.source}--${e.label}--${e.target}`;
-      if (seenEdges.has(eid)) continue;
-      seenEdges.add(eid);
-      // 推理边统一绿色虚线；其余按业务/结构分类上色
-      const cls = isInferred
-        ? 'inferred'
-        : e.kind === 'structure'
-          ? 'structure'
-          : undefined;
-      elements.push({
-        data: { id: `edge|${eid}`, source, target, label: e.label },
-        classes: cls,
-      });
-    }
-  };
-
-  if (viewMode === 'diff') {
-    addData(inferred, true);
-  } else {
-    addData(asserted, false);
-    if (viewMode === 'materialized') addData(inferred, true);
+  for (const edge of snapshot.edges) {
+    const cls = edge.inferred
+      ? 'inferred'
+      : edge.kind === 'structure'
+        ? 'structure'
+        : undefined;
+    elements.push({
+      data: { id: `edge|${edge.id}`, source: edge.source, target: edge.target, label: edge.label },
+      classes: cls,
+    });
   }
   return elements;
 }
 
+function withExtraClass(el: ElementDefinition, cls: string): ElementDefinition {
+  const existing = typeof el.classes === 'string' ? el.classes : '';
+  return { ...el, classes: existing ? `${existing} ${cls}` : cls };
+}
+
+function layoutSignatureOf(
+  layout: ResolvedLayout,
+  viewMode: GraphViewMode,
+  expandedClusterId: string | null,
+): string {
+  if (layout.presentation === 'force-fallback') return `force:${viewMode}`;
+  if (layout.presentation === 'semantic-layers') {
+    const layers = layout.profile?.layers?.map((layer) => `${layer.key}@${layer.axis}@${layer.at}`).join(',') ?? '';
+    return `semantic:${viewMode}:${layout.source}:${layout.profile?.id ?? ''}:${layers}`;
+  }
+  if (layout.presentation === 'hierarchy') {
+    const predicate = layout.profile?.hierarchy?.predicate ?? layout.hierarchy?.predicate ?? '';
+    return `hierarchy:${viewMode}:${layout.source}:${predicate}`;
+  }
+  if (layout.presentation === 'ego-focus') {
+    const ego = layout.ego;
+    return `ego:${viewMode}:${layout.source}:${ego?.centerId ?? ''}:${ego?.hops ?? 1}:${ego?.nodeIds.size ?? 0}`;
+  }
+  if (layout.presentation === 'cluster-overview') {
+    if (expandedClusterId) return `cluster-expanded:${viewMode}:${expandedClusterId}`;
+    const keys = layout.clusters?.clusters.map((club) => club.id).join(',') ?? '';
+    return `cluster:${viewMode}:${layout.source}:${keys}`;
+  }
+  return `${layout.presentation}:${viewMode}`;
+}
+
 export default function GraphView({
-  viewMode, domain, asserted, inferred, groups, focus, selectedId, issueLevels,
+  viewMode, domain, workspaceId, graphLayout, asserted, inferred, groups, focus, selectedId, issueLevels,
   queryHighlight, toolbarLeading, toolbarOverflow, belowToolbar,
   overlayOpen, onNodeIndexOpen, onSelect,
 }: Props) {
   const groupView = useMemo(() => buildGroupView(groups ?? []), [groups]);
-  const profile = useMemo(() => resolveProfile(viewMode, domain), [viewMode, domain]);
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
-  const profileId = profile?.id ?? null;
-  const labelsAllByProfile = profile?.labels?.mode === 'all';
   // #635：画布偏好直接从 store 读，不新增 props（App 调用点保持不变）
   const prefs = useAppStore((s) => s.graphPrefs);
   const setGraphPrefs = useAppStore((s) => s.setGraphPrefs);
@@ -534,11 +630,59 @@ export default function GraphView({
   const setGraphVisibleEdges = useAppStore((s) => s.setGraphVisibleEdges);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const snapshot = useMemo(
+    () => buildSnapshot({ asserted, inferred, viewMode, groups }),
+    [asserted, inferred, viewMode, groups],
+  );
+  const [egoHops, setEgoHops] = useState<EgoHops>(1);
+  const [expandedClusterId, setExpandedClusterId] = useState<string | null>(null);
+  const [tableForceDraw, setTableForceDraw] = useState(false);
+  const manualKey = manualStrategyKey(domain, viewMode, workspaceId);
+  const manualStrategy = getManualStrategy(prefs.manualStrategies, manualKey);
+  const resolved = useMemo(() => resolveLayout({
+    viewMode,
+    domain,
+    asserted,
+    inferred,
+    groups,
+    snapshot,
+    config: graphLayout ?? null,
+    manualStrategy,
+    selectionId: selectedId,
+    egoHops,
+    forceDraw: tableForceDraw,
+  }), [
+    viewMode, domain, asserted, inferred, groups, snapshot, graphLayout,
+    manualStrategy, selectedId, egoHops, tableForceDraw,
+  ]);
+  const styleProfile = resolved.strategy === 'force-fallback' ? null : resolved.profile;
+  const profileRef = useRef<GraphLayoutProfile | null>(styleProfile);
+  profileRef.current = styleProfile;
+  const profileId = styleProfile?.id ?? null;
+  // #665：聚焦时邻域标签全开；手动 profile 的 labels.mode=all 同样全开。
+  const labelsAllByProfile = styleProfile?.labels?.mode === 'all' || resolved.presentation === 'ego-focus';
+  const layoutKey = `${domain ?? ''}|${viewMode}|${workspaceId ?? ''}`;
+  useEffect(() => {
+    // 换领域 / 视图 / 导入工作区：退出局部展开与尝试画图，回到当前键对应的策略
+    setExpandedClusterId(null);
+    setTableForceDraw(false);
+    setEgoHops(1);
+  }, [layoutKey]);
+  useEffect(() => {
+    // 离开聚合总览（选中聚焦 / 手动切换策略等）后不再保留旧的展开态
+    if (!expandedClusterId) return;
+    if (resolved.presentation !== 'cluster-overview'
+      || !resolved.clusters?.clusters.some((cluster) => cluster.id === expandedClusterId)) {
+      setExpandedClusterId(null);
+    }
+  }, [resolved, expandedClusterId]);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
-  // 记录上一次用的是哪套布局策略：由 profile.strategy 决定，未命中 profile 走 force-fallback(fcose)。
-  const layoutModeRef = useRef<LayoutStrategy | null>(null);
+  // 记录上一次用的是哪套布局策略：由 resolver.presentation 决定
+  const layoutModeRef = useRef<LayoutStrategy | 'cluster-expanded' | null>(null);
+  const layoutSignatureRef = useRef<string | null>(null);
   const laidOutRef = useRef(false);
+  const prevLayerKeysRef = useRef<string[]>([]);
   // 视图模式首次生效时重置「已布局」标记（切换 asserted/materialized/diff 需要重新排版一次）
   const viewModeRef = useRef(viewMode);
   if (viewModeRef.current !== viewMode) {
@@ -760,6 +904,13 @@ export default function GraphView({
     const currentView = viewMode;
     const activePredicate = predicateRef.current;
     cy.edges().forEach((edge) => {
+      // 聚合总览的簇间边是合成边，不参与业务 / 结构 / 推理开关的隐藏筛选
+      if (edge.hasClass('cluster-edge')) {
+        edge.toggleClass('edge-hidden', false);
+        edge.toggleClass('predicate-hit', false);
+        edge.toggleClass('predicate-mute', false);
+        return;
+      }
       const inferredEdge = edge.hasClass('inferred');
       const structureEdge = edge.hasClass('structure');
       const hidden = inferredEdge
@@ -774,6 +925,61 @@ export default function GraphView({
       edge.toggleClass('predicate-hit', matched);
       edge.toggleClass('predicate-mute', Boolean(activePredicate) && !matched);
     });
+  };
+
+  // #661–#665：按 resolver 的呈现分派布局；力导向路径保留在调用方单独处理 fit padding。
+  const applyLayoutFor = (
+    cy: Core,
+    layout: ResolvedLayout,
+    options: { fitPadding?: number; expandedId?: string | null } = {},
+  ) => {
+    const fitPadding = options.fitPadding ?? 28;
+    const fitProfile: GraphLayoutProfile = layout.profile ?? {
+      id: 'fit-fallback',
+      match: {},
+      strategy: layout.strategy ?? 'force-fallback',
+      fit: { padding: fitPadding, maxZoom: 1.1, includeLabels: true },
+    };
+    if (layout.presentation === 'semantic-layers' && layout.profile) {
+      applySemanticLayersLayout(cy, layout.profile);
+      syncNodeLabels();
+      fitWithProfile(cy, layout.profile);
+      return;
+    }
+    if (layout.presentation === 'hierarchy') {
+      applyHierarchyLayout(cy, snapshot, {
+        predicate: layout.profile?.hierarchy?.predicate ?? layout.hierarchy?.predicate ?? '',
+        direction: layout.profile?.hierarchy?.direction ?? 'down',
+        sinkAtTop: layout.profile?.hierarchy?.sinkAtTop ?? true,
+      });
+      syncNodeLabels();
+      fitWithProfile(cy, fitProfile);
+      return;
+    }
+    if (layout.presentation === 'ego-focus' && layout.ego) {
+      const width = Math.max(cy.width(), 320);
+      const height = Math.max(cy.height(), 320);
+      applyNodePositions(cy, egoPositions(snapshot, layout.ego, width, height));
+      syncNodeLabels();
+      fitWithProfile(cy, fitProfile);
+      return;
+    }
+    if (layout.presentation === 'cluster-overview' && layout.clusters) {
+      if (options.expandedId) {
+        const expansion = expandCluster(snapshot, layout.clusters, options.expandedId);
+        if (expansion) {
+          applyClusterExpandedPositions(cy, snapshot, expansion);
+          syncNodeLabels();
+          fitWithProfile(cy, fitProfile);
+          return;
+        }
+      }
+      const width = Math.max(cy.width(), 320);
+      const height = Math.max(cy.height(), 320);
+      applyNodePositions(cy, clusterPositions(layout.clusters, width, height));
+      syncNodeLabels();
+      fitWithProfile(cy, fitProfile);
+    }
   };
 
   const filteredNodes = useMemo(() => {
@@ -826,8 +1032,19 @@ export default function GraphView({
       userPanningEnabled: true,
       userZoomingEnabled: true,
     });
-    cy.on('tap', 'node', (evt) => selectRef.current?.(evt.target.id()));
-    cy.on('tap', 'edge', (evt) => selectRef.current?.(evt.target.id()));
+    cy.on('tap', 'node', (evt) => {
+      const targetId = String(evt.target.id());
+      if (targetId.startsWith('cluster|')) {
+        setExpandedClusterId(targetId);
+        return;
+      }
+      selectRef.current?.(targetId);
+    });
+    cy.on('tap', 'edge', (evt) => {
+      const targetId = String(evt.target.id());
+      if (targetId.startsWith('cluster-edge|')) return;
+      selectRef.current?.(targetId);
+    });
     cy.on('tap', (evt) => {
       if (evt.target !== cy) return;
       // 2px 的线很难点中：点在线附近 12px 内也算选中这条边
@@ -869,8 +1086,8 @@ export default function GraphView({
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    cy.style(buildStylesheet(prefsRef.current.fontSize, profile));
-  }, [profile]);
+    cy.style(buildStylesheet(prefsRef.current.fontSize, styleProfile));
+  }, [styleProfile]);
 
   // 语义缩放：只在小画布 / 缩得很远时收标签；节点标签由 TopN 与悬停 / 选中控制。
   useEffect(() => {
@@ -897,8 +1114,12 @@ export default function GraphView({
   useEffect(() => {
     syncNodeLabels();
     const cy = cyRef.current;
-    if (profile && cy) fitWithProfile(cy, profile);
-  }, [showAllLabels, topLabelOrder, viewMode, asserted, inferred, profile]);
+    if (styleProfile && cy
+      && resolved.presentation !== 'table-overview'
+      && resolved.presentation !== 'empty') {
+      fitWithProfile(cy, styleProfile);
+    }
+  }, [showAllLabels, topLabelOrder, viewMode, asserted, inferred, styleProfile, resolved.presentation]);
 
   // 边可见性（结构优先预设折叠骨架边，业务边 / 推理边默认显示；三组开关均可调）与谓词高亮
   useEffect(() => {
@@ -950,34 +1171,93 @@ export default function GraphView({
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    const elements = elementsFromGraphData(asserted, inferred, viewMode, groupView, issueLevels, profile);
+    const presentation = resolved.presentation;
+    const expanded = presentation === 'cluster-overview' && expandedClusterId && resolved.clusters
+      ? expandCluster(snapshot, resolved.clusters, expandedClusterId)
+      : null;
+    const expandedId = expanded ? expanded.clusterId : null;
 
-    const nodeIds = elements.filter((el) => !('source' in el.data)).map((el) => String(el.data.id));
-    const edgeIds = elements.filter((el) => 'source' in el.data).map((el) => String(el.data.id));
-    const targetIds = new Set<string>([...nodeIds, ...edgeIds]);
+    const base = baseElements(snapshot, viewMode, groupView, issueLevels, styleProfile);
+    const elements: ElementDefinition[] = [];
+    for (const el of base) {
+      const isEdge = 'source' in (el.data as Record<string, unknown>);
+      const rawId = String(el.data.id);
+      let hidden = false;
+      if (!isEdge) {
+        if (presentation === 'ego-focus' && resolved.ego) {
+          hidden = !resolved.ego.nodeIds.has(rawId);
+        } else if (presentation === 'cluster-overview') {
+          hidden = expanded ? !expanded.nodeIds.has(rawId) : true;
+        }
+      } else {
+        const edgeId = rawId.startsWith('edge|') ? rawId.slice(5) : rawId;
+        if (presentation === 'ego-focus' && resolved.ego) {
+          hidden = !resolved.ego.edgeIds.has(edgeId);
+        } else if (presentation === 'cluster-overview') {
+          hidden = expanded ? !expanded.edgeIds.has(edgeId) : true;
+        }
+      }
+      elements.push(hidden ? withExtraClass(el, 'layout-hidden') : el);
+    }
 
-    // 1) 删除已不存在的元素
+    // #663 聚合总览：隐藏原始节点 / 边，用合成簇节点与聚合边替代（展开时恢复原始元素）。
+    if (presentation === 'cluster-overview' && !expanded && resolved.clusters) {
+      for (const cluster of resolved.clusters.clusters) {
+        elements.push({
+          data: {
+            id: cluster.id,
+            kind: 'cluster',
+            label: cluster.displayLabel,
+            color: cluster.color,
+            weight: cluster.count,
+          },
+          classes: 'cluster-node',
+        });
+      }
+      for (const edge of resolved.clusters.edges) {
+        elements.push({
+          data: {
+            id: edge.id,
+            source: edge.source,
+            target: edge.target,
+            label: edge.label,
+            weight: edge.width,
+          },
+          classes: 'cluster-edge',
+        });
+      }
+    }
+
+    const targetIds = new Set<string>(elements.map((el) => String(el.data.id)));
+
+    // 1) 删除已不存在的元素（含离开聚合总览后的合成簇节点 / 边）
     cy.elements()
       .filter((el) => !targetIds.has(el.id()))
       .remove();
 
     // 2) 增量新增 / 更新：不再整图重建，保留选中、缩放、平移与既有坐标
     const addedNodes: string[] = [];
-    const layerKeys = profile?.layers?.map((layer) => layer.key) ?? [];
+    const currentLayerKeys = styleProfile?.layers?.map((layer) => layer.key) ?? [];
+    const layerKeys = Array.from(new Set([...currentLayerKeys, ...prevLayerKeysRef.current]));
+    prevLayerKeysRef.current = currentLayerKeys;
+    const trackedNodeClasses = [
+      'inferred', 'issue-blocker', 'issue-required',
+      'kind-class', 'kind-individual', 'layout-hidden', 'cluster-node',
+    ];
+    const trackedEdgeClasses = ['inferred', 'structure', 'layout-hidden', 'cluster-edge'];
     cy.batch(() => {
       for (const el of elements) {
         const id = String(el.data.id);
         const isNode = !('source' in el.data);
-        const inferred = el.classes === 'inferred';
         const existing = cy.getElementById(id);
         if (existing.nonempty() && existing.isNode() === isNode) {
           existing.data(el.data);
-          existing.toggleClass('inferred', inferred);
-          existing.toggleClass('issue-blocker', el.classes === 'issue-blocker' || String(el.classes).includes('issue-blocker'));
-          existing.toggleClass('issue-required', el.classes === 'issue-required' || String(el.classes).includes('issue-required'));
+          const classText = typeof el.classes === 'string' ? el.classes : '';
+          const classSet = new Set(classText.split(/\s+/).filter(Boolean));
+          const tracked = isNode ? trackedNodeClasses : trackedEdgeClasses;
+          for (const cls of tracked) existing.toggleClass(cls, classSet.has(cls));
           if (isNode) {
-            const layer = String(el.data.layer ?? 'other');
-            for (const key of layerKeys) existing.toggleClass(`layer-${key}`, layer === key);
+            for (const key of layerKeys) existing.toggleClass(`layer-${key}`, classSet.has(`layer-${key}`));
           }
         } else {
           cy.add(el);
@@ -1022,26 +1302,45 @@ export default function GraphView({
       });
     }
 
-    // 4) 布局策略由 profile.strategy 决定：命中 profile 用对应策略；未命中走一次 fcose。
+    // 4) 布局策略由 resolver.presentation 决定；表格总览 / 空图不自动画毛球。
     //    同一视图内新增节点用手工落点（见上），改名/改色/增删关系只做增量更新，
     //    不因数据刷新把读者正在看的位置打乱。
-    const layoutMode: LayoutStrategy = profile?.strategy ?? 'force-fallback';
+    const layoutMode: LayoutStrategy | 'cluster-expanded' | null =
+      presentation === 'cluster-overview'
+        ? (expanded ? 'cluster-expanded' : 'cluster-overview')
+        : (presentation === 'semantic-layers'
+          || presentation === 'hierarchy'
+          || presentation === 'ego-focus'
+          || presentation === 'force-fallback')
+          ? presentation
+          : null;
+    const signature = layoutSignatureOf(resolved, viewMode, expandedId);
+    const signatureChanged = layoutSignatureRef.current !== signature;
+    const modeChanged = layoutModeRef.current !== layoutMode;
     const hasNodes = cy.nodes().length > 0;
-    if (layoutMode === 'semantic-layers' && profile) {
-      // 数据还没到时不要占位，等第一帧节点出现后再按 profile 落位。
-      if (hasNodes && layoutModeRef.current !== layoutMode) {
+    if (layoutMode !== 'hierarchy') {
+      cy.edges().forEach((edge) => { edge.toggleClass('hierarchy-back', false); });
+    }
+    if (layoutMode === null) {
+      layoutModeRef.current = null;
+      layoutSignatureRef.current = signature;
+    } else if (layoutMode === 'force-fallback') {
+      if (!laidOutRef.current || layoutModeRef.current !== 'force-fallback') {
         laidOutRef.current = true;
-        layoutModeRef.current = layoutMode;
-        applyReadableDiffLayout(cy, profile);
-        // 先把 show-label 定下来，fit 才能把标签高度算进包围盒。
-        syncNodeLabels();
-        fitWithProfile(cy, profile);
+        layoutModeRef.current = 'force-fallback';
+        cy.layout(fcoseOptions(prefSeparation(cy.width(), prefsRef.current))).run();
+        cy.fit(undefined, 48);
       }
-    } else if (!laidOutRef.current || layoutModeRef.current !== 'force-fallback') {
+      layoutSignatureRef.current = signature;
+    } else if (hasNodes && (modeChanged || signatureChanged)) {
       laidOutRef.current = true;
-      layoutModeRef.current = 'force-fallback';
-      cy.layout(fcoseOptions(prefSeparation(cy.width(), prefsRef.current))).run();
-      cy.fit(undefined, 48);
+      layoutModeRef.current = layoutMode;
+      layoutSignatureRef.current = signature;
+      applyLayoutFor(cy, resolved, { expandedId });
+    } else if (!hasNodes) {
+      // 数据还没到（或空集合）：记录模式，等节点出现后再补排。
+      layoutModeRef.current = layoutMode;
+      layoutSignatureRef.current = signature;
     }
 
     // 新增元素不继承旧元素上的状态类：视图切换 / 增删后按当前开关重新同步
@@ -1050,7 +1349,7 @@ export default function GraphView({
     cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
     // 布局完成后再做标签碰撞避让，否则节点位置尚未落定。
     syncNodeLabels();
-  }, [viewMode, asserted, inferred, groupView, issueLevels, profile]);
+  }, [viewMode, asserted, inferred, groupView, issueLevels, styleProfile, snapshot, resolved, expandedClusterId]);
 
   // 淡化只有一个出口：#379 起 SPARQL 命中与选中 / 图例聚焦共用 applyGraphDim，
   // 优先级 选中 > 查询命中 > 图例聚焦；分两处写 dim 会互相覆盖。
@@ -1118,11 +1417,10 @@ export default function GraphView({
     const cy = cyRef.current;
     if (!cy) return;
     laidOutRef.current = true;
-    // 命中 semantic-layers profile 的「重新布局 / 改间距 / 重置视图」仍按 profile 分栏，不能悄悄退回 fcose 毛球。
-    if (profile?.strategy === 'semantic-layers') {
-      applyReadableDiffLayout(cy, profile);
-      syncNodeLabels();
-      fitWithProfile(cy, profile);
+    if (resolved.presentation === 'table-overview' || resolved.presentation === 'empty') return;
+    // 命中语义分层 / 层级 / 聚合 / 聚焦时按当前策略重排，不能悄悄退回 fcose 毛球。
+    if (resolved.presentation !== 'force-fallback') {
+      applyLayoutFor(cy, resolved, { expandedId: expandedClusterId });
       return;
     }
     cy.layout(fcoseOptions(prefSeparation(cy.width(), overrides ?? prefsRef.current))).run();
@@ -1130,6 +1428,20 @@ export default function GraphView({
     syncNodeLabels();
   };
   const relayout = () => applySpacing();
+
+  // #665 手动布局选择：按 domain + view (+ workspaceId) 记忆；auto 清除覆盖。
+  const changeManualStrategy = (value: ManualLayoutStrategy) => {
+    const next = withManualStrategy(prefs.manualStrategies, manualKey, value);
+    if (next) {
+      setGraphPrefs({ ...prefs, manualStrategies: next });
+    } else {
+      const rest = { ...prefs };
+      delete rest.manualStrategies;
+      setGraphPrefs(rest);
+    }
+    setExpandedClusterId(null);
+    setTableForceDraw(false);
+  };
 
   const changeSpacing = (value: number) => {
     if (prefs.nodeSeparation === value) return;
@@ -1147,6 +1459,8 @@ export default function GraphView({
   const restoreDefaults = () => {
     const spacingChanged = prefs.nodeSeparation !== DEFAULT_GRAPH_PREFS.nodeSeparation;
     resetGraphPrefs();
+    setExpandedClusterId(null);
+    setTableForceDraw(false);
     setLabelDensity(DEFAULT_GRAPH_PREFS.labelDensity);
     setShowAllLabels(labelsAllByProfile);
     if (spacingChanged) applySpacing({ ...DEFAULT_GRAPH_PREFS });
@@ -1187,6 +1501,8 @@ export default function GraphView({
     setEdgeLabels(STRUCTURE_FIRST_PRESET.edgeLabels);
     setPredicate(STRUCTURE_FIRST_PRESET.predicate);
     setSearch('');
+    setExpandedClusterId(null);
+    setTableForceDraw(false);
     selectRef.current?.(null);
     setGuideOpen(true);
     applySpacing();
@@ -1225,6 +1541,30 @@ export default function GraphView({
     setGraphVisibleEdges(visibleEdgeCount);
     return () => setGraphVisibleEdges(null);
   }, [visibleEdgeCount, setGraphVisibleEdges]);
+
+  const isTableOverview = resolved.presentation === 'table-overview' || resolved.presentation === 'empty';
+  const expandedCluster = resolved.presentation === 'cluster-overview' && expandedClusterId && resolved.clusters
+    ? resolved.clusters.clusters.find((cluster) => cluster.id === expandedClusterId) ?? null
+    : null;
+  const footerCounts = useMemo(() => {
+    if (resolved.presentation === 'ego-focus' && resolved.ego) {
+      return { nodes: resolved.ego.nodeIds.size, edges: resolved.ego.edgeIds.size, clusters: 0 };
+    }
+    if (resolved.presentation === 'cluster-overview' && resolved.clusters) {
+      if (expandedClusterId) {
+        const expansion = expandCluster(snapshot, resolved.clusters, expandedClusterId);
+        if (expansion) {
+          return { nodes: expansion.nodeIds.size, edges: expansion.edgeIds.size, clusters: 0 };
+        }
+      }
+      return {
+        nodes: resolved.clusters.clusters.length,
+        edges: resolved.clusters.edges.length,
+        clusters: resolved.clusters.clusters.length,
+      };
+    }
+    return { nodes: snapshot.nodeCount, edges: visibleEdgeCount, clusters: 0 };
+  }, [resolved, expandedClusterId, snapshot, visibleEdgeCount]);
 
   return (
     <div className="graph-shell">
@@ -1344,6 +1684,97 @@ export default function GraphView({
         </OverflowMenu>
       </div>
       {belowToolbar}
+      <div className="graph-layout-bar" role="region" aria-label="图谱布局">
+        <label className="graph-layout-selector-label">
+          <span>布局</span>
+          <select
+            className="graph-layout-selector"
+            aria-label="布局选择器"
+            value={manualStrategy ?? 'auto'}
+            onChange={(event) => changeManualStrategy(event.target.value as ManualLayoutStrategy)}
+          >
+            {LAYOUT_SELECTOR_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        {resolved.presentation === 'ego-focus' && resolved.ego && (
+          <nav className="graph-ego-breadcrumb" aria-label="聚焦导航">
+            <button
+              type="button"
+              className="btn link graph-ego-full"
+              onClick={() => selectRef.current?.(null)}
+            >
+              全图
+            </button>
+            <span aria-hidden="true">/</span>
+            <span className="graph-ego-current">聚焦：{resolved.ego.centerLabel}</span>
+            <span className="graph-ego-hops" role="group" aria-label="聚焦跳数">
+              <button
+                type="button"
+                className={`secondary${egoHops === 1 ? ' active' : ''}`}
+                aria-pressed={egoHops === 1}
+                onClick={() => setEgoHops(1)}
+              >
+                1 跳
+              </button>
+              <button
+                type="button"
+                className={`secondary${egoHops === 2 ? ' active' : ''}`}
+                aria-pressed={egoHops === 2}
+                onClick={() => setEgoHops(2)}
+              >
+                2 跳
+              </button>
+            </span>
+            <button
+              type="button"
+              className="btn secondary graph-ego-return"
+              onClick={() => selectRef.current?.(null)}
+            >
+              返回全图
+            </button>
+          </nav>
+        )}
+        {resolved.presentation === 'cluster-overview' && expandedClusterId && (
+          <nav className="graph-cluster-breadcrumb" aria-label="聚合导航">
+            <button
+              type="button"
+              className="btn link graph-cluster-return"
+              onClick={() => setExpandedClusterId(null)}
+            >
+              返回总览
+            </button>
+            <span aria-hidden="true">/</span>
+            <span>展开：{expandedCluster?.label ?? expandedClusterId.replace(/^cluster\|/, '')}</span>
+          </nav>
+        )}
+        {resolved.presentation === 'cluster-overview' && !expandedClusterId && resolved.clusters && (
+          <div className="graph-cluster-bar" aria-label="聚合簇列表">
+            {resolved.clusters.clusters.map((cluster) => (
+              <button
+                key={cluster.id}
+                type="button"
+                className="btn secondary graph-cluster-btn"
+                aria-label={`展开簇 ${cluster.label}`}
+                title={`点击展开「${cluster.label}」及其一跳邻居`}
+                onClick={() => setExpandedClusterId(cluster.id)}
+              >
+                {cluster.label} · {cluster.count}
+              </button>
+            ))}
+          </div>
+        )}
+        {tableForceDraw && resolved.presentation === 'force-fallback' && (
+          <button
+            type="button"
+            className="btn secondary graph-table-return"
+            onClick={() => setTableForceDraw(false)}
+          >
+            返回表格总览
+          </button>
+        )}
+      </div>
       {guideOpen && guideConclusions.length > 0 && (
         <div className="graph-inference-guide" role="region" aria-label="先看三条推理结论">
           <div className="graph-inference-guide-head">
@@ -1539,9 +1970,9 @@ export default function GraphView({
           </ul>
         </div>
       )}
-      {profile?.layers && profile.layers.length > 0 && (
+      {styleProfile?.layers && styleProfile.layers.length > 0 && (
         <div className="graph-layer-legend" aria-label="推理新增三栏说明">
-          {profile.layers.map((layer) => {
+          {styleProfile.layers.map((layer) => {
             const [first, ...rest] = layer.label.split(' ');
             return (
               <span key={layer.key}>
@@ -1551,12 +1982,30 @@ export default function GraphView({
           })}
         </div>
       )}
+      {isTableOverview && (
+        <GraphTableOverview
+          snapshot={snapshot}
+          reason={resolved.tableReason}
+          title={resolved.presentation === 'empty' ? '空图' : '表格总览'}
+          onSelect={(id) => selectRef.current?.(id)}
+          onTryDraw={() => setTableForceDraw(true)}
+        />
+      )}
       <div
         ref={containerRef}
         id="graph"
-        className="graph-wrap"
+        className={`graph-wrap${isTableOverview ? ' graph-wrap--hidden' : ''}`}
         aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素」列表逐一浏览`}
       />
+      <div className="graph-layout-footer" role="status">
+        <span className="graph-layout-source">{resolved.sourceLabel}</span>
+        <span className="graph-layout-counts">
+          可见节点 {footerCounts.nodes} · 可见边 {footerCounts.edges} · 聚合簇 {footerCounts.clusters}
+        </span>
+        {resolved.notice && (
+          <span className="graph-layout-notice">{resolved.notice}</span>
+        )}
+      </div>
       {/* #657 P2-1：与顶部「当前视图」同口径，不双称「画布」。 */}
       <p className="graph-edge-count" role="status">
         当前显示 {visibleEdgeCount} 条（去重边）

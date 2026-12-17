@@ -26,5 +26,74 @@
       "Tool": "tool_class",
       "Constraint": "constraint_class"
     }
+  },
+  "graph_layout": {
+    "default_view": "materialized",
+    "profiles": {
+      "diff": {
+        "strategy": "semantic-layers",
+        "layers": [
+          {
+            "key": "agent",
+            "label": "Agent 执行者",
+            "match": {
+              "typesAny": [
+                "agent"
+              ]
+            },
+            "axis": "x",
+            "at": 0.17,
+            "orderBy": {
+              "by": "degree"
+            },
+            "labelPlacement": "right"
+          },
+          {
+            "key": "task",
+            "label": "Task 任务",
+            "match": {
+              "typesAny": [
+                "task"
+              ]
+            },
+            "axis": "x",
+            "at": 0.5,
+            "orderBy": {
+              "by": "topo",
+              "predicate": "depends_on",
+              "direction": "down"
+            },
+            "labelPlacement": "below"
+          },
+          {
+            "key": "capability",
+            "label": "Capability 能力",
+            "match": {
+              "typesAny": [
+                "capability"
+              ]
+            },
+            "axis": "x",
+            "at": 0.83,
+            "orderBy": {
+              "by": "degree"
+            },
+            "labelPlacement": "left"
+          }
+        ],
+        "labels": {
+          "mode": "all"
+        },
+        "edges": {
+          "crossLayerOpacity": 0.55,
+          "labels": "hover"
+        },
+        "fit": {
+          "padding": 28,
+          "maxZoom": 1.1,
+          "includeLabels": true
+        }
+      }
+    }
   }
 }

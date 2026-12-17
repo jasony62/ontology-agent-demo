@@ -1,8 +1,8 @@
 /**
  * 图谱布局 profile 契约（docs/GRAPH_LAYOUT.md §4）。
  *
- * P1 只落地类型与 agent_task/diff 内置 profile；hierarchy / clusters /
- * table-overview 等字段的运行时逻辑留到 P2–P5，不在本模块实现。
+ * P1 落地类型与 agent_task/diff 内置 profile；P2–P5 在同一套类型上
+ * 扩展自动推导、层级、聚合、聚焦、表格兜底与领域配置。
  */
 
 export type GraphViewMode = 'asserted' | 'materialized' | 'diff';
@@ -18,6 +18,12 @@ export type LayoutStrategy =
 export type GraphFallback = 'table-overview' | 'empty';
 
 export type GraphPresentation = LayoutStrategy | GraphFallback;
+
+/** 策略来源（优先级：聚焦 > 手动 > 领域配置 > 内置 > 自动推导/兜底）。 */
+export type LayoutSource = 'selection' | 'manual' | 'config' | 'built-in' | 'auto' | 'fallback';
+
+/** 用户手动布局覆盖的取值：auto = 恢复自动。 */
+export type ManualLayoutStrategy = 'auto' | LayoutStrategy;
 
 export interface LayerSpec {
   key: string;
@@ -77,4 +83,24 @@ export interface GraphLayoutProfile {
     maxZoom?: number;
     includeLabels?: boolean;
   };
+}
+
+/**
+ * 领域 config.json 顶层 `graph_layout`（#666）。
+ * 配置里的 profile 不必重复写 id / match / domain，前端按 viewMode 补齐。
+ */
+export interface ConfiguredLayoutProfile {
+  id?: string;
+  strategy?: LayoutStrategy;
+  layers?: LayerSpec[];
+  hierarchy?: GraphLayoutProfile['hierarchy'];
+  clusters?: GraphLayoutProfile['clusters'];
+  labels?: GraphLayoutProfile['labels'];
+  edges?: GraphLayoutProfile['edges'];
+  fit?: GraphLayoutProfile['fit'];
+}
+
+export interface GraphLayoutConfig {
+  default_view?: string;
+  profiles?: Record<string, ConfiguredLayoutProfile>;
 }

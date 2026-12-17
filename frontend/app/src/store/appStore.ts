@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Ontology } from '../data/ontology';
-import type { GraphData, GraphGroup, GuideHealth } from '../api/client';
+import type { GraphData, GraphGroup, GuideHealth, MaterializedStats } from '../api/client';
 import { isNoticeDismissed } from '../lib/inferenceBanner';
 import {
   DEFAULT_GRAPH_PREFS,
@@ -25,7 +25,7 @@ interface AppState {
   materialized: {
     asserted: GraphData | null;
     inferred: GraphData | null;
-    stats: { triples_asserted: number; triples_materialized: number; inferred_added: number } | null;
+    stats: MaterializedStats | null;
   };
   // 原始 OWL 文本
   sourceXml: string;

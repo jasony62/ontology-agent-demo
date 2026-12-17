@@ -308,10 +308,13 @@ def _materialize(onto_path: Path) -> dict:
     from reasoner.engine import OntologyEngine
 
     engine = OntologyEngine(str(onto_path))
+    accounting = engine.triple_accounting()
     return {
-        "asserted": len(engine.raw),
-        "materialized": len(engine.g),
-        "inferred": len(engine.g) - len(engine.raw),
+        "asserted": accounting["declared_file"],
+        "asserted_loaded": accounting["asserted_loaded"],
+        "asserted_in_graph": accounting["asserted_in_graph"],
+        "materialized": accounting["triples"],
+        "inferred": accounting["inferred"],
     }
 
 

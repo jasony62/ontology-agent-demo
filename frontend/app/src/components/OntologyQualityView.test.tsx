@@ -282,11 +282,16 @@ describe('本体 › 质量（#637 第一期接线）', () => {
 
     // #641 P1-9：问题清单按「未覆盖 / 闸门失败 / 孤立个体 / 未锚定」分组
     const groups = [...container!.querySelectorAll('.quality-issue-group')];
-    expect(groups.map((group) => group.querySelector('h4')?.textContent?.replace(/\s*\d+$/, '').trim()))
+    expect(groups.map((group) => group.querySelector('h4')?.textContent
+      ?.replace(/^[▾▸]\s*/, '').replace(/\s*\d+$/, '').trim()))
       .toEqual(['未覆盖', '闸门失败', '孤立个体', '未锚定']);
     const issueRows = [...container!.querySelectorAll('.quality-issue-row')];
-    expect(issueRows.map((row) => row.querySelector('.quality-issue-type')?.textContent)).toEqual([
-      'CQ 未覆盖', '一致性冲突', '孤立个体', 'CQ 锚点未对上',
+    // #647 P1-2：未覆盖行没有单独类型标签，压成一行「类名 · id · 无 CQ 提及」
+    expect(issueRows[0].querySelector('.quality-issue-type')).toBeNull();
+    expect(issueRows[0].querySelector('.quality-issue-subject')?.textContent)
+      .toBe('资质认证 · Certification · 无 CQ 提及');
+    expect(issueRows.slice(1).map((row) => row.querySelector('.quality-issue-type')?.textContent)).toEqual([
+      '一致性冲突', '孤立个体', 'CQ 锚点未对上',
     ]);
     expect(issueRows[0].querySelector('a')?.getAttribute('href')).toBe('#/cq');
     expect(issueRows[1].querySelector('a')?.getAttribute('href')).toContain('#/ontology/graph?focus=');
@@ -329,8 +334,12 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     });
 
     try {
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('.quality-export .overflow-toggle')!.click();
+      });
       const md = [...container!.querySelectorAll<HTMLButtonElement>('button')]
         .find((button) => button.textContent === '导出 Markdown')!;
+      expect(md).toBeTruthy();
       await act(async () => { md.click(); });
       expect(blobs).toHaveLength(1);
       const mdText = await blobs[0].text();
@@ -343,8 +352,12 @@ describe('本体 › 质量（#637 第一期接线）', () => {
       expect(mdText).toContain('覆盖 1/2 · 未覆盖 1');
       expect(mdText).toContain('agent_task_ontology.owl');
 
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('.quality-export .overflow-toggle')!.click();
+      });
       const json = [...container!.querySelectorAll<HTMLButtonElement>('button')]
         .find((button) => button.textContent === '导出 JSON')!;
+      expect(json).toBeTruthy();
       await act(async () => { json.click(); });
       expect(blobs).toHaveLength(2);
       const parsed = JSON.parse(await blobs[1].text());
@@ -382,15 +395,21 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     renderQuality();
     await flush();
 
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('.quality-more .overflow-toggle')!.click();
+    });
     const trigger = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '口径说明')!;
+    expect(trigger).toBeTruthy();
     trigger.focus();
     await act(async () => { trigger.click(); });
     const drawer = container!.querySelector('.quality-criteria-drawer')!;
     expect(drawer).toBeTruthy();
     expect(drawer.getAttribute('role')).toBe('dialog');
-    expect(drawer.textContent).toContain('三个数字不是同一个口径');
-    expect(drawer.textContent).toContain('推理新增');
+    expect(drawer.textContent).toContain('三元组口径');
+    expect(drawer.textContent).toContain('入图断言');
+    expect(drawer.textContent).toContain('推理');
+    expect(drawer.textContent).toContain('源文件断言');
     expect(drawer.textContent).toContain('规则派生');
     expect(drawer.contains(document.activeElement)).toBe(true);
 
@@ -435,7 +454,7 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     expect(container!.querySelector('.quality-run-result')).toBeNull();
 
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '运行检查')!;
+      .find((button) => button.textContent === '重跑一致性与覆盖')!;
     await act(async () => { run.click(); });
     await flush();
     const pass = container!.querySelector('.quality-run-result')!;
@@ -449,7 +468,7 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     renderQuality();
     await flush();
     const runFail = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '运行检查')!;
+      .find((button) => button.textContent === '重跑一致性与覆盖')!;
     await act(async () => { runFail.click(); });
     await flush();
     const fail = container!.querySelector('.quality-run-result')!;
@@ -473,8 +492,12 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     await flush();
 
     const row = container!.querySelectorAll('.quality-issue-row')[0];
-    const ignore = [...row.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '忽略并记录理由')!;
+    await act(async () => {
+      row.querySelector<HTMLButtonElement>('.quality-issue-menu .overflow-toggle')!.click();
+    });
+    const ignore = [...row.querySelectorAll<HTMLButtonElement>('.quality-issue-menu button')]
+      .find((button) => button.textContent === '忽略')!;
+    expect(ignore).toBeTruthy();
     await act(async () => { ignore.click(); });
     const input = row.querySelector<HTMLInputElement>('input[aria-label="忽略理由"]')!;
     const confirm = [...row.querySelectorAll<HTMLButtonElement>('button')]
@@ -488,8 +511,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     await act(async () => { confirm.click(); });
     await flush();
 
-    expect([...container!.querySelectorAll('.quality-issue-type')]
-      .some((node) => node.textContent === 'CQ 未覆盖')).toBe(false);
+    expect([...container!.querySelectorAll('.quality-issue-row')]
+      .some((row) => row.textContent?.includes('Certification'))).toBe(false);
     const details = container!.querySelector('details.quality-ignored')!;
     expect(details.textContent).toContain('已忽略 1 条');
     expect(details.textContent).toContain('资质项暂不出题');
@@ -499,8 +522,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
       .find((button) => button.textContent === '恢复显示')!;
     await act(async () => { restore.click(); });
     await flush();
-    expect([...container!.querySelectorAll('.quality-issue-type')]
-      .some((node) => node.textContent === 'CQ 未覆盖')).toBe(true);
+    expect([...container!.querySelectorAll('.quality-issue-row')]
+      .some((row) => row.textContent?.includes('Certification'))).toBe(true);
     expect(container!.querySelector('details.quality-ignored')).toBeNull();
   });
 
@@ -511,6 +534,13 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const bulk = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '批量生成 CQ 题目')!;
     await act(async () => { bulk.click(); });
+    const dialog = container!.querySelector('.quality-bulk-dialog')!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain('将针对 1 个未覆盖类批量生成 CQ 题目');
+    const confirm = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.startsWith('确认生成'))!;
+    expect(confirm).toBeTruthy();
+    await act(async () => { confirm.click(); });
     await flush();
     const req = calls.find((call) => call.url.endsWith('/api/domains/current/cq/cases/request'));
     expect(req?.method).toBe('POST');

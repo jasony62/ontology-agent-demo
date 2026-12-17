@@ -121,7 +121,10 @@ class HealthCounts(BaseModel):
     assignments: int = Field(0, description="分配缓存中的任务数；领域未提供 assignments 时为 0。")
     inferred_triples: int = Field(
         0,
-        description="物化后比原始断言多出的三元组数（推理结论规模）。",
+        description=(
+            "推理新增三元组数（集合差 set(g) - set(asserted)，与 /guide、/ontology "
+            "同源）；BNode 重标识时不再用 len(g)-len(raw) 减法口径。"
+        ),
     )
 
 
@@ -494,9 +497,20 @@ class GraphData(BaseModel):
 class MaterializedStats(BaseModel):
     """物化统计。"""
 
-    triples_asserted: int = Field(..., description="原始断言图三元组数。")
-    triples_materialized: int = Field(..., description="物化后完整图三元组数。")
-    inferred_added: int = Field(..., description="推理新增三元组数（物化后 − 原始断言）。")
+    triples_source: int = Field(0, description="源文件解析后的断言三元组数（不含会话断言与运行时夹具）。")
+    triples_asserted: int = Field(..., description="断言图三元组数（源文件 + 会话断言 + 运行时夹具）。")
+    asserted_in_graph: int = Field(
+        0,
+        description="断言图与物化图的交集（入图断言）；asserted_in_graph + inferred_added = triples_materialized。",
+    )
+    triples_materialized: int = Field(..., description="物化后完整图三元组总数。")
+    inferred_added: int = Field(
+        ...,
+        description=(
+            "推理新增三元组数（集合差 set(g) - set(asserted)）；与 /health、/guide 同源。"
+            "BNode 重标识时 raw 不是 g 的子集，不能用 len(g)-len(raw) 或 len(g)-len(asserted) 替代。"
+        ),
+    )
 
 
 class MaterializedResponse(BaseModel):
@@ -512,7 +526,10 @@ class SaveStats(BaseModel):
 
     triples_before: int = Field(..., description="保存后的原始断言三元组数（物化前）。")
     triples_after: int = Field(..., description="保存后物化三元组数。")
-    inferred_added: int = Field(..., description="推理新增三元组数。")
+    inferred_added: int = Field(
+        ...,
+        description="推理新增三元组数（集合差 set(g) - set(asserted)，与 /health、/guide 同源）。",
+    )
     classes: int = Field(..., description="保存后类数量。")
     individuals: int = Field(
         ..., description="保存后业务个体数量（口径同 /api/infer 与说明页）。"

@@ -10,6 +10,8 @@ import type {
 import PageHeader from './PageHeader';
 import AsyncSection from './AsyncSection';
 import ValueOrUnknown from './ValueOrUnknown';
+import OverflowMenu from './OverflowMenu';
+import TripleAccountingLine from './TripleAccountingLine';
 import { RuleFileItem, ruleSlug } from './DomainGuidePage';
 import { useDialogA11y } from '../lib/useDialogA11y';
 import { formatLocalTime } from '../lib/time';
@@ -127,7 +129,12 @@ export default function OntologyQualityView({
   const rulesRef = useRef<HTMLDivElement | null>(null);
   // #641 P1-9：运行结果只在真实跑过一次检查后出现；问题忽略原因持久化在本机。
   const [runBusy, setRunBusy] = useState(false);
-  const [runResult, setRunResult] = useState<{ ok: boolean; ranAt: string } | null>(null);
+  const [runResult, setRunResult] = useState<{ ok: boolean; ranAt: string; elapsedMs: number } | null>(null);
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueShowAll, setIssueShowAll] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const bulkDialogRef = useDialogA11y(() => setBulkConfirmOpen(false), bulkConfirmOpen);
   const [ignoredIssues, setIgnoredIssues] = useState<Record<string, IgnoredIssue>>(() => loadIgnoredIssues());
   const [ignoringKey, setIgnoringKey] = useState<string | null>(null);
   const [ignoreReason, setIgnoreReason] = useState('');
@@ -201,6 +208,7 @@ export default function OntologyQualityView({
   const runChecks = async () => {
     setRunBusy(true);
     setQualityError(null);
+    const startedAt = Date.now();
     let ok = true;
     let conflictCount = 0;
     let uncoveredCount = 0;
@@ -238,7 +246,7 @@ export default function OntologyQualityView({
       }
       isolatedCount = guide?.runtime.isolated_individuals?.count ?? 0;
       if (isolatedCount > 0) ok = false;
-      setRunResult({ ok, ranAt: new Date().toISOString() });
+      setRunResult({ ok, ranAt: new Date().toISOString(), elapsedMs: Date.now() - startedAt });
     } finally {
       setRunBusy(false);
     }
@@ -351,11 +359,15 @@ export default function OntologyQualityView({
     });
     if (coverage) {
       for (const element of coverage.uncovered ?? []) {
+        // #647 P1-2：原「CQ 未覆盖 + 类名 + 未被 CQ 题目提及（class）」三级重复压成一行。
+        const compressed = element.label
+          ? `${element.label} · ${element.name} · 无 CQ 提及`
+          : `${element.name} · 无 CQ 提及`;
         rows.push({
-          type: 'CQ 未覆盖',
+          type: '',
           group: 'uncovered',
-          subject: element.label ? `${element.label}（${element.name}）` : element.name,
-          summary: `未被 CQ 题目提及（${element.kind}）`,
+          subject: compressed,
+          summary: '',
           action: '去 CQ',
           href: '#/cq',
         });
@@ -465,21 +477,39 @@ export default function OntologyQualityView({
     ? gates.verified.length + gates.skipped.length + gates.closed.length
     : null;
 
+  const enabledGateCount = gates
+    ? gates.verified.filter((gate) => gate.enabled).length
+    : null;
+  const statusText = runResult ? (runResult.ok ? '通过' : '未通过') : '未运行';
+  const bulkTargets = (coverage?.uncovered ?? []).filter((item) => item.kind === 'class');
+  const bulkClasses = bulkTargets.length > 0 ? bulkTargets : (coverage?.uncovered ?? []);
+
+  const refreshAll = () => {
+    void loadConsistency();
+    void loadAudit();
+    void loadCoverage();
+    onRetryGuide?.();
+  };
+
   const actions = (
     <>
-      <button type="button" className="btn secondary quality-export-md" onClick={exportMarkdown}>导出 Markdown</button>
-      <button type="button" className="btn secondary quality-export-json" onClick={exportJson}>导出 JSON</button>
-      <button type="button" className="btn secondary quality-run" onClick={() => void runChecks()} disabled={runBusy}>
-        {runBusy ? '检查中…' : '运行检查'}
-      </button>
-      <button type="button" className="btn secondary" onClick={() => setCriteriaOpen(true)}>口径说明</button>
       <button
         type="button"
-        className="btn secondary"
-        onClick={() => { void loadConsistency(); void loadAudit(); void loadCoverage(); onRetryGuide?.(); }}
+        className="btn primary quality-run"
+        onClick={() => void runChecks()}
+        disabled={runBusy}
+        title="只重跑一致性与 CQ 覆盖检查，不执行四闸 G1–G4"
       >
-        刷新
+        {runBusy ? '检查中…' : '重跑一致性与覆盖'}
       </button>
+      <OverflowMenu id="quality-export" label="导出" title="导出质量报告" className="quality-export">
+        <button type="button" className="quality-export-md" onClick={exportMarkdown}>导出 Markdown</button>
+        <button type="button" className="quality-export-json" onClick={exportJson}>导出 JSON</button>
+      </OverflowMenu>
+      <OverflowMenu id="quality-more" label="更多" title="质量页更多动作" className="quality-more" closeOnAction={false}>
+        <button type="button" className="quality-criteria-open" onClick={() => setCriteriaOpen(true)}>口径说明</button>
+        <button type="button" className="quality-refresh" onClick={refreshAll}>刷新</button>
+      </OverflowMenu>
     </>
   );
 
@@ -488,7 +518,7 @@ export default function OntologyQualityView({
       {embedded ? (
         <div className="quality-embedded-toolbar">
           <span className="quality-embedded-metrics">
-            三元组 <ValueOrUnknown value={counts?.triples} /> · 推理新增 <ValueOrUnknown value={counts?.inferred} />
+            <TripleAccountingLine counts={counts} />
             {' '}· 规则派生 <ValueOrUnknown value={rules?.total_derived} />
           </span>
           <div className="quality-embedded-actions">{actions}</div>
@@ -500,13 +530,19 @@ export default function OntologyQualityView({
           domainName={displayName}
           subtitle={(
             <span>
-              {displayName} · 三元组 <ValueOrUnknown value={counts?.triples} /> · 推理新增 <ValueOrUnknown value={counts?.inferred} />
+              {displayName} · <TripleAccountingLine counts={counts} />
               {' '}· 规则派生 <ValueOrUnknown value={rules?.total_derived} />
             </span>
           )}
           actions={actions}
         />
       )}
+
+      <section className="quality-status-band" aria-label="质量状态" data-state={runResult ? (runResult.ok ? 'pass' : 'fail') : 'not-run'}>
+        <span>质量状态：<b>{statusText}</b></span>
+        <span>闸门已配置 {enabledGateCount ?? '—'}/{gateCount ?? '—'}</span>
+        <span>最近一次运行：{runResult ? formatTime(runResult.ranAt) : '无'}</span>
+      </section>
 
       {guideLoading && !guide && <p className="guide-muted">正在读取质量与门禁信息…</p>}
       {guideError && !guide && (
@@ -545,6 +581,11 @@ export default function OntologyQualityView({
                 <header><code>{gate.id}</code><span className="quality-gate-status is-verified">已接入</span></header>
                 <h4>{gate.name}</h4>
                 <p>{gate.enabled ? '写入预检会执行这道闸门' : '已在 pipeline/gates.json 关闭'}</p>
+                <dl className="quality-gate-runs">
+                  <div><dt>上次运行</dt><dd>—</dd></div>
+                  <div><dt>上次结果</dt><dd>未运行</dd></div>
+                  <div><dt>耗时</dt><dd>—</dd></div>
+                </dl>
               </article>
             ))}
             {gates.skipped.map((gate) => (
@@ -552,6 +593,11 @@ export default function OntologyQualityView({
                 <header><code>{gate.id}</code><span className="quality-gate-status is-skipped">已跳过</span></header>
                 <h4>{gate.name}</h4>
                 <p title={gate.reason}>{gate.reason || '缺少资产，已跳过'}</p>
+                <dl className="quality-gate-runs">
+                  <div><dt>上次运行</dt><dd>—</dd></div>
+                  <div><dt>上次结果</dt><dd>未运行</dd></div>
+                  <div><dt>耗时</dt><dd>—</dd></div>
+                </dl>
               </article>
             ))}
             {gates.closed.map((gate) => (
@@ -559,6 +605,11 @@ export default function OntologyQualityView({
                 <header><code>{gate.id}</code><span className="quality-gate-status is-closed">已关闭</span></header>
                 <h4>{gate.name}</h4>
                 <p>{gate.reason || '已在 pipeline/gates.json 关闭'}</p>
+                <dl className="quality-gate-runs">
+                  <div><dt>上次运行</dt><dd>—</dd></div>
+                  <div><dt>上次结果</dt><dd>未运行</dd></div>
+                  <div><dt>耗时</dt><dd>—</dd></div>
+                </dl>
               </article>
             ))}
           </div>
@@ -700,12 +751,22 @@ export default function OntologyQualityView({
       <section className="quality-card panel" aria-label="可定位问题">
         <div className="quality-card-head">
           <h3>问题清单</h3>
-          <span className="quality-muted">按类型分组；每行保留定位动作与「去 CQ」链接。</span>
+          <span className="quality-muted">按类型分组；默认显示前 5 条，可搜索、折叠分组或展开全部。</span>
+          <label className="quality-issue-search">
+            <span className="sr-only">搜索问题</span>
+            <input
+              type="search"
+              value={issueSearch}
+              onChange={(event) => setIssueSearch(event.target.value)}
+              placeholder="搜索问题（类名 / 类型）"
+              aria-label="搜索问题"
+            />
+          </label>
           <button
             type="button"
             className="btn secondary quality-bulk-cq"
             disabled={bulkBusy || issues.length === 0}
-            onClick={() => void bulkGenerateCq()}
+            onClick={() => setBulkConfirmOpen(true)}
             title="请求智能体针对未覆盖 / 未锚定问题批量生成 CQ 题目"
           >
             {bulkBusy ? '请求中…' : '批量生成 CQ 题目'}
@@ -717,74 +778,119 @@ export default function OntologyQualityView({
           <p className="quality-muted">
             {consistencyLoading || coverageLoading ? '正在汇总问题…' : '当前没有可定位问题。'}
           </p>
-        ) : (
-          <>
-            {ISSUE_GROUPS.map((group) => {
-              const rows = issues
-                .map((issue, index) => ({ issue, key: issueKey(issue, index) }))
-                .filter(({ issue, key }) => issue.group === group.key && !ignoredIssues[key]);
-              if (rows.length === 0) return null;
-              return (
-                <section key={group.key} className="quality-issue-group" aria-label={`${group.label}问题`}>
-                  <h4>{group.label} <span>{rows.length}</span></h4>
-                  <ul className="quality-issues">
-                    {rows.map(({ issue, key }) => (
-                      <li key={key} className="quality-issue-row">
-                        <span className="quality-issue-type">{issue.type}</span>
-                        <code className="quality-issue-subject">{issue.subject}</code>
-                        <span className="quality-issue-summary">{issue.summary}</span>
-                        <a className="btn link" href={issue.href}>{issue.action}</a>
-                        <button
-                          type="button"
-                          className="btn link quality-issue-ignore"
-                          onClick={() => { setIgnoringKey(key); setIgnoreReason(''); }}
-                        >
-                          忽略并记录理由
-                        </button>
-                        {ignoringKey === key && (
-                          <span className="quality-ignore-form">
-                            <input
-                              aria-label="忽略理由"
-                              placeholder="填写忽略理由（必填）"
-                              value={ignoreReason}
-                              onChange={(event) => setIgnoreReason(event.target.value)}
-                            />
-                            <button
-                              type="button"
-                              className="btn secondary"
-                              disabled={!ignoreReason.trim()}
-                              onClick={() => ignoreIssue(key)}
-                            >
-                              确认忽略
-                            </button>
-                            <button type="button" className="btn ghost" onClick={() => setIgnoringKey(null)}>取消</button>
-                          </span>
-                        )}
-                      </li>
-                    ))}
+        ) : (() => {
+          const query = issueSearch.trim().toLowerCase();
+          const allFiltered = issues
+            .map((issue, index) => ({ issue, key: issueKey(issue, index) }))
+            .filter(({ key }) => !ignoredIssues[key])
+            .filter(({ issue }) => !query
+              || `${issue.type} ${issue.subject} ${issue.summary} ${issue.group}`.toLowerCase().includes(query));
+          const limit = issueShowAll ? allFiltered.length : 5;
+          const shown = allFiltered.slice(0, limit);
+          if (allFiltered.length === 0) {
+            return <p className="quality-muted">当前筛选无结果。</p>;
+          }
+          const groups = ISSUE_GROUPS.map((group) => ({
+            group,
+            rows: shown.filter(({ issue }) => issue.group === group.key),
+          })).filter(({ rows }) => rows.length > 0);
+          return (
+            <>
+              {groups.map(({ group, rows }) => {
+                const collapsed = collapsedGroups[group.key] === true;
+                return (
+                  <section key={group.key} className="quality-issue-group" aria-label={`${group.label}问题`}>
+                    <h4>
+                      <button
+                        type="button"
+                        className="quality-issue-group-toggle"
+                        aria-expanded={!collapsed}
+                        onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !collapsed }))}
+                      >
+                        {collapsed ? '▸' : '▾'} {group.label} <span>{rows.length}</span>
+                      </button>
+                    </h4>
+                    {!collapsed && (
+                      <ul className="quality-issues">
+                        {rows.map(({ issue, key }) => (
+                          <li key={key} className="quality-issue-row">
+                            {issue.type && <span className="quality-issue-type">{issue.type}</span>}
+                            <code className="quality-issue-subject">{issue.subject}</code>
+                            {issue.summary && <span className="quality-issue-summary">{issue.summary}</span>}
+                            <span className="quality-issue-actions">
+                              <a className="btn link quality-issue-go" href={issue.href}>{issue.action}</a>
+                              <OverflowMenu
+                                id={`quality-issue-${key}`}
+                                label=""
+                                title="更多操作"
+                                className="quality-issue-menu"
+                              >
+                                <button
+                                  type="button"
+                                  className="btn link quality-issue-ignore"
+                                  onClick={() => { setIgnoringKey(key); setIgnoreReason(''); }}
+                                >
+                                  忽略
+                                </button>
+                              </OverflowMenu>
+                            </span>
+                            {ignoringKey === key && (
+                              <span className="quality-ignore-form">
+                                <input
+                                  aria-label="忽略理由"
+                                  placeholder="填写忽略理由（必填）"
+                                  value={ignoreReason}
+                                  onChange={(event) => setIgnoreReason(event.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn secondary"
+                                  disabled={!ignoreReason.trim()}
+                                  onClick={() => ignoreIssue(key)}
+                                >
+                                  确认忽略
+                                </button>
+                                <button type="button" className="btn ghost" onClick={() => setIgnoringKey(null)}>取消</button>
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                );
+              })}
+              {allFiltered.length > 5 && (
+                <div className="quality-issues-more">
+                  <button
+                    type="button"
+                    className="btn link"
+                    onClick={() => setIssueShowAll((value) => !value)}
+                  >
+                    {issueShowAll ? '只显示前 5 条' : `展开全部（${allFiltered.length} 条）`}
+                  </button>
+                </div>
+              )}
+              {Object.keys(ignoredIssues).length > 0 && (
+                <details className="quality-ignored">
+                  <summary>已忽略 {Object.keys(ignoredIssues).length} 条</summary>
+                  <ul>
+                    {Object.entries(ignoredIssues).map(([key, item]) => {
+                      const [group, type, subject] = key.split('|');
+                      return (
+                        <li key={key}>
+                          <span>{ISSUE_GROUPS.find((g) => g.key === group)?.label || group} · {type} · {subject}</span>
+                          <span className="quality-muted">理由：{item.reason} · {formatTime(item.at)}</span>
+                          <button type="button" className="btn link" onClick={() => restoreIssue(key)}>恢复显示</button>
+                        </li>
+                      );
+                    })}
                   </ul>
-                </section>
-              );
-            })}
-            {Object.keys(ignoredIssues).length > 0 && (
-              <details className="quality-ignored">
-                <summary>已忽略 {Object.keys(ignoredIssues).length} 条</summary>
-                <ul>
-                  {Object.entries(ignoredIssues).map(([key, item]) => {
-                    const [group, type, subject] = key.split('|');
-                    return (
-                      <li key={key}>
-                        <span>{ISSUE_GROUPS.find((g) => g.key === group)?.label || group} · {type} · {subject}</span>
-                        <span className="quality-muted">理由：{item.reason} · {formatTime(item.at)}</span>
-                        <button type="button" className="btn link" onClick={() => restoreIssue(key)}>恢复显示</button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </details>
-            )}
-          </>
-        )}
+                </details>
+              )}
+            </>
+          );
+        })()}
       </section>
 
       <section className="quality-card panel quality-rules" aria-label="规则文件清单" ref={rulesRef}>
@@ -838,6 +944,55 @@ export default function OntologyQualityView({
         )}
       </section>
 
+      {bulkConfirmOpen && (
+        <div className="modal-backdrop" onClick={() => setBulkConfirmOpen(false)}>
+          <aside
+            className="modal quality-bulk-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quality-bulk-title"
+            tabIndex={-1}
+            ref={bulkDialogRef}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="modal-head">
+              <h3 id="quality-bulk-title">批量生成 CQ 题目</h3>
+              <button type="button" className="modal-close" aria-label="关闭批量生成确认" onClick={() => setBulkConfirmOpen(false)}>×</button>
+            </header>
+            <div className="quality-bulk-body">
+              <p>
+                将针对 <b>{bulkClasses.length}</b> 个未覆盖类批量生成 CQ 题目，预计生成 <b>{bulkClasses.length}</b> 题（每类 1 题）。
+              </p>
+              {bulkClasses.length > 0 && (
+                <>
+                  <p className="quality-muted">预览前 {Math.min(5, bulkClasses.length)} 条：</p>
+                  <ol className="quality-bulk-preview">
+                    {bulkClasses.slice(0, 5).map((item) => (
+                      <li key={item.name}>
+                        {item.label ? `${item.label} · ${item.name}` : item.name}
+                        <span className="quality-muted">（{item.kind}）</span>
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+              <p className="quality-muted">提交后只生成候选题，不会直接改本体；结果会出现在「CQ › 题目」。</p>
+            </div>
+            <footer className="modal-actions">
+              <button type="button" className="btn secondary" onClick={() => setBulkConfirmOpen(false)}>取消</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={bulkBusy || bulkClasses.length === 0}
+                onClick={() => { setBulkConfirmOpen(false); void bulkGenerateCq(); }}
+              >
+                {bulkBusy ? '请求中…' : `确认生成 ${bulkClasses.length} 题`}
+              </button>
+            </footer>
+          </aside>
+        </div>
+      )}
+
       {criteriaOpen && (
         <div className="modal-backdrop" onClick={() => setCriteriaOpen(false)}>
           <aside
@@ -855,10 +1010,13 @@ export default function OntologyQualityView({
             </header>
             <div className="quality-criteria-body">
               <section>
-                <h4>三个数字不是同一个口径</h4>
+                <h4>三元组口径（{counts?.triples ?? '—'} 条）</h4>
+                <p><TripleAccountingLine counts={counts} /></p>
                 <ul>
-                  <li><b>推理新增</b>（{counts?.inferred ?? '—'}）：<code>guide.runtime.counts.inferred</code>，OWL RL 闭包相对断言图新增的三元组。</li>
-                  <li><b>物化新增</b>：图谱侧 <code>/api/ontology/materialized</code> 的物化统计，只在图谱概览显示，不在质量页混用。</li>
+                  <li><b>入图断言</b>（{counts?.asserted_in_graph ?? '—'}）：断言图与物化图的交集。</li>
+                  <li><b>推理</b>（{counts?.inferred ?? '—'}）：<code>guide.runtime.counts.inferred</code>，OWL RL 闭包相对断言图新增的三元组。</li>
+                  <li><b>源文件断言</b>（{counts?.asserted ?? '—'}）：源文件 parsed 后的断言数；差额来自 BNode 重标识与运行时夹具。</li>
+                  <li><b>图谱连线</b>为去重边，与三元组不是同一单位，只在图谱概览按连线口径显示。</li>
                   <li><b>规则派生</b>（{rules?.total_derived ?? '—'}）：<code>rules/*.ttl</code> 规则层本次新增，只由规则文件产出。</li>
                 </ul>
               </section>

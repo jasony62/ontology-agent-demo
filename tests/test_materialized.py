@@ -37,10 +37,32 @@ def test_materialized_stats():
     r = client.get("/api/ontology/materialized")
     assert r.status_code == 200
     d = r.json()
-    assert d["stats"]["triples_asserted"] > 0
-    assert d["stats"]["triples_materialized"] >= d["stats"]["triples_asserted"]
-    assert d["stats"]["inferred_added"] > 0
+    stats = d["stats"]
+    assert stats["triples_asserted"] > 0
+    assert stats["triples_materialized"] >= stats["triples_asserted"]
+    assert stats["inferred_added"] > 0
+    # #646 P0-1：统一集合恒等式，BNode 重标识时也当场算平。
+    assert stats["asserted_in_graph"] + stats["inferred_added"] == stats["triples_materialized"]
     assert "asserted" in d and "inferred" in d
+
+
+def test_accounting_sources_agree_with_health_guide_and_graph():
+    """#646 P0-1：/health、/guide、图谱 stats 的推理三元组同源。"""
+    health = client.get("/api/health").json()
+    guide = client.get("/api/domains/current/guide").json()
+    graph = client.get("/api/domains/current/ontology").json()
+    materialized = client.get("/api/ontology/materialized").json()
+
+    inferred = materialized["stats"]["inferred_added"]
+    assert health["counts"]["inferred_triples"] == inferred
+    assert guide["runtime"]["counts"]["inferred"] == inferred
+    assert graph["stats"]["inferred_triples"] == inferred
+    assert guide["runtime"]["counts"]["triples"] == materialized["stats"]["triples_materialized"]
+    assert guide["runtime"]["counts"]["asserted_in_graph"] == materialized["stats"]["asserted_in_graph"]
+    assert graph["stats"]["total"] == materialized["stats"]["triples_materialized"]
+    # 图谱边数与三元组口径分列，不再都叫三元组。
+    assert graph["stats"]["edges"] == len(graph["edges"])
+    assert "inferred_edges" in graph["stats"] and "loaded" in graph["stats"]
 
 
 def test_materialized_inferred_contains_can_execute():

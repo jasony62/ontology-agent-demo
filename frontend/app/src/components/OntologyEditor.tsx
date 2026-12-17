@@ -20,6 +20,56 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+/** 行尾「⋯」菜单：破坏性动作降级收进菜单，并在菜单内做二次确认。 */
+function DangerMenu({
+  ariaLabel, actionLabel, actionAriaLabel, onConfirm,
+}: {
+  ariaLabel: string;
+  actionLabel: string;
+  actionAriaLabel: string;
+  onConfirm: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <details className="ef-row-more" onClick={(e) => e.stopPropagation()}>
+      <summary tabIndex={0} aria-label={ariaLabel} title="更多操作">⋯</summary>
+      <div className="ef-row-menu">
+        {confirming ? (
+          <>
+            <span className="ef-row-confirm">确定删除？</span>
+            <button
+              type="button"
+              className="btn danger"
+              onClick={() => {
+                setConfirming(false);
+                onConfirm();
+              }}
+            >
+              确认删除
+            </button>
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={() => setConfirming(false)}
+            >
+              取消
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="btn ghost danger-text"
+            aria-label={actionAriaLabel}
+            onClick={() => setConfirming(true)}
+          >
+            {actionLabel}
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /** 折叠卡片：主行只放中文名（不截断、不参与宽度竞争），次行放 id / domain / range 等辅助信息。
     破坏性动作收进「⋯」菜单，键盘与触屏都可到达。 */
 function CollapsibleCard({
@@ -104,6 +154,8 @@ export default function OntologyEditor() {
   // 分类导航：同一时刻只渲染一个工作区（#89）
   const [activeCategory, setActiveCategory] = useState<Category>('class');
   const [search, setSearch] = useState('');
+  // 右栏默认展示根类；undefined 表示用默认根类，null 表示用户主动取消选中。
+  const [selectedClassId, setSelectedClassId] = useState<string | null | undefined>(undefined);
   // 画布「在在线编辑器中修改 →」的定位请求：切到对应分类并预填搜索，消费一次即清空
   const editorRequest = useAppStore((s) => s.editorRequest);
   const setEditorRequest = useAppStore((s) => s.setEditorRequest);
@@ -159,6 +211,30 @@ export default function OntologyEditor() {
   /** 类层次树：按 parent 建立（无环前提下深度有限） */
   const roots = model.classes.filter((c) => !c.parent || !classIds.has(c.parent));
   const childrenOf = (pid: string) => model.classes.filter((c) => c.parent === pid && c.parent !== c.id);
+  const businessClassCount = model.classes.filter((c) => c.id !== 'owl:Thing' && !c.id.endsWith('#owl:Thing')).length;
+  const selectedClass = selectedClassId === null
+    ? null
+    : model.classes.find((c) => c.id === selectedClassId) ?? roots[0] ?? model.classes[0] ?? null;
+  const selectedClassParent = selectedClass?.parent
+    ? model.classes.find((c) => c.id === selectedClass.parent)
+    : null;
+  const selectedObjectProps = selectedClass
+    ? model.objectProps.filter((p) => p.domain === selectedClass.id)
+    : [];
+  const selectedDataProps = selectedClass
+    ? model.dataProps.filter((p) => p.domain === selectedClass.id)
+    : [];
+  const classSuggestions = (() => {
+    const seen = new Set<string>();
+    const out: typeof model.classes = [];
+    for (const c of [...roots, ...model.classes]) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push(c);
+      if (out.length === 3) break;
+    }
+    return out;
+  })();
 
   // #112：互斥公理按「无向对」呈现（本体里可能只声明了一个方向），
   // 但保存仍逐条保留原方向——去掉一侧会破坏无损往返。
@@ -226,20 +302,51 @@ export default function OntologyEditor() {
     commit({ ...model, definedClasses: definedClasses.filter((d) => d.name !== name) });
   };
 
+  const deleteClass = (c: { id: string; label: string }) => {
+    const dropped = disjoints.filter((d) => d.a === c.id || d.b === c.id).length;
+    const droppedDefs = (model.definedClasses ?? [])
+      .filter((d) => d.name === c.id || d.baseClass === c.id || d.valueClass === c.id).length;
+    const next = {
+      ...model,
+      classes: model.classes.filter((x) => x.id !== c.id),
+      disjoints: (model.disjoints ?? []).filter((d) => d.a !== c.id && d.b !== c.id),
+      definedClasses: (model.definedClasses ?? []).filter(
+        (d) => d.name !== c.id && d.baseClass !== c.id && d.valueClass !== c.id,
+      ),
+    };
+    commit(next);
+    if (selectedClassId === c.id) setSelectedClassId(undefined);
+    if (dropped > 0 || droppedDefs > 0) {
+      setNotice(
+        `已删除类 ${c.label || c.id}，并一并删除 ${dropped} 条互斥公理、${droppedDefs} 条定义类。`,
+      );
+    }
+  };
+
   const renderClassNode = (c: { id: string; label: string; parent: string | null; description: string }, depth: number, flat = false) => {
     const open = isClassOpen(c.id);
+    const selected = selectedClass?.id === c.id;
     return (
       <div key={c.id} className="ef-class-node">
         <div
-          className={`ef-class-summary ${open ? 'open' : ''}`}
+          className={`ef-class-summary ${open ? 'open' : ''} ${selected ? 'selected' : ''}`}
           style={{ paddingLeft: depth * 14 }}
-          onClick={() => toggleClass(c.id)}
+          onClick={() => {
+            setSelectedClassId(c.id);
+            toggleClass(c.id);
+          }}
           title="点击展开/折叠该类编辑表单"
         >
           <span className="ef-class-toggle">{open ? '▾' : '▸'}</span>
           <b>{c.label || '(未命名)'}</b>
           <span className="ef-class-id">{c.id}</span>
           {c.parent && <span className="ef-class-parent">父: {c.parent}</span>}
+          <DangerMenu
+            ariaLabel={`更多操作：${c.label || c.id}`}
+            actionLabel="删除类"
+            actionAriaLabel={`删除 ${c.label || c.id}`}
+            onConfirm={() => deleteClass(c)}
+          />
         </div>
         {open && (
           <div className="ef-tree-row" style={{ paddingLeft: depth * 14 }}>
@@ -297,31 +404,6 @@ export default function OntologyEditor() {
               </div>
               <span className="ef-field-hint">互斥的类不能有共同的子类或实例；保存后由一致性闸门（G2）检查。</span>
             </Field>
-            <button
-              className="btn ghost danger-text"
-              aria-label={`删除 ${c.label || c.id}`}
-              onClick={() => {
-                const dropped = disjoints.filter((d) => d.a === c.id || d.b === c.id).length;
-                const droppedDefs = (model.definedClasses ?? [])
-                  .filter((d) => d.name === c.id || d.baseClass === c.id || d.valueClass === c.id).length;
-                const next = {
-                  ...model,
-                  classes: model.classes.filter((x) => x.id !== c.id),
-                  disjoints: (model.disjoints ?? []).filter((d) => d.a !== c.id && d.b !== c.id),
-                  definedClasses: (model.definedClasses ?? []).filter(
-                    (d) => d.name !== c.id && d.baseClass !== c.id && d.valueClass !== c.id,
-                  ),
-                };
-                commit(next);
-                if (dropped > 0 || droppedDefs > 0) {
-                  setNotice(
-                    `已删除类 ${c.label || c.id}，并一并删除 ${dropped} 条互斥公理、${droppedDefs} 条定义类。`,
-                  );
-                }
-              }}
-            >
-              删除
-            </button>
           </div>
         )}
         {!flat && childrenOf(c.id).map((child) => renderClassNode(child, depth + 1))}
@@ -397,7 +479,8 @@ export default function OntologyEditor() {
   const indRows = model.individuals.map((ind, index) => ({ ind, index })).filter(({ ind }) => matches(ind));
 
   const counts: Record<Category, number> = {
-    class: model.classes.length,
+    // 左栏「类层次」与页头业务类同口径：不计 owl:Thing 兜底根。
+    class: businessClassCount,
     obj: model.objectProps.length,
     data: model.dataProps.length,
     ind: model.individuals.length,
@@ -536,14 +619,12 @@ export default function OntologyEditor() {
                         <li key={d.name}>
                           <b>{model.classes.find((c) => c.id === d.name)?.label || d.name}</b>
                           <code>{d.name} ≡ {d.baseClass} ⊓ ∃{d.property}.{d.valueClass}</code>
-                          <button
-                            type="button"
-                            className="btn ghost danger-text"
-                            aria-label={`删除定义 ${d.name}`}
-                            onClick={() => removeDefined(d.name)}
-                          >
-                            删除定义
-                          </button>
+                          <DangerMenu
+                            ariaLabel={`更多操作：定义类 ${d.name}`}
+                            actionLabel="删除定义"
+                            actionAriaLabel={`删除定义 ${d.name}`}
+                            onConfirm={() => removeDefined(d.name)}
+                          />
                         </li>
                       ))}
                     </ul>
@@ -835,17 +916,81 @@ export default function OntologyEditor() {
 
         <aside className="editor-props-panel" aria-label="属性面板">
           <h4>属性面板</h4>
-          <dl className="editor-props-dl">
+          {selectedClass ? (
+            <div className="editor-class-detail">
+              <div className="editor-class-detail-head">
+                <b>{selectedClass.label || selectedClass.id}</b>
+                <button
+                  type="button"
+                  className="btn ghost editor-class-clear"
+                  onClick={() => setSelectedClassId(null)}
+                >
+                  取消选中
+                </button>
+              </div>
+              <dl className="editor-props-dl">
+                <div><dt>label</dt><dd>{selectedClass.label || '—'}</dd></div>
+                <div title={`${model.namespace}${selectedClass.id}`}><dt>IRI</dt><dd>{model.namespace}{selectedClass.id}</dd></div>
+                <div><dt>父类</dt><dd>{selectedClass.parent ? (selectedClassParent?.label || selectedClass.parent) : '（无）'}</dd></div>
+                <div className="editor-class-prop-row">
+                  <dt>对象属性</dt>
+                  <dd>
+                    {selectedObjectProps.length === 0 ? '—' : (
+                      <ul className="editor-class-props">
+                        {selectedObjectProps.map((p) => (
+                          <li key={p.id} title={`${p.domain ?? '—'} → ${p.range ?? '—'}`}>
+                            <b>{p.label || p.id}</b>
+                            <span>{p.domain ?? '—'} → {p.range ?? '—'}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </dd>
+                </div>
+                <div className="editor-class-prop-row">
+                  <dt>数据属性</dt>
+                  <dd>
+                    {selectedDataProps.length === 0 ? '—' : (
+                      <ul className="editor-class-props">
+                        {selectedDataProps.map((p) => (
+                          <li key={p.id} title={`${p.domain ?? '—'} → ${p.range ?? '—'}`}>
+                            <b>{p.label || p.id}</b>
+                            <span>{p.range || '—'}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          ) : (
+            <div className="editor-class-empty">
+              <p>从左侧选择一个类</p>
+              <div className="editor-class-suggestions">
+                {classSuggestions.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="btn secondary"
+                    onClick={() => setSelectedClassId(c.id)}
+                  >
+                    {c.label || c.id}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <dl className="editor-props-dl editor-props-totals">
             <div><dt>当前分类</dt><dd>{activeLabel}</dd></div>
             <div><dt>类数量</dt><dd title="类计数含 owl:Thing 兜底根">{classCountLabel(
-              model.classes.filter((c) => c.id !== 'owl:Thing' && !c.id.endsWith('#owl:Thing')).length,
+              businessClassCount,
               model.classes.length,
             )}</dd></div>
             <div><dt>对象属性</dt><dd>{model.objectProps.length}</dd></div>
             <div><dt>数据属性</dt><dd>{model.dataProps.length}</dd></div>
             <div><dt>实例</dt><dd>{model.individuals.length}</dd></div>
           </dl>
-          <p className="ef-field-hint">展开左侧节点即可在此维护类与属性；树限定 760px，右侧属性面板常驻。</p>
         </aside>
       </div>
 

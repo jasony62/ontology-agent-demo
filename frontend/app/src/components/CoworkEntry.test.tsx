@@ -21,7 +21,7 @@ import AgentsPage from './AgentsPage';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const CARD_SEEDS: Array<[string, string, string, string, string]> = [
-  ['modeling-advice', '建模与建议', 'modeling', '建模与建议', 'jianmuguan'],
+  ['modeling-advice', '建模与建议', 'modeling', '建模与建议', 'jianmoguan'],
   ['materials-extracts', '资料与原料', 'materials', '资料与原料', 'MD'],
   ['extraction-scoring', '抽取与评分', 'extraction', '抽取与评分', 'guanjia'],
   ['cq-training', '题库与训练', 'cq', '题库与训练', 'chutiguan'],
@@ -308,6 +308,7 @@ const HIDDEN_HUMAN_CARD = baseCard({
   default_hidden: true,
   hidden_reason: 'human 留痕默认归并',
   hidden_group: 'human',
+  trace_total: 2,
   sources: ['training_log'],
 });
 
@@ -337,7 +338,7 @@ const ROLES: AgentRoleDef[] = [
     responsibility: '收集和整理业务资料。',
   },
   {
-    code: 'jianmuguan', name: '建模官', aliases: ['jianmuguan'],
+    code: 'jianmoguan', name: '建模官', aliases: ['jianmuguan', 'jianmoguan'],
     has_agent_card: true, non_delegable: false,
     capability_cards: ['modeling-advice'],
     responsibility: '提出本体改进建议。',
@@ -403,6 +404,8 @@ const AGENTS: AgentsResponse = {
     recent_at_display: '2026-12-16 08:00',
     trace_total: 14,
     trace_total_display: '14',
+    trace_total_visible: 12,
+    trace_total_hidden: 2,
   },
   metrics: {
     recent_at: '2026-12-16T08:00:00+00:00',
@@ -568,11 +571,18 @@ describe('概览（#637，由 #632 首页改写）', () => {
 
     expect(container!.querySelector('.home-page')).toBeTruthy();
     const status = container!.querySelector('.home-status')!;
-    expect(status.querySelector('.home-period-note')?.textContent).toBe('第 1 期 5 项');
+    expect(status.querySelector('.home-period-note')?.textContent).toBe('监控 5 项');
     expect(status.querySelectorAll('.home-badge')).toHaveLength(5);
     const table = container!.querySelector('.home-map-table')!;
-    expect(table.querySelectorAll('thead th').length).toBe(6);
-    expect(table.querySelectorAll('colgroup col')).toHaveLength(6);
+    expect(table.querySelectorAll('thead th').length).toBe(7);
+    expect(table.querySelectorAll('colgroup col')).toHaveLength(7);
+    // #646：能力地图默认只露前 3 条，展开全部后六条齐备
+    expect(container!.querySelectorAll('.home-map-row')).toHaveLength(3);
+    const expand = [...container!.querySelectorAll<HTMLButtonElement>('.home-map-more button')]
+      .find((button) => button.textContent?.includes('展开全部（6 条）'))!;
+    expect(expand).toBeTruthy();
+    await act(async () => { expand.click(); });
+    await flush();
     const cards = [...container!.querySelectorAll('.home-map-row')];
     expect(cards).toHaveLength(6);
     expect(container!.querySelectorAll('tr.home-map-card')).toHaveLength(0);
@@ -580,13 +590,14 @@ describe('概览（#637，由 #632 首页改写）', () => {
       CARD_SEEDS.map(([, name]) => name),
     );
     for (const card of cards) {
-      expect(card.querySelectorAll('.home-tag.human').length).toBe(1);
-      expect(card.querySelectorAll('.home-tag.agent').length).toBe(1);
-      expect(card.textContent).toContain('人工职责');
-      expect(card.textContent).toContain('智能体职责');
+      const cells = [...card.querySelectorAll('.home-map-clamp')].map((cell) => cell.textContent);
+      expect(cells).toHaveLength(2);
+      expect(cells[0]).toContain('人工职责');
+      expect(cells[1]).toContain('智能体职责');
+      expect(card.querySelector('.home-status-chip')).toBeTruthy();
     }
     const qualityRow = cards.find((card) => card.getAttribute('data-category') === 'quality')!;
-    expect(qualityRow.textContent).toContain('已接入 · 未验历史');
+    expect(qualityRow.textContent).toContain('闸门已接入，暂无历史结果');
     const serviceRow = cards.find((card) => card.getAttribute('data-category') === 'service')!;
     expect(serviceRow.textContent).toContain('12 个工具');
     const materialsRow = cards.find((card) => card.getAttribute('data-category') === 'materials')!;
@@ -684,7 +695,7 @@ describe('概览（#637，由 #632 首页改写）', () => {
     expect(text).toContain('建模与建议验收口径');
     expect(text).toContain('请执行：建模与建议示例指令');
     expect(text).toContain('modeling-advice_step_a');
-    expect(text).toContain('jianmuguan');
+    expect(text).toContain('jianmoguan');
     expect(text).not.toContain('定义：资料与原料');
 
     const close = drawer!.querySelector<HTMLButtonElement>('button[aria-label="关闭能力卡"]')!;
@@ -765,13 +776,61 @@ describe('智能体名册（#632）', () => {
     expect(au.textContent).toContain('无智能体卡 · 不可委托');
     const ad = roleItems.find((item) => item.getAttribute('data-role-code') === 'AD')!;
     expect(ad.textContent).toContain('去质量检查');
-    expect(ad.textContent).toContain('目标页：质量检查');
+    expect(ad.textContent).not.toContain('目标页：质量检查');
+    expect(ad.querySelector('a[title*="质量检查"]')).toBeTruthy();
+    expect(ad.querySelector('code')?.getAttribute('title')).toContain('断言质检');
     const evidence = roleItems.find((item) => item.getAttribute('data-role-code') === 'zhengjuguan')!;
     expect(evidence.textContent).toContain('去原料评分');
-    expect(evidence.textContent).toContain('目标页：原料审核');
+    expect(evidence.textContent).not.toContain('目标页：原料审核');
+    expect(evidence.querySelector('a[title*="原料审核"]')).toBeTruthy();
     const guanjia = roleItems.find((item) => item.getAttribute('data-role-code') === 'guanjia')!;
     expect(guanjia.textContent).toContain('当前登记：');
     expect(guanjia.textContent).toContain('最近操作：');
+
+    // P1-6：可委托 6 席（3 列×2 行）+ 人类保留 1 席整行；不出现「共 7 席」
+    const groups = [...container!.querySelectorAll('.agents-role-group-title')].map((node) => node.textContent);
+    expect(groups).toEqual(['可委托智能体（6）', '人类保留（1）']);
+    expect(container!.querySelector('.agents-roles')?.textContent).not.toContain('共 7 席');
+    // P1-9：账目等式与堆叠条、隐藏段按人类/系统拆出
+    const summaryText = container!.querySelector('.agents-summary')!.textContent ?? '';
+    expect(summaryText).toContain('合计 14 条留痕 = 可见身份卡 4 张（12 条） + 默认隐藏 2 张（2 条）');
+    expect(summaryText).toContain('可见留痕 12 条中 3 条未归属；隐藏 2 条另计');
+    expect(container!.querySelector('.agents-account-bar')).toBeTruthy();
+    const hiddenText = container!.querySelector('.agents-hidden')!.textContent ?? '';
+    expect(hiddenText).toContain('未归属留痕（2）');
+    expect(hiddenText).toContain('人类 2 条');
+    expect(hiddenText).toContain('系统 0 条');
+    // 来源 chip 与指标来源标题中文化，不直接露源码标识
+    expect(container!.querySelector('.agents-source-chip')?.textContent).toBe('训练日志');
+    expect(container!.querySelector('[data-agent-id="agent:guanjia"] .agents-metric')?.getAttribute('title')).toBe('来源：训练日志');
+    const hiddenHuman = container!.querySelector('[data-agent-id="hidden:human"]');
+    expect(hiddenHuman).toBeNull();
+    expect(container!.querySelector('.agents-hidden .agents-muted')?.textContent).not.toContain('human');
+  });
+
+  it('七席都没有登记时给页级三步空态，岗位筛选支持旧别名（#648 P1-6）', async () => {
+    const emptyAgents: AgentsResponse = {
+      ...AGENTS,
+      cards: [EMPTY_CARD, HIDDEN_HUMAN_CARD, HIDDEN_TEST_CARD],
+    };
+    await renderAgents({ agents: emptyAgents });
+    const roles = container!.querySelector('.agents-roles')!;
+    const empty = roles.querySelector('.agents-role-empty')!;
+    expect(empty.textContent).toContain('还没有智能体登记岗位');
+    expect(empty.querySelectorAll('ol li')).toHaveLength(3);
+    expect(roles.textContent).not.toContain('暂无登记');
+    expect(roles.querySelectorAll('.agents-role-item')).toHaveLength(7);
+
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    stubCowork({ agents: emptyAgents });
+    act(() => {
+      root!.render(<AgentsPage mode="roles" roleFilter="jianmuguan" embedded />);
+    });
+    await flush();
+    const items = [...container!.querySelectorAll('.agents-role-item')];
+    expect(items.map((item) => item.getAttribute('data-role-code'))).toEqual(['jianmoguan']);
+    expect(container!.querySelector('.agents-role-filter-note')?.textContent).toContain('建模官');
   });
 
   it('human / CLI / 测试残留默认归并，展开与收起仅视图层且记忆到 localStorage', async () => {

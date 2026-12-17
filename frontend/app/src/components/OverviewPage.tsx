@@ -16,7 +16,8 @@ import { navigate, resolveDomainDisplayName, routeHash, type Breadcrumb } from '
 import { displayDomain, formatTime } from '../lib/format';
 
 /**
- * 概览（#637，由 #632 首页改写）：五项待办 + 六行能力地图表 + 最近活动 + 空态三路径。
+ * 概览（#637，由 #632 首页改写；#646 / #647 二轮验收重排）：
+ * 待办条 → 最近活动（至少 5 条）→ 关键状态 3 张卡 → 可折叠能力地图。
  *
  * 信息架构只调容器与呈现：原有状态聚合、能力卡抽屉四段、空态导入弹窗全部保留。
  * 最近活动按时间倒序，不按 actor 过滤；没有时间戳的条目由后端过滤。
@@ -50,39 +51,102 @@ const SOURCE_LABELS: Record<string, string> = {
   audit: '本体保存',
 };
 
+type StatusTone = 'ok' | 'pending' | 'unverified';
 
-function capabilityStatus(
+interface CapabilityState {
+  tone: StatusTone;
+  label: string;
+  quantity: string | null;
+}
+
+/** 状态与数量拆成两列（#646 P0-3）：状态只放三档语义 chip，数量右对齐单列。 */
+function capabilityState(
   card: CapabilityCard,
   status: HomeStatusResponse | null,
   mcp: McpSyncStatus | null,
-): string | null {
+): CapabilityState {
   const category = card.category;
   const counts = status?.counts ?? {};
   const refs = status?.references ?? {};
   if (category === 'materials') {
     const total = refs.materials_total;
-    return typeof total === 'number' ? `${total} 份` : null;
+    const failed = counts.materials_failed ?? 0;
+    return {
+      tone: failed > 0 ? 'pending' : 'ok',
+      label: failed > 0 ? '待处理' : '正常',
+      quantity: typeof total === 'number' ? `${total} 份` : null,
+    };
   }
   if (category === 'extraction') {
     const pending = counts.extracts_pending;
-    return typeof pending === 'number' ? `${pending} 待审` : null;
+    return {
+      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
+      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
+      quantity: typeof pending === 'number' ? `${pending} 待审` : null,
+    };
   }
   if (category === 'cq') {
     const pending = counts.cq_pending;
-    return typeof pending === 'number' ? `${pending} 待裁定` : null;
+    return {
+      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
+      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
+      quantity: typeof pending === 'number' ? `${pending} 待裁定` : null,
+    };
   }
   if (category === 'quality') {
-    return '已接入 · 未验历史';
+    return { tone: 'unverified', label: '未验证', quantity: '闸门已接入，暂无历史结果' };
   }
   if (category === 'service') {
-    if (!mcp || typeof mcp.tools !== 'number') return null;
-    return `${mcp.tools} 个工具`;
+    if (!mcp || typeof mcp.tools !== 'number') {
+      return { tone: 'unverified', label: '未验证', quantity: null };
+    }
+    const bad = mcp.running === false || mcp.synced === false;
+    return {
+      tone: bad ? 'pending' : 'ok',
+      label: bad ? '待处理' : '正常',
+      quantity: `${mcp.tools} 个工具`,
+    };
   }
   if (category === 'modeling') {
     const pending = counts.advice_pending;
-    return typeof pending === 'number' ? `${pending} 待决` : null;
+    return {
+      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
+      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
+      quantity: typeof pending === 'number' ? `${pending} 待决` : null,
+    };
   }
-  return null;
+  return { tone: 'unverified', label: '未验证', quantity: null };
+}
+
+function toolNameOf(card: CapabilityCard): string {
+  return card.minimal_sequence?.[0] || card.id;
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 回落到下面的兼容路径
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      const input = document.createElement('textarea');
+      input.value = text;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      const ok = document.execCommand?.('copy') ?? false;
+      input.remove();
+      return ok;
+    }
+  } catch {
+    // 忽略，返回 false 由按钮文案提示
+  }
+  return false;
 }
 
 export default function OverviewPage({
@@ -103,6 +167,8 @@ export default function OverviewPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [localCardId, setLocalCardId] = useState<string | null>(null);
+  const [mapExpanded, setMapExpanded] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const controlled = activeCardId !== undefined;
   const currentCardId = controlled ? activeCardId : localCardId;
@@ -111,7 +177,7 @@ export default function OverviewPage({
     setActivityLoading(true);
     setActivityError(null);
     try {
-      setActivity(await api.homeActivity(8));
+      setActivity(await api.homeActivity(10));
     } catch (err) {
       setActivity(null);
       setActivityError(`无法读取最近活动：${err instanceof Error ? err.message : String(err)}`);
@@ -173,10 +239,20 @@ export default function OverviewPage({
   };
 
   const badges: HomeBadge[] = status?.badges ?? [];
+  const todoCount = badges.filter((badge) => typeof badge.count === 'number' && badge.count > 0).length;
   const displayName = domainName || resolveDomainDisplayName(null, status ? {
     display_name: status.display_name || status.domain,
   } : null);
   const domainWithId = displayDomain(status?.domain, displayName);
+  const visibleCards = mapExpanded ? cards : cards.slice(0, 3);
+
+  const onCopyTool = async (card: CapabilityCard) => {
+    const ok = await copyText(toolNameOf(card));
+    if (ok) {
+      setCopiedId(card.id);
+      window.setTimeout(() => setCopiedId((current) => (current === card.id ? null : current)), 1600);
+    }
+  };
 
   return (
     <section className="home-page overview-page" aria-label="概览">
@@ -184,7 +260,7 @@ export default function OverviewPage({
         title="概览"
         breadcrumbs={breadcrumbs}
         domainName={displayName}
-        subtitle={summaryLine || `当前领域 ${domainWithId}${status?.generated_at ? ` · 生成于 ${formatTime(status.generated_at)}` : ''}`}
+        subtitle={summaryLine || `当前领域 ${domainWithId}${status?.generated_at ? ` · 数据截至 ${formatTime(status.generated_at)}` : ''}`}
         actions={(
           <button
             type="button"
@@ -214,13 +290,21 @@ export default function OverviewPage({
         <section
           className="home-status"
           aria-label="待办"
-          title={`只呈现现状、不排序不建议；点击计数直达对应筛选视图。${status.generated_at ? ` 生成于 ${formatTime(status.generated_at)}` : ''}`}
+          title={`只呈现现状、不排序不建议；点击计数直达对应筛选视图。${status.generated_at ? ` 数据截至 ${formatTime(status.generated_at)}` : ''}`}
         >
           <div className="home-section-head">
-            <h3>待办 <span className="home-period-note" title="本期先展示这些待办信号，不代表其它质量问题不存在">第 1 期 {badges.length} 项</span></h3>
+            <h3>
+              待办 {todoCount} 项
+              <span
+                className="home-period-note"
+                title="第 1 期：本期先展示这些待办信号，不代表其它质量问题不存在"
+              >
+                监控 {badges.length} 项
+              </span>
+            </h3>
             <span className="sr-only">
               只呈现现状、不排序不建议；点击计数直达对应筛选视图。
-              {status.generated_at ? ` 生成于 ${formatTime(status.generated_at)}` : ''}
+              {status.generated_at ? ` 数据截至 ${formatTime(status.generated_at)}` : ''}
             </span>
           </div>
           <div className="home-badges">
@@ -280,9 +364,71 @@ export default function OverviewPage({
         </section>
       )}
 
+      <section className="home-activity" aria-label="最近活动">
+        <div className="home-section-head">
+          <h3>最近活动</h3>
+          <span className="home-muted">按时间倒序；没有时间戳的事件不展示。</span>
+        </div>
+        <AsyncSection
+          loading={activityLoading}
+          error={activityError}
+          onRetry={() => void loadActivity()}
+          loadingText="正在读取最近活动…"
+        >
+          {activity && activity.items.length === 0 ? (
+            <p className="home-muted">还没有活动记录。</p>
+          ) : activity ? (
+            <ol className="home-activity-list">
+              {activity.items.slice(0, 10).map((item: HomeActivityItem, index) => (
+                <li key={`${item.source}-${item.event_id || index}`} className="home-activity-item panel">
+                  <time dateTime={item.ts} title={item.ts}>{formatTime(item.ts)}</time>
+                  <span className="home-activity-source">{SOURCE_LABELS[item.source] || item.action || item.source}</span>
+                  <span className="home-activity-summary">{item.summary}</span>
+                  <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </AsyncSection>
+      </section>
+
+      {status && (
+        <section className="home-key-status" aria-label="关键状态">
+          <div className="home-section-head">
+            <h3>关键状态</h3>
+            <span className="home-muted">三个核心对象的当前规模，点击进入对应页面。</span>
+          </div>
+          <div className="home-key-grid">
+            <a className="home-key-card panel" href="#/materials">
+              <span className="home-key-label">资料库</span>
+              <b className="home-key-value">{status.references?.materials_total ?? '—'} 份</b>
+              <span className="home-key-sub">
+                转换失败 {status.counts?.materials_failed ?? 0} 份
+              </span>
+            </a>
+            <a className="home-key-card panel" href="#/materials/extracts?status=raw">
+              <span className="home-key-label">原料抽取</span>
+              <b className="home-key-value">{status.references?.extracts_total ?? '—'} 条</b>
+              <span className="home-key-sub">
+                待审 {status.counts?.extracts_pending ?? '—'} 条
+              </span>
+            </a>
+            <a className="home-key-card panel" href="#/cq/cases">
+              <span className="home-key-label">CQ 题集</span>
+              <b className="home-key-value">
+                待裁定 {status.counts?.cq_pending ?? '—'}
+              </b>
+              <span className="home-key-sub">
+                改进建议 {status.references?.advice_total ?? '—'} 条 · 待决 {status.counts?.advice_pending ?? '—'}
+              </span>
+            </a>
+          </div>
+        </section>
+      )}
+
       <section className="home-map" aria-label="能力地图">
         <div className="home-section-head">
-          <h3>能力地图 · 六条能力线</h3>
+          <h3>能力地图（{cards.length} 条）</h3>
           <span className="home-muted">点击任一能力线进入对应入口；点「详情」打开能力卡（定义 / 验收口径 / 示例指令 / 最小调用序列）。</span>
         </div>
         {cards.length === 0 && !loading && !error && (
@@ -292,11 +438,12 @@ export default function OverviewPage({
           <div className="home-map-table-wrap panel">
             <table className="home-map-table">
               <colgroup>
-                <col style={{ width: 200 }} />
-                <col style={{ width: 210 }} />
-                <col style={{ width: 250 }} />
-                <col style={{ width: 240 }} />
-                <col style={{ width: 100 }} />
+                <col style={{ width: 170 }} />
+                <col style={{ width: 190 }} />
+                <col style={{ width: 220 }} />
+                <col style={{ width: 170 }} />
+                <col style={{ width: 86 }} />
+                <col style={{ width: 170 }} />
                 <col style={{ width: 72 }} />
               </colgroup>
               <thead>
@@ -306,13 +453,14 @@ export default function OverviewPage({
                   <th scope="col">智能体干什么</th>
                   <th scope="col">入口</th>
                   <th scope="col">状态</th>
+                  <th scope="col">数量</th>
                   <th scope="col" aria-label="详情" />
                 </tr>
               </thead>
               <tbody>
-                {cards.map((card) => {
+                {visibleCards.map((card) => {
                   const href = CATEGORY_ROUTES[card.category] || '#/overview';
-                  const statusText = capabilityStatus(card, status, mcp);
+                  const state = capabilityState(card, status, mcp);
                   return (
                     <tr
                       key={card.id}
@@ -325,18 +473,35 @@ export default function OverviewPage({
                         <a href={href} onClick={(event) => event.stopPropagation()}>{card.name}</a>
                         <span className="home-map-title">{card.title}</span>
                       </th>
-                      <td>{card.responsibility.human}</td>
-                      <td>{card.responsibility.agent}</td>
+                      <td className="home-map-clamp">{card.responsibility.human}</td>
+                      <td className="home-map-clamp">{card.responsibility.agent}</td>
                       <td>
-                        <span className="home-map-entrance">
-                          <span className="home-tag human">人</span>{card.entrance.human}
-                        </span>
-                        <span className="home-map-entrance">
-                          <span className="home-tag agent">智能体</span>{card.entrance.agent}
+                        <span className="home-map-links">
+                          <a
+                            href={href}
+                            className="home-map-link"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            打开页面
+                          </a>
+                          <button
+                            type="button"
+                            className="home-map-link home-map-copy"
+                            title={`复制工具名：${toolNameOf(card)}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void onCopyTool(card);
+                            }}
+                          >
+                            {copiedId === card.id ? '已复制' : '复制工具名'}
+                          </button>
                         </span>
                       </td>
-                      <td className="home-map-status">
-                        {statusText !== null ? statusText : <ValueOrUnknown value={null} />}
+                      <td className="home-map-state-cell">
+                        <span className={`home-status-chip is-${state.tone}`}>{state.label}</span>
+                      </td>
+                      <td className="home-map-quantity">
+                        {state.quantity !== null ? state.quantity : <ValueOrUnknown value={null} />}
                       </td>
                       <td>
                         <button
@@ -355,36 +520,20 @@ export default function OverviewPage({
                 })}
               </tbody>
             </table>
+            {cards.length > 3 && (
+              <div className="home-map-more">
+                <button
+                  type="button"
+                  className="btn link"
+                  aria-expanded={mapExpanded}
+                  onClick={() => setMapExpanded((value) => !value)}
+                >
+                  {mapExpanded ? '收起' : `展开全部（${cards.length} 条）`}
+                </button>
+              </div>
+            )}
           </div>
         )}
-      </section>
-
-      <section className="home-activity" aria-label="最近活动">
-        <div className="home-section-head">
-          <h3>最近活动</h3>
-          <span className="home-muted">按时间倒序；没有时间戳的事件不展示。</span>
-        </div>
-        <AsyncSection
-          loading={activityLoading}
-          error={activityError}
-          onRetry={() => void loadActivity()}
-          loadingText="正在读取最近活动…"
-        >
-          {activity && activity.items.length === 0 ? (
-            <p className="home-muted">还没有活动记录。</p>
-          ) : activity ? (
-            <ol className="home-activity-list">
-              {activity.items.map((item: HomeActivityItem, index) => (
-                <li key={`${item.source}-${item.event_id || index}`} className="home-activity-item panel">
-                  <time dateTime={item.ts} title={item.ts}>{formatTime(item.ts)}</time>
-                  <span className="home-activity-source">{SOURCE_LABELS[item.source] || item.action || item.source}</span>
-                  <span className="home-activity-summary">{item.summary}</span>
-                  <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-        </AsyncSection>
       </section>
 
       {currentCardId && (

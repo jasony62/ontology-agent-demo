@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import { useAppStore } from '../store/appStore';
 import { CLASS_COLOR, INDIVIDUAL_COLOR, INFERRED_COLOR, STRUCTURE_EDGE_COLOR, buildGroupView, sameLegendFocus } from '../lib/graphGroups';
 import type { LegendFocus } from '../lib/graphGroups';
+import TripleAccountingLine from './TripleAccountingLine';
+import { tripleAccounting } from '../lib/accounting';
 
 interface Props {
   /** 图例点击后的聚焦目标；null = 不过滤 */
@@ -38,6 +40,16 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
   const individuals = graphData?.nodes.filter((n) => n.type === 'individual').length ?? 0;
   const edges = graphData?.edges.length ?? 0;
   const inferredEdges = materialized.inferred?.edges.length ?? 0;
+  // #646 P0-1：统一三元组口径。物化 stats 可能来自旧后端，缺字段时按
+  // triples_source → triples_asserted 回落，保证页面仍能显示可对账的算式。
+  const accountingCounts = stats ? {
+    triples: stats.triples_materialized,
+    asserted: stats.triples_source ?? stats.triples_asserted,
+    asserted_loaded: stats.triples_asserted,
+    asserted_in_graph: stats.asserted_in_graph,
+    inferred: stats.inferred_added,
+  } : null;
+  const tripleStats = tripleAccounting(accountingCounts, inferredEdges);
   const modeLabel = ontologyMode === 'imported'
     ? '导入的本体（只读副本）'
     : ontologyMode === 'generic'
@@ -51,7 +63,8 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
     <div className="graph-overview">
       <h2>图谱概览</h2>
 
-      <section className="overview-section overview-section--legend">
+      <details className="overview-section overview-section--legend overview-help">
+        <summary className="overview-help-summary" title="展开 / 收起图例">? 图例</summary>
         <h3>图例</h3>
         <div className="legend overview-legend">
           <div className="overview-legend-group">
@@ -103,7 +116,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
             Thing（<code>owl:Thing</code>）= 兜底类：出现在这里说明有元素没归到具体类。
           </p>
         </div>
-      </section>
+      </details>
 
       <section className="overview-section">
         <h3>可用性与下一步</h3>
@@ -166,21 +179,28 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
         <h3>推理结果</h3>
         {stats ? (
           <div className="overview-stats" aria-label="三元组统计">
+            <p className="overview-reconcile">
+              <TripleAccountingLine counts={accountingCounts} inferredEdges={inferredEdges} />
+            </p>
             <div className="overview-stat">
-              <span className="label">文件里声明的</span>
-              <span className="num">{stats.triples_asserted}</span>
+              <span className="label">源文件声明（含运行时夹具 {tripleStats.assertedLoaded ?? '—'}）</span>
+              <span className="num">{tripleStats.declaredFile ?? '—'}</span>
             </div>
             <div className="overview-stat">
-              <span className="label">推理后的全部</span>
-              <span className="num">{stats.triples_materialized}</span>
+              <span className="label">入图断言</span>
+              <span className="num">{tripleStats.assertedInGraph ?? '—'}</span>
             </div>
             <div className="overview-stat">
               <span className="label">推理新增三元组</span>
-              <span className="num inferred">{stats.inferred_added}</span>
+              <span className="num inferred">{tripleStats.inferred ?? '—'}</span>
+            </div>
+            <div className="overview-stat">
+              <span className="label">三元组总数</span>
+              <span className="num">{tripleStats.triples ?? '—'}</span>
             </div>
             <p className="overview-legend-note">
               三元组口径：{stats.triples_asserted} + {stats.inferred_added} = {stats.triples_materialized}；
-              画布上的「推理新增边」是 {inferredEdges} 条连线（画布连线数，与三元组的 {stats.inferred_added} 不同口径；类型 / 父子类骨架折叠进节点）。
+              画布上的「推理新增边」是 {inferredEdges} 条连线（去重边，与三元组的 {stats.inferred_added} 不同口径；类型 / 父子类骨架折叠进节点）。
             </p>
           </div>
         ) : (

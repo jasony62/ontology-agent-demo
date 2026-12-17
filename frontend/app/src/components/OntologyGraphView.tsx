@@ -85,6 +85,8 @@ export default function OntologyGraphView({
   const ontology = useAppStore((s) => s.ontology);
   const [focus, setFocus] = useState<LegendFocus | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'inspector' | 'elements'>('inspector');
+  // #648 P1-8：右侧图谱概览改可折叠抽屉，默认收起，把画布空间还给图谱。
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [filter, setFilter] = useState('');
 
   // 换领域 / 重载本体后旧焦点可能指向不存在的组
@@ -328,6 +330,9 @@ export default function OntologyGraphView({
                 <>
                   <span className="graph-tool-group graph-tool-group-view">
                     <ViewModeToggle />
+                    <NoticeRestoreButton />
+                  </span>
+                  <span className="graph-tool-group graph-tool-group-actions">
                     <button
                       type="button"
                       className="btn secondary graph-toolbar-sparql"
@@ -337,9 +342,6 @@ export default function OntologyGraphView({
                     >
                       SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
                     </button>
-                    <NoticeRestoreButton />
-                  </span>
-                  <span className="graph-tool-group graph-tool-group-actions">
                     <button
                       type="button"
                       className="btn secondary"
@@ -383,7 +385,23 @@ export default function OntologyGraphView({
           </GraphErrorBoundary>
         </div>
         <aside className="graph-side graph-side-ia" aria-label="图谱侧栏">
-          <GraphOverview focus={focus} onToggleFocus={toggleFocus} />
+          <div className="graph-overview-drawer">
+            <button
+              type="button"
+              className="graph-overview-toggle"
+              aria-expanded={overviewOpen}
+              aria-controls="graph-overview-panel"
+              onClick={() => setOverviewOpen((open) => !open)}
+            >
+              <span>图谱概览</span>
+              <span aria-hidden="true">{overviewOpen ? '收起 ▾' : '展开 ▸'}</span>
+            </button>
+            {overviewOpen && (
+              <div id="graph-overview-panel" className="graph-overview-panel">
+                <GraphOverview focus={focus} onToggleFocus={toggleFocus} />
+              </div>
+            )}
+          </div>
           <ViewTabs
             className="graph-side-tabs"
             ariaLabel="图谱侧栏视图"

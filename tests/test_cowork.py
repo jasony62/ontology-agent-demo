@@ -422,7 +422,7 @@ def test_home_status_badges_match_page_filters(cowork_api):
     advice_store.create(
         cowork_api.oid,
         {"title": "补一条规则", "category": "other", "diff": {"axioms": []}, "source": []},
-        actor_type="agent", actor="jianmuguan",
+        actor_type="agent", actor="jianmoguan",
     )
     advice_list = client.get("/api/domains/current/advice", params={"review": "pending"}).json()
     pending_advice = len(advice_list["proposals"])
@@ -484,7 +484,7 @@ def test_home_activity_normalizes_sorts_filters_and_limits(cowork_api):
     advice_store.create(
         oid,
         {"title": "补一条规则", "category": "other", "diff": {"axioms": []}, "source": []},
-        actor_type="agent", actor="jianmuguan",
+        actor_type="agent", actor="jianmoguan",
     )
     # 3) 抽取 provenance
     extraction_store.write(oid, {"extracts": [{
@@ -578,7 +578,7 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
 
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s1"},
-        actor_type="agent", actor="jianmuguan",
+        actor_type="agent", actor="jianmoguan",
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s2"},
@@ -638,7 +638,7 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
     assert body["replayable"] is True
     assert len(body["roles"]) == 7
     role_codes = {role["code"] for role in body["roles"]}
-    assert role_codes == {"guanjia", "MD", "jianmuguan", "chutiguan", "zhengjuguan", "AD", "AU"}
+    assert role_codes == {"guanjia", "MD", "jianmoguan", "chutiguan", "zhengjuguan", "AD", "AU"}
     au = next(role for role in body["roles"] if role["code"] == "AU")
     assert au["has_agent_card"] is False
     assert au["non_delegable"] is True
@@ -649,9 +649,9 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
     kinds = {card["kind"] for card in cards}
     assert {"agent", "session", "manual", "anonymous", "hidden"} <= kinds
 
-    # ① 具名智能体卡：jianmuguan 显示岗位徽标、第三指标按岗位动态
-    jian = next(c for c in cards if c["kind"] == "agent" and c["actor"] == "jianmuguan")
-    assert jian["role"]["code"] == "jianmuguan"
+    # ① 具名智能体卡：jianmoguan 显示岗位徽标、第三指标按岗位动态
+    jian = next(c for c in cards if c["kind"] == "agent" and c["actor"] == "jianmoguan")
+    assert jian["role"]["code"] == "jianmoguan"
     assert jian["role_label"] == "建模官"
     assert jian["metrics"][0]["key"] == "recent_at"
     assert jian["metrics"][1]["key"] == "trace_total"

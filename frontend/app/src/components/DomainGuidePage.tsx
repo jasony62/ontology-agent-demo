@@ -5,6 +5,8 @@ import { formatLocalTime } from '../lib/time';
 import { classCountLabel, displayDomain, mcpSyncReason } from '../lib/format';
 import { GlossaryProvider, TermText } from './TermText';
 import CopyBlock, { pretty } from './CopyBlock';
+import TripleAccountingLine from './TripleAccountingLine';
+import { tripleAccounting } from '../lib/accounting';
 import { navigate } from '../lib/routes';
 
 interface Props {
@@ -1188,10 +1190,7 @@ export default function DomainGuidePage({
   );
   const domainDeclared = runtime.query_kinds.length + runtime.apply_kinds.length + otherCapabilities.length;
   const domainWired = runtime.query_kinds.length + runtime.apply_kinds.length;
-  const mergedTriples = Math.max(
-    0,
-    runtime.counts.asserted + runtime.counts.inferred - runtime.counts.triples,
-  );
+  const tripleStats = tripleAccounting(runtime.counts);
   const capabilitiesWithoutNote = reconcile.capabilities_without_note
     .filter((cap) => !frameworkCaps.has(cap));
   const mcpDisplayUrl = withCurrentHost(runtime.mcp.url);
@@ -1850,10 +1849,13 @@ export default function DomainGuidePage({
             <div className="guide-two-col">
               <div className="guide-card">
                 <h3>凭什么可信</h3>
+                <div className="guide-muted guide-reconcile-note">
+                  <TripleAccountingLine counts={runtime.counts} />
+                </div>
                 <div className="guide-stats">
-                  <div><b>{runtime.counts.triples}</b><span>推理后三元组</span></div>
-                  <div><b>{runtime.counts.asserted}</b><span>文件里声明的</span></div>
-                  <div><b>{runtime.counts.inferred}</b><span>推出来的</span></div>
+                  <div><b>{tripleStats.triples ?? '—'}</b><span>三元组总数</span></div>
+                  <div><b>{tripleStats.assertedInGraph ?? '—'}</b><span>入图断言</span></div>
+                  <div><b>{tripleStats.inferred ?? '—'}</b><span>推理</span></div>
                   <div title={runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
                     ? classCountLabel(businessClasses, runtime.counts.classes)
                     : undefined}
@@ -1863,12 +1865,6 @@ export default function DomainGuidePage({
                   </div>
                   <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="trust" site="trust-individuals" /></span></div>
                 </div>
-                {mergedTriples > 0 && (
-                  <div className="guide-muted guide-reconcile-note">
-                    声明 {runtime.counts.asserted} + 推出 {runtime.counts.inferred} → 去重后{' '}
-                    {runtime.counts.triples}（{mergedTriples} 条被合并）
-                  </div>
-                )}
                 {runtime.inference && (
                   <div className="guide-muted">
                     <TermText
@@ -2148,7 +2144,7 @@ export default function DomainGuidePage({
               <div className="guide-kv"><span>模式</span><b>{imported ? '导入的本体（只读）' : generic ? '通用（自定义本体）' : '领域'}</b></div>
               <div className="guide-kv"><span>加载时刻</span><b>{formatLocalTime(guide.loaded_at)}</b></div>
               <div className="guide-kv"><span>说明文件</span><b>guide_version {guide.guide_version} · 契约通过</b></div>
-              <div className="guide-kv"><span>三元组</span><b>{runtime.counts.triples}（推理新增 {runtime.counts.inferred}）</b></div>
+              <div className="guide-kv"><span>三元组</span><b><TripleAccountingLine counts={runtime.counts} /></b></div>
               <div className="guide-kv"><span>图谱分组</span><b>{runtime.graph_groups.length} 组</b></div>
             </div>
             {runtime.graph_groups.length > 0 && (

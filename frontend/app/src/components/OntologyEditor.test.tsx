@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import OntologyEditor from './OntologyEditor';
+import OntologyEditView from './OntologyEditView';
 import { useEditorStore } from '../store/editorStore';
 import { useAppStore } from '../store/appStore';
 import type { EditModel } from '../data/editModel';
@@ -79,6 +80,17 @@ function click(el: Element) {
   });
 }
 
+/** #648 P1-4：删除动作收进行尾「⋯」菜单并在菜单内二次确认。 */
+function confirmDelete(ariaLabel: string) {
+  const action = container!.querySelector<HTMLButtonElement>(`button[aria-label="${ariaLabel}"]`)!;
+  const menu = action.closest('.ef-row-menu')!;
+  click(action);
+  const confirm = [...menu.querySelectorAll<HTMLButtonElement>('button')]
+    .find((button) => button.textContent === '确认删除')!;
+  expect(confirm).toBeTruthy();
+  click(confirm);
+}
+
 describe('OntologyEditor（#89 分类导航 + 单一工作区）', () => {
   it('四类导航与计数常驻可见，默认选中类层次', () => {
     render();
@@ -145,6 +157,45 @@ describe('OntologyEditor（#89 分类导航 + 单一工作区）', () => {
     expect(del).not.toBeNull();
     click(del!);
     expect(useEditorStore.getState().model?.objectProps).toHaveLength(0);
+  });
+});
+
+describe('OntologyEditor 右栏与保存后果（#648 P1-4）', () => {
+  it('默认展示根类详情，取消选中后给建议，保存后果默认收起', () => {
+    render();
+    const detail = container!.querySelector('.editor-class-detail')!;
+    expect(detail).toBeTruthy();
+    expect(detail.textContent).toContain('领域包');
+    expect(detail.textContent).toContain('http://ontology.localhost/onto_playground#DomainPackage');
+    expect(detail.textContent).toContain('由某包声明');
+    expect(detail.textContent).toContain('服务在通道');
+
+    click(detail.querySelector('.editor-class-clear')!);
+    const empty = container!.querySelector('.editor-class-empty')!;
+    expect(empty.textContent).toContain('从左侧选择一个类');
+    expect(empty.querySelectorAll('button')).toHaveLength(2);
+    expect(container!.querySelector('.editor-props-panel')?.textContent).not.toContain('树限定 760px');
+  });
+
+  it('保存后果默认收起在「这次保存会发生什么」里', () => {
+    act(() => { root!.render(<OntologyEditView />); });
+    const more = container!.querySelector<HTMLDetailsElement>('.ef-context-more')!;
+    expect(more.open).toBe(false);
+    expect(more.querySelector('summary')?.textContent).toBe('这次保存会发生什么');
+    expect(more.textContent).toContain('重建引擎并自动重推理');
+  });
+
+  it('删除菜单内取消不会改模型', () => {
+    render();
+    const action = container!.querySelector<HTMLButtonElement>('button[aria-label="删除 领域包"]')!;
+    const menu = action.closest('.ef-row-menu')!;
+    click(action);
+    expect(menu.textContent).toContain('确定删除？');
+    const cancel = [...menu.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '取消')!;
+    expect(cancel).toBeTruthy();
+    click(cancel);
+    expect(useEditorStore.getState().model?.classes.map((c) => c.id)).toEqual(['DomainPackage', 'Capability']);
   });
 });
 
@@ -379,7 +430,7 @@ describe('OntologyEditor 互斥公理（#112）', () => {
     });
     render();
     openClass('DomainPackage');
-    click(container!.querySelector('button[aria-label="删除 领域包"]')!);
+    confirmDelete('删除 领域包');
 
     const model = useEditorStore.getState().model!;
     expect(model.classes.map((c) => c.id)).toEqual(['Capability']);
@@ -434,7 +485,7 @@ describe('OntologyEditor 定义类模板（#117 阶段 3）', () => {
 
     expect(container!.textContent).toContain('定义类');
     expect(container!.textContent).toContain('DerivedPackage ≡ DomainPackage ⊓ ∃declaresCapability.Capability');
-    click(container!.querySelector('button[aria-label="删除定义 DerivedPackage"]')!);
+    confirmDelete('删除定义 DerivedPackage');
     expect(useEditorStore.getState().model?.definedClasses).toEqual([]);
     expect(useEditorStore.getState().model?.classes.map((c) => c.id)).toContain('DerivedPackage');
   });

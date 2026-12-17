@@ -18,6 +18,14 @@ interface Props {
   total?: number | null;
   passRate?: number | null;
   lastRunAt?: string;
+  /** #646 P0-2：上次批次的通过题数 / 总题数；本轮是否已评估 */
+  lastRunPass?: number | null;
+  lastRunTotal?: number | null;
+  roundEvaluated?: boolean;
+  /** 可交付 / 目标 / 历史回归通过（用于术语表锚点与当前值） */
+  graduated?: number;
+  target?: number;
+  answerable?: number;
   /** 部分数据没取到：给一个就地重试，而不是把失败显示成 0 */
   partial?: boolean;
   onRetry?: () => void;
@@ -38,12 +46,16 @@ interface Props {
 }
 
 /**
- * CQ 概览（#389 / #641 P1-5）：整宽四段——四个 KPI 横条、本轮结论、题集清单、下一步。
+ * CQ 概览（#389 / #641 P1-5 / #646 P0-2 / #647 P1-3）：整宽四段——
+ * 四个 KPI 横条、本轮结论、题集清单、下一步，加四行折叠术语表。
  * 漏斗、交付条件、题目列表、详情全部留在「题目」视图，这里不出现。
  */
 export default function CqOverviewView({
   loading = false, delivery, pending, unanchored, failed, total = null,
-  passRate = null, lastRunAt, partial = false, onRetry,
+  passRate = null, lastRunAt, lastRunPass = null, lastRunTotal = null,
+  roundEvaluated = false,
+  graduated = 0, target = 0, answerable = 0,
+  partial = false, onRetry,
   suite, suiteRaw, suiteSource, domainLabel, evaluatedAt,
   updatedAt, loadedAt, provenanceKnown = true, onGoCases, onGoTraining, onGapCases,
 }: Props) {
@@ -60,56 +72,61 @@ export default function CqOverviewView({
   }
   const verdict = delivery?.verdict
     || '还没有评估结论：去「题目」发起评估，或先处理下面的待办。';
-  const primaryLabel = pending == null
-    ? '去看训练现场'
-    : pending > 0
-      ? `处理待裁定（${pending}）`
-      : delivery?.ready
-        ? '去题目视图看题库'
-        : '去题目视图处理未达线';
-  const primary = pending != null && pending > 0 ? onGoTraining : onGoCases;
   const stat = (value: number | null | undefined) => (value == null ? '—' : value);
   const passRateText = passRate == null ? '—' : `${Math.round(passRate * 100)}%`;
 
   return (
     <section className="cq-overview" aria-label="CQ 概览">
-      {/* 1. 四个 KPI 横条（整宽，不嵌套卡片） */}
+      {/* 1. 四个 KPI 横条（整宽，不嵌套卡片）；每个数字旁有定义锚点 */}
       <div className="cq-overview-stats" aria-label="CQ 关键数字">
-        <button
-          type="button"
-          className="cq-overview-stat"
-          onClick={onGoCases}
-          title="当前题集总题量"
-        >
-          <b>{stat(total)}</b><span>题量</span>
-        </button>
-        <button
-          type="button"
-          className="cq-overview-stat"
-          onClick={onGoTraining}
-          title={pending == null ? '待裁定状态未知：部分数据未取到' : undefined}
-        >
-          <b>{stat(pending)}</b><span>待裁定</span>
-        </button>
-        <button
-          type="button"
-          className="cq-overview-stat"
-          onClick={() => (unanchored != null && unanchored > 0 && onGapCases
-            ? onGapCases('未锚定')
-            : onGoCases())}
-          title={unanchored == null ? '题集数据未取到' : '只看没对上本体的题'}
-        >
-          <b>{stat(unanchored)}</b><span>未对上本体</span>
-        </button>
-        <button
-          type="button"
-          className="cq-overview-stat"
-          onClick={onGoTraining}
-          title={lastRunAt ? `上次回归 ${lastRunAt}` : '尚无回归记录'}
-        >
-          <b>{passRateText}</b>
-          <span>上次回归通过率{lastRunAt ? ` · ${lastRunAt}` : ''}</span>
-        </button>
+        <div className="cq-overview-stat-cell">
+          <button
+            type="button"
+            className="cq-overview-stat"
+            onClick={onGoCases}
+            title="当前题集总题量"
+          >
+            <b>{stat(total)}</b><span>题量</span>
+          </button>
+          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="题量 / 可交付的定义">定义</a>
+        </div>
+        <div className="cq-overview-stat-cell">
+          <button
+            type="button"
+            className="cq-overview-stat"
+            onClick={onGoTraining}
+            title={pending == null ? '待裁定状态未知：部分数据未取到' : undefined}
+          >
+            <b>{stat(pending)}</b><span>待裁定</span>
+          </button>
+          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="可交付与待裁定的关系">定义</a>
+        </div>
+        <div className="cq-overview-stat-cell">
+          <button
+            type="button"
+            className="cq-overview-stat"
+            onClick={() => (unanchored != null && unanchored > 0 && onGapCases
+              ? onGapCases('未锚定')
+              : onGoCases())}
+            title={unanchored == null ? '题集数据未取到' : '只看没对上本体的题'}
+          >
+            <b>{stat(unanchored)}</b><span>未对上本体</span>
+          </button>
+          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="可交付的前置条件">定义</a>
+        </div>
+        <div className="cq-overview-stat-cell">
+          <button
+            type="button"
+            className="cq-overview-stat"
+            onClick={onGoTraining}
+            title={lastRunAt ? `上次批次 ${lastRunAt}` : '尚无回归记录'}
+          >
+            <b>{passRateText}</b>
+            <span>上次批次 {stat(lastRunPass)}/{stat(lastRunTotal)} · {passRateText}</span>
+            {!roundEvaluated && <small className="cq-overview-stat-note">本轮尚未评估</small>}
+          </button>
+          <a className="cq-overview-stat-def" href="#cq-term-last-batch" title="上次批次通过率的定义">定义</a>
+        </div>
       </div>
 
       {/* 2. 本轮结论 */}
@@ -132,9 +149,6 @@ export default function CqOverviewView({
             )}
           </p>
         )}
-        <div className="cq-overview-actions">
-          <button type="button" className="btn" onClick={primary}>{primaryLabel}</button>
-        </div>
       </section>
 
       {/* 3. 题集清单：名称 / 题数 / 更新时间 / 来源 */}
@@ -154,9 +168,6 @@ export default function CqOverviewView({
               <tr>
                 <td>
                   <code className="cq-id" title={suiteRaw || suite}>{suite}</code>
-                  {!provenanceKnown && (
-                    <span className="cq-badge warn" title="这份题集没有播种来源记录（早于来源校验功能）">来源未记录</span>
-                  )}
                 </td>
                 <td>{stat(total)}</td>
                 <td>{updatedAt || '—'}</td>
@@ -167,7 +178,7 @@ export default function CqOverviewView({
         </div>
       </section>
 
-      {/* 4. 下一步（原卡片元信息移到这里，不丢） */}
+      {/* 4. 下一步（只写一句话，不再放两个平级按钮；入口统一在页头主动作） */}
       <section className="cq-overview-section cq-overview-next" aria-label="下一步">
         <h3>下一步</h3>
         <p className="cq-overview-next-hint">
@@ -175,23 +186,45 @@ export default function CqOverviewView({
             ? `先到训练现场处理 ${pending} 题待裁定，再回题目视图评估。`
             : delivery?.ready
               ? '本轮达到交付线：可到题目视图导出评审包，或查看训练时间线。'
-              : '到题目视图补断言并处理未达线题目，再发起评估。'}
+              : '到题目视图补断言并处理未达线题目，再点页头「评估本轮」。'}
         </p>
-        <div className="cq-overview-next-actions">
-          <button type="button" className="btn secondary" onClick={onGoCases}>去题目</button>
-          <button type="button" className="btn secondary" onClick={onGoTraining}>去训练</button>
-        </div>
         <p className="guide-muted cq-overview-source cq-meta">
           当前题集：<code className="cq-id" title={suiteRaw || suite}>{suite}</code>
-          {!provenanceKnown && (
-            <span className="cq-badge warn" title="这份题集没有播种来源记录（早于来源校验功能）">来源未记录</span>
-          )}
           {updatedAt ? `（题集更新于 ${updatedAt}，含导入 / 编辑时间）` : ''}
           {' '}· 当前领域：<b>{domainLabel}</b>
           {loadedAt ? ` · 本体加载于 ${loadedAt}（服务启动时间）` : ''}
           {evaluatedAt ? ` · 上次评估 ${evaluatedAt}` : ' · 尚无评估记录'}
         </p>
       </section>
+
+      {/* 5. #646 P0-2：四行折叠术语表，每个数字锚定到对应定义 */}
+      <details className="cq-overview-terms">
+        <summary>四个数字怎么读（术语表）</summary>
+        <dl className="cq-overview-terms-list">
+          <div id="cq-term-regression">
+            <dt>回归通过</dt>
+            <dd>单题历史断言通过（历史 {stat(answerable)} 题）；只说明上次断言跑通，不等于可交付。</dd>
+          </div>
+          <div id="cq-term-deliverable">
+            <dt>可交付</dt>
+            <dd>
+              复合条件 answerable：已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；
+              当前 {graduated}/{stat(target || null)}。
+            </dd>
+          </div>
+          <div id="cq-term-round-rate">
+            <dt>本轮通过率</dt>
+            <dd>本轮 pass/total；尚未评估时显示「—」，不用上一批结果冒充本轮。</dd>
+          </div>
+          <div id="cq-term-last-batch">
+            <dt>上次批次通过率</dt>
+            <dd>
+              上一次正式评估 {stat(lastRunPass)}/{stat(lastRunTotal)} = {passRateText}
+              {lastRunAt ? `（${lastRunAt}）` : ''}；分母是上次批次题数，不是本轮。
+            </dd>
+          </div>
+        </dl>
+      </details>
     </section>
   );
 }

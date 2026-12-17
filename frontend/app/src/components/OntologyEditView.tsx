@@ -41,16 +41,19 @@ export default function OntologyEditView() {
 
   return (
     <div className="ontology-edit-view">
-      {/* #641 P1-7：页头下说明改什么、写到哪个文件、是否重载 */}
+      {/* #641 P1-7 / #648 P1-4：页头下只保留当前文件一行，保存后果默认收起 */}
       <div className="ef-context" role="note" aria-label="编辑说明">
-        <p className="ef-context-line">
-          这里修改的是<b>类与属性</b>（含实例与互斥公理）；保存后后端会重建引擎并自动重推理。
-          「生成新文件」写入 data/uploads/ 并进入通用模式，不改当前领域文件；「覆盖当前文件」需要二次确认，会立即重载当前领域并影响所有使用者。
-        </p>
         <p className="ef-context-file">
           当前文件：<code>{sourceName || '—'}</code>
           {ontologyMode === 'imported' ? '（导入的本体 · 只读副本，保存已关闭）' : ''}
         </p>
+        <details className="ef-context-more">
+          <summary>这次保存会发生什么</summary>
+          <p className="ef-context-line">
+            这里修改的是<b>类与属性</b>（含实例与互斥公理）；保存后后端会重建引擎并自动重推理。
+            「生成新文件」写入 data/uploads/ 并进入通用模式，不改当前领域文件；「覆盖当前文件」需要二次确认，会立即重载当前领域并影响所有使用者。
+          </p>
+        </details>
       </div>
       <AsyncSection
         loading={loading && !model}

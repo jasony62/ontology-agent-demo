@@ -103,8 +103,9 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
     selector: 'node',
     style: {
       'background-color': 'data(color)',
-      // #640 P1-4：节点标签默认开（首屏可读）；边标签默认关，悬停/选中才出现。
-      label: 'data(label)',
+      // #648 P1-8：节点标签默认只显示度数 Top12（.show-label 类控制）；
+      // 其余悬停或缩放 >1.2 才出现，避免默认全标签挤成毛球。
+      label: '',
       'text-valign': 'bottom',
       'text-halign': 'center',
       color: '#33455f',
@@ -116,10 +117,14 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
   {
     // 形状承载"类 / 个体"这一维，颜色只承载分组：两套编码不抢同一个通道
     selector: 'node.kind-class',
-    style: { shape: 'round-rectangle', width: 34, height: 24, label: 'data(label)' },
+    style: { shape: 'round-rectangle', width: 34, height: 24 },
   },
   {
     selector: 'node.show-label',
+    style: { label: 'data(label)' },
+  },
+  {
+    selector: 'node.hover-label',
     style: { label: 'data(label)' },
   },
   {
@@ -218,6 +223,18 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
       'width': 1.5,
       'curve-style': 'bezier',
     },
+  },
+  {
+    selector: 'edge.edge-hidden',
+    style: { display: 'none' },
+  },
+  {
+    selector: 'edge.predicate-hit',
+    style: { 'line-color': '#ff9800', 'target-arrow-color': '#ff9800', width: 3.5, 'z-index': 10, opacity: 1 },
+  },
+  {
+    selector: 'edge.predicate-mute',
+    style: { opacity: 0.15 },
   },
   {
     selector: 'edge:selected',
@@ -351,6 +368,14 @@ export default function GraphView({
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const [search, setSearch] = useState('');
+  // #648 P1-8：默认节点标签按度数取 Top12，可调标签密度、全部标签开关；
+  // 默认只画结构边，推理边 / 业务边开关按需叠加；谓词筛选一次高亮一种关系。
+  const [showAllLabels, setShowAllLabels] = useState(false);
+  const [labelDensity, setLabelDensity] = useState(12);
+  const [showInferredEdges, setShowInferredEdges] = useState(false);
+  const [showBusinessEdges, setShowBusinessEdges] = useState(false);
+  const [predicate, setPredicate] = useState('');
+
   const [nodeIndexOpen, setNodeIndexOpen] = useState(false);
   const [indexFilter, setIndexFilter] = useState('');
   // #635：画布设置浮层（与 SPARQL / 元素清单互斥，同一时刻只开一个）
@@ -402,6 +427,85 @@ export default function GraphView({
     collect(inferred, true);
     return Array.from(map.values());
   }, [asserted, inferred]);
+
+  // 度数 Top N 标签（与画布同一套 canonical id 映射）
+  const topLabelSet = useMemo(() => {
+    const degree = new Map<string, number>();
+    const canonical = new Map<string, string>();
+    for (const n of asserted?.nodes ?? []) {
+      const id = (n.id ?? '').trim();
+      if (id) canonical.set(id.toLowerCase(), id);
+    }
+    const norm = (id: string) => canonical.get(id.toLowerCase()) ?? id;
+    const inc = (id: string) => {
+      const key = norm((id ?? '').trim());
+      if (key) degree.set(key, (degree.get(key) ?? 0) + 1);
+    };
+    for (const g of [asserted, inferred]) {
+      for (const e of g?.edges ?? []) {
+        inc(e.source);
+        inc(e.target);
+      }
+    }
+    const allIds = new Set<string>();
+    for (const n of [...(asserted?.nodes ?? []), ...(inferred?.nodes ?? [])]) {
+      const id = (n.id ?? '').trim();
+      if (id) allIds.add(norm(id));
+    }
+    const sorted = Array.from(allIds).sort((a, b) => (
+      (degree.get(b) ?? 0) - (degree.get(a) ?? 0)
+      || a.localeCompare(b)
+    ));
+    const limit = Math.max(0, Math.min(labelDensity, sorted.length));
+    return new Set(sorted.slice(0, limit));
+  }, [asserted, inferred, labelDensity]);
+
+  const predicateOptions = useMemo(() => {
+    const labels = new Set<string>();
+    for (const e of edgeIndex) {
+      if (e.label && e.label !== e.id) labels.add(e.label);
+    }
+    return Array.from(labels).sort((a, b) => a.localeCompare(b));
+  }, [edgeIndex]);
+
+  const showAllLabelsRef = useRef(false);
+  showAllLabelsRef.current = showAllLabels;
+  const topLabelSetRef = useRef<Set<string>>(new Set());
+  topLabelSetRef.current = topLabelSet;
+  const showInferredEdgesRef = useRef(false);
+  showInferredEdgesRef.current = showInferredEdges;
+  const showBusinessEdgesRef = useRef(false);
+  showBusinessEdgesRef.current = showBusinessEdges;
+  const predicateRef = useRef('');
+  predicateRef.current = predicate;
+
+  const syncNodeLabels = () => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    const top = topLabelSetRef.current;
+    const all = showAllLabelsRef.current;
+    cy.nodes().forEach((node) => {
+      node.toggleClass('show-label', all || top.has(node.id()));
+    });
+  };
+
+  const syncEdgeVisibility = () => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    const currentView = viewMode;
+    const activePredicate = predicateRef.current;
+    cy.edges().forEach((edge) => {
+      const inferredEdge = edge.hasClass('inferred');
+      const structureEdge = edge.hasClass('structure');
+      const hidden = inferredEdge
+        ? (currentView !== 'diff' && !showInferredEdgesRef.current)
+        : (currentView === 'materialized' && !structureEdge && !showBusinessEdgesRef.current);
+      edge.toggleClass('edge-hidden', hidden);
+      const matched = Boolean(activePredicate) && edge.data('label') === activePredicate;
+      edge.toggleClass('predicate-hit', matched);
+      edge.toggleClass('predicate-mute', Boolean(activePredicate) && !matched);
+    });
+  };
 
   const filteredNodes = useMemo(() => {
     const q = indexFilter.trim().toLowerCase();
@@ -472,9 +576,9 @@ export default function GraphView({
     cy.on('mouseout', 'edge', (evt) => {
       if (!edgeLabelsRef.current) evt.target.removeClass('show-label');
     });
-    // 个体的名字按需出现：指针经过即显示，移开就收
-    cy.on('mouseover', 'node', (evt) => evt.target.addClass('show-label'));
-    cy.on('mouseout', 'node', (evt) => evt.target.removeClass('show-label'));
+    // 其余节点的名字按需出现：指针经过即显示，移开就收（不影响 Top12 常驻标签）
+    cy.on('mouseover', 'node', (evt) => evt.target.addClass('hover-label'));
+    cy.on('mouseout', 'node', (evt) => evt.target.removeClass('hover-label'));
     cyRef.current = cy;
     setCanvasWidth(cy.width());
     return () => {
@@ -501,7 +605,7 @@ export default function GraphView({
     const apply = () => {
       const zoom = cy.zoom();
       const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', zoom >= 1.1 && !narrow);
+      cy.nodes().toggleClass('zoom-near', zoom >= 1.2 && !narrow);
       cy.nodes().toggleClass('zoom-far', zoom < 0.45 || narrow);
     };
     cy.on('zoom', apply);
@@ -513,6 +617,16 @@ export default function GraphView({
   useEffect(() => {
     cyRef.current?.edges().toggleClass('show-label', edgeLabels);
   }, [edgeLabels]);
+
+  // 节点标签密度 / 全部标签
+  useEffect(() => {
+    syncNodeLabels();
+  }, [showAllLabels, topLabelSet, viewMode, asserted, inferred]);
+
+  // 边可见性（默认只画结构边；推理边 / 业务边开关）与谓词高亮
+  useEffect(() => {
+    syncEdgeVisibility();
+  }, [viewMode, showInferredEdges, showBusinessEdges, predicate, asserted, inferred, groupView]);
 
   // 分栏拖拽 / 折叠 / 窄屏切 Tab 都会改变容器尺寸：让画布跟随 DOM 容器，
   // 否则出现白边、节点错位与命中区域偏移。
@@ -531,7 +645,7 @@ export default function GraphView({
       cy.resize();
       setCanvasWidth(cy.width());
       const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
+      cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.2 && !narrow);
       cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
       cy.nodes().toggleClass('compact', narrow);
       // 分栏变窄后选中节点可能已经滑出视口：只把「看不见的」拉回中央，
@@ -632,7 +746,7 @@ export default function GraphView({
     // 新增元素不继承旧元素上的状态类：视图切换 / 增删后按当前开关重新同步
     cy.edges().toggleClass('show-label', edgeLabelsRef.current);
     const narrow = cy.width() < 480;
-    cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
+    cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.2 && !narrow);
     cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
   }, [viewMode, asserted, inferred, groupView, issueLevels]);
 
@@ -730,60 +844,93 @@ export default function GraphView({
   const effectiveWidth = canvasWidth || containerRef.current?.clientWidth || window.innerWidth;
   const narrowCanvas = effectiveWidth < 480;
   const actualSeparation = prefSeparation(effectiveWidth, prefs);
+  const visibleEdgeCount = useMemo(() => {
+    const countEdges = (g: GraphData | null | undefined, keep: (edge: NonNullable<GraphData['edges']>[number]) => boolean) => (
+      (g?.edges ?? []).filter(keep).length
+    );
+    if (viewMode === 'diff') return countEdges(inferred, () => true);
+    if (viewMode === 'asserted') return countEdges(asserted, () => true);
+    return countEdges(asserted, (e) => (showBusinessEdges ? true : e.kind === 'structure'))
+      + countEdges(inferred, () => showInferredEdges);
+  }, [viewMode, asserted, inferred, showBusinessEdges, showInferredEdges]);
 
   return (
     <div className="graph-shell">
       <div className="graph-toolbar">
         {toolbarLeading}
-        <input
-          type="search"
-          className="graph-search"
-          aria-label="搜索节点"
-          placeholder="搜索节点（名称或 id）…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          title="输入类/个体名称或 id，自动高亮并聚焦"
-        />
-        {highlightId && <span className="graph-hit" role="status" aria-live="polite">已定位：{highlightId}</span>}
-        {search.trim() && !highlightId && (
-          <span className="graph-hit graph-hit-empty" role="status" aria-live="polite">无匹配节点</span>
-        )}
-        <button
-          ref={indexBtnRef}
-          type="button"
-          className={`secondary graph-index-toggle${nodeIndexOpen ? ' active' : ''}`}
-          aria-expanded={nodeIndexOpen}
-          aria-controls="graph-node-index"
-          onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}
-          title="以列表方式浏览全部节点（键盘与读屏可用）"
-        >
-          元素
-        </button>
-        <button
-          type="button"
-          className={`secondary graph-label-toggle${edgeLabels ? ' active' : ''}`}
-          onClick={() => setEdgeLabels((v) => !v)}
-          aria-pressed={edgeLabels}
-          title="显示或隐藏连线标签（悬停单条边也会显示）"
-        >
-          标签
-        </button>
-        {/* #635：宽屏直接给入口；窄屏 / 较窄画布列由「更多」菜单承接 */}
-        <button
-          type="button"
-          className={`secondary graph-settings-toggle${settingsOpen ? ' active' : ''}`}
-          aria-expanded={settingsOpen}
-          aria-controls="graph-canvas-settings"
-          onClick={() => { setNodeIndexOpen(false); setSettingsOpen((v) => !v); }}
-          title="调整节点间距与标签字号"
-        >
-          画布设置
-        </button>
-        <span className="graph-zoom-btns">
-          <button className="secondary" onClick={() => zoomBy(1.25)} title="放大" aria-label="放大"><IconZoomIn /></button>
-          <button className="secondary" onClick={() => zoomBy(0.8)} title="缩小" aria-label="缩小"><IconZoomOut /></button>
-          <button className="secondary" onClick={() => cyRef.current?.fit(undefined, 28)} title="适应画布" aria-label="适应画布"><IconFit /></button>
-          <button className="secondary" onClick={relayout} title="重新计算节点位置并适应画布" aria-label="重新布局"><IconRelayout /></button>
+        <span className="graph-tool-group graph-tool-group-search">
+          <input
+            type="search"
+            className="graph-search"
+            aria-label="搜索节点"
+            placeholder="搜索节点（名称或 id）…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            title="输入类/个体名称或 id，自动高亮并聚焦"
+          />
+          {highlightId && <span className="graph-hit" role="status" aria-live="polite">已定位：{highlightId}</span>}
+          {search.trim() && !highlightId && (
+            <span className="graph-hit graph-hit-empty" role="status" aria-live="polite">无匹配节点</span>
+          )}
+        </span>
+        <span className="graph-tool-group graph-tool-group-display">
+          <button
+            ref={indexBtnRef}
+            type="button"
+            className={`secondary graph-index-toggle${nodeIndexOpen ? ' active' : ''}`}
+            aria-expanded={nodeIndexOpen}
+            aria-controls="graph-node-index"
+            onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}
+            title="以列表方式浏览全部节点（键盘与读屏可用）"
+          >
+            元素
+          </button>
+          <button
+            type="button"
+            className={`secondary graph-label-toggle${edgeLabels ? ' active' : ''}`}
+            onClick={() => setEdgeLabels((v) => !v)}
+            aria-pressed={edgeLabels}
+            title="显示或隐藏连线标签（悬停单条边也会显示）"
+          >
+            标签
+          </button>
+          <button
+            type="button"
+            className={`secondary graph-all-label-toggle${showAllLabels ? ' active' : ''}`}
+            onClick={() => setShowAllLabels((v) => !v)}
+            aria-pressed={showAllLabels}
+            title="显示全部节点标签；关闭时只显示度数最高的 Top12，其余悬停或放大查看"
+          >
+            全部标签
+          </button>
+          <button
+            type="button"
+            className={`secondary graph-inferred-edge-toggle${showInferredEdges ? ' active' : ''}`}
+            onClick={() => setShowInferredEdges((v) => !v)}
+            aria-pressed={showInferredEdges}
+            title="显示或隐藏推理新增边；默认只画结构边"
+          >
+            推理边
+          </button>
+          {/* #635：宽屏直接给入口；窄屏 / 较窄画布列由「更多」菜单承接 */}
+          <button
+            type="button"
+            className={`secondary graph-settings-toggle${settingsOpen ? ' active' : ''}`}
+            aria-expanded={settingsOpen}
+            aria-controls="graph-canvas-settings"
+            onClick={() => { setNodeIndexOpen(false); setSettingsOpen((v) => !v); }}
+            title="调整节点间距、标签字号与标签密度"
+          >
+            画布设置
+          </button>
+        </span>
+        <span className="graph-tool-group graph-tool-group-actions">
+          <span className="graph-zoom-btns">
+            <button className="secondary" onClick={() => zoomBy(1.25)} title="放大" aria-label="放大"><IconZoomIn /></button>
+            <button className="secondary" onClick={() => zoomBy(0.8)} title="缩小" aria-label="缩小"><IconZoomOut /></button>
+            <button className="secondary" onClick={() => cyRef.current?.fit(undefined, 28)} title="适应画布" aria-label="适应画布"><IconFit /></button>
+            <button className="secondary" onClick={relayout} title="重新计算节点位置并适应画布" aria-label="重新布局"><IconRelayout /></button>
+          </span>
         </span>
         {/* #134 R3/R6：缩放（最低优先级）与新建入口在窄屏收进「更多」，工具栏保持单行 */}
         <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的缩放与新建入口" closeOnAction={false}>
@@ -794,6 +941,12 @@ export default function GraphView({
             </button>
             <button type="button" onClick={() => setEdgeLabels((v) => !v)}>
               {edgeLabels ? '✓ 连线标签' : '连线标签'}
+            </button>
+            <button type="button" onClick={() => setShowAllLabels((v) => !v)}>
+              {showAllLabels ? '✓ 全部标签' : '全部标签'}
+            </button>
+            <button type="button" onClick={() => setShowInferredEdges((v) => !v)}>
+              {showInferredEdges ? '✓ 推理边' : '推理边'}
             </button>
             <button type="button" onClick={() => zoomBy(1.25)}>放大</button>
             <button type="button" onClick={() => zoomBy(0.8)}>缩小</button>
@@ -854,6 +1007,63 @@ export default function GraphView({
               ))}
             </div>
             <p className="graph-settings-hint">只改字号，不改节点位置。</p>
+          </div>
+          <div className="graph-settings-group">
+            <label className="graph-settings-label" htmlFor="graph-label-density">标签密度（默认 Top 12）</label>
+            <input
+              id="graph-label-density"
+              type="range"
+              min={4}
+              max={Math.max(12, nodeIndex.length)}
+              step={1}
+              value={labelDensity}
+              onChange={(event) => setLabelDensity(Number(event.target.value))}
+              aria-label="标签密度"
+            />
+            <span className="graph-settings-hint">当前显示 Top {labelDensity} 个节点标签；其余悬停或放大到 1.2 倍以上显示。</span>
+            <label className="graph-settings-check">
+              <input
+                type="checkbox"
+                checked={showAllLabels}
+                onChange={(event) => setShowAllLabels(event.target.checked)}
+              />
+              全部标签
+            </label>
+          </div>
+          <div className="graph-settings-group">
+            <div className="graph-settings-label" id="graph-settings-edge-label">连线显示</div>
+            <div className="graph-settings-options" role="group" aria-labelledby="graph-settings-edge-label">
+              <button
+                type="button"
+                className={`secondary${showBusinessEdges ? ' active' : ''}`}
+                aria-pressed={showBusinessEdges}
+                onClick={() => setShowBusinessEdges((v) => !v)}
+              >
+                业务边
+              </button>
+              <button
+                type="button"
+                className={`secondary${showInferredEdges ? ' active' : ''}`}
+                aria-pressed={showInferredEdges}
+                onClick={() => setShowInferredEdges((v) => !v)}
+              >
+                推理边
+              </button>
+            </div>
+            <label className="graph-settings-label" htmlFor="graph-predicate-filter">谓词筛选</label>
+            <select
+              id="graph-predicate-filter"
+              className="graph-predicate-filter"
+              value={predicate}
+              onChange={(event) => setPredicate(event.target.value)}
+              aria-label="谓词筛选"
+            >
+              <option value="">全部关系</option>
+              {predicateOptions.map((label) => (
+                <option key={label} value={label}>{label}</option>
+              ))}
+            </select>
+            <span className="graph-settings-hint">选择一种关系后仅高亮该谓词连线。</span>
           </div>
           <div className="graph-settings-foot">
             <button type="button" className="btn secondary" onClick={restoreDefaults}>恢复默认值</button>
@@ -919,6 +1129,9 @@ export default function GraphView({
         className="graph-wrap"
         aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素」列表逐一浏览`}
       />
+      <p className="graph-edge-count" role="status">
+        画布：{visibleEdgeCount} 条连线（去重边）
+      </p>
     </div>
   );
 }

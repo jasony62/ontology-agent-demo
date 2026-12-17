@@ -653,6 +653,28 @@ class OntologyEngine:
             key=lambda item: item["name"],
         )
 
+    def triple_accounting(self) -> dict:
+        """统一三元组口径（#646 P0-1）：/health、/guide、/diagnostics 与图谱同源。
+
+        严格集合恒等式：``asserted_in_graph + inferred == triples``。
+        - ``declared_file``：源文件解析后的断言数（``raw``）；
+        - ``asserted_loaded``：断言图（源文件 + 会话 / 运行时夹具）；
+        - ``asserted_in_graph``：断言图与物化图交集；
+        - ``inferred``：物化图相对断言图的集合差（BNode 重标识时 raw 不是 g 的
+          子集，不能用 ``len(g) - len(raw)`` 或 ``len(g) - len(asserted)``）；
+        - ``triples``：物化图三元组总数。
+        """
+        raw = set(self.raw)
+        asserted = set(self.asserted)
+        materialized = set(self.g)
+        return {
+            "declared_file": len(raw),
+            "asserted_loaded": len(asserted),
+            "asserted_in_graph": len(asserted & materialized),
+            "inferred": len(materialized - asserted),
+            "triples": len(materialized),
+        }
+
     def inference_breakdown(self) -> dict:
         """推理新增三元组的构成：自反 / 元层 / 业务（#121）。
 
@@ -1273,12 +1295,14 @@ class OntologyEngine:
         inferred_graph = Graph()
         for triple in set(self.g) - set(asserted):
             inferred_graph.add(triple)
+        accounting = self.triple_accounting()
         return {
             "stats": {
-                "triples_source": len(self.raw),
-                "triples_asserted": len(asserted),
-                "triples_materialized": len(self.g),
-                "inferred_added": len(self.g) - len(asserted),
+                "triples_source": accounting["declared_file"],
+                "triples_asserted": accounting["asserted_loaded"],
+                "asserted_in_graph": accounting["asserted_in_graph"],
+                "triples_materialized": accounting["triples"],
+                "inferred_added": accounting["inferred"],
             },
             "asserted": self._graph_data(asserted),
             "inferred": self._graph_data(inferred_graph),

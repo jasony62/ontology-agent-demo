@@ -105,11 +105,11 @@ GraphView：渲染、图例、布局说明、筛选、聚焦、展开
 
 手动规则：
 
-1. 手动选择按“领域 + 视图”记忆，存 `graphPrefs`，不跨领域复用。
+1. 手动选择按“领域 + 视图”记忆（导入态再拼 `workspaceId`，换本体不继承），存 `graphPrefs.manualStrategies`，不跨领域复用；无手动覆盖时整个字段省略，保持基础偏好对象形状。
 2. 切换领域回到“自动”；切换同一领域的视图可保留手动，但策略不适用时提示并回退。
 3. 手动策略不适用当前图时，显示“当前图不适合该布局，已回退到自动”，不能静默回退。
 4. “自动”是显式选项，不是“没有选择”；选择后清除手动覆盖。
-5. 当前代码只有视图选择，手动布局选择器尚未实现。
+5. 手动选择位于 `GraphView` 布局栏（结果名选择器）；页脚标注来源（`自动 · …` / `手工 · …` / `领域配置 · …` / `内置 · …` / `聚焦 · 当前节点`），当前可见节点 / 可见边 / 聚合簇计数常驻。
 
 ### 选择规则
 
@@ -152,6 +152,13 @@ function resolveStrategy(input: ResolveInput): LayoutStrategy {
 | 边为 0，或标签覆盖率 <0.5 | 图无法表达关系 | 表格 / 列表 |
 | 节点为 0 | 空图 | 空状态 |
 | 用户已选中节点 | 聚焦总是可用 | `ego-focus` |
+
+落地口径（#663 / #664）：
+
+- 强表格规则（`empty` / 术语层 / 0 边 / 无分组且无高覆盖谓词）先于自动推导判定；`no-structure` 对 ≤30 节点且 ≤60 边的小图保留力导向（单稠密块除外）。模块度 <0.2 与标签覆盖率 <0.5 只作为显式开启的实验接口，不进默认路径。
+- **术语层优先于层级**：`individualCount === 0 && businessEdgeCount === 0` 判为 `table-overview`，即使 `subClassOf` 层级分很高（如 200 个纯类）也先给表格总览；用户可在表格内「尝试画图」或手动选「按层级」。含个体 / 业务边的类图仍按 `subClassOf` + `rdf:type` 双层层级布局验收。
+- 手动、领域配置、内置 profile 与「尝试画图」优先于自动表格判定；手动选择不适用时统一提示「当前图不适合该布局，已回退到自动」。
+- 层级回边不删除：降低透明度并加 `hierarchy-back` 弧线样式；深度方向为“被指向的父类 / 类在上”。
 
 原则：
 
@@ -377,12 +384,13 @@ const AGENT_TASK_DIFF: GraphLayoutProfile = {
 
 ## 8. 后端配置建议
 
-为了让新领域不修改前端代码，布局 profile 应优先来自领域配置：
+为了让新领域不修改前端代码，布局 profile 应优先来自领域配置。`config.json` 顶层 `graph_layout` 与 `semantic` 平级（#666）：
 
 ```json
 {
+  "semantic": { "…": "…" },
   "graph_layout": {
-    "default_view": "diff",
+    "default_view": "materialized",
     "profiles": {
       "diff": {
         "strategy": "semantic-layers",
@@ -398,13 +406,20 @@ const AGENT_TASK_DIFF: GraphLayoutProfile = {
 }
 ```
 
-前端解析顺序：
+- 配置里的 profile 按 `viewMode` 键取，`id` / `match` / `strategy` 可省；缺 `strategy` 时按 `layers` / `hierarchy` / `clusters` 推断。
+- `examples/agent_task/config.json` 已迁移完整的 `diff` 三栏 profile（`default_view` 仍为 `materialized`，三档视图切换不变）。
+- 后端经 `GET /api/domains/current/guide` 的 `runtime.graph_layout` 下发，SDK 提供 `graph_layout_config(adapter)` 统一取数；`graph_layout` 非对象时加载即报错。
+- 导入的本体（`domains/imported.py`）没有领域包配置，`runtime.graph_layout` 返回 `{}`，前端也忽略误传配置；通用模式（上传本体）同样返回 `{}`。
+- `domain scaffold` 生成的骨架自带 `materialized` 的类 / 个体两栏 profile，新领域开箱即可自动分层。
 
-1. 用户手动布局（`manualStrategy !== 'auto'`）
-2. 当前领域 `graph_layout.profiles[viewMode]`
-3. 前端内置 profile（迁移期兼容）
-4. 自动推导
-5. 安全降级
+前端解析顺序（`resolveLayout`）：
+
+1. 用户聚焦（选中 / 搜索 / `focus=`）
+2. 用户手动布局（`manualStrategy !== 'auto'`）
+3. 当前领域 `graph_layout.profiles[viewMode]`（导入态忽略）
+4. 前端内置 profile（迁移期兼容）
+5. 自动推导：`graph_groups` 语义分栏 → `hierarchyScore ≥ 0.6` 层级 → 导入态类 / 个体分层 → `types` 分栏
+6. 安全降级：大图聚合总览 / 小图力导向 / 表格总览 / 空图
 
 后端未声明时，前端不能猜类名，只能按 `types` / `graph_groups` 做通用分组。
 
@@ -416,35 +431,37 @@ const AGENT_TASK_DIFF: GraphLayoutProfile = {
 
 ```text
 src/lib/graphLayout/
-  types.ts                 # GraphLayoutProfile / LayerSpec / LayoutStrategy
-  profiles.ts              # 内置 profile + 配置合并
-  preferences.ts           # 手动布局覆盖：按 domain + view 记忆，可恢复 auto
-  resolver.ts              # 策略选择、hierarchyScore、规模阈值
-  semanticLayers.ts        # 通用分栏/分层
-  hierarchy.ts             # DAG 深度布局
-  clusterOverview.ts       # 聚合、代表节点、展开
-  tableOverview.ts         # 无策略匹配时的节点表 / 边表 / 搜索入口
-  ego.ts                   # 邻域聚焦
-  labels.ts                # TopN、碰撞降级、放置方向
-  fit.ts                   # includeLabels fit + panBy 居中
+  types.ts                 # GraphLayoutProfile / LayerSpec / GraphLayoutConfig
+  profiles.ts              # 内置 profile（agent_task/diff，迁移期回退）
+  preferences.ts           # 手动布局覆盖：按 domain + view (+ workspaceId) 记忆，可恢复 auto
+  infer.ts                 # 快照规范化、hierarchyScore（覆盖率 × 无环比例 × 方向一致性）
+  resolver.ts              # resolveLayout：优先级、自动推导与安全降级
+  semanticLayers.ts        # 通用分栏/分层推导（group / kind / types）与 Cytoscape 应用
+  hierarchy.ts             # DAG 最长路径深度、双层层级、回边弧线样式
+  clusterOverview.ts       # 聚合、代表节点、簇展开
+  tableOverview.ts         # 无策略匹配时的判定与原因
+  ego.ts                   # 1 / 2 跳邻域聚焦与同心圆排布
+  graphLayout.test.ts      # 纯函数单测
 ```
 
 `GraphView.tsx` 只负责：
 
 - 读取 `GraphData` 和当前视图；
-- 调 `resolveProfile` / `resolveStrategy`；
-- 执行对应策略；
-- 渲染图例、页脚、布局说明、布局选择器和交互。
+- 调 `resolveLayout(input)`（聚焦 > 手动 > 领域配置 > 内置 > 自动 > 安全降级）；
+- 执行对应策略，表格总览渲染在 `GraphTableOverview.tsx`；
+- 渲染图例、布局选择器、面包屑（聚焦 / 簇展开）、来源页脚与三计数，以及三段式设置 / SPARQL / 检查器交互。
 
-### 阶段计划
+### 阶段计划与落地
 
-| 阶段 | 内容 | 产出 | 预估 |
+| 阶段 | 内容 | 产出 | 状态 |
 |---|---|---|---|
-| P1 | 抽 `types/profiles/resolver`，把当前 diff 迁成 profile | 行为不变，`agent_task/diff` 走配置 | 1 天 |
-| P2 | 通用 `semantic-layers` + `hierarchy` | 覆盖 materialized / asserted / 类图 | 1–2 天 |
-| P3 | `cluster-overview` + `table-overview` + 展开/返回 | 覆盖 60+ 节点、未知领域和无结构图 | 2–3 天 |
-| P4 | `ego-focus`、搜索、布局选择器、偏好持久化 | 任意图可聚焦，可手动覆盖并恢复自动 | 1–2 天 |
-| P5 | 后端 `graph_layout` 配置 | 新领域不改前端 | 1 天 |
+| P1 | 抽 `types/profiles/resolver`，把当前 diff 迁成 profile | 行为不变，`agent_task/diff` 走配置 | #659 已落地 |
+| P2 / P2b | 通用 `semantic-layers` + `hierarchy`（#661 / #662） | 覆盖 materialized / asserted / 类图 | #661–#662 已落地 |
+| P3 / P3b | `cluster-overview` + `table-overview` + 展开/返回（#663 / #664） | 覆盖 60+ 节点、未知领域和无结构图 | #663–#664 已落地 |
+| P4 | `ego-focus`、搜索、布局选择器、偏好持久化（#665） | 任意图可聚焦，可手动覆盖并恢复自动 | #665 已落地 |
+| P5 | 后端 `graph_layout` 配置（#666） | 新领域不改前端 | #666 已落地 |
+
+后端测试落点：`tests/test_sdk.py` / `tests/test_contract.py`（配置加载与 `graph_layout_config`）、`tests/test_domain_guide.py`（guide runtime 下发、通用模式为空）、`tests/test_imported_domain.py`（导入态为空）、`tests/test_domain_diagnostics.py`（scaffold 骨架配置）。前端：`graphLayout.test.ts` 覆盖纯函数与优先级，`GraphView.test.tsx` 覆盖选择器 / 聚焦 / 聚合 / 表格 / 配置来源，`graphPrefs.test.ts` 覆盖手动映射兼容。
 
 ### 验收用例
 

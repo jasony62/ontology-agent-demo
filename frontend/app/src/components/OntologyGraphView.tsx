@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../store/appStore';
 import { api } from '../api/client';
 import type { GraphData, QueryVisualResult } from '../api/client';
+import type { GraphLayoutConfig } from '../lib/graphLayout/types';
 import type { LegendFocus } from '../lib/graphGroups';
 import { sameLegendFocus } from '../lib/graphGroups';
 import { detectEscapedSparql, escapedSparqlHint } from '../lib/sparqlEscape';
@@ -17,6 +18,10 @@ import ViewTabs from './ViewTabs';
 interface Props {
   /** 当前领域标识；布局 profile 解析用（generic 模式强制不命中） */
   domainId?: string;
+  /** #665：导入工作区 id；手动布局记忆键包含它，换本体不继承上次策略 */
+  workspaceId?: string;
+  /** #666：领域 config.json 的 graph_layout（仅领域包链路；导入本体 / 通用模式忽略） */
+  graphLayout?: GraphLayoutConfig | null;
   refreshing: boolean;
   onRefresh: () => void;
   onEdit: () => void;
@@ -58,6 +63,8 @@ function collectFocusCandidates(graphData: GraphData | null, inferred: GraphData
  */
 export default function OntologyGraphView({
   domainId,
+  workspaceId,
+  graphLayout,
   refreshing,
   onRefresh,
   onEdit,
@@ -325,6 +332,8 @@ export default function OntologyGraphView({
             <GraphView
               viewMode={viewMode}
               domain={layoutDomain}
+              workspaceId={workspaceId}
+              graphLayout={layoutDomain ? graphLayout ?? null : null}
               asserted={viewMode === 'diff' ? null : graphData}
               inferred={materialized.inferred}
               groups={graphGroups}

@@ -43,17 +43,5 @@ export const AGENT_TASK_DIFF: GraphLayoutProfile = {
 };
 
 export const BUILT_IN_PROFILES: readonly GraphLayoutProfile[] = [AGENT_TASK_DIFF];
-
-/**
- * P5 预留：把当前领域 `graph_layout.profiles` 与内置 profile 合并。
- * P1 不接入后端配置端点，显式传入空列表时只返回内置 profile。
- * TODO(P5): 从当前领域配置读取 graph_layout.profiles，并将同名 id 的配置合并到内置清单。
- */
-export function mergeLayoutProfiles(
-  configured: GraphLayoutProfile[] = [],
-): GraphLayoutProfile[] {
-  if (configured.length === 0) return [...BUILT_IN_PROFILES];
-  const merged = new Map(BUILT_IN_PROFILES.map((profile) => [profile.id, profile]));
-  for (const profile of configured) merged.set(profile.id, profile);
-  return Array.from(merged.values());
-}
+// #666 起领域配置由 runtime.graph_layout 经 resolveLayout(input) 读入，
+// 优先级高于这里的迁移期内置 profile；内置清单只作旧包回退。

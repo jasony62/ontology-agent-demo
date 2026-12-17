@@ -342,6 +342,103 @@ body {
 .graph-layer-legend { display: flex; align-items: center; gap: 16px; padding: 0 8px; font-size: var(--fs-sm); color: var(--muted); }
 .graph-layer-legend b { color: var(--fg); font-weight: 600; }
 
+/* #661–#665：布局栏 / 聚焦与聚合面包屑 / 页脚 / 表格总览 */
+.graph-layout-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--muted);
+}
+.graph-layout-selector-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-sm2); color: var(--heading);
+}
+.graph-layout-selector {
+  height: 30px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--text); font-size: var(--fs-sm2);
+}
+.graph-layout-selector:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.graph-ego-breadcrumb,
+.graph-cluster-breadcrumb {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: var(--fs-sm2); color: var(--heading);
+}
+.graph-ego-breadcrumb .btn.link,
+.graph-cluster-breadcrumb .btn.link {
+  padding: 0; border: 0; background: none; color: var(--link);
+  font: inherit; cursor: pointer; text-decoration: underline;
+}
+.graph-ego-current { font-weight: 600; color: var(--heading); }
+.graph-ego-hops { display: inline-flex; gap: 4px; }
+.graph-ego-hops button {
+  height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--primary); font-size: var(--fs-xs); cursor: pointer;
+}
+.graph-ego-hops button:hover { background: var(--primary-soft); }
+.graph-ego-hops button.active,
+.graph-ego-hops button[aria-pressed='true'] {
+  background: var(--primary-soft); border-color: var(--primary); color: var(--link); font-weight: 600;
+}
+.graph-cluster-bar { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.graph-cluster-btn { height: 28px; padding: 0 10px; font-size: var(--fs-sm); }
+.graph-layout-footer {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--muted);
+}
+.graph-layout-source { font-weight: 600; color: var(--heading); }
+.graph-layout-counts { color: var(--muted); }
+.graph-layout-notice {
+  color: #7a3b12; background: #fdf1e9; border: 1px solid #f0c7a8;
+  border-radius: var(--radius-sm); padding: 2px 8px; font-size: var(--fs-xs);
+}
+.graph-wrap--hidden { display: none; }
+
+/* #664：无结构图表格总览（搜索 / 排序 / 尝试画图） */
+.graph-table-overview {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.graph-table-head { display: flex; flex-direction: column; gap: 6px; }
+.graph-table-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-md); color: var(--heading); }
+.graph-table-count { font-size: var(--fs-xs); color: var(--muted); }
+.graph-table-reason {
+  margin: 0; font-size: var(--fs-xs); color: #7a3b12;
+  background: #fdf1e9; border: 1px solid #f0c7a8; border-radius: var(--radius-sm); padding: 4px 8px;
+}
+.graph-table-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.graph-table-search {
+  flex: 1 1 200px; min-width: 140px; height: 30px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--text); font-size: var(--fs-sm2);
+}
+.graph-table-try-draw { height: 30px; padding: 0 10px; font-size: var(--fs-sm2); }
+.graph-table-section { display: flex; flex-direction: column; gap: 6px; }
+.graph-table-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.graph-table-section-head h4 { margin: 0; font-size: var(--fs-sm2); color: var(--heading); }
+.graph-table-sort { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.graph-table-sort select {
+  height: 26px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--text); font-size: var(--fs-xs);
+}
+.graph-table-scroll { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; }
+.graph-table-scroll table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm2); }
+.graph-table-scroll th,
+.graph-table-scroll td {
+  padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--border);
+  white-space: nowrap; vertical-align: top;
+}
+.graph-table-scroll th { position: sticky; top: 0; background: var(--panel-2); color: var(--heading); font-weight: 600; z-index: 1; }
+.graph-table-scroll tr:last-child td { border-bottom: 0; }
+.graph-table-link {
+  border: 0; background: none; padding: 0; font: inherit;
+  color: var(--link); cursor: pointer; text-align: left; text-decoration: underline;
+}
+.graph-table-link:hover { color: var(--primary); }
+.graph-table-num { font-variant-numeric: tabular-nums; }
+.graph-table-empty { padding: 10px; margin: 0; font-size: var(--fs-sm2); color: var(--muted); }
+
 /* 图谱渲染降级面板（GraphErrorBoundary） */
 .graph-fallback {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -2704,6 +2801,20 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   /* 被收起的开关都在「更多」里，所以它必须出现（默认只有窄视口才显示） */
   .graph-more { display: block; }
   .graph-search { flex: 1 1 80px; min-width: 70px; }
+}
+
+/* #661–#665：窄画布列下布局栏与表格总览不横向裁切 */
+@container graph-canvas (max-width: 720px) {
+  .graph-layout-bar { align-items: flex-start; gap: 6px; }
+  .graph-layout-selector-label { flex: 1 1 100%; }
+  .graph-layout-selector { flex: 1 1 auto; min-width: 0; width: 100%; }
+  .graph-table-toolbar { align-items: stretch; }
+  .graph-table-search { flex: 1 1 100%; }
+  .graph-table-scroll { max-height: 260px; }
+}
+@media (max-width: 720px) {
+  .graph-layout-footer { align-items: flex-start; gap: 6px; }
+  .graph-table-overview { padding: 8px; }
 }
 
 /* 图例：形状与画布一致（类=方，个体=圆） */

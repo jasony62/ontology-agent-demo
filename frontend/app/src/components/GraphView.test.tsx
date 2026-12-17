@@ -534,3 +534,326 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(useAppStore.getState().graphVisibleEdges).toBe(9);
   });
 });
+
+// #661–#666：通用布局、层级、聚合、表格兜底、聚焦、手动策略与领域配置。
+const HIERARCHY_GRAPH: GraphData = {
+  nodes: [
+    { id: 'c1', label: '顶层类', type: 'class' },
+    { id: 'c2', label: '中层类', type: 'class' },
+    { id: 'c3', label: '底层类', type: 'class' },
+    { id: 'i1', label: '实例一', type: 'individual', types: ['c3'] },
+    { id: 'i2', label: '实例二', type: 'individual', types: ['c2'] },
+    { id: 'i3', label: '实例三', type: 'individual', types: ['c1'] },
+  ],
+  edges: [
+    { id: 's1', source: 'c3', target: 'c2', label: 'subClassOf', kind: 'structure' },
+    { id: 's2', source: 'c2', target: 'c1', label: 'subClassOf', kind: 'structure' },
+    { id: 't1', source: 'i1', target: 'c3', label: 'rdf:type', kind: 'structure' },
+    { id: 't2', source: 'i2', target: 'c2', label: 'rdf:type', kind: 'structure' },
+    { id: 't3', source: 'i3', target: 'c1', label: 'rdf:type', kind: 'structure' },
+    { id: 'biz', source: 'i1', target: 'i2', label: 'uses' },
+  ],
+};
+
+function setSelectValue(select: HTMLSelectElement, value: string) {
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    setter.call(select, value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function footerSource(): string {
+  return container!.querySelector('.graph-layout-source')!.textContent!.trim();
+}
+
+describe('#661–#666 GraphView 布局分派与交互', () => {
+  it('布局选择器六项只暴露结果名，不暴露算法名', () => {
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={HIERARCHY_GRAPH} />,
+    ));
+    const select = container!.querySelector<HTMLSelectElement>('.graph-layout-selector')!;
+    expect([...select.options].map((option) => option.textContent?.trim())).toEqual([
+      '自动（推荐）',
+      '按角色分层',
+      '按层级',
+      '聚合总览',
+      '力导向（全量关系，节点多时慎用）',
+      '聚焦当前节点',
+    ]);
+    expect(select.value).toBe('auto');
+    expect(footerSource()).toBe('自动 · 按层级');
+    // 选择器文本不出现 cytoscape / fcose 等算法名
+    expect(select.textContent).not.toMatch(/fcose|cytoscape|dagre/i);
+  });
+
+  it('#665 手动策略写入 graphPrefs 记忆并可按工作区隔离，选「自动」清除覆盖', () => {
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={HIERARCHY_GRAPH} />,
+    ));
+    const select = container!.querySelector<HTMLSelectElement>('.graph-layout-selector')!;
+    setSelectValue(select, 'hierarchy');
+
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60,
+      fontSize: 11,
+      labelDensity: 12,
+      manualStrategies: { 'agent_task::materialized': 'hierarchy' },
+    });
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 60,
+      fontSize: 11,
+      labelDensity: 12,
+      manualStrategies: { 'agent_task::materialized': 'hierarchy' },
+    });
+    expect(footerSource()).toBe('手工 · 按层级');
+
+    // 选「自动」：清掉手动覆盖，但三项基础偏好保持不变
+    setSelectValue(select, 'auto');
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60,
+      fontSize: 11,
+      labelDensity: 12,
+    });
+    expect(useAppStore.getState().graphPrefs).not.toHaveProperty('manualStrategies');
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 60,
+      fontSize: 11,
+      labelDensity: 12,
+    });
+    expect(footerSource()).toBe('自动 · 按层级');
+  });
+
+  it('#665 导入态手动记忆键含 workspaceId，换本体不继承上一次策略', () => {
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="imported"
+        workspaceId="ws-1"
+        asserted={HIERARCHY_GRAPH}
+      />,
+    ));
+    const select = container!.querySelector<HTMLSelectElement>('.graph-layout-selector')!;
+    setSelectValue(select, 'hierarchy');
+    expect(useAppStore.getState().graphPrefs.manualStrategies).toEqual({
+      'imported::materialized::ws-1': 'hierarchy',
+    });
+
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="imported"
+        workspaceId="ws-2"
+        asserted={HIERARCHY_GRAPH}
+      />,
+    ));
+    const nextSelect = container!.querySelector<HTMLSelectElement>('.graph-layout-selector')!;
+    expect(nextSelect.value).toBe('auto');
+    expect(footerSource()).toBe('自动 · 按层级');
+  });
+
+  it('#665 手选不适用策略时给出明确提示并回退自动', () => {
+    const plain: GraphData = {
+      nodes: [
+        { id: 'x', label: '节点一', type: 'individual' },
+        { id: 'y', label: '节点二', type: 'individual' },
+      ],
+      edges: [{ id: 'e1', source: 'x', target: 'y', label: '' }],
+    };
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={plain} />,
+    ));
+    const select = container!.querySelector<HTMLSelectElement>('.graph-layout-selector')!;
+    expect(footerSource()).toBe('自动 · 力导向');
+    setSelectValue(select, 'hierarchy');
+    expect(container!.querySelector('.graph-layout-notice')!.textContent)
+      .toBe('当前图不适合该布局，已回退到自动');
+    expect(footerSource()).toBe('自动 · 力导向');
+  });
+
+  it('#664 无结构图进入表格总览：搜索 / 排序 / 尝试画图 / 返回表格', () => {
+    const tableGraph: GraphData = {
+      nodes: [
+        { id: 'n-z', label: 'Beta 节点', type: 'individual' },
+        { id: 'n-a', label: 'Alpha 节点', type: 'individual' },
+        { id: 'n-m', label: 'Middle 节点', type: 'individual' },
+      ],
+      edges: [],
+    };
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={tableGraph} />,
+    ));
+    expect(container!.querySelector('.graph-table-overview')).toBeTruthy();
+    expect(container!.querySelector('.graph-wrap--hidden')).toBeTruthy();
+    expect(footerSource()).toBe('自动 · 表格总览');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 3 · 可见边 0 · 聚合簇 0');
+
+    const nodeRows = () => [...container!.querySelectorAll<HTMLTableRowElement>(
+      '.graph-table-overview section[aria-label="节点表"] tbody tr',
+    )];
+    expect(nodeRows().map((row) => row.cells[0].textContent)).toEqual([
+      'Alpha 节点', 'Beta 节点', 'Middle 节点',
+    ]);
+
+    const search = container!.querySelector<HTMLInputElement>('.graph-table-search')!;
+    setInputValue(search, 'beta');
+    expect(nodeRows().map((row) => row.cells[0].textContent)).toEqual(['Beta 节点']);
+
+    setInputValue(search, '');
+    const sort = container!.querySelector<HTMLSelectElement>('select[aria-label="节点排序"]')!;
+    setSelectValue(sort, 'label');
+    expect(nodeRows().map((row) => row.cells[0].textContent)).toEqual([
+      'Alpha 节点', 'Beta 节点', 'Middle 节点',
+    ]);
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-table-try-draw')!.click();
+    });
+    expect(container!.querySelector('.graph-table-overview')).toBeNull();
+    expect(container!.querySelector('.graph-wrap--hidden')).toBeNull();
+    expect(footerSource()).toBe('自动 · 力导向');
+    expect(mock.state.layouts.some((options) => options.name === 'fcose')).toBe(true);
+    const back = container!.querySelector<HTMLButtonElement>('.graph-table-return')!;
+    expect(back).toBeTruthy();
+    act(() => back.click());
+    expect(container!.querySelector('.graph-table-overview')).toBeTruthy();
+    expect(footerSource()).toBe('自动 · 表格总览');
+  });
+
+  it('#664 空图显示空态表格，不提供尝试画图', () => {
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={{ nodes: [], edges: [] }} />,
+    ));
+    expect(container!.querySelector('.graph-table-overview')).toBeTruthy();
+    expect(container!.querySelector('.graph-table-title')!.textContent).toContain('空图');
+    expect(container!.querySelector('.graph-table-empty')!.textContent)
+      .toContain('当前视图没有可显示的节点');
+    expect(container!.querySelector('.graph-table-try-draw')).toBeNull();
+    expect(footerSource()).toBe('自动 · 空图');
+  });
+
+  it('#663 大图自动聚合总览：点击簇展开 + 返回总览，页脚三计数随状态变化', () => {
+    const nodes = Array.from({ length: 49 }, (_, i) => ({
+      id: `n${i}`,
+      label: `节点${i}`,
+      type: 'individual' as const,
+    }));
+    const groups = Array.from({ length: 7 }, (_, g) => ({
+      name: `G${g}`,
+      class: `G${g}`,
+      label: `组${g}`,
+      members: Array.from({ length: 7 }, (_, i) => `n${g * 7 + i}`),
+    }));
+    const bigGraph: GraphData = {
+      nodes,
+      edges: [{ id: 'e1', source: 'n0', target: 'n1', label: 'rel' }],
+    };
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="agent_task"
+        asserted={bigGraph}
+        groups={groups}
+      />,
+    ));
+    expect(footerSource()).toBe('自动 · 聚合总览');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
+    const clusterButtons = [...container!.querySelectorAll<HTMLButtonElement>('.graph-cluster-btn')];
+    expect(clusterButtons).toHaveLength(7);
+    expect(clusterButtons[0].textContent).toContain('组0 · 7');
+
+    act(() => clusterButtons[0].click());
+    const crumb = container!.querySelector('.graph-cluster-breadcrumb')!;
+    expect(crumb.textContent).toContain('返回总览');
+    expect(crumb.textContent).toContain('展开：组0');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 7 · 可见边 1 · 聚合簇 0');
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
+    });
+    expect(container!.querySelector('.graph-cluster-breadcrumb')).toBeNull();
+    expect(container!.querySelectorAll('.graph-cluster-btn')).toHaveLength(7);
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
+  });
+
+  it('#665 选中节点进入聚焦：面包屑、1/2 跳切换与返回全图', () => {
+    const onSelect = vi.fn();
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="agent_task"
+        asserted={ASSERTED_GRAPH}
+        inferred={INFERRED_GRAPH}
+        selectedId="c"
+        onSelect={onSelect}
+      />,
+    ));
+    const crumb = container!.querySelector('.graph-ego-breadcrumb')!;
+    expect(crumb.textContent).toContain('全图');
+    expect(crumb.textContent).toContain('聚焦：智能体C');
+    expect(footerSource()).toBe('聚焦 · 当前节点');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 3 · 可见边 4');
+
+    const hopButtons = [...crumb.querySelectorAll<HTMLButtonElement>('.graph-ego-hops button')];
+    expect(hopButtons.map((b) => b.textContent?.trim())).toEqual(['1 跳', '2 跳']);
+    expect(hopButtons[0].getAttribute('aria-pressed')).toBe('true');
+    act(() => hopButtons[1].click());
+    expect(hopButtons[1].getAttribute('aria-pressed')).toBe('true');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 5 · 可见边 9');
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-ego-return')!.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith(null);
+  });
+
+  it('#666 领域配置的 profile 生效并标注来源；导入本体忽略配置走自动推导', () => {
+    const graphLayout = {
+      default_view: 'materialized',
+      profiles: {
+        materialized: {
+          strategy: 'semantic-layers' as const,
+          layers: [
+            { key: 'all', label: '全部', match: { kind: 'individual' as const }, axis: 'x' as const, at: 0.5 },
+          ],
+        },
+      },
+    };
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="agent_task"
+        asserted={HIERARCHY_GRAPH}
+        graphLayout={graphLayout}
+      />,
+    ));
+    expect(footerSource()).toBe('领域配置 · 按角色分层');
+    expect(container!.querySelector('.graph-layer-legend')!.textContent).toContain('全部');
+
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="imported"
+        asserted={HIERARCHY_GRAPH}
+        graphLayout={graphLayout}
+      />,
+    ));
+    expect(footerSource()).toBe('自动 · 按层级');
+    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+  });
+});

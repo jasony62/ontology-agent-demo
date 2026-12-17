@@ -27,6 +27,12 @@ export interface GraphPrefs {
   fontSize: number;
   /** #656 G2：常驻标签数量上限（默认 12；滑杆 UI 仍按节点数收敛） */
   labelDensity: number;
+  /**
+   * #665 P4：手动布局覆盖映射（记忆键 → 布局策略）。
+   * 键由 lib/graphLayout/preferences 生成（domain + view + workspaceId）。
+   * 无手动覆盖时整个字段省略，保持 #635/#656 旧对象的精确形状。
+   */
+  manualStrategies?: Record<string, string>;
 }
 
 /**
@@ -60,6 +66,26 @@ function storage(): Storage | null {
  * #656 G2 老偏好兼容：旧对象不带 labelDensity 时按字段级补默认 12，
  * 保留合法的间距 / 字号，不因缺新字段把 #635 老用户的偏好整体丢掉。
  */
+const MANUAL_STRATEGIES = new Set([
+  'semantic-layers',
+  'hierarchy',
+  'cluster-overview',
+  'force-fallback',
+  'ego-focus',
+]);
+
+/** 只保留合法策略值；整块非法 / 空映射都丢弃，不影响三项基础偏好。 */
+function parseManualStrategies(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, strategy] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof key !== 'string' || !key) continue;
+    if (typeof strategy !== 'string' || !MANUAL_STRATEGIES.has(strategy)) continue;
+    out[key] = strategy;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function loadGraphPrefs(): GraphPrefs {
   try {
     const raw = storage()?.getItem(GRAPH_PREFS_KEY);
@@ -75,14 +101,18 @@ export function loadGraphPrefs(): GraphPrefs {
     ) {
       return fallback();
     }
+    const manualStrategies = parseManualStrategies(candidate.manualStrategies);
+    const withManual = (prefs: GraphPrefs): GraphPrefs => (
+      manualStrategies ? { ...prefs, manualStrategies } : prefs
+    );
     const density = candidate.labelDensity;
     if (density === undefined) {
-      return { nodeSeparation: sep, fontSize: font, labelDensity: DEFAULT_GRAPH_PREFS.labelDensity };
+      return withManual({ nodeSeparation: sep, fontSize: font, labelDensity: DEFAULT_GRAPH_PREFS.labelDensity });
     }
     if (!isInRange(density, GRAPH_PREFS_RANGE.labelDensity.min, GRAPH_PREFS_RANGE.labelDensity.max)) {
       return fallback();
     }
-    return { nodeSeparation: sep, fontSize: font, labelDensity: density };
+    return withManual({ nodeSeparation: sep, fontSize: font, labelDensity: density });
   } catch {
     return fallback();
   }
@@ -91,14 +121,14 @@ export function loadGraphPrefs(): GraphPrefs {
 /** 写入完整偏好对象；隐私模式 / 配额不足时静默忽略，保持当前内存态 */
 export function saveGraphPrefs(prefs: GraphPrefs): void {
   try {
-    storage()?.setItem(
-      GRAPH_PREFS_KEY,
-      JSON.stringify({
-        nodeSeparation: prefs.nodeSeparation,
-        fontSize: prefs.fontSize,
-        labelDensity: prefs.labelDensity,
-      }),
-    );
+    const payload: Record<string, unknown> = {
+      nodeSeparation: prefs.nodeSeparation,
+      fontSize: prefs.fontSize,
+      labelDensity: prefs.labelDensity,
+    };
+    const manual = parseManualStrategies(prefs.manualStrategies);
+    if (manual) payload.manualStrategies = manual;
+    storage()?.setItem(GRAPH_PREFS_KEY, JSON.stringify(payload));
   } catch {
     /* 浏览器本地偏好写不进去就只当本次会话生效 */
   }

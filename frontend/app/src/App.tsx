@@ -113,6 +113,8 @@ export default function App() {
   const [contentRefreshToken, setContentRefreshToken] = useState(0);
   // 领域包切换器：清单来自 /api/domains（切换不落盘，进程重启回默认领域）
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
+  // #665：当前导入工作区 id（手动布局记忆键含它；非导入 / 读取失败为空）
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   // 只有「真的切了领域」才重挂 CQ / 资料 / 接入页；首次从 null 变成已加载不应该重建整页。
   const [domainEpoch, setDomainEpoch] = useState(0);
   // #277：MCP 实际领域与 API 是否一致（未运行时不显示误导性的「已同步」）
@@ -245,6 +247,13 @@ export default function App() {
       setGraphGroups(groups ?? []);
     } catch {
       setGraphGroups([]);
+    }
+    // #665：导入工作区 id 参与手动布局记忆键；拿不到就退回 domain + view（不提示、不阻断读图）
+    try {
+      const workspaces = await api.listOntologyWorkspaces();
+      setWorkspaceId(workspaces.current ?? null);
+    } catch {
+      setWorkspaceId(null);
     }
     try {
       const src = await api.source();
@@ -528,6 +537,8 @@ export default function App() {
           )}
           <OntologyGraphView
             domainId={domainId}
+            workspaceId={workspaceId ?? undefined}
+            graphLayout={guide?.runtime?.graph_layout ?? null}
             refreshing={refreshing}
             onRefresh={() => void refreshGraphContent()}
             onEdit={() => openEditorView()}

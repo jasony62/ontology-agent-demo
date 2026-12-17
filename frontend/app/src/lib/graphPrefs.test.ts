@@ -44,6 +44,69 @@ describe('#635 / #656 图谱画布偏好读写', () => {
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
     expect(loadGraphPrefs()).toEqual(DEFAULT_GRAPH_PREFS);
   });
+
+  it('#665 手动布局映射与三项基础偏好互不覆盖，空映射不写入', () => {
+    saveGraphPrefs({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 24,
+      manualStrategies: { 'agent_task::diff': 'hierarchy' },
+    });
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 24,
+      manualStrategies: { 'agent_task::diff': 'hierarchy' },
+    });
+    expect(loadGraphPrefs()).toEqual({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 24,
+      manualStrategies: { 'agent_task::diff': 'hierarchy' },
+    });
+
+    saveGraphPrefs({ nodeSeparation: 90, fontSize: 13, labelDensity: 24, manualStrategies: {} });
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 24,
+    });
+  });
+
+  it('#665 旧对象补 labelDensity 时同时保留合法手动映射，非法映射值被剔除', () => {
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
+      JSON.stringify({
+        nodeSeparation: 90,
+        fontSize: 13,
+        manualStrategies: {
+          'agent_task::diff': 'hierarchy',
+          'bad::key': 'not-a-strategy',
+          'other::key': 'cluster-overview',
+        },
+      }),
+    );
+    expect(loadGraphPrefs()).toEqual({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 12,
+      manualStrategies: {
+        'agent_task::diff': 'hierarchy',
+        'other::key': 'cluster-overview',
+      },
+    });
+
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
+      JSON.stringify({
+        nodeSeparation: 90,
+        fontSize: 13,
+        labelDensity: 12,
+        manualStrategies: { 'bad::key': 'nope' },
+      }),
+    );
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13, labelDensity: 12 });
+  });
 });
 
 describe('#635 / #656 图谱画布偏好坏值回落', () => {

@@ -146,20 +146,23 @@ body {
 .mode-banner { background: #fdf1e9; border: 1px solid #f0c7a8; color: #7a3b12; padding: 10px 14px; border-radius: 8px; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
 /* #55：推理提示横幅——文案两行且左对齐占满，关闭按钮 flex 右置；
    不用绝对定位（内容换行时会压到文字），点击热区不小于 24×24。 */
-.inference-banner { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.inference-banner {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+  background: #f2f7fb; border-color: #d4e3ef; color: #1f3a52;
+}
 .inference-banner-text { flex: 1 1 auto; }
 /* #131：结论一行、动作一行；口径细节在 banner 的 title 与 ? 浮层里。 */
 .inference-banner-lead { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .inference-banner-lead .cq-help { flex: 0 0 auto; }
-.inference-banner-action { margin-top: 2px; font-size: 12.5px; color: #8a5a2a; }
+.inference-banner-action { margin-top: 2px; font-size: 13px; color: #44566b; }
 .inference-banner-sample { margin-left: 6px; font-size: 12.5px; color: #0b57a0; }
 .inference-banner-close {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
-  border: none; background: transparent; color: #7a3b12; font-size: 16px; line-height: 1;
+  border: none; background: transparent; color: #1f3a52; font-size: 16px; line-height: 1;
   cursor: pointer; border-radius: 6px;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.inference-banner-close:hover { background: rgba(122, 59, 18, .1); }
+.inference-banner-close:hover { background: rgba(31, 58, 82, .08); }
 /* #21：编辑入口锚点跳转后的短暂高亮 */
 .flash-highlight { outline: 3px solid #ff9800; outline-offset: 4px; border-radius: 10px; transition: outline-color 0.3s; }
 /* #23：图谱工具栏 */
@@ -167,8 +170,7 @@ body {
 /* #650 P1-2：首次进入的 10 秒推理引导，与画布同宽、不遮挡工具栏 */
 .graph-inference-guide {
   display: flex; flex-direction: column; gap: 4px;
-  padding: 8px 10px; border: 1px solid var(--border);
-  border-radius: var(--radius-sm); background: var(--panel-2);
+  padding: 4px 2px; border: 0; border-radius: 0; background: transparent;
   font-size: var(--fs-sm2);
 }
 .graph-inference-guide-head { display: flex; align-items: baseline; gap: 8px; }
@@ -397,10 +399,28 @@ body {
 }
 .graph-cluster-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
 .graph-cluster-btn { height: 28px; padding: 0 10px; font-size: var(--fs-sm); }
+.graph-layout-footer-row {
+  display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--muted);
+}
 .graph-layout-footer {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   font-size: var(--fs-sm); color: var(--muted);
 }
+.graph-layout-legend {
+  display: inline-flex; align-items: center; gap: 4px 10px; flex-wrap: wrap;
+  color: var(--muted);
+}
+.graph-layout-legend .legend-key {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.legend-shape { display: inline-block; width: 12px; height: 10px; border-radius: 50%; border: 1.5px solid #4a90a4; background: #4a90a4; }
+.legend-shape--class { border-radius: 3px; }
+.legend-shape--individual { background: transparent; border-color: var(--muted); }
+.legend-line { display: inline-block; width: 18px; height: 0; border-top: 2px solid #9aa0a6; }
+.legend-line--structure { border-top-style: dashed; border-top-color: #7a6fb0; }
+.legend-line--inferred { border-top-style: dashed; border-top-color: #2f8f6b; }
 .graph-layout-source { font-weight: 600; color: var(--heading); }
 .graph-layout-counts { color: var(--muted); }
 .graph-layout-notice {
@@ -2843,7 +2863,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .workspace-graph .graph-toolbar { padding-right: 0; flex-wrap: wrap; row-gap: 6px; }
   .graph-toolbar .graph-tool-group-view { flex: 0 1 auto; min-width: 0; }
   .graph-toolbar > .graph-tool-group-search { flex: 1 1 160px; min-width: 160px; }
-  .graph-toolbar .graph-layout-selector { width: auto; max-width: 100%; }
+  .graph-toolbar .graph-layout-selector { width: 150px; max-width: 100%; }
   .graph-toolbar .graph-search { min-height: 44px; font-size: 16px; }
   .graph-toolbar button.secondary,
   .graph-toolbar .overflow-toggle { height: auto; min-height: 44px; padding: 0 12px; font-size: 13px; }
@@ -4288,7 +4308,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .page-header-title h2 { margin: 0; font-size: var(--fs-page); color: var(--heading); line-height: 1.3; }
 .page-header-sub {
   margin: 0; font-size: var(--fs-sm2); color: var(--muted); line-height: 1.6;
-  overflow-wrap: anywhere;
+  overflow-wrap: anywhere; text-wrap: balance;
 }
 .page-header-badge {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px;
@@ -4359,10 +4379,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .graph-side-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 6px; padding: 28px 16px; text-align: center; color: var(--muted);
-  border: 1px dashed var(--border); border-radius: var(--radius);
+  border: 0; border-radius: 0; background: transparent;
 }
 .graph-side-empty p { margin: 0; font-size: var(--fs-md); color: var(--heading); font-weight: 600; }
-.graph-side-empty-hint { font-size: var(--fs-xs); line-height: 1.6; }
+.graph-side-empty-hint { font-size: var(--fs-md); line-height: 1.6; }
 .graph-side-note {
   font-size: var(--fs-xs); color: var(--muted); line-height: 1.6;
   padding: 4px 2px 0;

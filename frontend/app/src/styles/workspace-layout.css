@@ -219,3 +219,14 @@
 
 /* #657 P2-2：类计数主次分离后的副标注 */
 .guide-count-sub { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); line-height: 1.35; }
+
+
+/* 窄屏图谱页：画布列 + 侧栏堆叠后总高超过面板，允许图谱面板自身纵向滚动，
+   否则右栏（选中项 / 元素清单 / 概览）会被压成 17px 且无法到达。
+   必须放在本文件末尾：本文件在 index.css 之后引入，同优先级会覆盖上面的规则。 */
+@media (max-width: 900px) {
+  .workspace-graph.ontology-graph-view { overflow-y: auto; overscroll-behavior: contain; }
+  .workspace-graph .graph-row { flex: 0 0 auto; }
+  .workspace-graph .graph-col { flex: 0 0 auto; }
+  .workspace-graph .graph-side { max-height: none; overflow-y: visible; }
+}

@@ -133,4 +133,9 @@ describe('图谱概览四组信息（#134 R5）', () => {
     expect(legend.textContent).toContain('Capability');
     expect(legend.querySelector('b')?.textContent).toBe('Agent');
   });
+  it('图例补未分组项，个体图例合计等于个体总数（图谱页复评）', () => {
+    render();
+    expect(container!.textContent).toContain('未分组（2）');
+  });
+
 });

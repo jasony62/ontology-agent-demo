@@ -1006,6 +1006,22 @@ export default function App() {
                       </GraphErrorBoundary>
                     </div>
                     <div className="graph-side">
+                      <span className="sr-only" role="status" aria-live="polite">
+                        {selectedId
+                          ? (() => {
+                            const n = graphData?.nodes.find((x) => x.id === selectedId);
+                            if (n) return `已选中 ${n.label || n.id}`;
+                            if (selectedId.startsWith('edge|')) {
+                              const raw = selectedId.slice('edge|'.length);
+                              const edge = graphData?.edges.find(
+                                (e) => e.id === raw || `edge|${e.source}--${e.label}--${e.target}` === selectedId,
+                              );
+                              return `已选中关系 ${edge?.label ?? raw}`;
+                            }
+                            return '已选中元素';
+                          })()
+                          : ''}
+                      </span>
                       <GraphSidePanel
                         focus={focus}
                         onToggleFocus={toggleFocus}

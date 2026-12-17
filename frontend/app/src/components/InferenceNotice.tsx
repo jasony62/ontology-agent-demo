@@ -11,6 +11,7 @@ import { buildInferenceNotice, dismissNotice, restoreNotice } from '../lib/infer
 export default function InferenceNotice() {
   const error = useAppStore((s) => s.error);
   const materialized = useAppStore((s) => s.materialized);
+  const graphData = useAppStore((s) => s.graphData);
   const viewMode = useAppStore((s) => s.viewMode);
   const ontologyMode = useAppStore((s) => s.ontologyMode);
   const dismissed = useAppStore((s) => s.noticeDismissed);
@@ -21,7 +22,11 @@ export default function InferenceNotice() {
   // 错误横幅优先，不叠加；已被用户关闭也不再出现（跨视图一个全局开关）
   if (error || dismissed) return null;
   const customOntology = ontologyMode === 'generic' || ontologyMode === 'imported';
-  const notice = buildInferenceNotice(materialized, viewMode, customOntology);
+  const canvasEdges = graphData ? {
+    assertedEdges: graphData.edges.length,
+    structureEdges: graphData.edges.filter((e) => e.kind === 'structure').length,
+  } : undefined;
+  const notice = buildInferenceNotice(materialized, viewMode, customOntology, canvasEdges);
   if (!notice) return null;
   const inferredEdges = materialized.inferred?.edges ?? [];
   const sampleEdge = inferredEdges.find((e) => e.label === 'can_execute')

@@ -92,6 +92,11 @@ const stylesheet: StylesheetStyle[] = [
       'font-size': 11,
       'text-wrap': 'wrap',
       'text-max-width': '90px',
+      // 推理全貌默认 fit 下类名 / 个体名密集，给标签加白色底衬避免与连线、节点叠字
+      'text-background-color': '#ffffff',
+      'text-background-opacity': 0.86,
+      'text-background-padding': '2px',
+      'text-background-shape': 'roundrectangle',
     },
   },
   {
@@ -107,6 +112,12 @@ const stylesheet: StylesheetStyle[] = [
     // 缩得很远（窄屏或整图 fit）时连类名也会糊成一团：全部收起，只留选中节点
     selector: 'node.zoom-far',
     style: { 'text-opacity': 0 },
+  },
+  {
+    // 推理新增视图节点少（≤30）：fit 后也显示名字，不能让首屏成为无名线团；
+    // 放在 zoom-far 之后，保证窄屏 / 缩放阈值下仍然显示。
+    selector: 'node.label-all',
+    style: { label: 'data(label)', 'text-opacity': 1 },
   },
   {
     // 窄容器：节点缩小，给布局多留一点呼吸空间
@@ -217,6 +228,16 @@ const stylesheet: StylesheetStyle[] = [
   },
 ];
 
+/** 标签显隐：推理新增节点少时全显；其它视图仍按缩放 / 容器宽度语义缩放 */
+function applyLabelDensity(cy: Core, viewMode: GraphViewMode) {
+  const zoom = cy.zoom();
+  const narrow = cy.width() < 480;
+  const showAll = viewMode === 'diff' && cy.nodes().length <= 30;
+  cy.nodes().toggleClass('label-all', showAll);
+  cy.nodes().toggleClass('zoom-near', zoom >= 1.1 && !narrow);
+  cy.nodes().toggleClass('zoom-far', zoom < 0.75 || narrow);
+}
+
 function elementsFromGraphData(
   asserted: GraphData | null | undefined,
   inferred: GraphData | null | undefined,
@@ -262,13 +283,11 @@ function elementsFromGraphData(
           kind: n.type === 'class' ? 'class' : 'individual',
           group: groupView.groupOf.get(id) ?? '',
           label: `${(n.label ?? '').trim() || id}${issue ? ' ⚠' : ''}`,
-          // diff 视图里推理新增一律走绿色（读者要一眼看出"这是新冒出来的"）；
-          // 其余情况：类一种色、个体按领域声明的分组上色，未声明分组回落单色
-          color: isInferred && viewMode === 'diff'
-            ? INFERRED_COLOR
-            : n.type === 'class'
-              ? CLASS_COLOR
-              : colorOf.get(id) ?? INDIVIDUAL_COLOR,
+          // 节点色始终只表示所属分组（图例契约）：推理新增由绿色虚线描边
+          // （node.inferred）与绿色虚线边表达，不再在 diff 视图里覆盖为推理绿。
+          color: n.type === 'class'
+            ? CLASS_COLOR
+            : colorOf.get(id) ?? INDIVIDUAL_COLOR,
         },
         classes: classes || undefined,
       });
@@ -330,7 +349,11 @@ export default function GraphView({
   const indexPanelRef = useRef<HTMLDivElement>(null);
   const nodeIndex = useMemo(() => {
     const map = new Map<string, { id: string; label: string; kind: 'class' | 'individual' }>();
-    for (const g of [asserted, inferred]) {
+    const activeGraphs = [
+      viewMode === 'diff' ? null : asserted,
+      viewMode === 'asserted' ? null : inferred,
+    ];
+    for (const g of activeGraphs) {
       for (const n of g?.nodes ?? []) {
         const id = (n.id ?? '').trim();
         if (!id || map.has(id)) continue;
@@ -342,7 +365,7 @@ export default function GraphView({
       }
     }
     return Array.from(map.values());
-  }, [asserted, inferred]);
+  }, [asserted, inferred, viewMode]);
 
   const edgeIndex = useMemo(() => {
     const labels = new Map<string, string>();
@@ -367,10 +390,11 @@ export default function GraphView({
         });
       }
     };
-    collect(asserted, false);
-    collect(inferred, true);
+    // 元素清单必须与当前视图画布同口径：原始视图不列推理边，推理新增不列断言边
+    if (viewMode !== 'diff') collect(asserted, false);
+    if (viewMode !== 'asserted') collect(inferred, true);
     return Array.from(map.values());
-  }, [asserted, inferred]);
+  }, [asserted, inferred, viewMode]);
 
   const filteredNodes = useMemo(() => {
     const q = indexFilter.trim().toLowerCase();
@@ -457,12 +481,7 @@ export default function GraphView({
     if (!cy) return;
     // 窄容器（手机 / 分栏被挤）比「缩放得很远」更该收标签：此时 fit 后缩放未必很小，
     // 但可用面积已经不足以放下 17 个类名。
-    const apply = () => {
-      const zoom = cy.zoom();
-      const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', zoom >= 1.1 && !narrow);
-      cy.nodes().toggleClass('zoom-far', zoom < 0.75 || narrow);
-    };
+    const apply = () => applyLabelDensity(cy, viewModeRef.current);
     cy.on('zoom', apply);
     apply();
     return () => { cy.off('zoom', apply); };
@@ -489,8 +508,7 @@ export default function GraphView({
       if (width < MIN_RESIZE_WIDTH || height <= 0) return;
       cy.resize();
       const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
-      cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.75 || narrow);
+      applyLabelDensity(cy, viewModeRef.current);
       cy.nodes().toggleClass('compact', narrow);
       // 分栏变窄后选中节点可能已经滑出视口：只把「看不见的」拉回中央，
       // 不打断用户正在看的位置
@@ -583,15 +601,13 @@ export default function GraphView({
     //    这样既不会「按一个键整图乱跳」，也不会因孤立分量被 fCoSE 打包成网格而看着像乱掉。
     if (!laidOutRef.current) {
       laidOutRef.current = true;
-      cy.layout(fcoseOptions(cy.width() < 480 ? 36 : 60)).run();
+      cy.layout(fcoseOptions(cy.width() < 480 ? 36 : cy.nodes().length > 40 ? 82 : 60)).run();
       cy.fit(undefined, 28);
     }
 
     // 新增元素不继承旧元素上的状态类：视图切换 / 增删后按当前开关重新同步
     cy.edges().toggleClass('show-label', edgeLabelsRef.current);
-    const narrow = cy.width() < 480;
-    cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
-    cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.75 || narrow);
+    applyLabelDensity(cy, viewMode);
   }, [viewMode, asserted, inferred, groupView, issueLevels]);
 
   // 淡化只有一个出口：#379 起 SPARQL 命中与选中 / 图例聚焦共用 applyGraphDim，
@@ -647,6 +663,7 @@ export default function GraphView({
     laidOutRef.current = true;
     cy.layout(fcoseOptions(cy.width() < 480 ? 36 : 60)).run();
     cy.fit(undefined, 28);
+    applyLabelDensity(cy, viewMode);
   };
 
   return (

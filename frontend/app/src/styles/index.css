@@ -160,7 +160,7 @@ body {
 .graph-toolbar > * { min-width: 0; }
 .graph-tool-group { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; }
 .graph-tool-group-actions { padding-left: 8px; border-left: 1px solid var(--border); }
-.graph-search { flex: 1 1 180px; min-width: 90px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
+.graph-search { flex: 1 1 180px; min-width: 90px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .graph-hit { font-size: 12px; color: #0b57a0; background: #eef3f8; padding: 2px 8px; border-radius: 10px; flex: 0 0 auto; }
 .graph-toolbar-create { display: inline-flex; flex: 0 0 auto; }
 .graph-toolbar-create .btn { padding: 6px 9px; white-space: nowrap; }
@@ -236,7 +236,7 @@ body {
 .view-toggle button.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 /* 图谱工具栏里的模式切换：和搜索 / 缩放同排，压缩到与其它工具按钮相当的高度 */
 .view-toggle--toolbar { padding: 2px; }
-.view-toggle--toolbar button { padding: 4px 9px; font-size: 12px; }
+.view-toggle--toolbar button { padding: 4px 9px; font-size: 13px; }
 
 .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0; font-size: 12px; color: #666; }
 .legend .item { display: inline-flex; align-items: center; gap: 5px; }
@@ -247,8 +247,8 @@ body {
   cursor: pointer; transition: background .15s, border-color .15s, color .15s;
 }
 .legend .item.clickable:hover { background: #eef1f5; border-color: #d8dee6; }
-.legend .item.clickable.active { background: #e6f2f7; border-color: #4a90a4; color: #1f4f5e; font-weight: 600; }
-.legend .item.clickable:focus-visible { outline: 2px solid #4a90a4; outline-offset: 1px; }
+.legend .item.clickable.active { background: var(--primary-soft); border-color: var(--primary); color: var(--link); font-weight: 600; }
+.legend .item.clickable:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .legend .line { width: 22px; height: 0; border-top: 2px solid #999; display: inline-block; }
 .legend .line.dashed { border-top-style: dashed; }
 /* 分组图例：圆点表示个体分组（与"线"表示的边区分开，一眼能分辨图例在说节点还是边） */
@@ -306,6 +306,7 @@ body {
 .overview-section { border-top: 1px solid var(--border); padding-top: 10px; }
 .legend.overview-legend { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 8px; margin: 0; font-size: 13px; }
 .overview-legend-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.overview-legend-group .item { white-space: nowrap; }
 .overview-legend-title {
   flex: 0 0 100%;
   font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em;
@@ -2685,7 +2686,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .graph-toolbar .graph-index-toggle { order: 4; display: inline-flex; padding: 0 8px; min-width: 44px; white-space: nowrap; }
   .graph-toolbar .graph-label-toggle { order: 5; display: inline-flex; padding: 0 8px; min-width: 44px; white-space: nowrap; }
   .graph-toolbar button.secondary,
-  .graph-toolbar .overflow-toggle { height: auto; min-height: 44px; padding: 0 12px; font-size: 13px; }
+  .graph-toolbar .overflow-toggle {
+    height: auto; min-height: 44px; padding: 0 12px; font-size: 13px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
   .view-toggle--toolbar button { min-height: 44px; padding: 6px 10px; font-size: 13px; }
   .graph-node-item { min-height: 44px; align-items: center; font-size: 13px; }
   .graph-node-index { top: 8px; left: 4px; width: calc(100% - 8px); max-height: calc(100% - 16px); }
@@ -2704,7 +2708,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   height: 30px; padding: 0 10px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: #fff; color: var(--primary);
-  font-size: var(--fs-sm2); font-weight: 500; line-height: 1;
+  font-size: 13px; font-weight: 500; line-height: 1;
   cursor: pointer; white-space: nowrap;
   transition: background var(--t-base), border-color var(--t-base), transform var(--t-fast);
 }

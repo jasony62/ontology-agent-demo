@@ -83,6 +83,14 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     mat.stats = null;
     expect(buildInferenceNotice(mat, 'materialized')).toBeNull();
   });
+  it('传入画布断言口径（GraphData 含结构边）时，横幅与元素清单 / 概览同口径', () => {
+    const text = buildInferenceNotice(snapshotWith(10), 'materialized', false, {
+      assertedEdges: 78,
+      structureEdges: 14,
+    })!;
+    expect(text.lead).toContain('画布共 100 条连线：声明 78 条（含结构边 14 条） + 推理新增 22 条');
+    expect(text.detail).toContain('画布 100 = 声明 78（业务 64 + 结构边 14） + 推理新增 22 条');
+  });
 });
 
 describe('关闭标记：sessionStorage 读写（本次会话内有效）', () => {

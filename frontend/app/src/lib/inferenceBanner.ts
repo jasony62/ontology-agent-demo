@@ -51,6 +51,12 @@ export interface NoticeSnapshot {
  * （「545 条新增，图上只多 22 条线」）收进 `detail` 做悬浮提示。
  * 原先一句话塞三个概念，初始用户读不完也记不住。
  */
+/** 当前断言图画布口径（含结构边），由 GraphData 传入；缺省时退回 materialized.asserted */
+export interface NoticeCanvasEdges {
+  assertedEdges: number;
+  structureEdges: number;
+}
+
 export interface InferenceNoticeText {
   /** 结论：当前视图里有多少断言 / 推理连线 */
   lead: string;
@@ -71,24 +77,28 @@ export function buildInferenceNotice(
   mat: NoticeSnapshot,
   viewMode: ViewMode,
   generic = false,
+  canvas?: NoticeCanvasEdges,
 ): InferenceNoticeText | null {
   const stats = mat.stats;
   if (!stats) return null; // 数据未加载：不渲染
-  const assertedEdges = mat.asserted?.edges.length ?? 0;
+  // 与画布 / 概览 / 元素清单同一个口径：声明连线 = GraphData 全量边（含结构边）
+  const assertedEdges = canvas?.assertedEdges ?? mat.asserted?.edges.length ?? 0;
+  const structureEdges = canvas?.structureEdges ?? 0;
   const inferredEdges = mat.inferred?.edges.length ?? 0;
   const totalEdges = assertedEdges + inferredEdges;
+  const structureClauseA = structureEdges > 0 ? `（含结构边 ${structureEdges} 条）` : '';
   const canExecute = mat.inferred?.edges.filter((e) => e.label === 'can_execute').length ?? 0;
   const domainClauseA = !generic && canExecute > 0 ? `，其中 ${canExecute} 条是「谁能做这个任务」` : '';
   const domainClauseB = !generic && canExecute > 0 ? `（${canExecute} 条「谁能做这个任务」）` : '';
   // 三元组与连线的口径差：概览写「推出来的 545」，图上只多 22 条线——
   // 放进悬浮提示，让第一行只讲用户眼前看到的东西。
   const detail =
-    `${stats.inferred_added} 个推理三元组在图上表现为 ${inferredEdges} 条连线` +
-    `（类型与父子类等骨架已折叠进节点）；右栏「连线」是本体图断言连线（含结构边），不含推理新增。`;
+    `画布 ${totalEdges} = 声明 ${assertedEdges}${structureEdges > 0 ? `（业务 ${assertedEdges - structureEdges} + 结构边 ${structureEdges}）` : ''} + 推理新增 ${inferredEdges} 条；` +
+    `${stats.inferred_added} 个推理三元组在图上表现为 ${inferredEdges} 条连线（类型与父子类等骨架已折叠进节点）。`;
 
   if (viewMode === 'materialized') {
     return {
-      lead: `画布共 ${totalEdges} 条连线：声明 ${assertedEdges} 条 + 推理新增 ${inferredEdges} 条${domainClauseA}。`,
+      lead: `画布共 ${totalEdges} 条连线：声明 ${assertedEdges} 条${structureClauseA} + 推理新增 ${inferredEdges} 条${domainClauseA}。`,
       action: '绿色虚线是推理新增，点它或「看一条推理依据」查前提链。',
       detail,
     };

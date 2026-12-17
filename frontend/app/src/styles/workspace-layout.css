@@ -202,3 +202,15 @@
 .workspace-tab.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .workspace-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .workspace-narrow-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+
+
+/* 窄屏图谱页：画布至少 320px，不再被侧栏挤成 200px 高的小框；图谱面板自身纵向滚动。
+   必须放在本文件末尾：本文件在 index.css 之后引入，同优先级会覆盖上面的规则。 */
+@media (max-width: 720px) {
+  .workspace-graph { overflow-y: auto; overscroll-behavior: contain; }
+  .workspace-graph > .graph-row { flex: 0 0 auto; }
+  .workspace-graph .graph-row { flex: 0 0 auto; }
+  .workspace-graph .graph-col { flex: 0 0 auto; }
+  .workspace-graph .graph-wrap { flex: 0 0 auto; height: clamp(320px, 48vh, 420px); }
+  .workspace-graph .graph-side { flex: 0 0 auto; max-height: none; overflow-y: visible; }
+}

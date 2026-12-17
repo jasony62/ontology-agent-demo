@@ -157,4 +157,19 @@ describe('推理提示横幅（#55）', () => {
     act(() => button.click());
     expect(useAppStore.getState().selectedId).toBe('edge|c0');
   });
+  it('图数据含结构边时，横幅按画布口径计数并注明结构边（与概览 / 元素清单一致）', () => {
+    useAppStore.setState({
+      graphData: {
+        nodes: [],
+        edges: [
+          ...Array.from({ length: 64 }, (_, i) => ({ id: `g${i}`, source: 'x', target: 'y', label: `rel${i}` })),
+          ...Array.from({ length: 14 }, (_, i) => ({ id: `s${i}`, source: 'x', target: 'y', label: 'subClassOf', kind: 'structure' as const })),
+        ],
+      },
+    });
+    render();
+    const text = bannerText();
+    expect(text).toContain('画布共 100 条连线：声明 78 条（含结构边 14 条） + 推理新增 22 条');
+  });
+
 });

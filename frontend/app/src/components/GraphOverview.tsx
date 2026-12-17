@@ -38,6 +38,12 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
   const individuals = graphData?.nodes.filter((n) => n.type === 'individual').length ?? 0;
   const edges = graphData?.edges.length ?? 0;
   const inferredEdges = materialized.inferred?.edges.length ?? 0;
+  const structureEdges = graphData?.edges.filter((e) => e.kind === 'structure').length ?? 0;
+  const businessEdges = edges - structureEdges;
+  const groupedMembers = new Set(groups.flatMap((g) => g.members ?? []));
+  const ungroupedCount = graphData?.nodes.filter(
+    (n) => n.type === 'individual' && !groupedMembers.has(n.id),
+  ).length ?? 0;
   const modeLabel = ontologyMode === 'imported'
     ? '导入的本体（只读副本）'
     : ontologyMode === 'generic'
@@ -88,6 +94,14 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
               >
                 <span className="dot" style={{ background: INDIVIDUAL_COLOR }}></span> 个体（Individual）
               </button>
+            )}
+            {legend.length > 0 && ungroupedCount > 0 && (
+              <span
+                className="item"
+                title="未出现在 config.graph_groups 里的个体，画布上使用中性灰蓝以区别于各分组"
+              >
+                <span className="dot" style={{ background: INDIVIDUAL_COLOR }}></span> 未分组（{ungroupedCount}）
+              </span>
             )}
           </div>
 
@@ -142,20 +156,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
               </>
             )}
           </div>
-        ) : (
-          <div className="overview-hint overview-hint--neutral" role="note">
-            {viewMode === 'diff'
-              ? '当前只看推理新增（绿色虚线）；切回「推理全貌」可看声明与推理叠加。'
-              : '想只看推理结论？切到「推理新增」视图，绿色虚线即新增连线。'}
-            <button
-              type="button"
-              className="overview-hint-action"
-              onClick={() => setViewMode(viewMode === 'diff' ? 'materialized' : 'diff')}
-            >
-              {viewMode === 'diff' ? '切回「推理全貌」' : '切到「推理新增」'}
-            </button>
-          </div>
-        )}
+        ) : null}
 
         <p className="overview-next">
           <a href="#guide">去「当前领域」页</a> 看这份本体能问什么、怎么接进去。
@@ -200,12 +201,13 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
             <span className="num">{individuals}</span>
           </div>
           <div className="overview-stat">
-            <span className="label" title="本体图断言连线（含结构边）；不随视图切换变化">连线</span>
+            <span className="label" title="本体图声明连线（业务边 + 结构边）；不随视图切换变化">声明连线</span>
             <span className="num">{edges}</span>
           </div>
         </div>
         <p className="overview-legend-note">
-          「连线」是本体图断言连线（含结构边）；「推理全貌」会再叠加 {inferredEdges} 条推理新增连线。
+          画布连线：声明 {edges}（业务 {businessEdges} + 结构边 {structureEdges}）+ 推理新增 {inferredEdges} = 推理全貌 {edges + inferredEdges} 条；
+          当前视图「{viewMode === 'asserted' ? '原始的' : viewMode === 'diff' ? '推理新增' : '推理全貌'}」显示 {viewMode === 'asserted' ? edges : viewMode === 'diff' ? inferredEdges : edges + inferredEdges} 条。
         </p>
       </section>
 

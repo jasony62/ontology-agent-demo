@@ -41,7 +41,8 @@ export function groupColor(index: number): string {
  * 没人会为它开 issue。
  */
 export const CLASS_COLOR = '#4a90a4';
-export const INDIVIDUAL_COLOR = '#c98a3d';
+// 未分组个体回落中性灰蓝：与「任务」赭黄 / 类青绿都拉开距离，且在图例有对应项
+export const INDIVIDUAL_COLOR = '#6b7785';
 
 /** 推理新增（边 + 节点）的语义色；与分组调色板严格不重叠 */
 export const INFERRED_COLOR = '#2f8f6b';

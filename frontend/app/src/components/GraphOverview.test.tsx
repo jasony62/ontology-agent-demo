@@ -107,4 +107,11 @@ describe('图谱概览四组信息（#134 R5）', () => {
     const html = container!.innerHTML;
     expect(html.indexOf('图例')).toBeLessThan(html.indexOf('推理结果'));
   });
+  it('图例补未分组项，规模注脚写出可对账的画布算式（图谱页复评）', () => {
+    render();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('未分组（2）');
+    expect(text).toContain('画布连线：声明 3（业务 3 + 结构边 0）+ 推理新增 0 = 推理全貌 3 条');
+  });
+
 });

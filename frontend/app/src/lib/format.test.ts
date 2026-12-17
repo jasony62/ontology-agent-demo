@@ -48,8 +48,8 @@ describe('lib/format（#640 P1-2 / P1-3）', () => {
     expect(suiteDisplayName('')).toBe('—');
   });
 
-  it('classCountLabel 给出一致的 26/27 口径', () => {
-    expect(classCountLabel(26, 27)).toBe('业务类 26（含 owl:Thing 共 27）');
+  it('#657 P2-2 classCountLabel 主次分离：26/27 不并置误读', () => {
+    expect(classCountLabel(26, 27)).toBe('业务类 26（owl:Thing 不计）');
     expect(classCountLabel(27, 27)).toBe('业务类 27');
   });
 

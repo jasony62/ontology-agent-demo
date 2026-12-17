@@ -608,7 +608,9 @@ export default function AgentsPage({
                 <b>{formatMaybe(data.metrics.recent_at ?? data.summary.recent_at, data.metrics.recent_at_display)}</b>
               </div>
               <div className="agents-summary-metric">
-                <span>留痕总数</span>
+                <span title="按当前账本实时累计，不是采集时的固定快照">
+                  留痕总数 <small className="agents-live-note">实时累计</small>
+                </span>
                 <b>{data.metrics.trace_total_display ?? data.summary.trace_total_display}</b>
               </div>
               <div className="agents-summary-metric" title={denominatorNote}>
@@ -650,7 +652,7 @@ export default function AgentsPage({
               <h4>人类留痕</h4>
               <p className="agents-human-metrics">
                 最近记录 <b>{formatMaybe(data.human.recent_at, data.human.recent_at_display)}</b>
-                {' · '}留痕总数 <b>{data.human.trace_total_display}</b>
+                {' · '}<span title="按当前账本实时累计">留痕总数</span> <b>{data.human.trace_total_display}</b>
               </p>
               <p className="agents-muted">{chineseTerms(data.human.note)}</p>
             </div>

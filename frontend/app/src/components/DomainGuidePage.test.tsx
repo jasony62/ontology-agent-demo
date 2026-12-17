@@ -406,8 +406,11 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
       },
     };
     render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
-    expect(container!.textContent).toContain('业务类');
-    expect(container!.textContent).toContain('（含 owl:Thing 共 4）');
+    // #657 P2-2：主指标显示类总数 4，副标注给业务类 3 与口径说明
+    expect(container!.textContent).toContain('业务类 3（owl:Thing 不计）');
+    expect(container!.textContent).not.toContain('含 owl:Thing 共 4');
+    expect(container!.querySelector('.guide-count-sub')?.textContent)
+      .toBe('业务类 3（owl:Thing 不计）');
   });
 
   it('只读示例：下拉候选来自 runtime.individuals，换值后请求体同步变化', async () => {

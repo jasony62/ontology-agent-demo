@@ -101,6 +101,60 @@ const FONT_PRESETS = [
   { label: '大', value: 13 },
 ] as const;
 
+/** #656 G2：常驻标签的贪心避让候选（按度数降序传入）。 */
+export interface LabelCandidate {
+  id: string;
+  label: string;
+  /** 渲染坐标（cy.renderedPosition） */
+  x: number;
+  y: number;
+}
+
+/**
+ * #656 G2：度数优先贪心避让——依次尝试放置标签，与已放置标签包围盒重叠则跳过。
+ * 宽高按字号估算（中文/全角 1em、ASCII 0.62em），标签位于节点下方；
+ * 被跳过的节点仍可在悬停 / 选中时显示。返回可见与跳过集合。
+ */
+export function greedyLabelPlacement(
+  candidates: LabelCandidate[],
+  fontSize: number,
+  gap = 4,
+): { visible: string[]; skipped: string[] } {
+  const size = Math.max(6, fontSize);
+  const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const visible: string[] = [];
+  const skipped: string[] = [];
+  for (const candidate of candidates) {
+    const label = candidate.label || candidate.id;
+    let textWidth = 0;
+    for (const ch of label) {
+      const code = ch.codePointAt(0) ?? 0;
+      textWidth += code > 0x2e80 ? size : size * 0.62;
+    }
+    const width = Math.max(size, textWidth);
+    const height = size * 1.35;
+    const box = {
+      x1: candidate.x - width / 2,
+      x2: candidate.x + width / 2,
+      y1: candidate.y + size * 0.7,
+      y2: candidate.y + size * 0.7 + height,
+    };
+    const overlaps = placed.some((other) => !(
+      box.x2 + gap <= other.x1
+      || box.x1 >= other.x2 + gap
+      || box.y2 + gap <= other.y1
+      || box.y1 >= other.y2 + gap
+    ));
+    if (overlaps) {
+      skipped.push(candidate.id);
+      continue;
+    }
+    placed.push(box);
+    visible.push(candidate.id);
+  }
+  return { visible, skipped };
+}
+
 /** 点到线段的距离（渲染坐标）：用于把「点在边附近」也算作命中 */
 function distToSegment(
   p: { x: number; y: number },
@@ -406,8 +460,13 @@ export default function GraphView({
   // #648 P1-8：默认节点标签按度数取 Top12，可调标签密度、全部标签开关；
   // 默认只画结构边，推理边 / 业务边开关按需叠加；谓词筛选一次高亮一种关系。
   // #650 P1-2：初始化即「结构优先」预设；视图模式仍由外部 store 的 materialized 掌管。
+  // #656 G2：标签密度纳入 #635 偏好，初值从 store 读取（默认 12）。
   const [showAllLabels, setShowAllLabels] = useState<boolean>(STRUCTURE_FIRST_PRESET.showAllLabels);
-  const [labelDensity, setLabelDensity] = useState<number>(STRUCTURE_FIRST_PRESET.labelDensity);
+  const [labelDensity, setLabelDensity] = useState<number>(() => prefs.labelDensity);
+  useEffect(() => {
+    // 恢复默认值等操作会整体替换 prefs，保持滑杆与持久化值一致。
+    setLabelDensity(prefs.labelDensity);
+  }, [prefs.labelDensity]);
   const [showStructureEdges, setShowStructureEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showStructureEdges);
   const [showInferredEdges, setShowInferredEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showInferredEdges);
   const [showBusinessEdges, setShowBusinessEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showBusinessEdges);
@@ -500,8 +559,8 @@ export default function GraphView({
     return Array.from(map.values());
   }, [asserted, inferred]);
 
-  // 度数 Top N 标签（与画布同一套 canonical id 映射）
-  const topLabelSet = useMemo(() => {
+  // 度数 Top N 标签（与画布同一套 canonical id 映射；按度数降序保留顺序供避让）
+  const topLabelOrder = useMemo(() => {
     const degree = new Map<string, number>();
     const canonical = new Map<string, string>();
     for (const n of asserted?.nodes ?? []) {
@@ -529,7 +588,7 @@ export default function GraphView({
       || a.localeCompare(b)
     ));
     const limit = Math.max(0, Math.min(labelDensity, sorted.length));
-    return new Set(sorted.slice(0, limit));
+    return sorted.slice(0, limit);
   }, [asserted, inferred, labelDensity]);
 
   const predicateOptions = useMemo(() => {
@@ -542,8 +601,8 @@ export default function GraphView({
 
   const showAllLabelsRef = useRef(false);
   showAllLabelsRef.current = showAllLabels;
-  const topLabelSetRef = useRef<Set<string>>(new Set());
-  topLabelSetRef.current = topLabelSet;
+  const topLabelOrderRef = useRef<string[]>([]);
+  topLabelOrderRef.current = topLabelOrder;
   const showInferredEdgesRef = useRef(showInferredEdges);
   showInferredEdgesRef.current = showInferredEdges;
   const showBusinessEdgesRef = useRef(showBusinessEdges);
@@ -556,10 +615,31 @@ export default function GraphView({
   const syncNodeLabels = () => {
     const cy = cyRef.current;
     if (!cy) return;
-    const top = topLabelSetRef.current;
-    const all = showAllLabelsRef.current;
+    if (showAllLabelsRef.current) {
+      cy.nodes().forEach((node) => { node.toggleClass('show-label', true); });
+      return;
+    }
+    // #656 G2：按度数降序遍历 Top N，贪心避让已放置标签包围盒；被跳过的节点靠
+    // 既有 hover-label / :selected 样式在悬停或选中时显示。
+    const zoom = typeof cy.zoom() === 'function' ? cy.zoom() : 1;
+    const fontSize = prefsRef.current.fontSize * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
+    const candidates: LabelCandidate[] = [];
+    for (const id of topLabelOrderRef.current) {
+      const node = cy.getElementById(id);
+      if (!node || (typeof node.nonempty === 'function' && !node.nonempty())) continue;
+      if (typeof node.length === 'number' && node.length === 0) continue;
+      const pos = node.renderedPosition();
+      if (!pos) continue;
+      candidates.push({
+        id,
+        label: String(node.data('label') ?? id),
+        x: pos.x,
+        y: pos.y,
+      });
+    }
+    const allow = new Set(greedyLabelPlacement(candidates, fontSize).visible);
     cy.nodes().forEach((node) => {
-      node.toggleClass('show-label', all || top.has(node.id()));
+      node.toggleClass('show-label', allow.has(node.id()));
     });
   };
 
@@ -699,7 +779,7 @@ export default function GraphView({
   // 节点标签密度 / 全部标签
   useEffect(() => {
     syncNodeLabels();
-  }, [showAllLabels, topLabelSet, viewMode, asserted, inferred]);
+  }, [showAllLabels, topLabelOrder, viewMode, asserted, inferred]);
 
   // 边可见性（结构优先预设折叠骨架边，业务边 / 推理边默认显示；三组开关均可调）与谓词高亮
   useEffect(() => {
@@ -826,6 +906,8 @@ export default function GraphView({
     const narrow = cy.width() < 480;
     cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.2 && !narrow);
     cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
+    // 布局完成后再做标签碰撞避让，否则节点位置尚未落定。
+    syncNodeLabels();
   }, [viewMode, asserted, inferred, groupView, issueLevels]);
 
   // 淡化只有一个出口：#379 起 SPARQL 命中与选中 / 图例聚焦共用 applyGraphDim，
@@ -896,6 +978,7 @@ export default function GraphView({
     laidOutRef.current = true;
     cy.layout(fcoseOptions(prefSeparation(cy.width(), overrides ?? prefsRef.current))).run();
     cy.fit(undefined, 28);
+    syncNodeLabels();
   };
   const relayout = () => applySpacing();
 
@@ -915,7 +998,13 @@ export default function GraphView({
   const restoreDefaults = () => {
     const spacingChanged = prefs.nodeSeparation !== DEFAULT_GRAPH_PREFS.nodeSeparation;
     resetGraphPrefs();
+    setLabelDensity(DEFAULT_GRAPH_PREFS.labelDensity);
     if (spacingChanged) applySpacing({ ...DEFAULT_GRAPH_PREFS });
+  };
+
+  const changeLabelDensity = (value: number) => {
+    setLabelDensity(value);
+    if (prefs.labelDensity !== value) setGraphPrefs({ ...prefs, labelDensity: value });
   };
 
   const closeSettings = () => setSettingsOpen(false);
@@ -939,6 +1028,9 @@ export default function GraphView({
   const resetView = () => {
     setShowAllLabels(STRUCTURE_FIRST_PRESET.showAllLabels);
     setLabelDensity(STRUCTURE_FIRST_PRESET.labelDensity);
+    if (prefs.labelDensity !== STRUCTURE_FIRST_PRESET.labelDensity) {
+      setGraphPrefs({ ...prefs, labelDensity: STRUCTURE_FIRST_PRESET.labelDensity });
+    }
     setShowStructureEdges(STRUCTURE_FIRST_PRESET.showStructureEdges);
     setShowBusinessEdges(STRUCTURE_FIRST_PRESET.showBusinessEdges);
     setShowInferredEdges(STRUCTURE_FIRST_PRESET.showInferredEdges);
@@ -1181,7 +1273,7 @@ export default function GraphView({
               max={Math.max(12, nodeIndex.length)}
               step={1}
               value={labelDensity}
-              onChange={(event) => setLabelDensity(Number(event.target.value))}
+              onChange={(event) => changeLabelDensity(Number(event.target.value))}
               aria-label="标签密度"
             />
             <span className="graph-settings-hint">当前显示 Top {labelDensity} 个节点标签；其余悬停或放大到 1.2 倍以上显示。</span>
@@ -1303,8 +1395,9 @@ export default function GraphView({
         className="graph-wrap"
         aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素」列表逐一浏览`}
       />
+      {/* #657 P2-1：与顶部「当前视图」同口径，不双称「画布」。 */}
       <p className="graph-edge-count" role="status">
-        画布：{visibleEdgeCount} 条连线（去重边）
+        当前显示 {visibleEdgeCount} 条（去重边）
       </p>
     </div>
   );

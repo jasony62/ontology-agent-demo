@@ -16,29 +16,37 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-describe('#635 图谱画布偏好读写', () => {
-  it('无键时回落默认 60 / 11', () => {
-    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 60, fontSize: 11 });
-    expect(DEFAULT_GRAPH_PREFS).toEqual({ nodeSeparation: 60, fontSize: 11 });
+describe('#635 / #656 图谱画布偏好读写', () => {
+  it('无键时回落默认 60 / 11 / 12', () => {
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 60, fontSize: 11, labelDensity: 12 });
+    expect(DEFAULT_GRAPH_PREFS).toEqual({ nodeSeparation: 60, fontSize: 11, labelDensity: 12 });
   });
 
-  it('保存后按完整对象读回', () => {
-    saveGraphPrefs({ nodeSeparation: 90, fontSize: 13 });
+  it('保存后按完整对象读回（含标签密度）', () => {
+    saveGraphPrefs({ nodeSeparation: 90, fontSize: 13, labelDensity: 24 });
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBe(
+      JSON.stringify({ nodeSeparation: 90, fontSize: 13, labelDensity: 24 }),
+    );
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13, labelDensity: 24 });
+  });
+
+  it('#656 G2 旧偏好缺 labelDensity：字段级补默认 12，保留合法间距 / 字号', () => {
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
       JSON.stringify({ nodeSeparation: 90, fontSize: 13 }),
     );
-    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13 });
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13, labelDensity: 12 });
   });
 
   it('恢复默认移除存储键并回到默认值', () => {
-    saveGraphPrefs({ nodeSeparation: 40, fontSize: 10 });
+    saveGraphPrefs({ nodeSeparation: 40, fontSize: 10, labelDensity: 30 });
     resetGraphPrefs();
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
     expect(loadGraphPrefs()).toEqual(DEFAULT_GRAPH_PREFS);
   });
 });
 
-describe('#635 图谱画布偏好坏值回落', () => {
+describe('#635 / #656 图谱画布偏好坏值回落', () => {
   it.each([
     ['坏 JSON', '{ not json'],
     ['字符串字段', JSON.stringify({ nodeSeparation: '60', fontSize: 11 })],
@@ -46,6 +54,10 @@ describe('#635 图谱画布偏好坏值回落', () => {
     ['间距 999', JSON.stringify({ nodeSeparation: 999, fontSize: 11 })],
     ['字号 999', JSON.stringify({ nodeSeparation: 60, fontSize: 999 })],
     ['一项非法时整体回落', JSON.stringify({ nodeSeparation: 40, fontSize: 999 })],
+    ['密度 3', JSON.stringify({ nodeSeparation: 60, fontSize: 11, labelDensity: 3 })],
+    ['密度 61', JSON.stringify({ nodeSeparation: 60, fontSize: 11, labelDensity: 61 })],
+    ['密度非数字', JSON.stringify({ nodeSeparation: 60, fontSize: 11, labelDensity: '12' })],
+    ['显式非法密度整体回落', JSON.stringify({ nodeSeparation: 40, fontSize: 13, labelDensity: 999 })],
     ['非对象', JSON.stringify([60, 11])],
   ])('%s → 整体回落默认', (_label, raw) => {
     window.localStorage.setItem(GRAPH_PREFS_KEY, raw);
@@ -63,7 +75,7 @@ describe('#635 图谱画布偏好坏值回落', () => {
       throw new Error('denied');
     });
     expect(loadGraphPrefs()).toEqual(DEFAULT_GRAPH_PREFS);
-    expect(() => saveGraphPrefs({ nodeSeparation: 60, fontSize: 13 })).not.toThrow();
+    expect(() => saveGraphPrefs({ nodeSeparation: 60, fontSize: 13, labelDensity: 12 })).not.toThrow();
     expect(() => resetGraphPrefs()).not.toThrow();
   });
 });

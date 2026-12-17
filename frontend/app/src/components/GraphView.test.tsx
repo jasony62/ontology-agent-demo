@@ -79,7 +79,7 @@ vi.mock('cytoscape', () => {
 
 vi.mock('cytoscape-fcose', () => ({ default: {} }));
 
-import GraphView, { buildStylesheet, prefSeparation } from './GraphView';
+import GraphView, { buildStylesheet, greedyLabelPlacement, prefSeparation } from './GraphView';
 import { useAppStore } from '../store/appStore';
 import { GRAPH_PREFS_KEY } from '../lib/graphPrefs';
 import type { GraphData } from '../api/client';
@@ -160,7 +160,7 @@ beforeEach(() => {
   mock.state.width = 1000;
   clearSignals();
   useAppStore.setState({
-    graphPrefs: { nodeSeparation: 60, fontSize: 11 },
+    graphPrefs: { nodeSeparation: 60, fontSize: 11, labelDensity: 12 },
     openOverflow: null,
     viewMode: 'materialized',
     selectedId: null,
@@ -184,10 +184,32 @@ afterEach(() => {
 
 describe('#635 图谱画布偏好纯函数', () => {
   it('窄屏沿用 0.6 比例，默认 60 时为 36；宽屏取原值', () => {
-    const prefs = { nodeSeparation: 60, fontSize: 11 };
+    const prefs = { nodeSeparation: 60, fontSize: 11, labelDensity: 12 };
     expect(prefSeparation(479, prefs)).toBe(36);
     expect(prefSeparation(480, prefs)).toBe(60);
-    expect(prefSeparation(390, { nodeSeparation: 90, fontSize: 11 })).toBe(54);
+    expect(prefSeparation(390, { nodeSeparation: 90, fontSize: 11, labelDensity: 12 })).toBe(54);
+  });
+
+  it('#656 G2 度数优先贪心避让：重叠跳过、远处保留、留出 4px 间距', () => {
+    const result = greedyLabelPlacement([
+      { id: 'a', label: '智能体任务编排', x: 100, y: 100 },
+      { id: 'b', label: '另一个很长的标签', x: 104, y: 102 },
+      { id: 'c', label: '远处标签', x: 400, y: 400 },
+    ], 11);
+    expect(result.visible).toEqual(['a', 'c']);
+    expect(result.skipped).toEqual(['b']);
+
+    // 4px 间距内算重叠，超过则不重叠
+    const tight = greedyLabelPlacement([
+      { id: 'a', label: 'AB', x: 50, y: 50 },
+      { id: 'b', label: 'CD', x: 57, y: 50 },
+    ], 10, 4);
+    expect(tight.visible).toEqual(['a']);
+    const loose = greedyLabelPlacement([
+      { id: 'a', label: 'AB', x: 50, y: 50 },
+      { id: 'b', label: 'CD', x: 80, y: 50 },
+    ], 10, 4);
+    expect(loose.visible).toEqual(['a', 'b']);
   });
 
   it('初始样式表按字号生成节点与连线字体', () => {
@@ -232,10 +254,13 @@ describe('#635 GraphView 画布设置接线', () => {
         .find((b) => b.textContent?.trim() === '大 13')!.click();
     });
 
-    expect(useAppStore.getState().graphPrefs).toEqual({ nodeSeparation: 60, fontSize: 13 });
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60, fontSize: 13, labelDensity: 12,
+    });
     expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
       nodeSeparation: 60,
       fontSize: 13,
+      labelDensity: 12,
     });
     expect(mock.state.styleCalls).toEqual([
       { selector: 'node', decl: { 'font-size': 13 } },
@@ -257,7 +282,9 @@ describe('#635 GraphView 画布设置接线', () => {
         .find((b) => b.textContent?.trim() === '宽松 90')!.click();
     });
 
-    expect(useAppStore.getState().graphPrefs).toEqual({ nodeSeparation: 90, fontSize: 11 });
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 90, fontSize: 11, labelDensity: 12,
+    });
     expect(mock.state.layouts).toEqual([
       { name: 'fcose', animate: false, randomize: true, nodeSeparation: 90 },
     ]);
@@ -274,12 +301,16 @@ describe('#635 GraphView 画布设置接线', () => {
     });
     clickPreset('宽松 90');
     clickPreset('大 13');
-    expect(useAppStore.getState().graphPrefs).toEqual({ nodeSeparation: 90, fontSize: 13 });
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 90, fontSize: 13, labelDensity: 12,
+    });
     clearSignals();
 
     act(() => button('恢复默认值').click());
 
-    expect(useAppStore.getState().graphPrefs).toEqual({ nodeSeparation: 60, fontSize: 11 });
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60, fontSize: 11, labelDensity: 12,
+    });
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
     const pressed = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
       .map((b) => b.textContent?.trim());
@@ -287,6 +318,52 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(mock.state.layouts.some((o) => o.nodeSeparation === 60)).toBe(true);
     expect(mock.state.fits.length).toBeGreaterThan(0);
     expect(mock.state.styleCalls.some((c) => c.decl['font-size'] === 11)).toBe(true);
+  });
+
+  it('#656 G2 标签密度走 #635 偏好持久化，恢复默认与重置视图都回 12', () => {
+    renderView();
+    const panel = openSettings();
+    const input = panel.querySelector<HTMLInputElement>('#graph-label-density')!;
+    const setValue = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    act(() => setValue('8'));
+
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60, fontSize: 11, labelDensity: 8,
+    });
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 60, fontSize: 11, labelDensity: 8,
+    });
+
+    act(() => button('恢复默认值').click());
+    expect(useAppStore.getState().graphPrefs.labelDensity).toBe(12);
+    expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
+    expect(panel.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
+
+    // 重置视图也把密度回收到默认 12
+    const current = container!.querySelector<HTMLInputElement>('#graph-label-density')!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(current, '6');
+      current.dispatchEvent(new Event('input', { bubbles: true }));
+      current.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(useAppStore.getState().graphPrefs.labelDensity).toBe(6);
+    act(() => { container!.querySelector<HTMLButtonElement>('.graph-reset-view')!.click(); });
+    expect(useAppStore.getState().graphPrefs.labelDensity).toBe(12);
+    expect(container!.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
+  });
+
+  it('#657 P2-1 页脚与顶部同口径：不双称「画布」', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const footer = container!.querySelector('.graph-edge-count')!;
+    expect(footer.textContent?.trim()).toBe('当前显示 7 条（去重边）');
+    expect(footer.textContent).not.toContain('画布');
   });
 
   it('窄屏显示实际间距（设 60 时实际 36）', () => {

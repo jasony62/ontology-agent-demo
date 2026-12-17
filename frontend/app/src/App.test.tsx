@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import { useAppStore } from './store/appStore';
 
 /** React 19 的 act 环境标记 */
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,6 +22,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  useAppStore.setState({ openOverflow: null });
   // 冷启动只需要路由正确；接口全部离线，页面照常显示骨架与错误提示。
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
 });
@@ -430,12 +432,60 @@ describe('页头分层（#640 P1-1）', () => {
     const toggle = actions.querySelector<HTMLButtonElement>('.overflow-toggle')!;
     act(() => toggle.click());
     const groups = [...actions.querySelectorAll('.overflow-group-label')];
-    expect(groups.map((node) => node.textContent)).toEqual(['本体文件', '系统']);
+    expect(groups.map((node) => node.textContent)).toEqual(['页面导航', '本体文件', '系统']);
     const labels = [...actions.querySelectorAll('.overflow-panel button, .overflow-panel a')]
       .map((node) => node.textContent);
     for (const label of ['导入', '导出', 'OWL 源码', '重载', 'API 文档', '关于本系统']) {
       expect(labels).toContain(label);
     }
+
+    // #653 A-1：窄屏「更多」内补五对象导航入口，复用 PRIMARY_NAV 并标记当前页
+    const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
+    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '接入']);
+    expect(navItems.map((node) => node.getAttribute('href'))).toEqual([
+      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/access/roster',
+    ]);
+    expect(navItems.filter((node) => node.getAttribute('aria-current') === 'page')
+      .map((node) => node.textContent)).toEqual(['概览']);
+  });
+
+  it('#653 A-1 点击「更多」里的导航项可切页，收起菜单后当前页标记同步', async () => {
+    stubHeaderCalls();
+    await renderAt('#/overview');
+
+    const actions = container!.querySelector('.app-header-actions-layer')!;
+    act(() => actions.querySelector<HTMLButtonElement>('.overflow-toggle')!.click());
+    const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
+    const cqLink = navItems.find((node) => node.textContent === 'CQ')!;
+    expect(cqLink.getAttribute('aria-current')).toBeNull();
+    await act(async () => { cqLink.click(); });
+    await flush();
+
+    expect(window.location.hash).toBe('#/cq');
+    expect(actions.querySelector('.overflow-panel')).toBeNull();
+    act(() => actions.querySelector<HTMLButtonElement>('.overflow-toggle')!.click());
+    expect([...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')]
+      .filter((node) => node.getAttribute('aria-current') === 'page')
+      .map((node) => node.textContent)).toEqual(['CQ']);
+  });
+
+  it('#654 B-3 启动失败提示 8001 端口，完整启动命令收进 ? 详情且不出现 8000', async () => {
+    await renderAt('/');
+
+    const banner = container!.querySelector('.error-banner')!;
+    expect(banner).toBeTruthy();
+    expect(banner.querySelector('.error-banner-text')?.textContent)
+      .toBe('无法连接当前服务，请确认 8001 端口推理服务已启动');
+    expect(banner.textContent).not.toContain('8000');
+    const help = banner.querySelector<HTMLButtonElement>('.cq-help')!;
+    expect(help).toBeTruthy();
+    const helpText = help.getAttribute('aria-label') ?? '';
+    expect(helpText).toContain('完整启动命令');
+    expect(helpText).toContain('make run');
+    expect(helpText).toContain('uvicorn api.main:app');
+    expect(helpText).toContain('--port 8001');
+    expect(helpText).not.toContain('8000');
+    expect(help.querySelector('.cq-help-pop')?.textContent).toContain('完整启动命令');
   });
 
   it('健康状态收成圆点并通过悬浮说明给出连接状态与版本', async () => {

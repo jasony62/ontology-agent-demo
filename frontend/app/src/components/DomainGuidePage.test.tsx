@@ -241,6 +241,16 @@ describe('本体 › 说明（#637）', () => {
     const pointers = container!.querySelector('.ontology-guide-pointers')!;
     expect(pointers.querySelector('a[href="#/ontology/quality"]')?.textContent).toContain('本体 › 质量');
     expect(pointers.querySelector('a[href="#/access/mcp"]')?.textContent).toContain('接入 › MCP 配置');
+    // #654 B-7：迁移指针去掉「04/05/06 问」这类内部编号与设计口吻
+    expect(pointers.textContent).not.toContain('04 问');
+    expect(pointers.textContent).not.toContain('05 问');
+    expect(pointers.textContent).not.toContain('06 问');
+    expect(pointers.textContent).not.toContain('怎么接进去');
+    expect(pointers.textContent).not.toContain('全站唯一一份');
+    expect(text).not.toContain('怎么接进去');
+    expect(text).not.toContain('02 区');
+    expect(text).not.toContain('03 区');
+    expect(pointers.textContent).toContain('当前领域的完整 MCP 配置见');
   });
 });
 

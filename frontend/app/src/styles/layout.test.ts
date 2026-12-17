@@ -94,3 +94,63 @@ describe('五对象首屏与呈现层守卫（#639 / #640 / #641）', () => {
     expect(block).not.toContain('var(--success)');
   });
 });
+
+/** 取出指定断点的全部媒体块并拼接（同名断点可能有多个）。 */
+function mediaBlocks(css: string, width: number): string {
+  const pattern = new RegExp(
+    `@media \\(max-width: ${width}px\\) \\{([\\s\\S]*?)\\n\\}`,
+    'g',
+  );
+  const parts: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(css)) !== null) parts.push(match[1]);
+  return parts.join('\n');
+}
+
+describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
+  it('#653 A-1 宽屏隐藏「更多」内导航，≤900px 显示并满足 44px 触控高度', () => {
+    expect(indexCss).toMatch(
+      /\.overflow-panel \.menu-nav-label,\s*\.overflow-panel \.menu-nav-item \{ display: none; \}/,
+    );
+    expect(indexCss).toMatch(
+      /\.overflow-panel \.overflow-group-label\.menu-nav-first \{[^}]*border-top: 0/,
+    );
+    const narrow = mediaBlocks(indexCss, 900);
+    expect(narrow).toContain('.overflow-panel .menu-nav-label { display: block; }');
+    expect(narrow).toContain('.overflow-panel .menu-nav-item { display: flex; align-items: center; min-height: 44px; }');
+    expect(narrow).toContain('.overflow-panel .menu-nav-item.active');
+  });
+
+  it('#653 A-2 ≤900px 编辑三栏纵向堆叠（nowrap）且面板不裁切', () => {
+    const narrow = mediaBlocks(indexCss, 900);
+    expect(narrow).toContain('.editor-panel { overflow: visible;');
+    expect(narrow).toMatch(/\.editor-body \{[^}]*flex-direction: column;[^}]*flex-wrap: nowrap;/);
+    expect(narrow).toMatch(/\.ef-workspace \{[^}]*overflow-y: visible;/);
+    expect(narrow).toMatch(/\.editor-props-panel \{[^}]*flex-basis: auto;[^}]*overflow-y: visible;/);
+    expect(layoutCss).toContain('@media (max-width: 900px)');
+    expect(mediaBlocks(layoutCss, 900)).toContain('.editor-panel { overflow: visible; }');
+  });
+
+  it('#653 A-3 / #654 B-5 代码块可换行不裁切，≤1000px MCP 双栏改单列、按钮不断字', () => {
+    expect(indexCss).toMatch(/\.code-block \{[^}]*min-width: 0;[^}]*max-width: 100%/);
+    expect(indexCss).toMatch(/\.code-block pre \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
+    expect(indexCss).toMatch(/\.code-copy \{[^}]*white-space: nowrap/);
+    expect(indexCss).toMatch(/\.mcp-config-panel \.btn,\s*\.mcp-config-panel \.mcp-sync-action \{ white-space: nowrap; \}/);
+    const mid = mediaBlocks(indexCss, 1000);
+    expect(mid).toContain('.guide-mcp-grid { grid-template-columns: minmax(0, 1fr); }');
+    expect(mid).toContain('.guide-mcp-grid .guide-card { min-width: 0; }');
+  });
+
+  it('#654 B-1 / B-6 CQ 概览 KPI 与质量四闸在 ≤1200px 改 2×2', () => {
+    expect(indexCss).toMatch(/\.cq-overview-stats \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\); gap: 8px; \}/);
+    const mid = mediaBlocks(indexCss, 1200);
+    expect(mid).toContain('.cq-overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }');
+    expect(mid).toContain('.quality-gates { grid-template-columns: repeat(2, minmax(0, 1fr)); }');
+  });
+
+  it('#654 B-4 问题清单错误态为 flex 行并带可重试按钮样式', () => {
+    expect(indexCss).toContain('.quality-issue-errors { display: flex; flex-direction: column; gap: 6px; }');
+    expect(indexCss).toMatch(/\.quality-issue-errors \.quality-error \{ display: flex;[^}]*flex-wrap: wrap;/);
+    expect(indexCss).toMatch(/\.quality-issue-errors \.quality-error-retry \{[^}]*white-space: nowrap/);
+  });
+});

@@ -97,6 +97,7 @@ from reasoner.protocol import (
     dangling_capabilities,
     entity_schema,
     graph_group_members,
+    graph_layout_config,
     query_handlers,
     supports,
     undeclared_missing,
@@ -1923,6 +1924,8 @@ def domain_guide():
             # 就能知道哪些功能有得看、哪些没得看。
             "health": _ontology_health(current_engine(), examples),
             "graph_groups": graph_group_members(current_adapter()),
+            # #666：领域 config.json 顶层 graph_layout；导入的本体 / 通用模式为空对象。
+            "graph_layout": graph_layout_config(current_adapter()) if domain_mode else {},
             # 示例题参数下拉的真实候选值；框架不解释 params 的键，只提供值域。
             "individuals": _runtime_individuals(current_engine()),
         },

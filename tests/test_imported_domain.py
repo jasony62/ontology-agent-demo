@@ -142,6 +142,8 @@ def test_load_activates_imported_domain_and_guide_uses_real_data(restore_engine)
     assert guide["runtime"]["ontology_display"] == "people.owl"
     assert guide["runtime"]["ontology"].endswith("source.owl")
     assert guide["runtime"]["counts"]["individuals"] == 2
+    # #666：导入的本体没有领域包 config.json，不下发 graph_layout，前端自动推导
+    assert guide["runtime"]["graph_layout"] == {}
     # 领域专属能力不在声明里；通用只读能力逐项有说明
     assert "capability_match" not in guide["runtime"]["declared_capabilities"]
     assert set(guide["runtime"]["declared_capabilities"]) == {

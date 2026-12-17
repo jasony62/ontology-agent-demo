@@ -31,6 +31,7 @@ from reasoner.protocol import (  # noqa: E402
     create_entity,
     dangling_capabilities,
     graph_group_members,
+    graph_layout_config,
     missing_methods,
     normalize_entity_payload,
     query_handlers,
@@ -807,6 +808,32 @@ def test_graph_group_members_empty_when_undeclared():
     """未声明分组不是错误：分组是可选的展示约定，没它照样画图。"""
     adapter = _adapter_with(_FakeEngine([(f"{T}w1", RDF.type, f"{T}Widget")]))
     assert graph_group_members(adapter) == []
+
+
+def test_graph_layout_config_returns_declared_object():
+    """#666：领域在 config.json 顶层声明的 graph_layout 按原样读出。"""
+    layout = {
+        "default_view": "materialized",
+        "profiles": {
+            "materialized": {
+                "strategy": "semantic-layers",
+                "layers": [{"key": "class", "match": {"kind": "class"}}],
+            },
+        },
+    }
+    adapter = _adapter_with(_FakeEngine([]))
+    adapter.c = adapter.c.update(graph_layout=layout)
+    assert graph_layout_config(adapter) == layout
+
+
+def test_graph_layout_config_empty_when_undeclared_or_bad():
+    """未声明 / 适配器无配置 / 取值不是对象都安全返回 {}，交由前端自动推导。"""
+    assert graph_layout_config(_adapter_with(_FakeEngine([]))) == {}
+    assert graph_layout_config(object()) == {}
+
+    adapter = _adapter_with(_FakeEngine([]))
+    adapter.c = adapter.c.update(graph_layout=["not-an-object"])
+    assert graph_layout_config(adapter) == {}
 
 
 def test_graph_export_and_group_members_agree():

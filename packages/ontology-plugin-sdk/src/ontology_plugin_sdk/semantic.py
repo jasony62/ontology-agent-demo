@@ -103,8 +103,10 @@ def load_domain_config(json_path: str | os.PathLike) -> DomainConfig:
 
     文件缺失 / 格式错误直接抛异常（领域包内数据缺失属错误状态，不做静默兜底）。
     JSON 结构：
-        {"semantic": {...}}
+        {"semantic": {...}, "graph_layout": {...}}
     中文标签统一从本体 rdfs:label 读取（reasoner.engine.label），不在此配置。
+    #666：顶层 graph_layout 与 semantic 平级，按原样收进 SemanticConfig，
+    供框架的 graph_layout_config(adapter) 读出并透传到 runtime；声明是可选的。
     """
     with open(json_path, encoding="utf-8") as f:
         raw = json.load(f)
@@ -115,7 +117,14 @@ def load_domain_config(json_path: str | os.PathLike) -> DomainConfig:
     if not isinstance(semantic, Mapping):
         raise ValueError(f"领域配置文件缺少 semantic 块: {json_path}")
 
-    return DomainConfig(config=SemanticConfig(**dict(semantic)))
+    config_data = dict(semantic)
+    graph_layout = raw.get("graph_layout")
+    if graph_layout is not None:
+        if not isinstance(graph_layout, Mapping):
+            raise ValueError(f"领域配置文件 graph_layout 应为 JSON 对象: {json_path}")
+        config_data["graph_layout"] = dict(graph_layout)
+
+    return DomainConfig(config=SemanticConfig(**config_data))
 
 
 @dataclass(frozen=True)

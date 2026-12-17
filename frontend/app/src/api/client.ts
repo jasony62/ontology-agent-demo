@@ -24,6 +24,23 @@ export interface GraphEdge {
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  /** 领域图谱口径统计（#646）：连线与三元组分开报数，不混用单位。 */
+  stats?: GraphStats;
+}
+
+export interface GraphStats {
+  /** 源文件解析断言数（与物化 stats.triples_source 同源） */
+  declared_file?: number;
+  /** 断言图加载数（含运行时夹具） */
+  loaded?: number;
+  asserted_in_graph?: number;
+  /** 去重推理边数（与三元组口径不同） */
+  inferred_edges?: number;
+  /** 推理三元组数 */
+  inferred_triples?: number;
+  total?: number;
+  /** 画布连线数（去重边） */
+  edges?: number;
 }
 
 /**
@@ -45,9 +62,19 @@ export interface GraphGroup {
 }
 
 export interface MaterializedResponse {
-  stats: { triples_asserted: number; triples_materialized: number; inferred_added: number };
+  stats: MaterializedStats;
   asserted: GraphData;
   inferred: GraphData;
+}
+
+export interface MaterializedStats {
+  triples_asserted: number;
+  triples_materialized: number;
+  inferred_added: number;
+  /** #646 统一口径：源文件断言数 / 入图断言数 / 倍数说明 */
+  triples_source?: number;
+  asserted_in_graph?: number;
+  triples_source_note?: string;
 }
 
 /** 单条三元组的结构化证明（GET /api/ontology/proof，形状见 reasoner/proof.py） */
@@ -508,6 +535,9 @@ export interface GuideRuntime {
   counts: {
     triples: number;
     asserted: number;
+    /** #646：断言图加载数（含运行时夹具）与入图断言数（集合交集） */
+    asserted_loaded?: number;
+    asserted_in_graph?: number;
     inferred: number;
     classes: number;
     /** 不含 owl:Thing 的业务类（#130）；旧后端不发时前端按总数显示 */

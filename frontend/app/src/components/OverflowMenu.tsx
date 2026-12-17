@@ -33,7 +33,11 @@ export default function OverflowMenu({
       if (!wrapRef.current?.contains(event.target as Node)) setOpenOverflow(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenOverflow(null);
+      if (event.key !== 'Escape') return;
+      // 弹窗打开时 Esc 归弹窗：先让弹窗关闭并把焦点还给菜单内触发项，
+      // 否则菜单先卸载会让焦点掉到 body。
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      setOpenOverflow(null);
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);

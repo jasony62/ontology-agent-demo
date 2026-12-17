@@ -242,8 +242,10 @@ def test_check_accepts_turtle_ontology_with_owl_suffix(ctl, tmp_path):
     individuals = set(engine.raw.subjects(RDF.type, OWL.NamedIndividual))
     assert evidence["classes"] == len(classes)
     assert evidence["individuals"] == len(individuals)
-    assert evidence["asserted"] == len(engine.raw)
-    assert evidence["inferred"] == len(engine.g) - len(engine.raw)
+    accounting = engine.triple_accounting()
+    assert evidence["asserted"] == accounting["declared_file"]
+    assert evidence["inferred"] == accounting["inferred"]
+    assert accounting["asserted_in_graph"] + accounting["inferred"] == accounting["triples"]
     from domains.diagnostics import TASK_FIXES
     assert "Turtle" in TASK_FIXES["T3"]
 

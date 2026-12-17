@@ -864,7 +864,22 @@ class AgentTaskAdapter:
         for t, a in self.engine.subject_objects(self.c.resolve("assigned_to")):
             edges.append({"source": t, "target": a, "property": self.c.resolve("assigned_to"), "inferred": False})
 
-        return {"classes": classes, "individuals": individuals, "edges": edges}
+        # #646 P0-1：图谱与三元组分开报口径，不把不同单位都叫「三元组」。
+        # declared_file / loaded 对应物化统计（含运行时夹具），inferred_edges 是
+        # 图谱侧的去重边差额口径（与 inferred_triples 不同），total 为三元组总数。
+        accounting = self.engine.triple_accounting()
+        stats = {
+            "declared_file": accounting["asserted_loaded"],
+            "loaded": accounting["declared_file"],
+            "asserted_in_graph": accounting["asserted_in_graph"],
+            "inferred_edges": len(self.engine.g) - len(self.engine.asserted),
+            "inferred_triples": accounting["inferred"],
+            "total": accounting["triples"],
+            "edges": len(edges),
+        }
+        return {
+            "classes": classes, "individuals": individuals, "edges": edges, "stats": stats,
+        }
 
     def _group_row(self, group: str):
         """分组 → 该组的展示字段构造函数。

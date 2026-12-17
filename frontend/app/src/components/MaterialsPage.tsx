@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { marked } from 'marked';
 import { api, ApiError } from '../api/client';
-import { formatLocalTime } from '../lib/time';
+import { formatLocalTime, formatRelativeTime } from '../lib/time';
 import type {
   MaterialItem,
   MaterialReadResponse,
@@ -154,6 +154,8 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
   const [epoch, setEpoch] = useState('');
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
+  const [pendingExtracts, setPendingExtracts] = useState(0);
+  const [extractsTotal, setExtractsTotal] = useState<number | null>(null);
   const [view, setView] = useState<PageView>(() => parsePageView());
   const [selectedId, setSelectedId] = useState<string>(() => parseMaterialHash());
   const [statusFilter, setStatusFilter] = useState<string>(() => parseMaterialStatus());
@@ -210,6 +212,24 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
   useEffect(() => {
     if (view === 'materials') void loadList();
   }, [loadList, view]);
+
+  // 页头「M 条待审原料」：静默读取待审计数，失败不打扰资料阅读。
+  useEffect(() => {
+    if (view !== 'materials') return;
+    let alive = true;
+    api.extractsList({ status: 'raw' })
+      .then((res) => {
+        if (!alive) return;
+        const fromCounts = res.status_counts?.raw;
+        setPendingExtracts(
+          typeof fromCounts === 'number'
+            ? fromCounts
+            : (res.extracts ?? []).filter((item) => item.status === 'raw').length,
+        );
+      })
+      .catch(() => { /* 计数取不到时不显示错误，保持上一次值 */ });
+    return () => { alive = false; };
+  }, [view, listLoading, contentRev]);
 
   // #materials/{file_id} 与 #materials/extracts 深链：冷启动由初始 state 解析；
   // 页内点击建议里的深链 / 视图切换走 hashchange 或本地切换。
@@ -520,30 +540,49 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
   const busy = busyAction !== '' || uploading;
   const currentDomainId = domain || domainId || '';
   const currentDomainName = domainName && currentDomainId === domainId ? domainName : undefined;
+  const hasMaterials = view === 'extracts' ? (extractsTotal ?? 0) > 0 : items.length > 0;
 
   return (
     <section className="materials-page" aria-label="资料管理">
       <PageHeader
         className="materials-head"
-        title={view === 'extracts' ? '原料审核' : '资料'}
+        title={view === 'extracts' ? '原料审核' : '资料库'}
         domainName={domainName || currentDomainId}
         breadcrumbs={view === 'extracts'
           ? [{ label: '资料', hash: '#/materials' }, { label: '原料审核' }]
           : selectedId
             ? [{ label: '资料', hash: '#/materials' }, { label: selectedId }]
             : [{ label: '资料' }]}
-        subtitle={(
-          <span>
+        subtitle={view === 'extracts' ? (
+          <span className="materials-subtitle">
+            左侧看原文，右侧看抽取结果；可批量采纳、退回或改判。
+            {' '}
+            <details className="materials-help">
+              <summary aria-label="原料审核术语说明" title="术语说明">?</summary>
+              <div className="materials-help-pop">
+                <p><b>evidence</b>：原料的原文证据摘录，用来在来源资料中定位依据。</p>
+                <p><b>payload</b>：抽取出的结构化字段内容。</p>
+                <p><b>门禁</b>：必须先通过的检查；这里标签只做排序预填，不是门禁。</p>
+                <p><b>留痕</b>：人工处置会写入事件，便于追溯。</p>
+                <p><b>disposition_changed</b>：人工结论与机器建议不一致时记下的改判标记。</p>
+              </div>
+            </details>
+          </span>
+        ) : (
+          <span className="materials-subtitle">
             当前领域 <code>{displayDomain(currentDomainId, currentDomainName)}</code> ·{' '}
-            {view === 'extracts'
-              ? 'evidence 原文 ⇄ payload 左右对照、批量流转与改判'
-              : (
-                <>
-                  资料 {items.length} 份 · 上传 / 删除仅人工操作，
-                  智能体经 MCP 只读（<code>materials_list</code> /{' '}
-                  <code>materials_read</code> / <code>materials_search</code>）。
-                </>
-              )}
+            {items.length} 份资料 · {pendingExtracts} 条待审原料
+            {' '}
+            <details className="materials-help">
+              <summary aria-label="资料页说明" title="资料页说明">?</summary>
+              <div className="materials-help-pop">
+                <p>上传 / 删除仅人工操作，智能体经 MCP 只读。</p>
+                <p>
+                  只读工具：<code>materials_list</code> / <code>materials_read</code> /{' '}
+                  <code>materials_search</code>。
+                </p>
+              </div>
+            </details>
           </span>
         )}
         actions={(
@@ -557,13 +596,15 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                 上传资料
               </button>
             )}
-            <button
-              type="button"
-              className="btn secondary"
-              onClick={() => setPromptsOpen(true)}
-            >
-              提取提示词
-            </button>
+            {hasMaterials && (
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setPromptsOpen(true)}
+              >
+                提取提示词
+              </button>
+            )}
             {view === 'materials' && (
               <button
                 type="button"
@@ -622,7 +663,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
       )}
 
       {view === 'extracts' ? (
-        <ExtractionWorkbench />
+        <ExtractionWorkbench onTotalChange={setExtractsTotal} />
       ) : (
       <div className={`materials-layout${selectedId ? ' has-selection' : ''}`}>
         <aside className="materials-side panel">
@@ -789,21 +830,35 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                     {active ? ` ${active.filename}` : ''}
                   </h3>
                   {active && (
-                    <p className="materials-meta">
-                      {active.format} · {active.track === 'inline' ? 'inline 直读轨' : 'convert 转码轨'} ·{' '}
-                      {statusLabel(active.convert_status)} · {active.chars} 字
-                      {active.created_at ? ` · 上传于 ${formatLocalTime(active.created_at)}` : ''}
-                      {typeof active.size === 'number' ? ` · ${formatSize(active.size)}` : ''}
-                      {active.sha256 && (
-                        <>
-                          {' · '}
-                          <span className="materials-sha" title={active.sha256}>
-                            sha256 {active.sha256.slice(0, 12)}…
+                    <>
+                      <p className="materials-meta materials-meta-primary">
+                        {isMarkdown ? 'Markdown' : active.format} ·{' '}
+                        {active.chars.toLocaleString('en-US')} 字
+                        {typeof active.size === 'number' ? ` · ${formatSize(active.size)}` : ''}
+                        {active.created_at ? ` · 上传于 ${formatRelativeTime(active.created_at)}` : ''}
+                      </p>
+                      <details className="materials-meta-more">
+                        <summary>详情</summary>
+                        <div className="materials-meta-detail">
+                          <span>
+                            {active.format} · {active.track === 'inline' ? 'inline 直读轨' : 'convert 转码轨'} ·{' '}
+                            {statusLabel(active.convert_status)}
                           </span>
-                        </>
-                      )}
-                      {active.tags.length > 0 ? ` · 标签：${active.tags.join('、')}` : ''}
-                    </p>
+                          {active.created_at && (
+                            <span>上传时间：{formatLocalTime(active.created_at)}</span>
+                          )}
+                          {active.sha256 && (
+                            <span className="materials-sha" title={active.sha256}>
+                              sha256 {active.sha256.slice(0, 12)}…
+                            </span>
+                          )}
+                          {active.tags.length > 0 && (
+                            <span>标签：{active.tags.join('、')}</span>
+                          )}
+                          {active.note && <span>{active.note}</span>}
+                        </div>
+                      </details>
+                    </>
                   )}
                 </div>
                 <div className="materials-detail-actions">
@@ -819,35 +874,45 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                         : active.convert_status === 'failed' ? '重试转换' : '重新转换'}
                     </button>
                   )}
-                  {confirmDeleteId === selectedId ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn danger"
-                        disabled={busy}
-                        onClick={() => void handleDelete(selectedId)}
-                      >
-                        {busyAction === 'delete' ? '删除中…' : '确认删除'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        disabled={busyAction === 'delete'}
-                        onClick={() => setConfirmDeleteId(null)}
-                      >
-                        取消
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn danger"
-                      disabled={busy}
-                      onClick={() => setConfirmDeleteId(selectedId)}
+                  <details className="materials-more">
+                    <summary
+                      className="btn secondary materials-more-toggle"
+                      aria-label={`更多操作：${selectedId}`}
                     >
-                      删除
-                    </button>
-                  )}
+                      更多
+                    </summary>
+                    <div className="materials-more-menu">
+                      {confirmDeleteId === selectedId ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn danger"
+                            disabled={busy}
+                            onClick={() => void handleDelete(selectedId)}
+                          >
+                            {busyAction === 'delete' ? '删除中…' : '确认删除'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            disabled={busyAction === 'delete'}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn ghost danger-text"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteId(selectedId)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </details>
                 </div>
               </header>
               {active && (
@@ -892,14 +957,6 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                         }
                       }}
                     />
-                    <button
-                      type="button"
-                      className="btn secondary"
-                      disabled={busy || !tagInput.trim()}
-                      onClick={commitTagInput}
-                    >
-                      {tagEditIndex !== null ? '更新标签' : '添加标签'}
-                    </button>
                     <button
                       type="submit"
                       className="btn secondary"

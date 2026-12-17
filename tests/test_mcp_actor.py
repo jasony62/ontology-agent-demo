@@ -278,10 +278,10 @@ def test_remaining_cq_write_tools_record_actor(ws):
     assert _event("evidence_recorded")["actor"] == "zhengjuguan"
 
     iteration = tools["cq_iteration_write"](
-        business_translation="补一条逆属性", actor="jianmuguan",
+        business_translation="补一条逆属性", actor="jianmoguan",
     )
     assert iteration["ok"] is True
-    assert _event("iteration_started")["actor"] == "jianmuguan"
+    assert _event("iteration_started")["actor"] == "jianmoguan"
 
     removed = tools["cq_case_remove"](case_id="Q1", actor="duanyanguan")
     assert removed["ok"] is True
@@ -297,12 +297,12 @@ def test_advice_submit_records_actor(ws):
         diff={"objectProps": [{"id": "executedBy", "inverseOf": "can_execute"}]},
         source=[{"kind": "text", "ref": "体检：业务派生不足"}],
         why="反向关系缺失",
-        actor="jianmuguan",
+        actor="jianmoguan",
     )
     assert submitted["ok"] is True, submitted
     profile = submitted["proposal"]
-    assert profile["created_by"] == {"type": "agent", "name": "jianmuguan"}
-    assert profile["events"][-1]["actor"] == "jianmuguan"
+    assert profile["created_by"] == {"type": "agent", "name": "jianmoguan"}
+    assert profile["events"][-1]["actor"] == "jianmoguan"
     assert profile["events"][-1]["actor_type"] == "agent"
 
 

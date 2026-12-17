@@ -1179,6 +1179,63 @@ describe('资料页（#622）', () => {
     expect(container!.querySelectorAll('.materials-item')).toHaveLength(3);
   });
 
+  it('资料页页头计数与子标题去重，保存后果信息收进「详情」（#648 P1-5）', async () => {
+    stubMaterials();
+    await renderPage('#materials/mat_0001');
+
+    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料库');
+    const subtitle = container!.querySelector('.materials-subtitle')?.textContent ?? '';
+    expect(subtitle).toContain('2 份资料');
+    expect(subtitle).toContain('1 条待审原料');
+    const primaryMeta = container!.querySelector('.materials-meta-primary')?.textContent ?? '';
+    expect(primaryMeta).toContain('Markdown');
+    expect(primaryMeta).toContain('20 字');
+    expect(primaryMeta).not.toContain('docx');
+    expect(container!.querySelector('.materials-meta-more summary')?.textContent).toBe('详情');
+    expect(container!.querySelector('.materials-meta-more')?.textContent).toContain('docx');
+    // 标签只有一个保存动作：回车加 chip
+    const tagInput = container!.querySelector<HTMLInputElement>('input[aria-label="资料标签"]')!;
+    act(() => {
+      setInputValue(tagInput, '新增');
+      tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(container!.querySelector('.materials-tag-chips')?.textContent).toContain('新增');
+    expect([...container!.querySelectorAll<HTMLButtonElement>('.materials-tags button[type="submit"]')]
+      .map((button) => button.textContent)).toEqual(['保存标签']);
+    // 删除收进「更多」菜单
+    expect(container!.querySelector('.materials-more')?.textContent).toContain('删除');
+  });
+
+  it('原料总数为 0 时给全宽三步空态并隐藏筛选与右栏；筛选为 0 时保留布局并可清除筛选（#648 P1-7）', async () => {
+    stubMaterials({ materials: [], extracts: [] });
+    await renderPage('#materials/extracts');
+    const empty = container!.querySelector('.materials-extracts-empty-full')!;
+    expect(empty).toBeTruthy();
+    expect(empty.textContent).toContain('上传资料');
+    expect(empty.textContent).toContain('智能体抽取');
+    expect(empty.textContent).toContain('人工审核');
+    expect(empty.querySelector('a')?.textContent).toBe('去资料页上传');
+    expect(container!.querySelector('.materials-extracts-head')).toBeNull();
+    expect(container!.querySelector('.materials-extracts-detail')).toBeNull();
+    expect([...container!.querySelectorAll('button')].some((b) => b.textContent === '提取提示词'))
+      .toBe(false);
+
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    stubMaterials();
+    await renderPage('#materials/extracts?status=discarded');
+    const filtered = container!.querySelector('.materials-extracts-filtered-empty')!;
+    expect(filtered.textContent).toContain('当前筛选无结果');
+    expect(container!.querySelector('.materials-extracts-head')).toBeTruthy();
+    expect(container!.querySelector('.materials-extracts-detail')).toBeTruthy();
+    const clear = [...filtered.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '清除筛选')!;
+    await act(async () => { clear.click(); });
+    await flush();
+    expect(window.location.hash).toBe('#/materials/extracts');
+    expect(container!.querySelectorAll('[data-extract-id]').length).toBeGreaterThan(0);
+  });
+
   it('首页徽标深链 #materials/extracts?status=raw 直达待审原料筛选（#632）', async () => {
     const state = stubMaterials();
     await renderPage('#materials/extracts?status=raw');

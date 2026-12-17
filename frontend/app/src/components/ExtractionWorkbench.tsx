@@ -205,8 +205,13 @@ function buildDimensions(item: ExtractionItem): DimensionRow[] {
   ];
 }
 
-export default function ExtractionWorkbench() {
+export default function ExtractionWorkbench({
+  onTotalChange,
+}: {
+  onTotalChange?: (total: number) => void;
+} = {}) {
   const [items, setItems] = useState<ExtractionItem[]>([]);
+  const [total, setTotal] = useState(0);
   const [epoch, setEpoch] = useState('');
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
   const [labelCounts, setLabelCounts] = useState<Record<string, number>>({});
@@ -251,7 +256,9 @@ export default function ExtractionWorkbench() {
         q: query,
         refresh: true,
       });
-      setItems(res.extracts ?? []);
+      const rows = res.extracts ?? [];
+      setItems(rows);
+      setTotal(typeof res.total === 'number' ? res.total : rows.length);
       setEpoch(res.epoch || '');
       setStatusCounts(res.status_counts ?? {});
       setLabelCounts(res.label_counts ?? {});
@@ -265,6 +272,10 @@ export default function ExtractionWorkbench() {
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    if (!loading) onTotalChange?.(total);
+  }, [total, loading, onTotalChange]);
 
   // #632：hashchange 深链（首页徽标 `#materials/extracts?status=raw`）同步状态筛选
   useEffect(() => {
@@ -284,6 +295,17 @@ export default function ExtractionWorkbench() {
       navigate(nextHash, { replace: true });
     }
   }, []);
+
+  const clearFilters = () => {
+    setStatusFilter('');
+    setCategoryFilter('');
+    setQueryInput('');
+    setQuery('');
+    const nextHash = extractsHash('');
+    if (window.location.hash !== nextHash) {
+      navigate(nextHash, { replace: true });
+    }
+  };
 
   // 切条目时清空理由，避免把上一条的处置理由带到下一条。
   useEffect(() => {
@@ -483,16 +505,47 @@ export default function ExtractionWorkbench() {
     scrollToHit();
   }, [scrollToHit, selectedId]);
 
+  const totalZero = !loading && !listError && total === 0;
+  const filteredZero = !loading && !listError && total > 0 && items.length === 0;
+
   return (
     <section className="materials-extracts" aria-label="原料审核工作台">
+      {totalZero ? (
+        <div className="materials-extracts-empty materials-extracts-empty-full" role="status">
+          <h3>还没有原料</h3>
+          <p className="materials-empty">三步开始：上传资料 → 智能体抽取 → 人工审核。</p>
+          <ol className="materials-extracts-steps">
+            <li>
+              <b>上传资料</b>
+              <span>把业务文档放进资料库。</span>
+            </li>
+            <li>
+              <b>智能体抽取</b>
+              <span>智能体读取资料，抽取规则、流程、术语与口径。</span>
+            </li>
+            <li>
+              <b>人工审核</b>
+              <span>在这里采纳、退回或改判抽取结果。</span>
+            </li>
+          </ol>
+          <a className="btn" href="#/materials">去资料页上传</a>
+        </div>
+      ) : (
+      <>
       <header className="materials-extracts-head">
         <p className="materials-meta">
-          共 {items.length} 条
+          共 {total} 条
           {statusCounts.raw ? ` · 待审 ${statusCounts.raw}` : ''}
           {statusCounts.stale ? ` · 已过期 ${statusCounts.stale}` : ''}
-          {' · '}
-          标签仅预填排序，不是门禁；人工可改判并留痕（
-          <code>disposition_changed</code>）。
+          {' '}
+          <details className="materials-help">
+            <summary aria-label="原料审核术语说明" title="术语说明">?</summary>
+            <div className="materials-help-pop">
+              <p><b>evidence</b>：原文证据摘录；<b>payload</b>：结构化的抽取字段。</p>
+              <p><b>门禁</b>：必须通过的硬性检查；标签仅预填排序，不是门禁。</p>
+              <p><b>留痕</b>：人工处置写入事件；<b>disposition_changed</b> 表示人工改判了机器建议。</p>
+            </div>
+          </details>
         </p>
         <button
           type="button"
@@ -675,12 +728,12 @@ export default function ExtractionWorkbench() {
               </button>
             </div>
           )}
-          {!loading && !listError && items.length === 0 && (
-            <div className="materials-extracts-empty">
-              <p className="materials-empty">
-                还没有原料。先上传一份资料，再让智能体抽取，结果会回到这里待审。
-              </p>
-              <a className="btn" href="#/materials">去资料页上传第一份资料</a>
+          {filteredZero && (
+            <div className="materials-extracts-empty materials-extracts-filtered-empty">
+              <p className="materials-empty">当前筛选无结果</p>
+              <button type="button" className="btn secondary" onClick={clearFilters}>
+                清除筛选
+              </button>
             </div>
           )}
           <div className="materials-extracts-list">
@@ -753,8 +806,8 @@ export default function ExtractionWorkbench() {
           {!selectedId ? (
             <p className="materials-empty">
               {items.length === 0
-                ? '还没有可审核的原料。'
-                : '从列表选择一条原料查看 evidence 原文与 payload 左右对照。'}
+                ? '当前筛选无结果，可清除筛选查看全部原料。'
+                : '从列表选择一条原料，左侧看原文，右侧看抽取结果。'}
             </p>
           ) : detailLoading && !detailExtract ? (
             <p className="materials-muted">正在读取原料详情…</p>
@@ -1072,6 +1125,8 @@ export default function ExtractionWorkbench() {
           )}
         </section>
       </div>
+      </>
+      )}
     </section>
   );
 }

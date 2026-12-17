@@ -50,12 +50,12 @@ def test_advice_skipped_is_written_and_read_by_round(ws):
             "reason": "核对 02b 后确认本轮没有建议",
             "evidence_ref": "02b-证据包",
         },
-        "actor": "jianmuguan",
+        "actor": "jianmoguan",
     })
     assert result["ok"] is True, result
     event = read_events(ws)[-1]
     assert event["event"] == "advice_skipped"
-    assert event["actor"] == "jianmuguan"
+    assert event["actor"] == "jianmoguan"
     assert event["content"]["round_id"] == ROUND
     assert event["content"]["reason"] == "核对 02b 后确认本轮没有建议"
 

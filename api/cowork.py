@@ -48,9 +48,10 @@ ROLE_DEFS: list[dict] = [
         "responsibility": "上传 / 整理资料并抽取带证据定位的原料。",
     },
     {
-        "code": "jianmuguan",
+        "code": "jianmoguan",
         "name": "建模官",
-        "aliases": ["jianmuguan", "建模", "建模官"],
+        # jianmuguan 是历史拼写错误，保留为别名以兼容既有 actor 与新老调用方。
+        "aliases": ["jianmoguan", "jianmuguan", "建模", "建模官"],
         "has_agent_card": True,
         "capability_cards": ["modeling-advice", "quality-gates"],
         "responsibility": "按账本与指南提出本体改进建议，走预检与人工裁定。",
@@ -831,7 +832,7 @@ def _agent_third_metric(
             source="extraction_store.stats.status_counts.raw",
             available=bool(extraction_stats),
         )
-    if code == "jianmuguan":
+    if code == "jianmoguan":
         total = int(advice_counts.get("total") or 0)
         applied = int(advice_counts.get("applied") or 0)
         value = round(applied / total, 4) if total > 0 else None

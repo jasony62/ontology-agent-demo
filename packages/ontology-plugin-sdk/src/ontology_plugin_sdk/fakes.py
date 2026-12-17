@@ -61,6 +61,7 @@ class FakeEngine:
         self.NS = Namespace(ns)
         self.g: Graph = graph if graph is not None else Graph()
         self.raw: Graph = self.g            # 不推理，断言图即推理图
+        self.asserted: Graph = self.g       # 无推理产物：断言图与物化图同一张
         self.extensions_dir: str | None = None   # 单文件模式：ABox 不落盘
 
     # ---------------- 读取 ----------------
@@ -132,6 +133,19 @@ class FakeEngine:
                 "direct_parent": local(parent) if parent else None,
             })
         return out
+
+    def triple_accounting(self) -> dict:
+        """与宿主引擎同口径的三元组集合恒等式（#646 P0-1）。"""
+        raw = set(self.raw)
+        asserted = set(self.asserted)
+        materialized = set(self.g)
+        return {
+            "declared_file": len(raw),
+            "asserted_loaded": len(asserted),
+            "asserted_in_graph": len(asserted & materialized),
+            "inferred": len(materialized - asserted),
+            "triples": len(materialized),
+        }
 
     def query_sparql(self, sparql: str) -> list[dict]:
         rows = []

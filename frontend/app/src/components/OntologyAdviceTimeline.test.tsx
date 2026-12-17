@@ -18,7 +18,7 @@ const DETAIL = {
     diff: { objectProps: [{ id: 'executedBy' }] },
     source: [{ kind: 'text', ref: '体检结论', verified: false }],
     events: [
-      { action: 'submit', at: '2026-12-06T10:00:00+00:00', actor_type: 'agent', actor: 'jianmuguan' },
+      { action: 'submit', at: '2026-12-06T10:00:00+00:00', actor_type: 'agent', actor: 'jianmoguan' },
       { action: 'approve_apply', at: '2026-12-06T10:30:00+00:00', actor_type: 'human', actor: 'lianluoguan', note: '预检通过' },
     ],
     preflight: {

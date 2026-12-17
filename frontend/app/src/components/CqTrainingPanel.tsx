@@ -314,16 +314,14 @@ export default function CqTrainingPanel({
   const pendingQuestionCount = round
     ? pendingCases.length
     : summary?.pending_questions ?? 0;
-  const pendingDecisionCount = round
-    ? (resume?.pending_decisions ?? []).length
-    : decisionCounts.pending;
   const gaps = resume?.context_gaps ?? [];
   const evaluation = resume?.evaluation;
   const evaluationFresh = evaluation?.state === 'fresh';
   // 没跑过评估时不能把「未验证」显示成 0%；分母为 0 时显示「—」（#641 P1-11）。
-  const evaluated = Boolean(evaluation?.ran_at)
-    || (evaluation?.state !== undefined && evaluation.state !== 'none')
-    || (summary?.coverage_real ?? resume?.summary?.coverage_real ?? 0) > 0;
+  // #648 P1-10 / #646 P0-2：本轮是否评估只看本轮评估状态，不再拿上一批 coverage_real 冒充本轮。
+  const evaluated = evaluation?.state !== undefined
+    ? evaluation.state !== 'none' && evaluation.state !== ''
+    : Boolean(evaluation?.ran_at);
   const coverageReal = summary?.coverage_real ?? resume?.summary?.coverage_real ?? 0;
   const regressionDenominator = resume?.last_regression
     ? resume.last_regression.total
@@ -539,7 +537,7 @@ export default function CqTrainingPanel({
               <b title={evaluated && !passRateAvailable ? '评估题为 0，分母为 0' : undefined}>
                 {passRateAvailable ? `${Math.round(coverageReal * 100)}%` : '—'}
               </b>
-              <span>回归通过率{evaluated ? '' : ' · 未评估'}</span>
+              <span>本轮通过率{evaluated ? '' : '（尚未评估）'}</span>
             </button>
             {unverifiedCount > 0 && (
               <button
@@ -570,7 +568,7 @@ export default function CqTrainingPanel({
               }}
             >
               <b>{pendingQuestionCount}</b>
-              <span>待裁定题 · {pendingDecisionCount} 条决策</span>
+              <span>待裁定题 {pendingQuestionCount} · 已有决策 {decisionCounts.resolved} 条</span>
             </button>
             <button
               type="button"
@@ -607,11 +605,10 @@ export default function CqTrainingPanel({
               </div>
             )}
           </div>
-          {!summary?.circuit_breaker?.open && pendingCases.length === 0 && (
-            <p className="guide-muted cq-training-normal">
-              流程正常 · 熔断未触发（连续多轮没有进展时才会暂停自动流程）。
-            </p>
-          )}
+          <p className="guide-muted cq-training-normal">
+            熔断说明
+            <HelpTip text="熔断：连续多轮没有进展时才会暂停自动流程，等你处理；当前未触发。" />
+          </p>
 
           {pendingCases.length === 0 && (
           <details className="cq-training-guide">
@@ -785,6 +782,8 @@ export default function CqTrainingPanel({
                       roundPendingIds={round ? roundPendingIds : undefined}
                       authorized={roundAuthorized}
                       onAuthorize={authorizeAll}
+                      roundEvaluated={evaluated}
+                      unverifiedCount={unverifiedCount}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -845,10 +844,14 @@ export default function CqTrainingPanel({
 }
 
 function CaseCard({
-  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onAuthorize, focus = false,
+  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onAuthorize,
+  roundEvaluated = false, unverifiedCount = 0, focus = false,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
+  /** #648 P1-10：本轮是否已经评估；未评估时题卡不显示「可归档」 */
+  roundEvaluated?: boolean;
+  unverifiedCount?: number;
   authorized: boolean;
   onAuthorize?: () => void;
   onSubmit: (decision: CqDecision, payload: {
@@ -906,11 +909,17 @@ function CaseCard({
         </div>
       )}
       {(() => {
-        // #641 P1-11：历史回归结果与本轮交付资格语义分离，不再用同一个「还差」。
+        // #641 P1-11 / #648 P1-10：历史回归结果与本轮交付资格语义分离，不再用同一个「还差」。
         const blockers = item.missing ?? item.blockers ?? [];
         const historyText = item.last_run
           ? `${runStateLabel(item.last_run.state)}${item.last_run.ran_at ? `（${formatTime(item.last_run.ran_at)}）` : ''}`
           : '尚未评估';
+        const historyDate = item.last_run?.ran_at
+          ? formatTime(item.last_run.ran_at).split(' ')[0]
+          : '';
+        const historyPass = item.last_run?.state === 'pass' && historyDate
+          ? `历史 ${historyDate} 通过`
+          : '';
         const deliveryText = item.graduated
           ? '可交付'
           : blockers.length > 0
@@ -918,10 +927,15 @@ function CaseCard({
             : item.graduated === false
               ? '暂不可交付'
               : '—';
+        const roundDeliveryText = roundEvaluated
+          ? deliveryText
+          : `本轮未评估${historyPass
+            ? `（${historyPass}，${unverifiedCount} 题待回归）`
+            : `（${unverifiedCount} 题待回归）`}`;
         return (
           <div className="cq-case-outcome">
             <span className="cq-case-outcome-history">历史是否通过：<b>{historyText}</b></span>
-            <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{deliveryText}</b></span>
+            <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{roundDeliveryText}</b></span>
           </div>
         );
       })()}
@@ -949,7 +963,11 @@ function CaseCard({
           <p>
             {item.stage === 'regression' && item.failure_triggered
               ? '上次评估没通过；看缺口与依据，或等智能体归因。'
-              : STAGE_ACTIONS[item.stage] ?? '—'}
+              : item.stage === 'passed'
+                ? (roundEvaluated
+                  ? '本轮通过，可以归档。'
+                  : `上次 ${item.last_run?.ran_at ? formatTime(item.last_run.ran_at).split(' ')[0] : '—'} 通过；本轮未评估，暂不可归档。`)
+                : STAGE_ACTIONS[item.stage] ?? '—'}
           </p>
           {item.latest_decision && <DecisionSummary decision={item.latest_decision} />}
         </div>

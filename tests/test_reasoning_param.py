@@ -121,7 +121,8 @@ def test_materialized_asserted_includes_session_assertions(restore_engine):
     # 两条会话断言：c1 的类型 + party 边
     assert stats["triples_source"] == base["triples_source"]
     assert stats["triples_asserted"] == base["triples_asserted"] + 2
-    assert stats["inferred_added"] == stats["triples_materialized"] - stats["triples_asserted"]
+    # #646 P0-1：统一集合差口径（BNode 重标识时不能再做 len(g)-len(asserted)）。
+    assert stats["inferred_added"] == stats["triples_materialized"] - stats["asserted_in_graph"]
 
     asserted = client.get("/api/ontology/materialized").json()["asserted"]
     node_ids = {node["id"] for node in asserted["nodes"]}

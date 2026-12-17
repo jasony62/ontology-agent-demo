@@ -161,7 +161,10 @@ describe('训练现场（#198 / #203）', () => {
 
     const text = container!.textContent ?? '';
     expect(text).toContain('训练现场');
-    expect(text).toContain('50%');
+    // #648 P1-10：本轮尚未评估时不拿历史 coverage 冒充通过率
+    expect(text).toContain('本轮通过率（尚未评估）');
+    expect(text).not.toContain('50%');
+    expect(container!.querySelector('.cq-training-stat b')?.textContent).toBe('—');
     expect(text).toContain('待裁定');
     expect(text).toContain('先补齐 1 项缺口');
     expect(text).toContain('补一条归因结论');
@@ -553,8 +556,8 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain('1待裁定题 · 1 条决策');
-    expect(text).toContain('1已裁定题 · 1 条决策');
+    expect(text).toContain('待裁定题 1 · 已有决策 1 条');
+    expect(text).toContain('已裁定题 · 1 条决策');
     expect(container!.querySelectorAll('.cq-case-card')).toHaveLength(2);
 
     const resolvedStat = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-stat')]
@@ -913,7 +916,10 @@ describe('训练现场（#198 / #203）', () => {
     expect(history.textContent).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
     const delivery = card.querySelector('.cq-case-outcome-delivery')!;
     expect(delivery.textContent).toContain('本轮是否可交付');
-    expect(delivery.textContent).toContain('暂不可交付');
+    // #648 P1-10：本轮未评估时不给交付结论，只标注待回归题数
+    expect(delivery.textContent).toContain('本轮未评估');
+    expect(delivery.textContent).toContain('1 题待回归');
+    expect(delivery.textContent).not.toContain('暂不可交付');
   });
 
   it('#641 P1-11 回归通过率分母为 0 时显示「—」而不是 0%', async () => {
@@ -930,7 +936,8 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const stat = container!.querySelector('.cq-training-stat')!;
-    expect(stat.textContent).toContain('回归通过率');
+    expect(stat.textContent).toContain('本轮通过率');
+    expect(stat.textContent).toContain('尚未评估');
     expect(stat.querySelector('b')?.textContent).toBe('—');
     expect(stat.textContent).not.toContain('0%');
   });

@@ -848,7 +848,7 @@ def health():
             "capabilities": _class_count("capability_class"),
             "constraints": _class_count("constraint_class"),
             "assignments": len(getattr(current_adapter(), "assignments", None) or {}),
-            "inferred_triples": len(current_engine().g) - len(current_engine().raw),
+            "inferred_triples": current_engine().triple_accounting()["inferred"],
         },
         "rules": rules,
     }
@@ -1093,10 +1093,13 @@ def _runtime_counts(engine) -> dict:
     给总数，同一页会出现 4 与 3 两个都对却互相矛盾的数字。业务类单列。
     """
     classes = engine.classes()
+    accounting = engine.triple_accounting()
     return {
-        "triples": len(engine.g),
-        "asserted": len(getattr(engine, "raw", engine.g)),
-        "inferred": engine.inference_breakdown()["total"],
+        "triples": accounting["triples"],
+        "asserted": accounting["declared_file"],
+        "asserted_loaded": accounting["asserted_loaded"],
+        "asserted_in_graph": accounting["asserted_in_graph"],
+        "inferred": accounting["inferred"],
         "classes": len(classes),
         "business_classes": sum(1 for item in classes if item["name"] != "Thing"),
         # #121：口径只有一份（引擎），/api/infer、说明页与示例题报同一个数。

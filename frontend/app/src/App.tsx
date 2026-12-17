@@ -56,6 +56,16 @@ function ontologySubtitle(
   return `${filename} · ${version} · ${countText}`;
 }
 
+/** 编辑页页头（#648 P1-4）：与左栏「类层次」同口径，明确 27 / 26 的关系。 */
+function ontologyEditSubtitle(guide: DomainGuide | null): string | null {
+  const counts = guide?.runtime?.counts;
+  if (!counts) return null;
+  const business = counts.business_classes ?? counts.classes;
+  return business !== counts.classes
+    ? `${counts.classes} 类（业务 ${business}，含 owl:Thing）`
+    : `${counts.classes} 类`;
+}
+
 export default function App() {
   const route = useHashRoute();
   const backendOk = useAppStore((s) => s.backendOk);
@@ -448,12 +458,12 @@ export default function App() {
       : tab
   ));
 
-  const accessTitle = route.name === 'access-roster'
-    ? '名册'
+  const accessSubtitle = route.name === 'access-roster'
+    ? '谁在用'
     : route.name === 'access-roles'
-      ? '岗位'
+      ? '七席怎么分工'
       : route.name === 'access-mcp'
-        ? 'MCP 配置'
+        ? '怎么接 · 配置文本全站只在这里渲染一份'
         : '接入';
 
   const mainScroll = route.name !== 'ontology-graph'
@@ -479,7 +489,9 @@ export default function App() {
         title="本体"
         domainName={domainDisplay}
         breadcrumbs={route.breadcrumbs}
-        subtitle={ontologySubtitle(guide, sourceName)}
+        subtitle={route.name === 'ontology-edit'
+          ? ontologyEditSubtitle(guide) ?? ontologySubtitle(guide, sourceName)
+          : ontologySubtitle(guide, sourceName)}
       />
       <ViewTabs
         className="ontology-tabs"
@@ -584,11 +596,7 @@ export default function App() {
         title="接入"
         domainName={domainDisplay}
         breadcrumbs={route.breadcrumbs}
-        subtitle={(
-          <span>
-            {accessTitle} · 只读投影与 MCP 配置；配置文本全站只在「MCP 配置」渲染一份。
-          </span>
-        )}
+        subtitle={<span>{accessSubtitle}</span>}
       />
       <ViewTabs
         className="access-tabs"

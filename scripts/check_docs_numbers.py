@@ -48,11 +48,14 @@ CHECKS = [
     ),
     (
         "docs/manual/01-快速开始.md",
-        r"物化图 (\d+) − 原始断言 (\d+) = (\d+)",
+        r"入图断言 (\d+) \+ 推理 (\d+) = 物化图 (\d+)；源文件声明断言 (\d+)，其中 (\d+) 条",
         lambda h, i, m, s: [
-            (1, "materialized.triples_materialized", s["triples_materialized"]),
-            (2, "materialized.triples_asserted", s["triples_asserted"]),
-            (3, "materialized.inferred_added", s["inferred_added"]),
+            (1, "materialized.asserted_in_graph", s["asserted_in_graph"]),
+            (2, "materialized.inferred_added", s["inferred_added"]),
+            (3, "materialized.triples_materialized", s["triples_materialized"]),
+            (4, "materialized.triples_source", s["triples_source"]),
+            (5, "materialized.bnode_unmapped",
+             s["triples_source"] - s["asserted_in_graph"]),
         ],
     ),
     (

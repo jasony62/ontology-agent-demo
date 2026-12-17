@@ -289,6 +289,7 @@ class EngineProtocol(Protocol):
     NS: Any
     g: Any                 # 推理闭包（含物化产物）
     raw: Any               # 原始断言图（不含推理产物）
+    asserted: Any          # 断言图（源文件 + 会话断言 + 运行时夹具）
     extensions_dir: Any    # 增量目录；None 表示单文件模式（不落盘）
 
     def label(self, iri: Any) -> str: ...
@@ -311,3 +312,5 @@ class EngineProtocol(Protocol):
     def topological_sort(nodes: list, edges: list) -> list: ...
 
     def query_sparql(self, sparql: str) -> list[dict]: ...
+
+    def triple_accounting(self) -> dict: ...

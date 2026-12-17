@@ -1733,8 +1733,9 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
     const trust = container!.querySelector('#guide-trust')!;
     expect(trust.textContent).toContain('对账：领域声明');
-    expect(trust.textContent).toContain('10 条被合并');
-    expect(trust.textContent).toContain('声明 80 + 推出 20 → 去重后 90');
+    expect(trust.textContent).toContain('BNode 重标识未入闭包 10 条');
+    expect(trust.textContent).toContain('入图断言 70 + 推理 20 = 90');
+    expect(trust.textContent).toContain('源文件声明断言 80 条');
   });
 
   it('04 对账的「说明缺失 / 说明多余」方向正确（评审 P1）', () => {

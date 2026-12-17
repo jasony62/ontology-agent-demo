@@ -101,7 +101,7 @@ describe('资料页第四页签（#622）', () => {
     await renderAt('#materials');
 
     expect(container!.querySelector('.materials-page')).toBeTruthy();
-    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料');
+    expect(container!.querySelector('.materials-head h2')?.textContent).toBe('资料库');
     const nav = container!.querySelector('.app-nav')!;
     expect([...nav.querySelectorAll('a')].map((b) => b.textContent)).toContain('资料');
     expect(nav.querySelector('a.active')?.textContent).toBe('资料');

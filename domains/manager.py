@@ -260,6 +260,25 @@ class DomainManager:
     def installed(self) -> list[str]:
         return list(self.settings.installed())
 
+    def installed_details(self) -> list[dict]:
+        """已安装领域的展示名（#640 P1-1）：读 guide.json 顶层 display_name，失败回落包名。"""
+        import json
+
+        out: list[dict] = []
+        for name in self.installed():
+            display = name
+            try:
+                pkg_dir = _package_dir(name, self.settings, self._root)
+                raw = json.loads((Path(pkg_dir) / "guide.json").read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    declared = str(raw.get("display_name") or "").strip()
+                    if declared:
+                        display = declared
+            except Exception:  # noqa: BLE001 —— 枚举展示名不应拖垮领域列表
+                pass
+            out.append({"name": name, "display_name": display})
+        return out
+
     # ------------------------------------------------------------ 当前状态
 
     def current(self) -> DomainHandle:
@@ -376,6 +395,9 @@ class DomainManager:
             "current": self.name,
             "root": str(self.settings.root),
             "installed": self.installed(),
+            # #640 P1-1：领域下拉用后端 display_name（原始 ID 放 title），
+            # 不能只给内部标识。轻量读 guide.json，不加载引擎。
+            "installed_details": self.installed_details(),
             "mode": "domain" if self.in_domain_mode() else "generic",
         }
         out.update(cur.info())

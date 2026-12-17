@@ -267,6 +267,10 @@ def test_api_domains_endpoint(switched_api):
     assert d["current"] == "agent_task"
     assert sorted(d["installed"]) == ["agent_task", "minimal", "onto_playground"]
     assert d["mode"] == "domain"
+    # #640 P1-1：下拉选项带后端展示名，原始 ID 仍在 installed
+    details = {item["name"]: item["display_name"] for item in d["installed_details"]}
+    assert sorted(details) == ["agent_task", "minimal", "onto_playground"]
+    assert details["agent_task"] == "智能体任务编排"
 
 
 def test_api_activate_changes_health_domain(switched_api):

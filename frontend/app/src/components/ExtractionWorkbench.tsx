@@ -676,10 +676,12 @@ export default function ExtractionWorkbench() {
             </div>
           )}
           {!loading && !listError && items.length === 0 && (
-            <p className="materials-empty">
-              还没有原料。先到 <a href="#materials">资料页</a> 上传资料，再让智能体经{' '}
-              <code>ontology_extract</code> 读取、用 <code>extraction_save</code> 保存抽取结果。
-            </p>
+            <div className="materials-extracts-empty">
+              <p className="materials-empty">
+                还没有原料。先上传一份资料，再让智能体抽取，结果会回到这里待审。
+              </p>
+              <a className="btn" href="#/materials">去资料页上传第一份资料</a>
+            </div>
           )}
           <div className="materials-extracts-list">
             {items.map((item) => {

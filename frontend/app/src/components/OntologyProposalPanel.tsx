@@ -116,6 +116,8 @@ export default function OntologyProposalPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showConfig, setShowConfig] = useState(false);
+  // #641 P1-6：五个筛选收成一行三个，其余进「更多筛选」。
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const [roundList, setRoundList] = useState<CqRoundListResponse | null>(null);
   const [roundPanel, setRoundPanel] = useState<'open' | 'close' | null>(null);
@@ -372,7 +374,7 @@ export default function OntologyProposalPanel({
       setRoundDraft('');
       setRoundNote('');
       setRoundBaseline('');
-      setNotice(`已开轮：${data.round_id}。新提交建议会自动挂到这一轮。`);
+      setNotice(`已发起新一轮：${data.round_id}。新提交建议会自动挂到这一轮。`);
       await loadList();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -419,6 +421,16 @@ export default function OntologyProposalPanel({
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const copyMcpInstruction = async () => {
+    const instruction = '请用 MCP 工具生成一条本体改进建议：先调用 ontology_advice_context 读取当前本体与改进要求，再用 ontology_advice_shape 校验形状，最后调用 ontology_advice_submit 提交；我会在「本体 › 改进建议」审核。';
+    try {
+      await navigator.clipboard.writeText(instruction);
+      setNotice('已复制 MCP 指令；粘贴给已接入的智能体即可提交建议。');
+    } catch {
+      setNotice(`复制失败，请手动复制：${instruction}`);
     }
   };
 
@@ -489,7 +501,7 @@ export default function OntologyProposalPanel({
           <span className={`oa-proposal-pill${currentRoundId ? '' : ' muted'}`}>
             {currentRoundId
               ? `改进轮进行中 ${currentRoundId} · ${counts?.pending ?? 0} 条待审`
-              : '未开轮'}
+              : '未发起新一轮'}
           </span>
         </div>
         <div className="oa-proposal-panel-actions">
@@ -506,7 +518,7 @@ export default function OntologyProposalPanel({
             type="button"
             className="btn secondary"
             disabled={busy}
-            title="开一轮图谱改进；轮号留空按当日序号自动分配"
+            title="发起新一轮图谱改进；轮号留空按当日序号自动分配"
             onClick={() => {
               setRoundDraft('');
               setRoundNote('');
@@ -514,14 +526,14 @@ export default function OntologyProposalPanel({
               setRoundPanel('open');
             }}
           >
-            开轮
+            发起新一轮
           </button>
           {currentRoundId && (
             <button
               type="button"
               className="btn secondary"
               disabled={busy}
-              title="先看四条判据预览，再确认收口"
+              title="先看四条判据预览，再确认归档"
               onClick={() => {
                 setRoundPreview(null);
                 setRoundNote('');
@@ -564,7 +576,7 @@ export default function OntologyProposalPanel({
 
       <div className="oa-proposal-body">
         <aside className="oa-proposal-list" aria-label="建议列表">
-          <div className="oa-proposal-filters">
+          <div className="oa-proposal-filters oa-proposal-filters-main">
             <select
               value={review}
               aria-label="审核态筛选"
@@ -574,9 +586,6 @@ export default function OntologyProposalPanel({
               }}
             >
               {REVIEW_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select>
-            <select value={status} aria-label="运营态筛选" onChange={(event) => setStatus(event.target.value)}>
-              {STATUS_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
             <select
               value={category}
@@ -597,28 +606,38 @@ export default function OntologyProposalPanel({
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}
             </select>
-            <select
-              value={roundFilter}
-              aria-label="轮次筛选"
-              onChange={(event) => setRoundFilter(event.target.value)}
+            <button
+              type="button"
+              className="btn link oa-proposal-more-filters"
+              aria-expanded={showMoreFilters}
+              onClick={() => setShowMoreFilters((prev) => !prev)}
             >
-              <option value="">全部轮次</option>
-              <option value="__unassigned__">未归轮</option>
-              {(roundList?.rounds ?? []).map((item) => (
-                <option key={item.round_id} value={item.round_id}>
-                  {item.round_id}
-                  {item.outcome ? ` · ${ROUND_OUTCOME_LABELS[item.outcome] ?? item.outcome}` : ''}
-                </option>
-              ))}
-            </select>
+              {showMoreFilters ? '收起筛选' : '更多筛选'}
+            </button>
           </div>
-
-          {loading && <p className="oa-proposal-muted">加载中…</p>}
-          {empty && (
-            <div className="oa-proposal-empty">
-              <p>还没有建议。主路径是智能体经 MCP 提交；也可以点「＋ 请求提议」登记一条待办。</p>
+          {showMoreFilters && (
+            <div className="oa-proposal-filters oa-proposal-filters-more">
+              <select value={status} aria-label="运营态筛选" onChange={(event) => setStatus(event.target.value)}>
+                {STATUS_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </select>
+              <select
+                value={roundFilter}
+                aria-label="轮次筛选"
+                onChange={(event) => setRoundFilter(event.target.value)}
+              >
+                <option value="">全部轮次</option>
+                <option value="__unassigned__">未归轮</option>
+                {(roundList?.rounds ?? []).map((item) => (
+                  <option key={item.round_id} value={item.round_id}>
+                    {item.round_id}
+                    {item.outcome ? ` · ${ROUND_OUTCOME_LABELS[item.outcome] ?? item.outcome}` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
+
+          {loading && <p className="oa-proposal-muted">加载中…</p>}
 
           {(list?.requests ?? []).map(renderRequest)}
 
@@ -657,6 +676,26 @@ export default function OntologyProposalPanel({
               onConfirmApply={confirmApply}
               onAction={dispose}
             />
+          ) : empty ? (
+            <div className="oa-proposal-empty oa-proposal-empty-detail">
+              <p>还没有建议。主路径是智能体经 MCP 提交；也可以手动登记一条待办。</p>
+              <div className="oa-proposal-empty-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void copyMcpInstruction()}
+                >
+                  让智能体提交建议（复制 MCP 指令）
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={() => setShowRequest(true)}
+                >
+                  手动登记一条
+                </button>
+              </div>
+            </div>
           ) : (
             !loading && <p className="oa-proposal-muted">从左侧选择一条建议查看详情。</p>
           )}
@@ -715,12 +754,12 @@ export default function OntologyProposalPanel({
             className="oa-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="开改进轮"
+            aria-label="发起新一轮改进"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <h2>开一轮图谱改进</h2>
+            <h2>发起新一轮图谱改进</h2>
             <p className="oa-proposal-muted">
-              开轮后新提交的建议会自动挂到这一轮；轮次号留空按当日序号自动分配。
+              发起新一轮后新提交的建议会自动挂到这一轮；轮次号留空按当日序号自动分配。
             </p>
             <label className="field">
               <span>轮次号（留空自动分配）</span>
@@ -751,7 +790,7 @@ export default function OntologyProposalPanel({
             </label>
             <div className="oa-modal-actions">
               <button type="button" className="btn ghost" onClick={() => setRoundPanel(null)}>取消</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => void openRound()}>确认开轮</button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void openRound()}>确认发起新一轮</button>
             </div>
           </div>
         </div>
@@ -767,17 +806,17 @@ export default function OntologyProposalPanel({
             onMouseDown={(event) => event.stopPropagation()}
           >
             <h2>收一轮图谱改进</h2>
-            <p className="oa-proposal-muted">本轮：{currentRoundId}。确认收口前先看判据预览，预览不写任何事件。</p>
+            <p className="oa-proposal-muted">本轮：{currentRoundId}。确认归档前先看判据预览，预览不写任何事件。</p>
             {roundPreviewBusy && <p className="oa-proposal-muted">正在预览判据…</p>}
             {!roundPreviewBusy && roundPreview && (
               <div className="oa-round-preview">
                 <p>
-                  推荐收口：<strong>
+                  推荐归档：<strong>
                     {ROUND_OUTCOME_LABELS[roundPreview.recommended_outcome] ?? roundPreview.recommended_outcome}
                   </strong>
                 </p>
                 {roundPreview.criteria.length === 0 ? (
-                  <p className="oa-proposal-muted">本轮暂无建议，直接收口即可。</p>
+                  <p className="oa-proposal-muted">本轮暂无建议，直接归档即可。</p>
                 ) : (
                   <ul>
                     {roundPreview.criteria.map((item) => (
@@ -797,7 +836,7 @@ export default function OntologyProposalPanel({
               <span>本轮怎么结束</span>
               <select
                 value={roundOutcome}
-                aria-label="收口结论"
+                aria-label="归档结论"
                 onChange={(event) => setRoundOutcome(event.target.value as 'closed' | 'abandoned' | 'carried')}
               >
                 <option value="closed">正常结束（本轮已交付）</option>

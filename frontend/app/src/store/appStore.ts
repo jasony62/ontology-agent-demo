@@ -94,9 +94,9 @@ export const useAppStore = create<AppState>((set) => ({
   sourceXml: '',
   sourceName: '',
   sourceFormat: 'xml',
-  // 首页首屏默认「推理新增」（#634 复评）：先给可读的推理结论，而不是 137 条线团；
-  // 三档视图同源于一次 materialized 请求，切换无加载时序差异，横幅可一键切回全貌。
-  viewMode: 'diff',
+  // #640 P1-4：画布默认「推理全貌」（materialized）——#634 的首页统计口径保持不变，
+  // 但 diff 态首屏绿色虚线铺满、标签难读；三档视图与切换按钮全部保留。
+  viewMode: 'materialized',
   syncedToBackend: false,
   error: null,
   notice: null,

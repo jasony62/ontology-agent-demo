@@ -210,7 +210,7 @@ describe('接入 › MCP 配置（#637 全站唯一完整配置）', () => {
     expect(card.textContent).toContain('REST：只读能力查询端点');
     expect(card.textContent).toContain('MCP 当前领域：imported');
     expect(card.textContent).toContain('工具 15 个');
-    expect(card.textContent).toContain('与页面不一致（页面为 agent_task）');
+    expect(card.textContent).toContain('MCP 仍指向 imported，页面是 智能体任务编排（agent_task）');
 
     const fullConfigButtons = [...container!.querySelectorAll('button')]
       .filter((button) => button.getAttribute('aria-label') === '复制MCP 客户端完整配置');

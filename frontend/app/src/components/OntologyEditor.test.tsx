@@ -190,20 +190,25 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     return hit;
   }
 
-  it('两个按钮文案指向本体文件，加载态不再出现「保存中…」', () => {
+  it('#641 P1-7 两个按钮为主次动作，加载态不再出现「保存中…」', () => {
     render();
-    expect(toolbarButton('生成新本体文件')).toBeTruthy();
-    expect(toolbarButton('覆盖当前本体文件')).toBeTruthy();
+    expect(toolbarButton('生成新文件')).toBeTruthy();
+    expect(toolbarButton('覆盖当前文件')).toBeTruthy();
     expect(container!.textContent).not.toContain('另存为新本体');
     expect(container!.textContent).not.toContain('保存中…');
+    // 右侧属性面板与类数量口径（业务类 + owl:Thing）
+    const props = container!.querySelector('.editor-props-panel')!;
+    expect(props).toBeTruthy();
+    expect(props.textContent).toContain('属性面板');
+    expect(props.textContent).toContain('类数量');
   });
 
   it('#128 导入的本体是只读副本：两个保存入口置灰并给出原因', () => {
     act(() => useAppStore.setState({ ontologyMode: 'imported' }));
     render();
 
-    const saveNew = toolbarButton('生成新本体文件');
-    const overwrite = toolbarButton('覆盖当前本体文件');
+    const saveNew = toolbarButton('生成新文件');
+    const overwrite = toolbarButton('覆盖当前文件');
     expect(saveNew.disabled).toBe(true);
     expect(overwrite.disabled).toBe(true);
     expect(saveNew.title).toContain('只读副本');
@@ -217,7 +222,7 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     vi.stubGlobal('fetch', fetchSpy);
     render();
 
-    click(toolbarButton('覆盖当前本体文件'));
+    click(toolbarButton('覆盖当前文件'));
 
     const dialog = container!.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
@@ -247,11 +252,11 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     });
     render();
 
-    click(toolbarButton('覆盖当前本体文件'));
+    click(toolbarButton('覆盖当前文件'));
     expect(container!.querySelector('[role="dialog"]')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    click(toolbarButton('生成新本体文件'));
+    click(toolbarButton('生成新文件'));
     expect(container!.querySelector('[role="dialog"]')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('项校验错误');
@@ -267,7 +272,7 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     vi.stubGlobal('fetch', fetchSpy);
     render();
 
-    click(toolbarButton('覆盖当前本体文件'));
+    click(toolbarButton('覆盖当前文件'));
     const confirm = [...container!.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
       .find((b) => b.textContent?.includes('确认覆盖'))!;
     await act(async () => {
@@ -308,13 +313,13 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     vi.stubGlobal('fetch', fetchSpy);
     render();
 
-    click(toolbarButton('生成新本体文件'));
+    click(toolbarButton('生成新文件'));
     // 覆盖 saveModel → source 两段异步链，等一个宏任务把微任务队列排空
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(container!.textContent).toContain('已保存（生成新本体文件）');
+    expect(container!.textContent).toContain('已保存（生成新文件）');
     expect(container!.textContent).not.toContain('另存');
   });
 });

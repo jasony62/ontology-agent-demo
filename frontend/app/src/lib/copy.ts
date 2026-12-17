@@ -9,7 +9,7 @@ export const ACTION_COPY = {
   submitAdvice: '提交建议',
   adopt: '采纳',
   reject: '驳回',
-  openRound: '开轮',
+  openRound: '发起新一轮',
   closeRound: '收轮',
   batchDispose: '批量处置',
   upload: '上传资料',
@@ -23,6 +23,19 @@ export const ACTION_COPY = {
   delete: '删除',
   copy: '复制',
   backToOverview: '返回概览',
+} as const;
+
+/**
+ * 术语别名（#641 P2）：界面显示统一用右侧新词，旧词只在代码/历史数据里出现。
+ * 别名索引保留：替换只改展示，不改事件名、接口字段或文件键。
+ */
+export const TERM_ALIASES = {
+  落账: '记录',
+  开轮: '发起评估',
+  穷举: '覆盖',
+  收口: '归档',
+  未归因: '未归属',
+  锚点: '定位证据',
 } as const;
 
 /** 统一口径展示名：三处新增来源不混用「推理新增」。 */

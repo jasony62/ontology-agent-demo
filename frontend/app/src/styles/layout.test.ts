@@ -76,3 +76,21 @@ describe('页头收口阈值（#517）', () => {
     expect(block).not.toContain('.header-actions');
   });
 });
+
+describe('五对象首屏与呈现层守卫（#639 / #640 / #641）', () => {
+  it('滚动页子项不被压缩，Tabs 有最小高度', () => {
+    expect(indexCss).toMatch(/\.app-main--scroll > \* \{[^}]*flex: 0 0 auto/);
+    expect(indexCss).toMatch(/\.view-tabs \{[^}]*flex: none;[^}]*min-height: 38px/);
+  });
+
+  it('概览能力地图固定表格布局，待办为 44px 状态条', () => {
+    expect(indexCss).toMatch(/\.home-map-table \{[^}]*table-layout: fixed/);
+    expect(indexCss).toMatch(/\.home-status \{[^}]*min-height: 44px/);
+  });
+
+  it('质量闸门「已接入」用中性灰，不冒充绿色通过', () => {
+    const block = indexCss.match(/\.quality-gate-status\.is-verified \{([^}]*)\}/)?.[1] ?? '';
+    expect(block).toContain('var(--heading)');
+    expect(block).not.toContain('var(--success)');
+  });
+});

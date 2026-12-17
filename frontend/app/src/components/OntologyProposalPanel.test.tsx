@@ -60,6 +60,7 @@ interface RequestItem {
 interface StubOptions {
   preflight?: typeof PASS_PREFLIGHT | typeof FAIL_PREFLIGHT;
   startRound?: string;
+  empty?: boolean;
 }
 
 function stubFetch(options: StubOptions = {}) {
@@ -122,6 +123,19 @@ function stubFetch(options: StubOptions = {}) {
       withdrawn: requests.filter((item) => item.status === 'withdrawn').length,
       total: requests.length,
     };
+    if (options.empty) {
+      return {
+        ontology_id: 'agent_task',
+        counts: {
+          none: 0, pending: 0, approved: 0, rejected: 0,
+          total: 0, applied: 0,
+          requests: { pending: 0, answered: 0, withdrawn: 0, total: 0 },
+        },
+        proposals: [],
+        requests: [],
+        updated_at: null,
+      };
+    }
     return {
       ontology_id: 'agent_task',
       counts: {
@@ -445,7 +459,7 @@ describe('OntologyProposalPanel', () => {
     expect(text).toContain('IR-20261208-01');
   });
 
-  it('面板头部显示当前轮；收轮前预览四条判据，确认后回落「未开轮」', async () => {
+  it('面板头部显示当前轮；收轮前预览四条判据，确认后回落「未发起新一轮」', async () => {
     const stub = stubFetch();
     await act(async () => {
       root.render(<OntologyProposalPanel />);
@@ -453,7 +467,9 @@ describe('OntologyProposalPanel', () => {
     await flush();
     expect(container.textContent).toContain('改进轮进行中 IR-20261208-01');
 
-    await act(async () => { button('收轮')?.click(); });
+    const closeBtn = button('收轮')!;
+    expect(closeBtn.getAttribute('title')).toContain('先看四条判据预览，再确认归档');
+    await act(async () => { closeBtn.click(); });
     await flush();
     const previewCall = stub.calls.find((call) =>
       call.url.includes('/advice/rounds/preview'));
@@ -466,22 +482,22 @@ describe('OntologyProposalPanel', () => {
 
     await act(async () => { button('确认收轮')?.click(); });
     await flush();
-    expect(container.textContent).toContain('未开轮');
+    expect(container.textContent).toContain('未发起新一轮');
   });
 
-  it('开轮成功后头部从「未开轮」更新为当前轮', async () => {
+  it('发起新一轮成功后头部从未发起更新为当前轮', async () => {
     stubFetch({ startRound: '' });
     await act(async () => {
       root.render(<OntologyProposalPanel />);
     });
     await flush();
-    expect(container.textContent).toContain('未开轮');
+    expect(container.textContent).toContain('未发起新一轮');
 
-    await act(async () => { button('开轮')?.click(); });
+    await act(async () => { button('发起新一轮')?.click(); });
     await flush();
     const roundInput = container.querySelector('input[aria-label="轮次号"]') as HTMLInputElement;
     await setInput(roundInput, 'IR-20261208-09');
-    await act(async () => { button('确认开轮')?.click(); });
+    await act(async () => { button('确认发起新一轮')?.click(); });
     await flush();
     expect(container.textContent).toContain('改进轮进行中 IR-20261208-09');
   });
@@ -501,5 +517,46 @@ describe('OntologyProposalPanel', () => {
     await flush();
     const disposed = stub.calls.find((call) => call.url.endsWith('/advice/P1/disposition'));
     expect(disposed?.body).toMatchObject({ action: 'defer', round_id: 'IR-20261208-01' });
+  });
+
+  it('#641 P1-6 三个主筛选常驻，运营态与轮次收进「更多筛选」', async () => {
+    stubFetch();
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+    const main = container.querySelector('.oa-proposal-filters-main')!;
+    expect(main.querySelectorAll('select')).toHaveLength(3);
+    expect(main.querySelector('select[aria-label="审核态筛选"]')).toBeTruthy();
+    expect(main.querySelector('select[aria-label="类别筛选"]')).toBeTruthy();
+    expect(main.querySelector('select[aria-label="请求状态筛选"]')).toBeTruthy();
+    expect(container.querySelector('select[aria-label="运营态筛选"]')).toBeNull();
+    expect(container.querySelector('select[aria-label="轮次筛选"]')).toBeNull();
+
+    await act(async () => { button('更多筛选')?.click(); });
+    expect(container.querySelector('select[aria-label="运营态筛选"]')).toBeTruthy();
+    expect(container.querySelector('select[aria-label="轮次筛选"]')).toBeTruthy();
+    expect(button('收起筛选')).toBeTruthy();
+  });
+
+  it('#641 P1-6 无建议时详情区居中给智能体提交与手动登记两条路径', async () => {
+    stubFetch({ empty: true });
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await act(async () => {
+      root.render(<OntologyProposalPanel />);
+    });
+    await flush();
+    const empty = container.querySelector('.oa-proposal-empty-detail')!;
+    expect(empty).toBeTruthy();
+    const copy = button('让智能体提交建议（复制 MCP 指令）')!;
+    expect(copy).toBeTruthy();
+    expect(button('手动登记一条')).toBeTruthy();
+    await act(async () => { copy.click(); });
+    expect(writeText).toHaveBeenCalled();
+    const copied = String(writeText.mock.calls[0][0]);
+    expect(copied).toContain('ontology_advice_context');
+    expect(copied).toContain('ontology_advice_shape');
+    expect(copied).toContain('ontology_advice_submit');
   });
 });

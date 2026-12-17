@@ -103,9 +103,8 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
     selector: 'node',
     style: {
       'background-color': 'data(color)',
-      // 标签默认不常显：类保留名字（读者靠它认图），个体只在悬停/选中/放大后出现。
-      // 137 条边 + 55 个常显标签挤在一起时，读图的第一眼是"字压字"。
-      label: '',
+      // #640 P1-4：节点标签默认开（首屏可读）；边标签默认关，悬停/选中才出现。
+      label: 'data(label)',
       'text-valign': 'bottom',
       'text-halign': 'center',
       color: '#33455f',
@@ -503,7 +502,7 @@ export default function GraphView({
       const zoom = cy.zoom();
       const narrow = cy.width() < 480;
       cy.nodes().toggleClass('zoom-near', zoom >= 1.1 && !narrow);
-      cy.nodes().toggleClass('zoom-far', zoom < 0.75 || narrow);
+      cy.nodes().toggleClass('zoom-far', zoom < 0.45 || narrow);
     };
     cy.on('zoom', apply);
     apply();
@@ -533,7 +532,7 @@ export default function GraphView({
       setCanvasWidth(cy.width());
       const narrow = cy.width() < 480;
       cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
-      cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.75 || narrow);
+      cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
       cy.nodes().toggleClass('compact', narrow);
       // 分栏变窄后选中节点可能已经滑出视口：只把「看不见的」拉回中央，
       // 不打断用户正在看的位置
@@ -634,7 +633,7 @@ export default function GraphView({
     cy.edges().toggleClass('show-label', edgeLabelsRef.current);
     const narrow = cy.width() < 480;
     cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.1 && !narrow);
-    cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.75 || narrow);
+    cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
   }, [viewMode, asserted, inferred, groupView, issueLevels]);
 
   // 淡化只有一个出口：#379 起 SPARQL 命中与选中 / 图例聚焦共用 applyGraphDim，

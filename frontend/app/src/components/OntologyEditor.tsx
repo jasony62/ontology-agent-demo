@@ -8,6 +8,7 @@ import { PROPERTY_CHARACTERISTICS, XSD_DATATYPES } from '../data/editModel';
 import type { EditModel, EditModelAssertion } from '../data/editModel';
 import { validateEditModel } from '../data/validateEditModel';
 import { nextUniqueNumberedId } from '../data/sketch';
+import { classCountLabel } from '../lib/format';
 
 /** 通用小部件：带标签的输入行 */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -354,7 +355,7 @@ export default function OntologyEditor() {
       const dropped = res.dropped_axioms ?? [];
       const inverseImpact = res.inverse_impact?.inferred_triples ?? 0;
       setNotice(
-        `已保存（${mode === 'overwrite' ? '覆盖当前本体文件' : '生成新本体文件'}）：${res.filename} · 三元组 ${res.stats.triples_before} → ${res.stats.triples_after}（推理新增 ${res.stats.inferred_added}）`
+        `已保存（${mode === 'overwrite' ? '覆盖当前文件' : '生成新文件'}）：${res.filename} · 三元组 ${res.stats.triples_before} → ${res.stats.triples_after}（推理新增 ${res.stats.inferred_added}）`
         + (dropped.length > 0 ? ` · 因删除实体一并裁掉 ${dropped.length} 条互斥公理` : '')
         + (inverseImpact > 0 ? ` · 本次改动影响 ${inverseImpact} 条既有推理结论` : ''),
       );
@@ -442,11 +443,11 @@ export default function OntologyEditor() {
               onChange={(e) => setFilename(e.target.value)}
               title="生成的文件名（默认 本体名-edited.owl）"
             />
-            <button className="btn" onClick={() => save('new')} disabled={saving || loading || readOnly} title={readOnly ? '导入的本体为只读副本，编辑请先导出' : undefined}>
-              {saving ? '写入中…' : '生成新本体文件'}
+            <button className="btn" onClick={() => save('new')} disabled={saving || loading || readOnly} title={readOnly ? '导入的本体为只读副本，编辑请先导出' : '主操作：写入 data/uploads/ 并进入通用模式，不改当前领域文件'}>
+              {saving ? '写入中…' : '生成新文件'}
             </button>
-            <button className="btn danger" onClick={() => save('overwrite')} disabled={saving || loading || readOnly} title={readOnly ? '导入的本体为只读副本，不能覆盖原文件' : undefined}>
-              {saving ? '写入中…' : '覆盖当前本体文件'}
+            <button className="btn secondary danger-text" onClick={() => save('overwrite')} disabled={saving || loading || readOnly} title={readOnly ? '导入的本体为只读副本，不能覆盖原文件' : '次级危险动作：覆盖当前文件（需二次确认）'}>
+              {saving ? '写入中…' : '覆盖当前文件'}
             </button>
             {savedFilename && (
               <a className="download-link" href={api.downloadUrl(savedFilename)} download={savedFilename}>
@@ -831,6 +832,21 @@ export default function OntologyEditor() {
             + 新增{activeLabel}
           </button>
         </section>
+
+        <aside className="editor-props-panel" aria-label="属性面板">
+          <h4>属性面板</h4>
+          <dl className="editor-props-dl">
+            <div><dt>当前分类</dt><dd>{activeLabel}</dd></div>
+            <div><dt>类数量</dt><dd title="类计数含 owl:Thing 兜底根">{classCountLabel(
+              model.classes.filter((c) => c.id !== 'owl:Thing' && !c.id.endsWith('#owl:Thing')).length,
+              model.classes.length,
+            )}</dd></div>
+            <div><dt>对象属性</dt><dd>{model.objectProps.length}</dd></div>
+            <div><dt>数据属性</dt><dd>{model.dataProps.length}</dd></div>
+            <div><dt>实例</dt><dd>{model.individuals.length}</dd></div>
+          </dl>
+          <p className="ef-field-hint">展开左侧节点即可在此维护类与属性；树限定 760px，右侧属性面板常驻。</p>
+        </aside>
       </div>
 
       <div className="editor-footnote">
@@ -878,7 +894,7 @@ export default function OntologyEditor() {
               </li>
             </ol>
             <p className="overwrite-confirm-compare">
-              只想留一份改动、不动系统当前文件？请用「生成新本体文件」——它写到 data/uploads/
+              只想留一份改动、不动系统当前文件？请用「生成新文件」——它写到 data/uploads/
               并进入通用模式，但服务重启后不会自动成为当前本体。
             </p>
             <div className="actions">

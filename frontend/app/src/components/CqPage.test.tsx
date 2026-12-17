@@ -481,7 +481,7 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const openButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '开轮')!;
+      .find((button) => button.textContent === '发起新一轮')!;
     act(() => openButton.click());
     const openForm = container!.querySelector('.cq-round-form')!;
     const openInput = openForm.querySelector<HTMLInputElement>('input')!;
@@ -491,7 +491,7 @@ describe('CQ 集页（#151 / #203）', () => {
       openInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const confirmOpen = [...openForm.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '确认开轮')!;
+      .find((button) => button.textContent === '确认发起新一轮')!;
     await act(async () => { confirmOpen.click(); });
     await flush();
 
@@ -562,7 +562,7 @@ describe('CQ 集页（#151 / #203）', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '跑一轮评估')!;
+      .find((button) => button.textContent === '发起评估')!;
     await act(async () => { run.click(); });
     await flush();
     await settleConfirm(container!);
@@ -574,7 +574,7 @@ describe('CQ 集页（#151 / #203）', () => {
       .toBe('R01-MVP-20261204');
   });
 
-  it('没有开轮记录时明确显示「当前未开轮」（#466）', async () => {
+  it('没有开轮记录时明确显示「当前未发起新一轮」（#466）', async () => {
     stubFetch(SET, LOCATE, {
       rounds: { ontology_id: 'ws-1', current_round: '', rounds: [] },
     });
@@ -582,7 +582,7 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const bar = container!.querySelector('.cq-round-bar')!;
-    expect(bar.textContent).toContain('当前未开轮');
+    expect(bar.textContent).toContain('当前未发起新一轮');
     expect([...bar.querySelectorAll<HTMLButtonElement>('button')]
       .some((button) => button.textContent === '收轮')).toBe(false);
   });
@@ -687,7 +687,9 @@ describe('CQ 集页（#151 / #203）', () => {
     const wait = container!.querySelector('.cq-waiting')!;
     expect(wait.textContent).toContain('等待中');
     expect(wait.textContent).toContain('生成候选题');
-    expect(wait.textContent).toContain('已等待 9 小时');
+    expect(wait.textContent).toContain('请求于');
+    expect(wait.textContent).toContain('9 小时前');
+    expect(wait.textContent).not.toContain('已等待');
 
     const urge = [...wait.querySelectorAll<HTMLButtonElement>('button')]
       .find((btn) => btn.textContent === '催一下')!;
@@ -864,6 +866,7 @@ describe('CQ 集页（#151 / #203）', () => {
 
     const buttons = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .map((btn) => btn.textContent);
+    expect(buttons).not.toContain('发起评估');
     expect(buttons).not.toContain('跑一轮评估');
     expect(buttons).not.toContain('重新验证');
     const delivery = container!.querySelector('.cq-delivery')!;
@@ -887,11 +890,12 @@ describe('CQ 集页（#151 / #203）', () => {
     const delivery = container!.querySelector('.cq-delivery')!;
     expect(delivery.textContent).toContain('评估可能过期');
     // #303：判定条只留文字指引，评估入口唯一在工具栏
-    expect(delivery.querySelector('.cq-delivery-note')?.getAttribute('title')).toContain('去工具栏「跑一轮评估」重新验证');
+    expect(delivery.querySelector('.cq-delivery-note')?.getAttribute('title')).toContain('去页头「发起评估」重新验证');
     expect([...delivery.querySelectorAll('button')]
       .some((btn) => btn.textContent === '重新验证')).toBe(false);
-    expect([...container!.querySelectorAll<HTMLButtonElement>('.cq-tool-group.writes button')]
-      .some((btn) => btn.textContent === '跑一轮评估')).toBe(true);
+    const head = container!.querySelector('.cq-head')!;
+    expect([...head.querySelectorAll<HTMLButtonElement>('button')]
+      .some((btn) => btn.textContent === '发起评估')).toBe(true);
   });
 
   it('四槽位：判定在上、漏斗在中、列表在主体、元信息折叠（#294）', async () => {
@@ -1169,7 +1173,7 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(gapStat).toBeUndefined();
 
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((btn) => btn.textContent === '跑一轮评估')!;
+      .find((btn) => btn.textContent === '发起评估')!;
     // #333：前端不再比后端更严——待审核题照常参与回归。
     expect(run.disabled).toBe(false);
     expect(container!.textContent).toContain('待审核 1（仍会参与评估）');
@@ -1317,7 +1321,7 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '跑一轮评估')!;
+      .find((button) => button.textContent === '发起评估')!;
     await act(async () => { run.click(); });
     await flush();
 
@@ -1337,7 +1341,7 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent === '跑一轮评估')!;
+      .find((button) => button.textContent === '发起评估')!;
     await act(async () => { run.click(); });
     await flush();
     await settleConfirm(container!, '取消');
@@ -1477,8 +1481,9 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const meta = container!.querySelector('.cq-meta')!.textContent ?? '';
-    expect(meta).toMatch(/更新于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    expect(meta).toMatch(/题集更新于 \d{2}-\d{2} \d{2}:\d{2}/);
     expect(meta).not.toContain('T00:');
+    expect(meta).not.toContain('+00:00');
   });
 
   it('术语说明可展开，覆盖首屏行话（#233）', async () => {
@@ -1744,9 +1749,11 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(byText('请求智能体生成候选题')).toHaveLength(1);
     expect(container!.querySelector('.cq-delivery')!
       .contains(byText('请求智能体生成候选题')[0])).toBe(true);
-    expect(byText('跑一轮评估')).toHaveLength(1);
-    expect(container!.querySelector('.cq-tool-group.writes')!
-      .contains(byText('跑一轮评估')[0])).toBe(true);
+    expect(byText('发起评估')).toHaveLength(1);
+    expect(container!.querySelector('.cq-head')!
+      .contains(byText('发起评估')[0])).toBe(true);
+    expect(container!.querySelector('.cq-delivery')!
+      .contains(byText('发起评估')[0])).toBe(false);
     // 导出评审包只剩下拉里的一项，判定条不再有独立按钮
     const exportLinks = [...container!.querySelectorAll<HTMLAnchorElement>('a')]
       .filter((link) => link.textContent?.includes('评审包（Markdown）'));
@@ -2101,7 +2108,7 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(container!.textContent).not.toContain('单题回归');
     const scope = container!.querySelector('.cq-run-scope')!.textContent ?? '';
     expect(scope).toContain('不改变题目状态');
-    expect(scope).toContain('请跑一轮评估');
+    expect(scope).toContain('请发起评估');
 
     // 「定位证据」在验证组之后（下移），不再横在断言与单题验证之间。
     expect(container!.textContent!.indexOf('定位证据')).toBeGreaterThan(lastRun);
@@ -2159,9 +2166,9 @@ describe('CQ 三视图（#389）', () => {
     expect(overview!.textContent).toContain('未达交付线');
     const stats = [...overview!.querySelectorAll('.cq-overview-stat')];
     expect(stats.map((node) => node.querySelector('span')?.textContent))
-      .toEqual(['待裁定', '未对上本体', '回归未通过']);
-    expect(stats[0].querySelector('b')?.textContent).toBe('0');
-    expect(stats[1].querySelector('b')?.textContent).toBe('1');
+      .toEqual(['题量', '待裁定', '未对上本体', '上次回归通过率']);
+    expect(stats.map((node) => node.querySelector('b')?.textContent))
+      .toEqual(['2', '0', '1', '—']);
     // 概览不承载漏斗 / 题目列表
     expect(container!.querySelector('.cq-funnel')).toBeNull();
     expect(container!.querySelector('.cq-list')).toBeNull();

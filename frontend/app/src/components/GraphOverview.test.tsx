@@ -83,7 +83,8 @@ describe('图谱概览四组信息（#134 R5）', () => {
     // 可用性：只读原因 + 领域专属推理缺什么 + 去当前领域入口
     expect(text).toContain('导入的本体为只读副本');
     expect(text).toContain('领域专属推理');
-    expect(container!.querySelector('a[href="#guide"]')).not.toBeNull();
+    expect(container!.querySelector('a[href="#/ontology/guide"]')).not.toBeNull();
+    expect(text).toContain('兜底类');
   });
 
   it('概览不再重复画布工具栏的视图切换（避免同屏两套控件）', () => {
@@ -104,6 +105,7 @@ describe('图谱概览四组信息（#134 R5）', () => {
     render();
     const text = container!.textContent ?? '';
     expect(text).toContain('1268 + 1326 = 2594');
+    expect(text).toContain('推理新增边');
     const html = container!.innerHTML;
     expect(html.indexOf('图例')).toBeLessThan(html.indexOf('推理结果'));
   });

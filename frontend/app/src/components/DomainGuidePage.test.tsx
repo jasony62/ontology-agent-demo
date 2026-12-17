@@ -15,6 +15,7 @@ Element.prototype.scrollIntoView = () => {};
 
 const GUIDE: DomainGuide = {
   domain: 'agent_task',
+  display_name: '智能体任务编排',
   mode: 'domain',
   loaded_at: '2026-11-10T12:00:00+00:00',
   guide_version: '1',
@@ -290,7 +291,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(text).toContain('MCP 当前领域');
     expect(text).toContain('imported');
     expect(text).toContain('工具 15 个');
-    expect(text).toContain('与页面不一致');
+    expect(text).toContain('MCP 仍指向 imported，页面是 智能体任务编排（agent_task）');
   });
 
   it('#135 切题后把新展开的卡片滚到内容区顶部，而不是 section 顶部', () => {
@@ -395,7 +396,8 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
       },
     };
     render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
-    expect(container!.textContent).toContain('类（业务类 3）');
+    expect(container!.textContent).toContain('业务类');
+    expect(container!.textContent).toContain('（含 owl:Thing 4）');
   });
 
   it('只读示例：下拉候选来自 runtime.individuals，换值后请求体同步变化', async () => {
@@ -1163,6 +1165,8 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
       },
     });
     render(<DomainGuidePage guide={guide} error={null} loading={false} onRetry={() => {}} />);
+    const toggle = container!.querySelector('.guide-glossary-toggle input') as HTMLInputElement;
+    act(() => toggle.click());
 
     const cell = [...container!.querySelectorAll('.guide-status-facts > div')]
       .find((node) => node.textContent?.includes('业务派生'))!;
@@ -1185,6 +1189,8 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
 
   it('#373 现状卡的「业务派生」可见、可点开，展开后有完整说明', () => {
     render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
+    const toggle = container!.querySelector('.guide-glossary-toggle input') as HTMLInputElement;
+    act(() => toggle.click());
 
     const mark = [...container!.querySelectorAll('.term-mark')]
       .find((node) => node.textContent === '业务派生') as HTMLElement;
@@ -1455,7 +1461,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     const measured = runtimeGroup('系统实测');
     expect(measured.textContent).toContain('构件齐备闸门');
     expect(measured.textContent).toContain('G1 DL 格式 · 已关闭');
-    expect(measured.textContent).toContain('G2 一致性 · 已接通');
+    expect(measured.textContent).toContain('G2 一致性 · 已启用');
     expect(measured.textContent).toContain('G3 物化冒烟 · 跳过（未验）');
     expect(measured.textContent).toContain('G4 SHACL 形状 · 跳过（未验）');
     expect(measured.textContent).not.toContain('第二期接入');
@@ -1554,14 +1560,40 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     expect(container!.querySelector('#guide-runtime > .guide-muted')).toBeNull();
   });
 
-  it('#138 术语提示可整体关闭，关闭后不渲染任何标记', () => {
+  it('#138 术语提示默认关闭，开启后渲染标记并记住选择', () => {
     render(<DomainGuidePage guide={withGuide(GUIDE)} error={null} loading={false} onRetry={() => {}} />);
-    expect(container!.querySelectorAll('.term-mark').length).toBeGreaterThan(0);
+    expect(container!.querySelectorAll('.term-mark')).toHaveLength(0);
 
     const toggle = container!.querySelector('.guide-glossary-toggle input') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    act(() => toggle.click());
+    expect(container!.querySelectorAll('.term-mark').length).toBeGreaterThan(0);
+    expect(window.localStorage.getItem('oa.glossary.off.v1')).toBe('0');
     act(() => toggle.click());
     expect(container!.querySelectorAll('.term-mark')).toHaveLength(0);
     expect(window.localStorage.getItem('oa.glossary.off.v1')).toBe('1');
+  });
+
+  it('#640 P1-3 领域相同但 epoch 旧时提示重载工具，且「正在看」只出现一次', () => {
+    render(
+      <DomainGuidePage
+        guide={withGuide(GUIDE)}
+        error={null}
+        loading={false}
+        onRetry={() => {}}
+        mcpSync={{
+          running: true, synced: false, api_domain: 'agent_task',
+          mcp_domain: 'agent_task', api_epoch: 'e2', mcp_epoch: 'e1',
+          tools: 15, domain_tools: 0,
+        }}
+      />,
+    );
+    const text = container!.textContent ?? '';
+    expect(text).toContain('领域相同，MCP 仍是旧版本，点此重载工具');
+    expect(text).not.toContain('与页面不一致');
+    const progress = [...container!.querySelectorAll('.guide-status-pos')];
+    expect(progress).toHaveLength(1);
+    expect(progress[0].textContent).toMatch(/正在看 \d{2} \/ \d{2}/);
   });
 
   it('读不到说明时明确失败并可重试，不拿缓存当现状', () => {

@@ -19,6 +19,7 @@ import {
 } from '../lib/cqLabels';
 import { ApiError } from '../api/client';
 import { formatLocalTime } from '../lib/time';
+import { displayDomain, formatTime, suiteDisplayName } from '../lib/format';
 import { notifyCqTrainingChanged } from '../lib/cqTrainingEvent';
 import CqPromptsPanel from './CqPromptsPanel';
 import CqTrainingPage from './CqTrainingPage';
@@ -29,6 +30,7 @@ import TechDetails from './TechDetails';
 import NewContentBanner from './NewContentBanner';
 import CopyBlock from './CopyBlock';
 import ViewTabs from './ViewTabs';
+import PageHeader from './PageHeader';
 import { canonicalizeHash, navigate, routeHash } from '../lib/routes';
 import useContentProbe from '../hooks/useContentProbe';
 
@@ -445,15 +447,15 @@ export default function CqPage() {
       setRoundPanel(null);
       setRoundDraft('');
       setRoundNote('');
-      setNotice(`已开轮：${id}（已切到该轮）`);
+      setNotice(`已发起新一轮：${id}（已切到该轮）`);
       setNoticeTone('ok');
-      setRoundMessage(`已开轮：${id}（已切到该轮）`);
+      setRoundMessage(`已发起新一轮：${id}（已切到该轮）`);
       await load(true);
       setRoundFilter(id);
       notifyCqTrainingChanged();
     } catch (e) {
-      setError(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
-      setRoundMessage(`开轮失败：${e instanceof Error ? e.message : String(e)}`);
+      setError(`发起新一轮失败：${e instanceof Error ? e.message : String(e)}`);
+      setRoundMessage(`发起新一轮失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setRoundBusy(false);
     }
@@ -841,14 +843,14 @@ export default function CqPage() {
       : roundFilter || (resumePreview?.current_round || '');
     const noRound = !runRound;
     const confirmed = await askConfirm(
-      '跑一轮评估会：',
+      '发起评估会：',
       [
         `跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
           + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : ''),
         '写本轮记录到评估历史',
         '更新每题「回归通过」与回归通过覆盖',
       ],
-      (noRound ? '⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先开轮。\n' : '')
+      (noRound ? '⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先发起新一轮。\n' : '')
         + '不改本体，也不改题干和断言。',
     );
     if (!confirmed) return;
@@ -916,12 +918,20 @@ export default function CqPage() {
     : '当前题集与加载的本体可能不是同一套：所有题目都没有命中本体术语。请先确认「当前题集 / 当前领域」是否匹配，或让智能体按当前本体重新生成题目。';
   const ontologyLoadedAt = String(health?.loaded_at || '');
   const domainName = String(health?.domain || domainInfo?.name || '');
-  const domainLabel = domainInfo?.display_name || domainName;
+  const domainLabel = displayDomain(domainName, domainInfo?.display_name);
+  const domainDisplayName = domainInfo?.display_name || '';
   const evaluation = resumePreview?.evaluation ?? null;
   const evaluationFresh = evaluation?.state === 'fresh';
   const pendingActions = resumePreview?.next_actions ?? [];
   // #288：界面与评审包用同一个真实套件名，不再兜底成「默认题集」。
-  const suiteDisplay = data?.suite || '未命名题集';
+  // #640 P1-2：`agent_task_cq_regression` 展示业务名，原始 ID 进 title。
+  const suiteRaw = data?.suite || '';
+  const suiteDisplay = suiteRaw ? suiteDisplayName(suiteRaw, domainDisplayName) : '未命名题集';
+  const suiteSource = provenance?.known
+    ? (provenance.seed_ontology ? `按本体播种（${provenance.seed_ontology}）` : '按本体播种')
+    : provenance ? '来源未记录' : '题集文件（旧数据）';
+  const lastRun = runs[0] ?? null;
+  const passRate = lastRun && lastRun.total > 0 ? lastRun.pass / lastRun.total : null;
   const lifecycleSummary = resumePreview?.lifecycle?.summary;
   const delivery = lifecycleSummary?.delivery ?? null;
   const cqm = lifecycleSummary?.cqm ?? null;
@@ -968,14 +978,46 @@ export default function CqPage() {
   return (
     <div className="cq-page" ref={pageRef}>
       <div className="cq-toolbar cq-toolbar-ia">
-        <div className="cq-toolbar-main">
-          <h2>
-            CQ 集
-            <span className="cq-abbr">能力问题 · Competency Question</span>
-            <span className="cq-breadcrumb" aria-label="当前位置">
-              › {tab === 'training' ? '训练' : tab === 'overview' ? '概览' : '题目'}
-            </span>
-          </h2>
+        <PageHeader
+          className="cq-head"
+          title="CQ"
+          subtitle="把业务问题写成可被本体验证的题集"
+          badge={(
+            <>
+              <span className="cq-abbr">能力问题 · Competency Question</span>
+              <span className="cq-breadcrumb" aria-label="当前位置">
+                › {tab === 'training' ? '训练' : tab === 'overview' ? '概览' : '题目'}
+              </span>
+            </>
+          )}
+          domainName={displayDomain(domainName, domainInfo?.display_name)}
+          actions={(
+            <>
+              {tab === 'cases' ? (
+                !evaluationFresh && (
+                  <button
+                    id="cq-step-run"
+                    type="button"
+                    className="btn"
+                    onClick={() => void runRegression()}
+                    disabled={busy != null || !summary || summary.total === 0
+                      || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
+                    title={preflight.total > 0 && preflight.noAssertion === preflight.total
+                      ? '所有题都没有回归断言，先补断言再评估'
+                      : ''}
+                  >
+                    {busy === 'run' ? '评估中…' : '发起评估'}
+                  </button>
+                )
+              ) : (
+                <button type="button" className="btn" onClick={() => selectTab('cases')}>
+                  去题目
+                </button>
+              )}
+            </>
+          )}
+        />
+        <div className="cq-tabs-row">
           <ViewTabs
             className="cq-tabs"
             tabClassName="cq-tab"
@@ -1004,21 +1046,6 @@ export default function CqPage() {
                 >
                   新增题目
                 </button>
-                {!evaluationFresh && !delivery?.verdict?.startsWith('尚未评估') && (
-                  <button
-                    id="cq-step-run"
-                    type="button"
-                    className="btn"
-                    onClick={() => void runRegression()}
-                    disabled={busy != null || !summary || summary.total === 0
-                      || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
-                    title={preflight.total > 0 && preflight.noAssertion === preflight.total
-                      ? '所有题都没有回归断言，先补断言再评估'
-                      : ''}
-                  >
-                    {busy === 'run' ? '评估中…' : '跑一轮评估'}
-                  </button>
-                )}
                 <details className="cq-export-menu">
                   <summary className="btn secondary">导出 ▾</summary>
                   <div className="cq-export-list">
@@ -1174,7 +1201,7 @@ export default function CqPage() {
                 )}
               </>
             ) : (
-              <span className="guide-muted">当前未开轮</span>
+              <span className="guide-muted">当前未发起新一轮</span>
             )}
           </div>
           <label className="cq-round-filter">
@@ -1207,7 +1234,7 @@ export default function CqPage() {
                 setRoundNote('');
               }}
             >
-              开轮
+              发起新一轮
             </button>
             {currentRoundId && (
               <button
@@ -1258,7 +1285,7 @@ export default function CqPage() {
               </label>
               <span className="guide-muted">建议 R序号-YYYYMMDD；留空会自动生成。</span>
               <button type="button" className="btn" disabled={roundBusy} onClick={() => void openRound()}>
-                确认开轮
+                确认发起新一轮
               </button>
               <button type="button" className="btn link" onClick={() => setRoundPanel(null)}>取消</button>
             </div>
@@ -1369,13 +1396,18 @@ export default function CqPage() {
             failed={delivery && !String(delivery.verdict || '').startsWith('尚未评估')
               ? delivery.failed_questions ?? 0
               : null}
+            total={data ? summary?.total ?? null : null}
+            passRate={passRate}
+            lastRunAt={lastRun ? formatTime(lastRun.ran_at) : undefined}
             partial={partialErrors.length > 0 || Boolean(error)}
             onRetry={() => void load(true)}
             suite={suiteDisplay}
+            suiteRaw={suiteRaw}
+            suiteSource={suiteSource}
             domainLabel={domainLabel}
-            evaluatedAt={evaluation?.ran_at ? formatLocalTime(evaluation.ran_at) : undefined}
-            updatedAt={data?.updated_at ? formatLocalTime(data.updated_at) : undefined}
-            loadedAt={ontologyLoadedAt ? formatLocalTime(ontologyLoadedAt) : undefined}
+            evaluatedAt={evaluation?.ran_at ? formatTime(evaluation.ran_at) : undefined}
+            updatedAt={data?.updated_at ? formatTime(data.updated_at) : undefined}
+            loadedAt={ontologyLoadedAt ? formatTime(ontologyLoadedAt) : undefined}
             provenanceKnown={Boolean(provenance?.known)}
             onGoCases={() => selectTab('cases')}
             onGoTraining={() => selectTab('training')}
@@ -1450,27 +1482,15 @@ export default function CqPage() {
                     {provenance && !provenance.known ? '（来源未记录，仅供参考）' : ''}
 
                   </span>
-                  {/* 一条状态条只给一个动作：没评估过就先跑评估，评估过再谈补题 */}
-                  {!delivery.ready && (
-                    delivery.verdict?.startsWith('尚未评估') ? (
-                      <button
-                        id="cq-step-run"
-                        type="button"
-                        className="btn"
-                        onClick={() => void runRegression()}
-                        disabled={busy === 'run'}
-                      >
-                        {busy === 'run' ? '评估中…' : '跑一轮评估'}
-                      </button>
-                    ) : (
-                      <button type="button" className="btn secondary" onClick={() => void requestCases()}>
-                        请求智能体生成候选题
-                      </button>
-                    )
+                  {/* 一条状态条只给一个动作：评估入口统一收在页头「发起评估」，这里只谈补题 */}
+                  {!delivery.ready && !delivery.verdict?.startsWith('尚未评估') && (
+                    <button type="button" className="btn secondary" onClick={() => void requestCases()}>
+                      请求智能体生成候选题
+                    </button>
                   )}
                   <span
                     className="cq-delivery-note"
-                    title={`${evaluation?.reason || '还没有跑过评估'}；去工具栏「跑一轮评估」重新验证；导出评审包见工具栏「导出 ▾」`}
+                    title={`${evaluation?.reason || '还没有跑过评估'}；去页头「发起评估」重新验证；导出评审包见工具栏「导出 ▾」`}
                   >
                     {!evaluationFresh && (
                       <span className="cq-stale-badge">
@@ -1484,7 +1504,7 @@ export default function CqPage() {
                   名称为空时不渲染这一行，避免「当前题集：未命名题集」这种无用信息。 */}
               {data?.suite && (
                 <p className="cq-meta guide-muted">
-                  当前题集：<code className="cq-id">{data.suite}</code>
+                  当前题集：<code className="cq-id" title={data.suite}>{suiteDisplay}</code>
                 </p>
               )}
               <details className="cq-quality-detail">
@@ -2372,7 +2392,7 @@ const GLOSSARY: Array<{ term: string; desc: string }> = [
   { term: '熔断', desc: '连续多轮没有进展时暂停自动流程，等你处理；0 表示未触发。' },
   { term: '意图待确认', desc: '这道题的期望口径需要你确认；确认后会进入后续回归。' },
   { term: '题集', desc: '当前这一组 CQ；同一本体可以有多份题集（当前版本单集）。' },
-  { term: '轮次', desc: '同一批题的推进单位；开轮后本轮的评估、裁定与动作归到该轮，收轮时按本轮数据写结论。' },
+  { term: '轮次', desc: '同一批题的推进单位；发起新一轮后本轮的评估、裁定与动作归到该轮，收轮时按本轮数据写结论。' },
   { term: '来源', desc: '题目从哪来（工作区 / 人工登记 / 评审）；用来按来源看覆盖率与通过率，缺失归入「未登记来源」。' },
 ];
 
@@ -2385,7 +2405,7 @@ const SWIMLANE_ROWS: Array<{ lane: string; cells: string[][] }> = [
       ['[编辑] → [保存]', '改完自动退回待审核'],
       ['[审核通过并启用]', '另 [交回改写] [拒绝出队] [暂缓]'],
       ['[测这一题]', '单题验证，不改题目状态'],
-      ['[跑一轮评估]', '先看清预检提示'],
+      ['[发起评估]', '先看清预检提示'],
     ],
   },
   {
@@ -2918,7 +2938,7 @@ function CqDetail({
         <div className="cq-verification-step cq-case-run">
           <h4 className="cq-verification-sub">单题验证</h4>
           <p className="guide-muted">
-            只验证这一题，方便改完断言立刻确认；正式评估仍用工具栏「跑一轮评估」。
+            只验证这一题，方便改完断言立刻确认；正式评估仍用页头「发起评估」。
           </p>
           <div className="cq-case-run-actions">
             <button
@@ -2955,8 +2975,8 @@ function CqDetail({
           {/* #348：用户最容易误解的一处——这次通过不等于题目状态变了。 */}
           <p className="cq-run-scope">
             单题验证只检验这一题、当场给结果，不写评估历史，也不改变题目状态。
-            题目状态来自「跑一轮评估」的结果；没跑过评估时显示「未评估」。
-            想让题目状态变成「回归通过」，请跑一轮评估。
+            题目状态来自「发起评估」的结果；没跑过评估时显示「未评估」。
+            想让题目状态变成「回归通过」，请发起评估。
           </p>
         </div>
 

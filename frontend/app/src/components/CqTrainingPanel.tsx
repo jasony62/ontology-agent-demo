@@ -20,6 +20,7 @@ import {
 } from '../lib/cqLabels';
 import { notifyCqTrainingChanged } from '../lib/cqTrainingEvent';
 import { formatLocalTime } from '../lib/time';
+import { formatTime } from '../lib/format';
 import HelpTip from './HelpTip';
 import TechDetails from './TechDetails';
 
@@ -47,7 +48,7 @@ const STAGE_ACTIONS: Record<string, string> = {
   regression: '还没评估或上次没通过；先跑一轮评估，或等智能体归因。',
   resolved: '已经拍板，等智能体按结论行动。',
   fixing: '智能体正在修复这轮改动。',
-  passed: '上次回归通过，可以收口。',
+  passed: '上次回归通过，可以归档。',
   followup: '还需要继续跟进。',
 };
 
@@ -260,11 +261,11 @@ export default function CqTrainingPanel({
     ? 'ready'
     : error ? 'unknown' : 'loading';
   const pendingAgentActions = resume?.next_actions ?? [];
-  const waitingHours = pendingAgentActions.reduce((max, item) => {
-    const started = Date.parse(String(item.requested_at || ''));
-    if (Number.isNaN(started)) return max;
-    return Math.max(max, Math.floor((Date.now() - started) / 3_600_000));
-  }, 0);
+  // #641 P1-11：不再显示「743 小时未响应」；取最早一条请求的时间，按「日期 + 相对时间」展示。
+  const oldestRequestAt = pendingAgentActions
+    .map((item) => String(item.requested_at || ''))
+    .filter(Boolean)
+    .sort()[0] || '';
   // 失败题与未评估题共用 stage=regression；用 failure_triggered 在界面上拆开，
   // 免得 0/20 之后把「已经跑过且没通过」说成「待评估」。
   const failedCases = useMemo(
@@ -319,10 +320,15 @@ export default function CqTrainingPanel({
   const gaps = resume?.context_gaps ?? [];
   const evaluation = resume?.evaluation;
   const evaluationFresh = evaluation?.state === 'fresh';
-  // 没跑过评估时不能把「未验证」显示成 0%
+  // 没跑过评估时不能把「未验证」显示成 0%；分母为 0 时显示「—」（#641 P1-11）。
   const evaluated = Boolean(evaluation?.ran_at)
     || (evaluation?.state !== undefined && evaluation.state !== 'none')
     || (summary?.coverage_real ?? resume?.summary?.coverage_real ?? 0) > 0;
+  const coverageReal = summary?.coverage_real ?? resume?.summary?.coverage_real ?? 0;
+  const regressionDenominator = resume?.last_regression
+    ? resume.last_regression.total
+    : (summary?.questions ?? resume?.summary?.total ?? 0);
+  const passRateAvailable = evaluated && regressionDenominator > 0;
   const suggestedAction = String(resume?.next_suggested?.action || '');
   // #291：评估仍有效时不再推荐"跑回归"，改为请求生成更多题。
   const nextAction = suggestedAction === 'run_regression' && evaluationFresh
@@ -398,7 +404,8 @@ export default function CqTrainingPanel({
           <span>
             智能体待办 {pendingAgentActions.length} 项：
             {pendingAgentActions.map((item) => actionLabel(item.action)).join('、')}
-            {waitingHours >= 1 ? ` · 已等待 ${waitingHours} 小时` : ' · 刚刚请求'}
+            {' · '}
+            {oldestRequestAt ? `请求于 ${formatTime(oldestRequestAt)}` : '刚刚请求'}
             {' · 未响应'}
           </span>
           <button
@@ -472,7 +479,7 @@ export default function CqTrainingPanel({
               </>
             ) : (
               <>
-                <b>{authorizeRound ? `本轮授权（${authorizeRound}）` : '本次授权（当前未开轮）'}</b>
+                <b>{authorizeRound ? `本轮授权（${authorizeRound}）` : '本次授权（当前未发起新一轮）'}</b>
                 ：勾选后可直接选择回答并提交；只对{authorizeRound ? '本轮' : '本页操作'}有效。
               </>
             )}
@@ -529,10 +536,8 @@ export default function CqTrainingPanel({
         <>
           <div className="cq-training-stats" role="group" aria-label="训练概览">
             <button type="button" className="cq-training-stat" onClick={() => setFilter('all')}>
-              <b>
-                {evaluated
-                  ? `${Math.round((summary?.coverage_real ?? resume.summary?.coverage_real ?? 0) * 100)}%`
-                  : '—'}
+              <b title={evaluated && !passRateAvailable ? '评估题为 0，分母为 0' : undefined}>
+                {passRateAvailable ? `${Math.round(coverageReal * 100)}%` : '—'}
               </b>
               <span>回归通过率{evaluated ? '' : ' · 未评估'}</span>
             </button>
@@ -900,11 +905,26 @@ function CaseCard({
           )}
         </div>
       )}
-      {!item.graduated && ((item.missing ?? item.blockers)?.length ?? 0) > 0 && (
-        <div className="cq-case-blockers">
-          还差：{(item.missing ?? item.blockers)?.map(missingLabel).join(' / ')}
-        </div>
-      )}
+      {(() => {
+        // #641 P1-11：历史回归结果与本轮交付资格语义分离，不再用同一个「还差」。
+        const blockers = item.missing ?? item.blockers ?? [];
+        const historyText = item.last_run
+          ? `${runStateLabel(item.last_run.state)}${item.last_run.ran_at ? `（${formatTime(item.last_run.ran_at)}）` : ''}`
+          : '尚未评估';
+        const deliveryText = item.graduated
+          ? '可交付'
+          : blockers.length > 0
+            ? `暂不可交付（${blockers.map(missingLabel).join(' / ')}）`
+            : item.graduated === false
+              ? '暂不可交付'
+              : '—';
+        return (
+          <div className="cq-case-outcome">
+            <span className="cq-case-outcome-history">历史是否通过：<b>{historyText}</b></span>
+            <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{deliveryText}</b></span>
+          </div>
+        );
+      })()}
       {(item.pending_actions?.length ?? 0) > 0 && (
         <div className="cq-case-action-pending">
           智能体下一步：{item.pending_actions?.map((action) => actionLabel(action.action)).join('、')}
@@ -935,11 +955,6 @@ function CaseCard({
         </div>
       )}
       <div className="cq-case-foot">
-        {item.last_run && (
-          <span className={`cq-run-state ${item.last_run.state}`}>
-            最近回归：{runStateLabel(item.last_run.state)}
-          </span>
-        )}
         <span className="guide-muted">{item.assertion_summary || '还没有可自动验收的检查'}</span>
         <button type="button" className="btn link" onClick={() => onHistory()}>
           看这道题的记录

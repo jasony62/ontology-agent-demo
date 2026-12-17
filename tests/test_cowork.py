@@ -566,6 +566,8 @@ def test_agents_empty_roster_shows_non_identity_empty_card(cowork_api):
     assert card["metrics"][2]["display"] == "—"
     assert card["metrics"][2]["available"] is False
     assert body["metrics"]["trace_total"] == 0
+    assert body["summary"]["trace_total_visible"] == 0
+    assert body["summary"]["trace_total_hidden"] == 0
     assert body["metrics"]["recent_at_display"] == "—"
     assert body["human"]["recent_at_display"] == "—"
 
@@ -691,6 +693,16 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
     assert {"human", "system", "cli", "test"} <= hidden_ids
     assert all(c["hidden_reason"] for c in hidden)
     assert body["summary"]["hidden"] == len(hidden)
+    # #639 P0-3：留痕总数闭合——可见卡 + 默认隐藏卡，差额有出处
+    summary = body["summary"]
+    identity_cards = [c for c in cards if c["kind"] != "empty"]
+    assert summary["trace_total_visible"] == sum(
+        c["trace_total"] for c in identity_cards if not c.get("default_hidden")
+    )
+    assert summary["trace_total_hidden"] == sum(
+        c["trace_total"] for c in identity_cards if c.get("default_hidden")
+    )
+    assert summary["trace_total"] == summary["trace_total_visible"] + summary["trace_total_hidden"]
 
     # 每个身份卡都有统一的三格指标；未接入的数据面诚实显示 —
     for card in cards:

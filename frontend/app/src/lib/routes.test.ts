@@ -56,7 +56,7 @@ describe('五对象路由解析（#637）', () => {
     expect(material).toMatchObject({
       name: 'materials', object: 'materials', materialId: 'mat_0001', hash: '#/materials/mat_0001?status=failed',
     });
-    expect(material.breadcrumbs.map((crumb) => crumb.label)).toEqual(['资料', '资料 mat_0001']);
+    expect(material.breadcrumbs.map((crumb) => crumb.label)).toEqual(['资料', 'mat_0001']);
     const extracts = parseRoute('#/materials/extracts?status=raw');
     expect(extracts).toMatchObject({
       name: 'materials-extracts', object: 'materials', title: '原料审核', hash: '#/materials/extracts?status=raw',

@@ -1292,8 +1292,18 @@ def build_agents(
         str(card.get("recent_at") or "") for card in cards if card.get("recent_at")
     ])
     trace_total_all = sum(int(card.get("trace_total") or 0) for card in cards if card.get("kind") != "empty")
+    trace_total_visible = sum(
+        int(card.get("trace_total") or 0) for card in cards
+        if card.get("kind") != "empty" and not card.get("default_hidden")
+    )
+    trace_total_hidden = sum(
+        int(card.get("trace_total") or 0) for card in cards
+        if card.get("kind") != "empty" and card.get("default_hidden")
+    )
     if not cards or (len(cards) == 1 and cards[0].get("kind") == "empty"):
         trace_total_all = 0
+        trace_total_visible = 0
+        trace_total_hidden = 0
         recent_all = None
 
     # 只有 human/system 留痕时，human 指标（AU 的指标挂这里）
@@ -1385,6 +1395,9 @@ def build_agents(
             "recent_at_display": recent_all or "—",
             "trace_total": trace_total_all,
             "trace_total_display": str(trace_total_all),
+            # #639 P0-3：合计闭合口径——可见卡 + 默认隐藏卡，差额可在旁注说明。
+            "trace_total_visible": trace_total_visible,
+            "trace_total_hidden": trace_total_hidden,
         },
         "metrics": {
             "recent_at": recent_all,

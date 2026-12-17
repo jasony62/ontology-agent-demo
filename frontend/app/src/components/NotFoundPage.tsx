@@ -24,8 +24,7 @@ export default function NotFoundPage({ attemptedHash, breadcrumbs, domainName }:
       />
       <div className="panel not-found-card">
         <p className="not-found-code" aria-hidden="true">404</p>
-        <p>地址可能已变更或输入有误。旧地址兼容层会继续保留两个发布版本；也可以直接回到概览重新开始。</p>
-        <a className="btn secondary" href="#/overview">返回概览</a>
+        <p>地址可能已变更或输入有误。旧地址兼容层会继续保留两个发布版本；也可以从页头返回概览重新开始。</p>
       </div>
     </section>
   );

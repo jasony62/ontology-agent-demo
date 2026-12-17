@@ -937,7 +937,7 @@ export default function DomainGuidePage({
   const classLabel =
     counts && counts.business_classes !== undefined
     && counts.business_classes !== counts.classes
-      ? `业务类（含 owl:Thing 共 ${counts.classes}）`
+      ? `业务类 ${counts.business_classes}（owl:Thing 不计）`
       : '业务类';
 
   // 内容短到无需滚动时砍掉左栏，不留装饰目录；内容变长（换包 / 展开示例）再回来。
@@ -1181,6 +1181,8 @@ export default function DomainGuidePage({
   const genericCapabilities = runtime.generic_capabilities ?? [];
   const frameworkCaps = new Set(genericCapabilities.map((item) => item.capability));
   const businessClasses = runtime.counts.business_classes ?? runtime.counts.classes;
+  const hasExtraOwlThing = runtime.counts.business_classes !== undefined
+    && runtime.counts.business_classes !== runtime.counts.classes;
   // 02 只展开有示例或可直接试跑的槽位；其余收成一条，去 03 看声明清单。
   const primaryDomainSlots = domainSlots.filter(
     (slot) => slot.examples.length > 0 || slot.state === 'runnable',
@@ -1344,16 +1346,20 @@ export default function DomainGuidePage({
         </div>
         <div className="guide-status-facts">
           <div
-            title={runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
-              ? classCountLabel(businessClasses, runtime.counts.classes)
+            title={hasExtraOwlThing
+              ? `含 owl:Thing 共 ${runtime.counts.classes} 类；${classCountLabel(businessClasses, runtime.counts.classes)}`
               : undefined}
           >
-            <b>{businessClasses}</b>
+            <b>{hasExtraOwlThing ? runtime.counts.classes : businessClasses}</b>
             <span>
-              <TermText text="业务类" scope="overview" site="status-business" />
-              {runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
-                ? `（含 owl:Thing 共 ${runtime.counts.classes}）`
-                : ''}
+              {hasExtraOwlThing
+                ? '类'
+                : <TermText text="业务类" scope="overview" site="status-business" />}
+              {hasExtraOwlThing && (
+                <small className="guide-count-sub">
+                  {classCountLabel(businessClasses, runtime.counts.classes)}
+                </small>
+              )}
             </span>
           </div>
           <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="overview" site="status-individuals" /></span></div>
@@ -1856,12 +1862,17 @@ export default function DomainGuidePage({
                   <div><b>{tripleStats.triples ?? '—'}</b><span>三元组总数</span></div>
                   <div><b>{tripleStats.assertedInGraph ?? '—'}</b><span>入图断言</span></div>
                   <div><b>{tripleStats.inferred ?? '—'}</b><span>推理</span></div>
-                  <div title={runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
-                    ? classCountLabel(businessClasses, runtime.counts.classes)
+                  <div title={hasExtraOwlThing
+                    ? `含 owl:Thing 共 ${runtime.counts.classes} 类；${classCountLabel(businessClasses, runtime.counts.classes)}`
                     : undefined}
                   >
-                    <b>{businessClasses}</b>
-                    <span title="业务类不含 owl:Thing 兜底根；括号内为含 owl:Thing 的类总数">{classLabel}</span>
+                    <b>{hasExtraOwlThing ? runtime.counts.classes : businessClasses}</b>
+                    <span title="业务类不含 owl:Thing 兜底根">
+                      {hasExtraOwlThing ? '类' : classLabel}
+                      {hasExtraOwlThing && (
+                        <small className="guide-count-sub">{classLabel}</small>
+                      )}
+                    </span>
                   </div>
                   <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="trust" site="trust-individuals" /></span></div>
                 </div>

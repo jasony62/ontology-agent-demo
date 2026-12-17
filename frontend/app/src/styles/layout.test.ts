@@ -153,4 +153,15 @@ describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
     expect(indexCss).toMatch(/\.quality-issue-errors \.quality-error \{ display: flex;[^}]*flex-wrap: wrap;/);
     expect(indexCss).toMatch(/\.quality-issue-errors \.quality-error-retry \{[^}]*white-space: nowrap/);
   });
+
+  it('#656 G3 ≤900px 图谱画布高度链：画布自身 360px 下限覆盖同文件 min-height:0', () => {
+    const narrow = containerBlock(layoutCss, 'graph-pane', 900);
+    expect(narrow).toContain('.workspace-graph .graph-wrap { min-height: 360px; }');
+    expect(narrow).toContain('.workspace-graph .graph-col { min-height: 560px; }');
+    expect(narrow).toContain('.workspace-graph .graph-shell { min-height: 460px; }');
+    const indexBlock = containerBlock(indexCss, 'graph-pane', 900);
+    expect(indexBlock).toContain('.workspace-graph .graph-col');
+    expect(indexBlock).toContain('min-height: 560px');
+    expect(indexBlock).toContain('.workspace-graph .graph-shell { min-height: 460px; }');
+  });
 });

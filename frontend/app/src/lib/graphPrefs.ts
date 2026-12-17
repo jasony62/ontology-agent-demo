@@ -1,5 +1,5 @@
 /**
- * 图谱画布个人偏好（#635）：节点间距与标签字号。
+ * 图谱画布个人偏好（#635）：节点间距、标签字号与标签密度（#656）。
  *
  * 偏好只存浏览器本地 localStorage，不跨设备、不跟账号、不写后端。
  * 与 inferenceBanner.ts 的提示横幅不同：横幅是给后来者看的提示，
@@ -12,17 +12,21 @@ export const GRAPH_PREFS_KEY = 'ontology:graph-prefs';
 export const DEFAULT_GRAPH_PREFS: GraphPrefs = {
   nodeSeparation: 60,
   fontSize: 11,
+  labelDensity: 12,
 };
 
 /** 手工写入兼容范围：超出范围或类型不对一律整体回落默认 */
 export const GRAPH_PREFS_RANGE = {
   nodeSeparation: { min: 30, max: 120 },
   fontSize: { min: 9, max: 16 },
+  labelDensity: { min: 4, max: 60 },
 } as const;
 
 export interface GraphPrefs {
   nodeSeparation: number;
   fontSize: number;
+  /** #656 G2：常驻标签数量上限（默认 12；滑杆 UI 仍按节点数收敛） */
+  labelDensity: number;
 }
 
 /**
@@ -53,6 +57,8 @@ function storage(): Storage | null {
 /**
  * 读取偏好：无键、坏 JSON、字段类型或范围非法 → 整体回落默认。
  * 任一项非法都不保留另一项，避免半套偏好把面板状态搞乱。
+ * #656 G2 老偏好兼容：旧对象不带 labelDensity 时按字段级补默认 12，
+ * 保留合法的间距 / 字号，不因缺新字段把 #635 老用户的偏好整体丢掉。
  */
 export function loadGraphPrefs(): GraphPrefs {
   try {
@@ -69,7 +75,14 @@ export function loadGraphPrefs(): GraphPrefs {
     ) {
       return fallback();
     }
-    return { nodeSeparation: sep, fontSize: font };
+    const density = candidate.labelDensity;
+    if (density === undefined) {
+      return { nodeSeparation: sep, fontSize: font, labelDensity: DEFAULT_GRAPH_PREFS.labelDensity };
+    }
+    if (!isInRange(density, GRAPH_PREFS_RANGE.labelDensity.min, GRAPH_PREFS_RANGE.labelDensity.max)) {
+      return fallback();
+    }
+    return { nodeSeparation: sep, fontSize: font, labelDensity: density };
   } catch {
     return fallback();
   }
@@ -80,7 +93,11 @@ export function saveGraphPrefs(prefs: GraphPrefs): void {
   try {
     storage()?.setItem(
       GRAPH_PREFS_KEY,
-      JSON.stringify({ nodeSeparation: prefs.nodeSeparation, fontSize: prefs.fontSize }),
+      JSON.stringify({
+        nodeSeparation: prefs.nodeSeparation,
+        fontSize: prefs.fontSize,
+        labelDensity: prefs.labelDensity,
+      }),
     );
   } catch {
     /* 浏览器本地偏好写不进去就只当本次会话生效 */

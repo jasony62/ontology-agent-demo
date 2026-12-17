@@ -996,7 +996,16 @@ export default function OntologyQualityView({
           </button>
         </div>
         {!rules ? (
-          <p className="quality-muted">当前领域没有加载规则层（rules/*.ttl），因此没有规则文件要展示。</p>
+          guideError ? (
+            <p className="quality-muted">
+              规则清单未取到，无法判断。
+              {onRetryGuide && (
+                <button type="button" className="btn link" onClick={onRetryGuide}>重试</button>
+              )}
+            </p>
+          ) : (
+            <p className="quality-muted">当前领域没有加载规则层（rules/*.ttl），因此没有规则文件要展示。</p>
+          )
         ) : ruleFiles.length === 0 ? (
           <p className="quality-muted">规则层已加载，但没有可列出的规则文件。</p>
         ) : (

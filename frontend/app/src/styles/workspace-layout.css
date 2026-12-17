@@ -208,3 +208,14 @@
   .editor-panel { overflow: visible; }
   .editor-panel > .editor-body { flex: 0 0 auto; }
 }
+
+/* #656 G3：≤900px 图谱画布高度链——min-height:0 是画布塌成 27px 的开关，
+   必须在同文件晚于上面的基础规则覆盖，给画布自身设 360px 下限。 */
+@container graph-pane (max-width: 900px) {
+  .workspace-graph .graph-col { min-height: 560px; }
+  .workspace-graph .graph-shell { min-height: 460px; }
+  .workspace-graph .graph-wrap { min-height: 360px; }
+}
+
+/* #657 P2-2：类计数主次分离后的副标注 */
+.guide-count-sub { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); line-height: 1.35; }

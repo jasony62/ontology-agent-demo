@@ -131,7 +131,7 @@ const HOME: HomeStatusResponse = {
       filter: { page: 'access/mcp', param: '', value: '' },
     },
   ],
-  references: { materials_total: 4, extracts_total: 2, advice_total: 3 },
+  references: { materials_total: 4, extracts_total: 2, advice_total: 3, cq_total: 25 },
 };
 
 const HOME_ACTIVITY: HomeActivityResponse = {
@@ -711,7 +711,11 @@ describe('概览（#637，由 #632 首页改写）', () => {
     const keyCards = [...keyStatus.querySelectorAll('.home-key-card')];
     expect(keyCards.map((card) => card.querySelector('.home-key-label')?.textContent))
       .toEqual(['资料库', '原料抽取', 'CQ 与建议']);
-    expect(keyCards[2].textContent).toContain('改进建议');
+    // #657 P2-3：CQ 卡主指标为题量，待裁定 / 改进建议 / 待决退到副标注，仍 3 卡
+    expect(keyCards[2].querySelector('.home-key-value')?.textContent).toBe('25 题');
+    expect(keyCards[2].querySelector('.home-key-sub')?.textContent)
+      .toContain('待裁定 2');
+    expect(keyCards[2].textContent).toContain('改进建议 3 条');
     const activity = container!.querySelector('.home-activity')!;
     expect(keyStatus.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
@@ -813,6 +817,7 @@ describe('智能体名册（#632）', () => {
     const summary = container!.querySelector('.agents-summary')!.textContent ?? '';
     expect(summary).toMatch(/12-16 \d{2}:\d{2}/);
     expect(summary).toContain('14');
+    expect(summary).toContain('实时累计');
     expect(summary).toContain('25.0%');
     expect(summary).toContain('人类留痕');
     expect(summary).toContain('AU');

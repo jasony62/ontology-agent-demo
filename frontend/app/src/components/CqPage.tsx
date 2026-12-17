@@ -1019,7 +1019,11 @@ export default function CqPage() {
                   type="button"
                   className={currentEvaluated ? 'btn' : 'btn secondary'}
                   onClick={() => {
-                    if (unanswerableCount > 0) {
+                    // #656 G1：本轮未评估（stale / none）时不把历史题集全标成未达线，只进题集浏览。
+                    if (!currentEvaluated) {
+                      setGapFilter(null);
+                      selectTab('cases', null);
+                    } else if (unanswerableCount > 0) {
                       setGapFilter('未达线');
                       selectTab('cases', '未达线');
                     } else {
@@ -1028,7 +1032,11 @@ export default function CqPage() {
                     }
                   }}
                 >
-                  {unanswerableCount > 0 ? `处理 ${unanswerableCount} 道未达线题` : '查看题目'}
+                  {!currentEvaluated
+                    ? `查看 ${summary?.total ?? cases.length} 道题（本轮未评估）`
+                    : unanswerableCount > 0
+                      ? `处理 ${unanswerableCount} 道未达线题`
+                      : '查看题目'}
                 </button>
               )}
               {tab === 'cases' && !currentEvaluated && (
@@ -1711,7 +1719,8 @@ export default function CqPage() {
             <>
               <details className="cq-quality-detail cq-fold">
                 <summary>
-                  可交付 {graduatedQuestions}/{targetQuestions} · 可交付题 {summary.answerable} · 现有 {summary.total} 题
+                  {/* #656 G1：本轮未评估时历史质量数字标明来源，避免被读成本轮结论。 */}
+                  {currentEvaluated ? '可交付' : '本轮未评估 · 上次可交付'} {graduatedQuestions}/{targetQuestions} · 可交付题 {summary.answerable} · 现有 {summary.total} 题
                 </summary>
               <section className="cq-funnel" aria-label="质量漏斗">
                 <div className="cq-funnel-steps">

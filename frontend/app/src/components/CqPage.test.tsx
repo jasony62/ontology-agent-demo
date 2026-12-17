@@ -2185,7 +2185,7 @@ describe('CQ 三视图（#389）', () => {
 
     // #647 P1-3：主动作收进页头（不再在概览正文放一排平级按钮）
     const toCases = [...container!.querySelectorAll<HTMLButtonElement>('.cq-head button')]
-      .find((button) => /未达线题|查看题目/.test(button.textContent || ''))!;
+      .find((button) => /未达线题|查看题目|本轮未评估/.test(button.textContent || ''))!;
     expect(toCases).toBeTruthy();
     await act(async () => { toCases.click(); });
     await flush();
@@ -2207,7 +2207,7 @@ describe('CQ 三视图（#389）', () => {
     const actions = [...container!.querySelectorAll<HTMLButtonElement>('.cq-head .page-header-actions > button.btn')];
     const primary = actions.filter((button) => !button.classList.contains('secondary'));
     expect(primary.map((button) => button.textContent)).toEqual(['评估本轮']);
-    const secondary = actions.find((button) => /处理 \d+ 道未达线题|查看题目/.test(button.textContent || ''))!;
+    const secondary = actions.find((button) => /处理 \d+ 道未达线题|查看题目|本轮未评估/.test(button.textContent || ''))!;
     expect(secondary).toBeTruthy();
     expect(secondary.classList.contains('secondary')).toBe(true);
     const overview = container!.querySelector('.cq-overview')!;
@@ -2217,6 +2217,65 @@ describe('CQ 三视图（#389）', () => {
     expect(stats[3].querySelector('span')?.textContent).toBe('上次批次 —/— · —');
     expect(stats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮未评估');
     expect(overview.textContent).not.toContain('0%');
+  });
+
+  it('#656 G1 stale 时次按钮只说「查看 N 道题（本轮未评估）」，不把历史题集标成未达线', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    const staleSet = {
+      ...SET,
+      summary: { ...SET.summary, total: 25, answerable: 0 },
+      cases: SET.cases.map((item) => ({ ...item, answerable: false })),
+    };
+    const lastRegression = {
+      suite: 'demo_cq', ran_at: '2026-11-16T12:00:00+00:00', total: 20, pass: 20, fail: 0,
+      cannot_tell: 0, not_tested: 0, coverage_real: 1, cases: [], trend_delta: 0,
+    };
+    stubFetch(staleSet, LOCATE, {
+      evaluation: {
+        state: 'stale', ran_at: '2026-11-16T00:10:00+00:00',
+        reason: '本体在评估后重载或修改',
+      },
+      lastRegression,
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const secondary = [...container!.querySelectorAll<HTMLButtonElement>('.cq-head button')]
+      .find((button) => button.textContent?.includes('本轮未评估'))!;
+    expect(secondary).toBeTruthy();
+    expect(secondary.textContent).toBe('查看 25 道题（本轮未评估）');
+    expect(secondary.classList.contains('secondary')).toBe(true);
+    expect(container!.querySelector('.cq-overview')!.textContent).not.toContain('本轮未达线');
+    expect(container!.textContent).not.toContain('处理 2 道未达线题');
+
+    await act(async () => { secondary.click(); });
+    await flush();
+    expect(window.location.hash.startsWith('#/cq/cases')).toBe(true);
+    expect(decodeURIComponent(window.location.hash)).not.toContain('gap=未达线');
+    expect(container!.textContent).not.toContain('本轮未达线');
+    expect(container!.querySelectorAll('.cq-row')).toHaveLength(2);
+    const qualitySummary = container!.querySelector('.cq-quality-detail.cq-fold summary')!;
+    expect(qualitySummary.textContent).toContain('本轮未评估 · 上次可交付 2/20');
+  });
+
+  it('#656 G1 fresh 时保留「处理 N 道未达线题」并带未达线过滤', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    stubFetch(SET, LOCATE, {
+      evaluation: { state: 'fresh', ran_at: '2026-11-17T00:10:00+00:00' },
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const secondary = [...container!.querySelectorAll<HTMLButtonElement>('.cq-head button')]
+      .find((button) => /处理 \d+ 道未达线题/.test(button.textContent || ''))!;
+    expect(secondary.textContent).toBe('处理 1 道未达线题');
+    await act(async () => { secondary.click(); });
+    await flush();
+    expect(decodeURIComponent(window.location.hash)).toContain('gap=未达线');
+    expect(container!.querySelector('.cq-quality-detail.cq-fold summary')?.textContent)
+      .toContain('可交付 2/20');
+    expect(container!.querySelector('.cq-quality-detail.cq-fold summary')?.textContent)
+      .not.toContain('上次可交付');
   });
 
   it('#650 P0-1 上次批次只从 last_regression 取；fresh 才有本轮百分比', async () => {

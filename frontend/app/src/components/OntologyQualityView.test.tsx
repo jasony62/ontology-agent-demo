@@ -244,14 +244,17 @@ const flush = async () => {
   });
 };
 
-function renderQuality(guide: DomainGuide | null = GUIDE) {
+function renderQuality(
+  guide: DomainGuide | null = GUIDE,
+  options: { guideError?: string | null; onRetryGuide?: () => void } = {},
+) {
   act(() => {
     root!.render(
       <OntologyQualityView
         guide={guide}
         guideLoading={false}
-        guideError={null}
-        onRetryGuide={() => {}}
+        guideError={options.guideError ?? null}
+        onRetryGuide={options.onRetryGuide ?? (() => {})}
         domainName="智能体任务领域"
       />,
     );
@@ -776,5 +779,37 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     expect(section.querySelectorAll('.quality-issue-row')).toHaveLength(0);
     expect(section.textContent).not.toContain('当前没有可定位问题');
     expect(section.querySelector<HTMLButtonElement>('.quality-error-retry')?.textContent).toBe('重试');
+  });
+
+  it('#657 P2-4 规则清单读取失败时显示「未取到，无法判断」+ 重试，不断言没有规则层', async () => {
+    window.localStorage.clear();
+    stubQualityCalls();
+    const onRetryGuide = vi.fn();
+    renderQuality(null, { guideError: '读取领域说明失败', onRetryGuide });
+    await flush();
+
+    const section = container!.querySelector('.quality-rules')!;
+    expect(section.textContent).toContain('规则清单未取到，无法判断');
+    expect(section.textContent).not.toContain('当前领域没有加载规则层');
+    const retry = [...section.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '重试')!;
+    expect(retry).toBeTruthy();
+    await act(async () => { retry.click(); });
+    expect(onRetryGuide).toHaveBeenCalledTimes(1);
+  });
+
+  it('#657 P2-4 真无规则层时仍保留「当前领域没有加载规则层」', async () => {
+    window.localStorage.clear();
+    stubQualityCalls();
+    const noRulesGuide: DomainGuide = {
+      ...GUIDE,
+      runtime: { ...GUIDE.runtime, rules: null },
+    };
+    renderQuality(noRulesGuide);
+    await flush();
+
+    const section = container!.querySelector('.quality-rules')!;
+    expect(section.textContent).toContain('当前领域没有加载规则层');
+    expect(section.textContent).not.toContain('规则清单未取到');
   });
 });

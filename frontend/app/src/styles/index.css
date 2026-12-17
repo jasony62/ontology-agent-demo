@@ -2681,7 +2681,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* 整块宽度不足以并排：画布与侧栏上下堆叠（与工具栏收纳无关） */
 @container graph-pane (max-width: 900px) {
   .workspace-graph .graph-row { flex-direction: column; gap: 8px; }
-  .workspace-graph .graph-col { flex: 1 1 auto; min-height: 260px; }
+  /* #656 G3：窄屏画布列 / 画布壳保底高度，画布不再被压扁；侧栏仍在画布下方 */
+  .workspace-graph .graph-col { flex: 1 1 auto; min-height: 560px; }
+  .workspace-graph .graph-shell { min-height: 460px; }
   .workspace-graph .graph-side {
     flex: 0 0 auto; width: 100%; min-width: 0; max-height: 46%;
     border-top: 1px solid var(--border); padding-top: 8px;
@@ -3887,6 +3889,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   background: var(--panel-2); border-radius: var(--radius-sm); border: 1px solid var(--border);
 }
 .agents-summary-metric span { font-size: var(--fs-xs); color: var(--muted); }
+/* #657 P2-5：留痕总数是实时累计口径，与快照数字区分 */
+.agents-summary-metric .agents-live-note {
+  margin-left: 4px; font-size: 11px; color: var(--muted); font-weight: 400;
+}
 .agents-summary-metric b {
   font-size: var(--fs-md); color: var(--heading); font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;

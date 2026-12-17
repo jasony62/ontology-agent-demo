@@ -457,11 +457,10 @@ export default function OverviewPage({
             </a>
             <a className="home-key-card panel" href="#/cq/cases">
               <span className="home-key-label">CQ 与建议</span>
-              <b className="home-key-value">
-                待裁定 {status.counts?.cq_pending ?? '—'}
-              </b>
+              {/* #657 P2-3：主指标给题量规模，待裁定退到副标注；仍保持 3 卡不拆卡。 */}
+              <b className="home-key-value">{status.references?.cq_total ?? '—'} 题</b>
               <span className="home-key-sub">
-                改进建议 {status.references?.advice_total ?? '—'} 条 · 待决 {status.counts?.advice_pending ?? '—'}
+                待裁定 {status.counts?.cq_pending ?? '—'} · 改进建议 {status.references?.advice_total ?? '—'} 条 · 待决 {status.counts?.advice_pending ?? '—'}
               </span>
             </a>
           </div>

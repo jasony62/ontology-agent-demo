@@ -55,6 +55,40 @@ function fcoseOptions(separation = 60): LayoutOptions {
 // 兼容从 GraphView 导入纯函数的调用方；实现位于 lib/graphPrefs
 export { prefSeparation };
 
+/**
+ * #650 P1-2：「结构优先」预设（首次进入态）——保留 materialized 视图不变，只收窄画布上的边显示：
+ * 折叠类型 / 父子类骨架边，显示业务边与推理边，节点标签保持 Top12，避免首屏被 137 条边糊满。
+ * 三态视图与「全部标签」「结构边 / 业务边 / 推理边」开关全部保留，随时可改回。
+ */
+const STRUCTURE_FIRST_PRESET = {
+  showAllLabels: false,
+  labelDensity: 12,
+  showStructureEdges: false,
+  showBusinessEdges: true,
+  showInferredEdges: true,
+  edgeLabels: false,
+  predicate: '',
+} as const;
+
+const PRESET_GUIDE_SEEN_KEY = 'ontology:graph:structure-first-guide-seen';
+const PRESET_GUIDE_MS = 10_000;
+
+function isPresetGuideSeen(): boolean {
+  try {
+    return sessionStorage.getItem(PRESET_GUIDE_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markPresetGuideSeen(): void {
+  try {
+    sessionStorage.setItem(PRESET_GUIDE_SEEN_KEY, '1');
+  } catch {
+    /* 写不进去就只当本次内存态 */
+  }
+}
+
 /** 画布设置面板的三档预设：不提供自由数值滑杆，档位足够覆盖真实需求且便于恢复默认 */
 const SPACING_PRESETS = [
   { label: '紧凑', value: 40 },
@@ -352,6 +386,7 @@ export default function GraphView({
   const setGraphPrefs = useAppStore((s) => s.setGraphPrefs);
   const resetGraphPrefs = useAppStore((s) => s.resetGraphPrefs);
   const setOpenOverflow = useAppStore((s) => s.setOpenOverflow);
+  const setGraphVisibleEdges = useAppStore((s) => s.setGraphVisibleEdges);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -370,11 +405,15 @@ export default function GraphView({
   const [search, setSearch] = useState('');
   // #648 P1-8：默认节点标签按度数取 Top12，可调标签密度、全部标签开关；
   // 默认只画结构边，推理边 / 业务边开关按需叠加；谓词筛选一次高亮一种关系。
-  const [showAllLabels, setShowAllLabels] = useState(false);
-  const [labelDensity, setLabelDensity] = useState(12);
-  const [showInferredEdges, setShowInferredEdges] = useState(false);
-  const [showBusinessEdges, setShowBusinessEdges] = useState(false);
-  const [predicate, setPredicate] = useState('');
+  // #650 P1-2：初始化即「结构优先」预设；视图模式仍由外部 store 的 materialized 掌管。
+  const [showAllLabels, setShowAllLabels] = useState<boolean>(STRUCTURE_FIRST_PRESET.showAllLabels);
+  const [labelDensity, setLabelDensity] = useState<number>(STRUCTURE_FIRST_PRESET.labelDensity);
+  const [showStructureEdges, setShowStructureEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showStructureEdges);
+  const [showInferredEdges, setShowInferredEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showInferredEdges);
+  const [showBusinessEdges, setShowBusinessEdges] = useState<boolean>(STRUCTURE_FIRST_PRESET.showBusinessEdges);
+  const [predicate, setPredicate] = useState<string>(STRUCTURE_FIRST_PRESET.predicate);
+  // 10 秒「先看三条推理结论」引导：每个会话首次进入出现一次，可点选定位或手动关闭。
+  const [guideOpen, setGuideOpen] = useState(() => !isPresetGuideSeen());
 
   const [nodeIndexOpen, setNodeIndexOpen] = useState(false);
   const [indexFilter, setIndexFilter] = useState('');
@@ -398,6 +437,39 @@ export default function GraphView({
       }
     }
     return Array.from(map.values());
+  }, [asserted, inferred]);
+
+  const guideConclusions = useMemo(() => {
+    const labelOf = new Map<string, string>();
+    for (const g of [asserted, inferred]) {
+      for (const n of g?.nodes ?? []) {
+        const id = (n.id ?? '').trim();
+        if (!id) continue;
+        const label = (n.label ?? '').trim() || id;
+        labelOf.set(id, label);
+        labelOf.set(id.toLowerCase(), label);
+      }
+    }
+    const priority = new Map<string, number>([
+      ['can_execute', 0], ['can_review', 1], ['can_own', 2],
+      ['required_by', 3], ['depends_on', 4],
+    ]);
+    const skip = new Set(['rdf:type', 'subClassOf']);
+    const seen = new Set<string>();
+    const out: Array<{ id: string; text: string }> = [];
+    const edges = [...(inferred?.edges ?? [])]
+      .filter((e) => e.label && !skip.has(e.label))
+      .sort((a, b) => (priority.get(a.label) ?? 9) - (priority.get(b.label) ?? 9));
+    for (const e of edges) {
+      const rawId = e.id || `${e.source}--${e.label}--${e.target}`;
+      if (seen.has(rawId)) continue;
+      seen.add(rawId);
+      const from = labelOf.get(e.source) ?? labelOf.get(e.source.toLowerCase()) ?? e.source;
+      const to = labelOf.get(e.target) ?? labelOf.get(e.target.toLowerCase()) ?? e.target;
+      out.push({ id: `edge|${rawId}`, text: `${from} —${e.label}→ ${to}` });
+      if (out.length >= 3) break;
+    }
+    return out;
   }, [asserted, inferred]);
 
   const edgeIndex = useMemo(() => {
@@ -472,10 +544,12 @@ export default function GraphView({
   showAllLabelsRef.current = showAllLabels;
   const topLabelSetRef = useRef<Set<string>>(new Set());
   topLabelSetRef.current = topLabelSet;
-  const showInferredEdgesRef = useRef(false);
+  const showInferredEdgesRef = useRef(showInferredEdges);
   showInferredEdgesRef.current = showInferredEdges;
-  const showBusinessEdgesRef = useRef(false);
+  const showBusinessEdgesRef = useRef(showBusinessEdges);
   showBusinessEdgesRef.current = showBusinessEdges;
+  const showStructureEdgesRef = useRef(showStructureEdges);
+  showStructureEdgesRef.current = showStructureEdges;
   const predicateRef = useRef('');
   predicateRef.current = predicate;
 
@@ -499,7 +573,11 @@ export default function GraphView({
       const structureEdge = edge.hasClass('structure');
       const hidden = inferredEdge
         ? (currentView !== 'diff' && !showInferredEdgesRef.current)
-        : (currentView === 'materialized' && !structureEdge && !showBusinessEdgesRef.current);
+        : (currentView === 'materialized' && (
+          structureEdge
+            ? !showStructureEdgesRef.current
+            : !showBusinessEdgesRef.current
+        ));
       edge.toggleClass('edge-hidden', hidden);
       const matched = Boolean(activePredicate) && edge.data('label') === activePredicate;
       edge.toggleClass('predicate-hit', matched);
@@ -543,7 +621,7 @@ export default function GraphView({
   }, [nodeIndexOpen]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   // 边标签默认关闭：需要时再打开，或悬停/选中单条边查看
-  const [edgeLabels, setEdgeLabels] = useState(false);
+  const [edgeLabels, setEdgeLabels] = useState<boolean>(STRUCTURE_FIRST_PRESET.edgeLabels);
   const edgeLabelsRef = useRef(false);
   edgeLabelsRef.current = edgeLabels;
 
@@ -623,10 +701,10 @@ export default function GraphView({
     syncNodeLabels();
   }, [showAllLabels, topLabelSet, viewMode, asserted, inferred]);
 
-  // 边可见性（默认只画结构边；推理边 / 业务边开关）与谓词高亮
+  // 边可见性（结构优先预设折叠骨架边，业务边 / 推理边默认显示；三组开关均可调）与谓词高亮
   useEffect(() => {
     syncEdgeVisibility();
-  }, [viewMode, showInferredEdges, showBusinessEdges, predicate, asserted, inferred, groupView]);
+  }, [viewMode, showStructureEdges, showInferredEdges, showBusinessEdges, predicate, asserted, inferred, groupView]);
 
   // 分栏拖拽 / 折叠 / 窄屏切 Tab 都会改变容器尺寸：让画布跟随 DOM 容器，
   // 否则出现白边、节点错位与命中区域偏移。
@@ -841,18 +919,70 @@ export default function GraphView({
   };
 
   const closeSettings = () => setSettingsOpen(false);
+
+  const closeGuide = () => {
+    setGuideOpen(false);
+    markPresetGuideSeen();
+  };
+
+  // #650 P1-2：10 秒引导自动收起；手动关闭 / 超时后本会话不再重复弹出。
+  useEffect(() => {
+    if (!guideOpen) return;
+    const timer = window.setTimeout(() => {
+      setGuideOpen(false);
+      markPresetGuideSeen();
+    }, PRESET_GUIDE_MS);
+    return () => window.clearTimeout(timer);
+  }, [guideOpen]);
+
+  // #650 P1-2：「重置视图」回到结构优先预设并重新布局适应画布（不改本体数据）。
+  const resetView = () => {
+    setShowAllLabels(STRUCTURE_FIRST_PRESET.showAllLabels);
+    setLabelDensity(STRUCTURE_FIRST_PRESET.labelDensity);
+    setShowStructureEdges(STRUCTURE_FIRST_PRESET.showStructureEdges);
+    setShowBusinessEdges(STRUCTURE_FIRST_PRESET.showBusinessEdges);
+    setShowInferredEdges(STRUCTURE_FIRST_PRESET.showInferredEdges);
+    setEdgeLabels(STRUCTURE_FIRST_PRESET.edgeLabels);
+    setPredicate(STRUCTURE_FIRST_PRESET.predicate);
+    setSearch('');
+    selectRef.current?.(null);
+    setGuideOpen(true);
+    applySpacing();
+  };
+
   const effectiveWidth = canvasWidth || containerRef.current?.clientWidth || window.innerWidth;
   const narrowCanvas = effectiveWidth < 480;
   const actualSeparation = prefSeparation(effectiveWidth, prefs);
   const visibleEdgeCount = useMemo(() => {
-    const countEdges = (g: GraphData | null | undefined, keep: (edge: NonNullable<GraphData['edges']>[number]) => boolean) => (
-      (g?.edges ?? []).filter(keep).length
-    );
-    if (viewMode === 'diff') return countEdges(inferred, () => true);
-    if (viewMode === 'asserted') return countEdges(asserted, () => true);
-    return countEdges(asserted, (e) => (showBusinessEdges ? true : e.kind === 'structure'))
-      + countEdges(inferred, () => showInferredEdges);
-  }, [viewMode, asserted, inferred, showBusinessEdges, showInferredEdges]);
+    const edgeKey = (e: NonNullable<GraphData['edges']>[number]) => e.id || `${e.source}--${e.label}--${e.target}`;
+    if (viewMode === 'diff') {
+      return new Set((inferred?.edges ?? []).map(edgeKey)).size;
+    }
+    if (viewMode === 'asserted') {
+      return new Set((asserted?.edges ?? []).map(edgeKey)).size;
+    }
+    // materialized：与 syncEdgeVisibility 同一口径，按 id 去重。
+    const seen = new Set<string>();
+    let count = 0;
+    const add = (g: GraphData | null | undefined, keep: (edge: NonNullable<GraphData['edges']>[number]) => boolean) => {
+      for (const e of g?.edges ?? []) {
+        if (!keep(e)) continue;
+        const key = edgeKey(e);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        count += 1;
+      }
+    };
+    add(asserted, (e) => (e.kind === 'structure' ? showStructureEdges : showBusinessEdges));
+    add(inferred, () => showInferredEdges);
+    return count;
+  }, [viewMode, asserted, inferred, showStructureEdges, showBusinessEdges, showInferredEdges]);
+
+  // #650 P1-2：把当前视图实际显示的连线数上报给 store，推理横幅与「全量」并列展示。
+  useEffect(() => {
+    setGraphVisibleEdges(visibleEdgeCount);
+    return () => setGraphVisibleEdges(null);
+  }, [visibleEdgeCount, setGraphVisibleEdges]);
 
   return (
     <div className="graph-shell">
@@ -908,9 +1038,17 @@ export default function GraphView({
             className={`secondary graph-inferred-edge-toggle${showInferredEdges ? ' active' : ''}`}
             onClick={() => setShowInferredEdges((v) => !v)}
             aria-pressed={showInferredEdges}
-            title="显示或隐藏推理新增边；默认只画结构边"
+            title="显示或隐藏推理新增边；结构优先预设默认显示"
           >
             推理边
+          </button>
+          <button
+            type="button"
+            className="secondary graph-reset-view"
+            onClick={resetView}
+            title="恢复「结构优先」预设：折叠骨架边、显示业务边与推理边、Top12 标签，并重新布局"
+          >
+            重置视图
           </button>
           {/* #635：宽屏直接给入口；窄屏 / 较窄画布列由「更多」菜单承接 */}
           <button
@@ -948,6 +1086,7 @@ export default function GraphView({
             <button type="button" onClick={() => setShowInferredEdges((v) => !v)}>
               {showInferredEdges ? '✓ 推理边' : '推理边'}
             </button>
+            <button type="button" onClick={resetView}>重置视图</button>
             <button type="button" onClick={() => zoomBy(1.25)}>放大</button>
             <button type="button" onClick={() => zoomBy(0.8)}>缩小</button>
             <button type="button" onClick={() => cyRef.current?.fit(undefined, 28)}>适应画布</button>
@@ -963,6 +1102,31 @@ export default function GraphView({
         </OverflowMenu>
       </div>
       {belowToolbar}
+      {guideOpen && guideConclusions.length > 0 && (
+        <div className="graph-inference-guide" role="region" aria-label="先看三条推理结论">
+          <div className="graph-inference-guide-head">
+            <b>先看三条推理结论</b>
+            <span className="guide-muted">10 秒引导 · 点一条定位</span>
+            <button
+              type="button"
+              className="btn ghost graph-inference-guide-close"
+              aria-label="关闭推理引导"
+              onClick={closeGuide}
+            >
+              ×
+            </button>
+          </div>
+          <ol>
+            {guideConclusions.map((item) => (
+              <li key={item.id}>
+                <button type="button" className="btn link" onClick={() => selectRef.current?.(item.id)}>
+                  {item.text}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       {settingsOpen && (
         <div id="graph-canvas-settings" className="graph-settings-panel" role="region" aria-label="画布设置">
           <div className="graph-settings-head">
@@ -1035,6 +1199,15 @@ export default function GraphView({
             <div className="graph-settings-options" role="group" aria-labelledby="graph-settings-edge-label">
               <button
                 type="button"
+                className={`secondary${showStructureEdges ? ' active' : ''}`}
+                aria-pressed={showStructureEdges}
+                onClick={() => setShowStructureEdges((v) => !v)}
+                title="类型 / 父子类骨架边；结构优先预设默认折叠进节点"
+              >
+                结构边
+              </button>
+              <button
+                type="button"
                 className={`secondary${showBusinessEdges ? ' active' : ''}`}
                 aria-pressed={showBusinessEdges}
                 onClick={() => setShowBusinessEdges((v) => !v)}
@@ -1050,6 +1223,7 @@ export default function GraphView({
                 推理边
               </button>
             </div>
+            <span className="graph-settings-hint">「结构优先」预设折叠骨架边、显示业务边与推理边；三组开关可随时改回。</span>
             <label className="graph-settings-label" htmlFor="graph-predicate-filter">谓词筛选</label>
             <select
               id="graph-predicate-filter"

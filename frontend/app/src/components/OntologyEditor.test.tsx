@@ -144,7 +144,7 @@ describe('OntologyEditor（#89 分类导航 + 单一工作区）', () => {
     expect(useEditorStore.getState().model?.classes).toHaveLength(2);
   });
 
-  it('删除按钮收进「⋯」菜单，键盘可聚焦且带 aria-label', () => {
+  it('删除按钮收进「⋯」菜单，键盘可聚焦且带 aria-label，需二次确认', () => {
     render();
     click(tabs()[1]);
 
@@ -156,6 +156,11 @@ describe('OntologyEditor（#89 分类导航 + 单一工作区）', () => {
     const del = container!.querySelector<HTMLButtonElement>('button[aria-label="删除 由某包声明"]');
     expect(del).not.toBeNull();
     click(del!);
+    expect(useEditorStore.getState().model?.objectProps).toHaveLength(1);
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认删除')!;
+    expect(confirm).toBeTruthy();
+    click(confirm);
     expect(useEditorStore.getState().model?.objectProps).toHaveLength(0);
   });
 });

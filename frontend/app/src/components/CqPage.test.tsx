@@ -123,6 +123,7 @@ function stubFetch(
     agentActions?: Array<Record<string, unknown>>;
     patchError?: Record<string, unknown>;
     evaluation?: Record<string, unknown>;
+    lastRegression?: Record<string, unknown> | null;
     mcp?: Record<string, unknown>;
     runs?: Array<Record<string, unknown>>;
     rounds?: CqRoundListResponse;
@@ -300,7 +301,7 @@ function stubFetch(
           current_round: 'R02-MVP-20261205',
           evaluation: options.evaluation,
           summary: { ...set.summary, pending_decisions: options.pending ?? 0 },
-          last_regression: null, pending_decisions: [], pending_followups: [],
+          last_regression: options.lastRegression ?? null, pending_decisions: [], pending_followups: [],
           counts: { followup: 0, pending: 0 }, circuit_breaker: { open: false },
           iterations: [], recent_iteration: null, intent_pending: [],
           lifecycle: {
@@ -624,7 +625,7 @@ describe('CQ 集页（#151 / #203）', () => {
     const funnel = container!.querySelector('.cq-funnel')!;
     expect(funnel.textContent).toContain('2 总题数');
     expect(funnel.textContent).toContain('1 对上本体');
-    expect(funnel.textContent).toContain('1 历史回归通过');
+    expect(funnel.textContent).toContain('1 可交付题');
     expect(funnel.textContent).toContain('没对上 1');
   });
 
@@ -2190,6 +2191,86 @@ describe('CQ 三视图（#389）', () => {
     await flush();
     expect(window.location.hash.startsWith('#/cq/cases')).toBe(true);
     expect(container!.querySelector('.cq-funnel')).not.toBeNull();
+  });
+
+  it('#650 P1-6 未评估时概览主 CTA 唯一为「评估本轮」，处理未达线降为次按钮', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const run = container!.querySelector<HTMLButtonElement>('#cq-overview-run')!;
+    expect(run).toBeTruthy();
+    expect(run.textContent).toBe('评估本轮');
+    expect(run.classList.contains('btn')).toBe(true);
+    expect(run.classList.contains('secondary')).toBe(false);
+    const actions = [...container!.querySelectorAll<HTMLButtonElement>('.cq-head .page-header-actions > button.btn')];
+    const primary = actions.filter((button) => !button.classList.contains('secondary'));
+    expect(primary.map((button) => button.textContent)).toEqual(['评估本轮']);
+    const secondary = actions.find((button) => /处理 \d+ 道未达线题|查看题目/.test(button.textContent || ''))!;
+    expect(secondary).toBeTruthy();
+    expect(secondary.classList.contains('secondary')).toBe(true);
+    const overview = container!.querySelector('.cq-overview')!;
+    expect(overview.textContent).toContain('本轮尚未评估');
+    const stats = [...overview.querySelectorAll('.cq-overview-stat')];
+    expect(stats[3].querySelector('b')?.textContent).toBe('—');
+    expect(stats[3].querySelector('span')?.textContent).toBe('上次批次 —/— · —');
+    expect(stats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮未评估');
+    expect(overview.textContent).not.toContain('0%');
+  });
+
+  it('#650 P0-1 上次批次只从 last_regression 取；fresh 才有本轮百分比', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    const lastRegression = {
+      suite: 'demo_cq', ran_at: '2026-11-16T12:00:00+00:00', total: 2, pass: 1, fail: 1,
+      cannot_tell: 0, not_tested: 0, coverage_real: 0.5, cases: [], trend_delta: 0,
+    };
+    stubFetch(SET, LOCATE, {
+      evaluation: { state: 'fresh', ran_at: '2026-11-17T00:10:00+00:00' },
+      lastRegression,
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const stats = [...container!.querySelectorAll('.cq-overview-stat')];
+    expect(stats[3].querySelector('b')?.textContent).toBe('50%');
+    expect(stats[3].querySelector('span')?.textContent).toContain('上次批次 1/2 · 50% · 11-16');
+    expect(stats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮 1/2');
+    expect(container!.querySelector('#cq-overview-run')).toBeNull();
+
+    // stale：历史仍显示，但本轮主数字回到「—」，并保留唯一主 CTA
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    stubFetch(SET, LOCATE, {
+      evaluation: { state: 'stale', ran_at: '2026-11-16T12:00:00+00:00', reason: '本体已变' },
+      lastRegression,
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+    const staleStats = [...container!.querySelectorAll('.cq-overview-stat')];
+    expect(staleStats[3].querySelector('b')?.textContent).toBe('—');
+    expect(staleStats[3].querySelector('span')?.textContent).toContain('上次批次 1/2 · 50% · 11-16');
+    expect(staleStats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮未评估');
+    expect(container!.querySelector('#cq-overview-run')).not.toBeNull();
+  });
+
+  it('#650 P0-1 历史 0/2 且本轮未评估时，概览不出现 0%', async () => {
+    window.history.replaceState(null, '', '#cq/overview');
+    stubFetch(SET, LOCATE, {
+      evaluation: { state: 'none' },
+      lastRegression: {
+        suite: 'demo_cq', ran_at: '2026-11-16T12:00:00+00:00', total: 2, pass: 0, fail: 2,
+        cannot_tell: 0, not_tested: 0, coverage_real: 0, cases: [], trend_delta: 0,
+      },
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const overview = container!.querySelector('.cq-overview')!;
+    const stats = [...overview.querySelectorAll('.cq-overview-stat')];
+    expect(stats[3].querySelector('b')?.textContent).toBe('—');
+    expect(stats[3].querySelector('span')?.textContent).toContain('上次批次 0/2 · 11-16');
+    expect(overview.textContent).not.toContain('0%');
   });
 
   it('从概览带缺口筛选进题目页后，列表头有可见的清筛出口', async () => {

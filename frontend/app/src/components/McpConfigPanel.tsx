@@ -94,7 +94,7 @@ export default function McpConfigPanel({
       <section className="panel mcp-config-card" aria-label="MCP 配置">
         <header className="mcp-config-head">
           <div>
-            <h3>当前领域接上智能体（唯一配置入口）</h3>
+            <h3>当前领域的 MCP 配置</h3>
             <p className="guide-muted">
               {domainWithId} · {imported ? '导入的本体' : generic ? '通用模式' : '领域模式'} · 端点主机已按当前访问地址替换
             </p>

@@ -18,11 +18,13 @@ interface Props {
   total?: number | null;
   passRate?: number | null;
   lastRunAt?: string;
+  /** #650 P0-1：上次批次日期（MM-DD），只用于历史口径展示 */
+  lastRunDate?: string;
   /** #646 P0-2：上次批次的通过题数 / 总题数；本轮是否已评估 */
   lastRunPass?: number | null;
   lastRunTotal?: number | null;
   roundEvaluated?: boolean;
-  /** 可交付 / 目标 / 历史回归通过（用于术语表锚点与当前值） */
+  /** 可交付 / 目标 / 可交付题（用于术语表锚点与当前值） */
   graduated?: number;
   target?: number;
   answerable?: number;
@@ -52,7 +54,7 @@ interface Props {
  */
 export default function CqOverviewView({
   loading = false, delivery, pending, unanchored, failed, total = null,
-  passRate = null, lastRunAt, lastRunPass = null, lastRunTotal = null,
+  passRate = null, lastRunAt, lastRunDate, lastRunPass = null, lastRunTotal = null,
   roundEvaluated = false,
   graduated = 0, target = 0, answerable = 0,
   partial = false, onRetry,
@@ -74,6 +76,20 @@ export default function CqOverviewView({
     || '还没有评估结论：去「题目」发起评估，或先处理下面的待办。';
   const stat = (value: number | null | undefined) => (value == null ? '—' : value);
   const passRateText = passRate == null ? '—' : `${Math.round(passRate * 100)}%`;
+  // #650 P0-1：0% 只在 fresh 且分母 > 0 时出现；未评估本轮主数字显示「—」。
+  const roundRateText = roundEvaluated && passRate != null ? passRateText : '—';
+  const roundNote = roundEvaluated
+    ? (lastRunPass != null && lastRunTotal != null
+      ? `本轮 ${lastRunPass}/${lastRunTotal}`
+      : '本轮已评估')
+    : '本轮未评估';
+  // #650 验收硬门槛：0% 只在 fresh 且分母 > 0 时出现；无数据显示「—」，未评估的历史 0% 不显示。
+  const historyRateText = passRate == null
+    ? '—'
+    : (roundEvaluated || passRate > 0 ? passRateText : null);
+  const lastBatchText = `上次批次 ${stat(lastRunPass)}/${stat(lastRunTotal)}`
+    + (historyRateText ? ` · ${historyRateText}` : '')
+    + (lastRunDate ? ` · ${lastRunDate}` : '');
 
   return (
     <section className="cq-overview" aria-label="CQ 概览">
@@ -121,9 +137,9 @@ export default function CqOverviewView({
             onClick={onGoTraining}
             title={lastRunAt ? `上次批次 ${lastRunAt}` : '尚无回归记录'}
           >
-            <b>{passRateText}</b>
-            <span>上次批次 {stat(lastRunPass)}/{stat(lastRunTotal)} · {passRateText}</span>
-            {!roundEvaluated && <small className="cq-overview-stat-note">本轮尚未评估</small>}
+            <b>{roundRateText}</b>
+            <span>{lastBatchText}</span>
+            <small className="cq-overview-stat-note">{roundNote}</small>
           </button>
           <a className="cq-overview-stat-def" href="#cq-term-last-batch" title="上次批次通过率的定义">定义</a>
         </div>
@@ -186,7 +202,9 @@ export default function CqOverviewView({
             ? `先到训练现场处理 ${pending} 题待裁定，再回题目视图评估。`
             : delivery?.ready
               ? '本轮达到交付线：可到题目视图导出评审包，或查看训练时间线。'
-              : '到题目视图补断言并处理未达线题目，再点页头「评估本轮」。'}
+              : !roundEvaluated
+                ? '本轮尚未评估：先点页头「评估本轮」，再按结果处理未达线题目。'
+                : '本轮未达交付线：处理未达线题目（补断言或改问法）后再重新评估。'}
         </p>
         <p className="guide-muted cq-overview-source cq-meta">
           当前题集：<code className="cq-id" title={suiteRaw || suite}>{suite}</code>
@@ -203,23 +221,26 @@ export default function CqOverviewView({
         <dl className="cq-overview-terms-list">
           <div id="cq-term-regression">
             <dt>回归通过</dt>
-            <dd>单题历史断言通过（历史 {stat(answerable)} 题）；只说明上次断言跑通，不等于可交付。</dd>
+            <dd>
+              上次批次评估通过的题数（{stat(lastRunPass)}/{stat(lastRunTotal)}）；
+              只说明那次断言跑通，不等于可交付。
+            </dd>
           </div>
           <div id="cq-term-deliverable">
             <dt>可交付</dt>
             <dd>
-              复合条件 answerable：已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；
-              当前 {graduated}/{stat(target || null)}。
+              可交付题（有断言且上次断言通过）当前 {stat(answerable)} 题；
+              完整可交付需已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；当前 {graduated}/{stat(target || null)}。
             </dd>
           </div>
           <div id="cq-term-round-rate">
             <dt>本轮通过率</dt>
-            <dd>本轮 pass/total；尚未评估时显示「—」，不用上一批结果冒充本轮。</dd>
+            <dd>本轮 fresh 评估的 pass/total；本轮未评估时显示「—」，不用上一批结果冒充本轮。</dd>
           </div>
           <div id="cq-term-last-batch">
             <dt>上次批次通过率</dt>
             <dd>
-              上一次正式评估 {stat(lastRunPass)}/{stat(lastRunTotal)} = {passRateText}
+              上一次正式评估 {stat(lastRunPass)}/{stat(lastRunTotal)} = {historyRateText ?? '—'}
               {lastRunAt ? `（${lastRunAt}）` : ''}；分母是上次批次题数，不是本轮。
             </dd>
           </div>

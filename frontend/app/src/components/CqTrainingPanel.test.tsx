@@ -556,7 +556,7 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const text = container!.textContent ?? '';
-    expect(text).toContain('待裁定题 1 · 已有决策 1 条');
+    expect(text).toContain('本轮待裁定 1 · 历史决策 1');
     expect(text).toContain('已裁定题 · 1 条决策');
     expect(container!.querySelectorAll('.cq-case-card')).toHaveLength(2);
 
@@ -576,7 +576,7 @@ describe('训练现场（#198 / #203）', () => {
     await flush();
 
     const pendingStat = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-stat')]
-      .find((button) => button.textContent?.includes('待裁定题'))!;
+      .find((button) => button.textContent?.includes('本轮待裁定'))!;
     await act(async () => { pendingStat.click(); });
     await flush();
 
@@ -847,7 +847,7 @@ describe('训练现场（#198 / #203）', () => {
       .find((node) => node.textContent?.includes('待审核题'))!;
     expect(reviewStat.textContent).toContain('1');
     // 与「待裁定题」分开命名，不共用「待审」
-    expect(text).toContain('待裁定题');
+    expect(text).toContain('本轮待裁定');
     expect(text).not.toContain('待审题');
   });
 
@@ -915,11 +915,12 @@ describe('训练现场（#198 / #203）', () => {
     expect(history.textContent).toContain('回归未通过');
     expect(history.textContent).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
     const delivery = card.querySelector('.cq-case-outcome-delivery')!;
-    expect(delivery.textContent).toContain('本轮是否可交付');
-    // #648 P1-10：本轮未评估时不给交付结论，只标注待回归题数
-    expect(delivery.textContent).toContain('本轮未评估');
-    expect(delivery.textContent).toContain('1 题待回归');
+    // #650 P0-1：未评估态只留「上次 …；本轮未评估，暂不可归档」一句，
+    // 不再给「本轮是否可交付 / 暂不可交付 / N 题待回归」这些会读成本轮结论的文案。
+    expect(delivery.textContent).toMatch(/上次 \d{2}-\d{2} 回归未通过；本轮未评估，暂不可归档/);
+    expect(delivery.textContent).not.toContain('本轮是否可交付');
     expect(delivery.textContent).not.toContain('暂不可交付');
+    expect(delivery.textContent).not.toContain('待回归');
   });
 
   it('#641 P1-11 回归通过率分母为 0 时显示「—」而不是 0%', async () => {
@@ -940,6 +941,66 @@ describe('训练现场（#198 / #203）', () => {
     expect(stat.textContent).toContain('尚未评估');
     expect(stat.querySelector('b')?.textContent).toBe('—');
     expect(stat.textContent).not.toContain('0%');
+  });
+
+  it('#650 P0-1 stale 只作过期提示：本轮 KPI 仍是未评估「—」，题卡只留未评估一句', async () => {
+    stubFetch({
+      ...RESUME,
+      evaluation: {
+        state: 'stale', ran_at: '2026-11-16T00:10:00+00:00',
+        reason: '本体在评估后重载或修改',
+      },
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: [{
+          ...RESUME.lifecycle!.cases[0],
+          last_run: { state: 'fail', ran_at: '2026-11-16T00:25:48+00:00' },
+          pending_decision: null, latest_decision: null, decisions: [],
+        }],
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const stale = container!.querySelector('.cq-training-stale')!;
+    expect(stale.textContent).toContain('上次评估已过期');
+    expect(stale.textContent).toContain('本轮尚未评估');
+    const stat = container!.querySelector('.cq-training-stat')!;
+    expect(stat.querySelector('b')?.textContent).toBe('—');
+    expect(stat.textContent).toContain('本轮通过率（尚未评估）');
+    expect(stat.textContent).not.toContain('0%');
+    expect(stat.textContent).not.toContain('50%');
+    const card = container!.querySelector('.cq-case-card')!;
+    expect(card.querySelector('.cq-case-outcome-delivery')?.textContent)
+      .toMatch(/本轮未评估，暂不可归档/);
+    expect(card.textContent).not.toContain('本轮通过，可以归档');
+    expect(card.textContent).not.toContain('本轮是否可交付');
+  });
+
+  it('#650 P0-1 fresh 才给本轮通过率与交付结论', async () => {
+    stubFetch({
+      ...RESUME,
+      evaluation: { state: 'fresh', ran_at: '2026-11-17T00:10:00+00:00' },
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: [{
+          ...RESUME.lifecycle!.cases[0],
+          last_run: { state: 'pass', ran_at: '2026-11-16T00:25:48+00:00' },
+          pending_decision: null, latest_decision: null, decisions: [],
+        }],
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    expect(container!.querySelector('.cq-training-stale')).toBeNull();
+    const stat = container!.querySelector('.cq-training-stat')!;
+    expect(stat.querySelector('b')?.textContent).toBe('50%');
+    expect(stat.textContent).toContain('本轮通过率');
+    expect(stat.textContent).not.toContain('尚未评估');
+    const card = container!.querySelector('.cq-case-card')!;
+    expect(card.querySelector('.cq-case-outcome-delivery')?.textContent).toContain('本轮是否可交付');
+    expect(card.textContent).not.toContain('本轮未评估');
   });
 
   it('现场读取失败时有可见错误与重试（#271）', async () => {

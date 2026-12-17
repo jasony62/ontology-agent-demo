@@ -592,6 +592,12 @@ describe('资料页（#622）', () => {
     expect(detailText).toContain('convert 转码轨');
     expect(detailText).toContain('已转换');
     expect(detailText).toContain('adv_0001');
+    // #650 P2-5：文件名做主行，资料 ID 移到次行
+    const detailHead = container!.querySelector('.materials-detail-head')!;
+    const h3 = detailHead.querySelector('h3')!;
+    expect(h3.textContent).toBe('制度说明.docx');
+    expect(h3.textContent).not.toContain('mat_0001');
+    expect(detailHead.querySelector('.materials-meta-primary')?.textContent).toContain('mat_0001');
 
     await act(async () => { buttonByText('源码').click(); });
     const source = container!.querySelector('.materials-source')!;
@@ -601,6 +607,20 @@ describe('资料页（#622）', () => {
 
     await act(async () => { buttonByText('预览').click(); });
     expect(container!.querySelector('.materials-markdown')).toBeTruthy();
+  });
+
+  it('#650 P2-5 资料列表文件名做主行，file_id 移入次行', async () => {
+    stubMaterials();
+    await renderPage('#materials');
+
+    const item = [...container!.querySelectorAll('.materials-item')]
+      .find((button) => button.textContent?.includes('mat_0001'))!;
+    expect(item).toBeTruthy();
+    expect(item.querySelector('.materials-item-title')?.textContent).toBe('制度说明.docx');
+    const meta = [...item.querySelectorAll('.materials-item-meta')]
+      .map((node) => node.textContent || '')
+      .join(' ');
+    expect(meta).toContain('mat_0001');
   });
 
   it('inline 轨：等宽直读原文，不提供预览切换与重新转换', async () => {

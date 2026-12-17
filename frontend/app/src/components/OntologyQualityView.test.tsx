@@ -136,6 +136,8 @@ const COVERAGE: CqCoverageResponse = {
 interface StubOptions {
   consistencyUnsupported?: boolean;
   clean?: boolean;
+  noRules?: boolean;
+  manyUncovered?: boolean;
 }
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -159,6 +161,9 @@ function stubQualityCalls(options: StubOptions = {}) {
       if (options.consistencyUnsupported) {
         return jsonRes({ detail: { code: 'NOT_SUPPORTED', message: '当前领域未提供一致性检查' } }, 400);
       }
+      if (options.noRules) {
+        return jsonRes({ consistent: true, assignment_count: 0, conflicts: [], notes: [] });
+      }
       if (options.clean) {
         return jsonRes({ consistent: true, assignment_count: 3, conflicts: [], notes: [] });
       }
@@ -173,6 +178,27 @@ function stubQualityCalls(options: StubOptions = {}) {
       return jsonRes({ ontology_id: 'ws-1', entries: [AUDIT] });
     }
     if (path === '/api/domains/current/cq/coverage') {
+      if (options.manyUncovered) {
+        const missing = Array.from({ length: 7 }, (_, index) => ({
+          name: `Uncovered${index + 1}`,
+          label: `未覆盖类${index + 1}`,
+          kind: 'class',
+          mentioned: false,
+          case_ids: [],
+        }));
+        return jsonRes({
+          ...COVERAGE,
+          summary: {
+            ...COVERAGE.summary,
+            elements: 8,
+            mentioned: 1,
+            uncovered: missing.length,
+            mention_coverage: 1 / 8,
+          },
+          elements: [COVERAGE.elements[0], ...missing],
+          uncovered: missing,
+        });
+      }
       if (options.clean) {
         return jsonRes({
           ...COVERAGE,
@@ -220,6 +246,38 @@ function renderQuality(guide: DomainGuide | null = GUIDE) {
   });
 }
 
+async function exportMarkdownText(): Promise<string> {
+  const blobs: Blob[] = [];
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn((blob: Blob) => {
+    blobs.push(blob);
+    return `blob:quality-${blobs.length}`;
+  }) as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn() as typeof URL.revokeObjectURL;
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('.quality-export .overflow-toggle')!.click();
+    });
+    const md = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '导出 Markdown')!;
+    await act(async () => { md.click(); });
+    return await blobs[0].text();
+  } finally {
+    click.mockRestore();
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+function cleanGuide(): DomainGuide {
+  return {
+    ...GUIDE,
+    runtime: { ...GUIDE.runtime, isolated_individuals: { count: 0, individuals: [] } },
+  };
+}
+
 beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -265,7 +323,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const cards = [...container!.querySelectorAll<HTMLElement>('.quality-card')];
     const consistency = cards.find((card) => card.getAttribute('aria-label') === '一致性检查')!;
     expect(consistency.textContent).toContain('1 条冲突');
-    expect(consistency.textContent).toContain('本次检查 3 条规则');
+    expect(consistency.textContent).toContain('检查 3 条规则');
+    expect(consistency.textContent).toContain('独立检查，不等于 G2 闸门');
     expect(consistency.textContent).toContain('双派给两人');
     expect(consistency.textContent).toContain('备注一');
 
@@ -283,8 +342,10 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     // #641 P1-9：问题清单按「未覆盖 / 闸门失败 / 孤立个体 / 未锚定」分组
     const groups = [...container!.querySelectorAll('.quality-issue-group')];
     expect(groups.map((group) => group.querySelector('h4')?.textContent
-      ?.replace(/^[▾▸]\s*/, '').replace(/\s*\d+$/, '').trim()))
+      ?.replace(/^[▾▸]\s*/, '').replace(/\s.*$/, '').trim()))
       .toEqual(['未覆盖', '闸门失败', '孤立个体', '未锚定']);
+    // #650 P1-1：组头按全量汇总，当前只显示并集前 5 条
+    expect(groups[0].querySelector('h4')?.textContent).toContain('未覆盖 1 · 当前显示 1');
     const issueRows = [...container!.querySelectorAll('.quality-issue-row')];
     // #647 P1-2：未覆盖行没有单独类型标签，压成一行「类名 · id · 无 CQ 提及」
     expect(issueRows[0].querySelector('.quality-issue-type')).toBeNull();
@@ -298,6 +359,104 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     expect(issueRows[2].textContent).toContain('ind_orphan');
     expect(issueRows[2].querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
     expect(issueRows[3].querySelector('a')?.getAttribute('href')).toBe('#/cq');
+  });
+
+  it('#650 P0-2 未运行且接口返回 clean 时仍是灰色未判定，全页无绿色通过，导出一致', async () => {
+    stubQualityCalls({ clean: true });
+    renderQuality(cleanGuide());
+    await flush();
+
+    const consistency = [...container!.querySelectorAll<HTMLElement>('.quality-card')]
+      .find((card) => card.getAttribute('aria-label') === '一致性检查')!;
+    const summary = consistency.querySelector('.quality-consistency-summary')!;
+    expect(summary.classList.contains('is-unjudged')).toBe(true);
+    expect(summary.textContent).toContain('未判定');
+    expect(summary.textContent).toContain('尚未运行检查');
+    expect(summary.textContent).not.toContain('未发现冲突');
+    expect(container!.querySelector('.quality-consistency-summary.is-pass')).toBeNull();
+    expect(container!.querySelector('.quality-run-result.is-pass')).toBeNull();
+    expect(container!.querySelectorAll('.is-pass')).toHaveLength(0);
+    expect(container!.querySelector('.quality-status-band')?.getAttribute('data-state')).toBe('not-run');
+
+    const md = await exportMarkdownText();
+    expect(md).toContain('一致性检查：未判定 / 尚未运行检查');
+  });
+
+  it('#650 P0-2 运行检查后 clean 且规则数 > 0 才显示绿色「未发现冲突」', async () => {
+    stubQualityCalls({ clean: true });
+    renderQuality(cleanGuide());
+    await flush();
+    expect(container!.querySelector('.quality-consistency-summary.is-pass')).toBeNull();
+
+    const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '重跑一致性与覆盖')!;
+    await act(async () => { run.click(); });
+    await flush();
+
+    const summary = container!.querySelector('.quality-consistency-summary.is-pass')!;
+    expect(summary).toBeTruthy();
+    expect(summary.textContent).toContain('未发现冲突');
+    expect(summary.textContent).toContain('检查 3 条规则');
+    expect(container!.querySelector('.quality-run-result.is-pass')).toBeTruthy();
+  });
+
+  it('#650 P0-2 0 条规则显示「没有可检查规则」，不显示绿色通过或 0 冲突', async () => {
+    stubQualityCalls({ noRules: true });
+    renderQuality(cleanGuide());
+    await flush();
+
+    const summary = container!.querySelector('.quality-consistency-summary')!;
+    expect(summary.classList.contains('is-unjudged')).toBe(true);
+    expect(summary.textContent).toContain('未判定');
+    expect(summary.textContent).toContain('没有可检查规则');
+    expect(summary.textContent).not.toContain('检查 0 条规则');
+    expect(container!.querySelector('.quality-consistency-summary.is-pass')).toBeNull();
+    expect(container!.querySelectorAll('.is-pass')).toHaveLength(0);
+    const md = await exportMarkdownText();
+    expect(md).toContain('一致性检查：未判定 / 没有可检查规则');
+  });
+
+  it('#650 P1-1 问题组头按全量汇总，底部展开说明分项条数，展开后行数对得上', async () => {
+    stubQualityCalls({ manyUncovered: true });
+    renderQuality();
+    await flush();
+
+    expect(container!.querySelectorAll('.quality-issue-row')).toHaveLength(5);
+    const firstGroup = container!.querySelector('.quality-issue-group')!;
+    // 默认 5 条先含 1 条闸门失败（排序在前），因此未覆盖组当前显示 4 条
+    expect(firstGroup.querySelector('h4')?.textContent).toContain('未覆盖 7 · 当前显示 4');
+    const more = container!.querySelector<HTMLButtonElement>('.quality-issues-more button')!;
+    expect(more.textContent)
+      .toBe('展开全部（10 条：未覆盖 7 + 闸门失败 1 + 孤立个体 1 + 锚点未对上 1）');
+
+    await act(async () => { more.click(); });
+    expect(container!.querySelectorAll('.quality-issue-row')).toHaveLength(10);
+    const groups = [...container!.querySelectorAll('.quality-issue-group')];
+    expect(groups).toHaveLength(4);
+    expect(groups[0].querySelector('h4')?.textContent).toContain('未覆盖 7 · 已显示全部');
+    expect(container!.querySelector('.quality-issues-more button')?.textContent).toBe('只显示前 5 条');
+  });
+
+  it('#650 P2-9 状态带补声明 / 入图与 BNode 差额说明', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const band = container!.querySelector('.quality-status-band')!;
+    expect(band.textContent).toContain('声明 80 · 入图 80（0 条 BNode 未入闭包）');
+
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    renderQuality({
+      ...GUIDE,
+      runtime: {
+        ...GUIDE.runtime,
+        counts: { ...GUIDE.runtime.counts, triples: 100, asserted: 97, asserted_in_graph: 77, inferred: 23 },
+      },
+    });
+    await flush();
+    const gapBand = container!.querySelector('.quality-status-band')!;
+    expect(gapBand.textContent).toContain('声明 97 · 入图 77（20 条 BNode 未入闭包）');
   });
 
   it('R 编号锚点定位并展开对应规则文件详情', async () => {

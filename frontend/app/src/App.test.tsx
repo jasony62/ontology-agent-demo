@@ -361,6 +361,28 @@ describe('五对象信息架构（#637）', () => {
     expect(back).toBeTruthy();
     expect(container!.querySelector('.app-nav a.active')).toBeNull();
     expect(document.title).toBe('未找到页面 · — · 本体图谱工作台');
+    // #650 P2-10：404 文案去发布版本细节
+    const card = page!.querySelector('.not-found-card')!;
+    expect(card.textContent).toContain('请检查地址，或从页头返回概览重新开始');
+    expect(card.textContent).not.toContain('发布版本');
+    expect(card.textContent).not.toContain('兼容层');
+  });
+
+  it('#650 P1-4 MCP 副标题只说用途，设计说明收进 ? 帮助', async () => {
+    await renderAt('#/access/mcp');
+
+    const subtitle = container!.querySelector('.access-subtitle-mcp')!;
+    expect(subtitle).toBeTruthy();
+    const help = subtitle.querySelector<HTMLButtonElement>('.cq-help')!;
+    expect(help).toBeTruthy();
+    expect(help.getAttribute('aria-label')).toContain('全站只在这里渲染一份');
+    // 直接可见文字（去掉帮助气泡）只有一句定位
+    const visible = [...subtitle.childNodes]
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent)
+      .join('')
+      .trim();
+    expect(visible).toBe('把当前领域接进你的 MCP 客户端');
   });
 });
 

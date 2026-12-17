@@ -1,5 +1,6 @@
 import { useAppStore } from '../store/appStore';
 import { buildInferenceNotice, dismissNotice, restoreNotice } from '../lib/inferenceBanner';
+import HelpTip from './HelpTip';
 
 /**
  * 推理提示横幅（#55）：告诉用户推理结论在哪、点虚线可查依据。
@@ -13,6 +14,7 @@ export default function InferenceNotice() {
   const materialized = useAppStore((s) => s.materialized);
   const viewMode = useAppStore((s) => s.viewMode);
   const ontologyMode = useAppStore((s) => s.ontologyMode);
+  const graphVisibleEdges = useAppStore((s) => s.graphVisibleEdges);
   const dismissed = useAppStore((s) => s.noticeDismissed);
   const setNoticeDismissed = useAppStore((s) => s.setNoticeDismissed);
   const setSelectedId = useAppStore((s) => s.setSelectedId);
@@ -21,7 +23,7 @@ export default function InferenceNotice() {
   // 错误横幅优先，不叠加；已被用户关闭也不再出现（跨视图一个全局开关）
   if (error || dismissed) return null;
   const customOntology = ontologyMode === 'generic' || ontologyMode === 'imported';
-  const notice = buildInferenceNotice(materialized, viewMode, customOntology);
+  const notice = buildInferenceNotice(materialized, viewMode, customOntology, graphVisibleEdges);
   if (!notice) return null;
   const inferredEdges = materialized.inferred?.edges ?? [];
   const sampleEdge = inferredEdges.find((e) => e.label === 'can_execute')
@@ -39,7 +41,10 @@ export default function InferenceNotice() {
   return (
     <div className="mode-banner inference-banner" title={notice.detail}>
       <div className="inference-banner-text">
-        <div className="inference-banner-lead">{notice.lead}</div>
+        <div className="inference-banner-lead">
+          <span>{notice.lead}</span>
+          <HelpTip text={notice.detail} />
+        </div>
         <div className="inference-banner-action">
           {notice.action}
           {sampleEdgeId && viewMode !== 'asserted' && (

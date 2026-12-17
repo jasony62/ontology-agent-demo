@@ -16,11 +16,13 @@ import { navigate, resolveDomainDisplayName, routeHash, type Breadcrumb } from '
 import { displayDomain, formatTime } from '../lib/format';
 
 /**
- * 概览（#637，由 #632 首页改写；#646 / #647 二轮验收重排）：
- * 待办条 → 最近活动（至少 5 条）→ 关键状态 3 张卡 → 可折叠能力地图。
+ * 概览（#637，由 #632 首页改写；#646 / #647 二轮验收重排；#650 P1-5 / P2 再排）：
+ * 待办条 → 关键状态 3 张卡 → 最近活动（默认 5 条关键事件 + 合并后的浏览）→ 可折叠能力地图。
  *
  * 信息架构只调容器与呈现：原有状态聚合、能力卡抽屉四段、空态导入弹窗全部保留。
  * 最近活动按时间倒序，不按 actor 过滤；没有时间戳的条目由后端过滤。
+ * #650 P1-5：纯浏览（workbench_viewed）默认合并为「查看了工作台 × N · 最近 HH:mm」并补 actor；
+ * 「全部动态」就地展开保留接口返回的全部条目（不新建路由/抽屉）。
  */
 interface Props {
   /** 「导入 OWL」起步项复用页头导入弹层。 */
@@ -49,17 +51,51 @@ const SOURCE_LABELS: Record<string, string> = {
   advice_request: '建议请求',
   extraction: '原料抽取',
   audit: '本体保存',
+  mcp: 'MCP 同步',
 };
 
-type StatusTone = 'ok' | 'pending' | 'unverified';
+/** 事件类型 → 概览来源标签（#650 P1-5：状态变更 / 决策事件按业务语义归类）。 */
+const EVENT_LABELS: Record<string, string> = {
+  regression_run: '运行评估',
+  material_added: '上传资料',
+  feedback_received: '裁定 CQ',
+  decision_asked: '裁定 CQ',
+  action_requested: '裁定 CQ',
+  round_opened: '裁定 CQ',
+  round_closed: '裁定 CQ',
+  mcp_sync: 'MCP 同步',
+  mcp_reloaded: 'MCP 同步',
+};
+
+function isBrowseActivity(item: HomeActivityItem): boolean {
+  return item.kind === 'workbench_viewed'
+    || /^查看了工作台/.test(String(item.summary || ''));
+}
+
+function activityLabel(item: HomeActivityItem): string {
+  if (item.source === 'advice' || item.source === 'advice_request') return '提交建议';
+  if (item.source === 'mcp' || item.source === 'mcp_sync') return 'MCP 同步';
+  if (item.kind && EVENT_LABELS[item.kind]) return EVENT_LABELS[item.kind];
+  if (isBrowseActivity(item)) return '查看工作台';
+  return SOURCE_LABELS[item.source] || item.action || item.source;
+}
+
+function clockText(ts: string): string {
+  return formatTime(ts).match(/\d{2}:\d{2}/)?.[0] ?? formatTime(ts);
+}
+
+type StatusTone = 'ok' | 'pending';
 
 interface CapabilityState {
   tone: StatusTone;
-  label: string;
-  quantity: string | null;
+  label: '正常' | '异常';
+  /** 主指标（值 + 单位），只放可计量的规模；没有就显示 — */
+  primary: string | null;
+  /** 待办 / 说明文案，与主指标分列，不再混写 */
+  todo: string | null;
 }
 
-/** 状态与数量拆成两列（#646 P0-3）：状态只放三档语义 chip，数量右对齐单列。 */
+/** 能力地图四维拆列（#650 P2-2）：状态只放正常/异常，主指标与待办各占一列。 */
 function capabilityState(
   card: CapabilityCard,
   status: HomeStatusResponse | null,
@@ -68,54 +104,86 @@ function capabilityState(
   const category = card.category;
   const counts = status?.counts ?? {};
   const refs = status?.references ?? {};
+  const ok = (primary: string | null, todo: string | null): CapabilityState =>
+    ({ tone: 'ok', label: '正常', primary, todo });
+  const bad = (primary: string | null, todo: string | null): CapabilityState =>
+    ({ tone: 'pending', label: '异常', primary, todo });
   if (category === 'materials') {
     const total = refs.materials_total;
     const failed = counts.materials_failed ?? 0;
-    return {
-      tone: failed > 0 ? 'pending' : 'ok',
-      label: failed > 0 ? '待处理' : '正常',
-      quantity: typeof total === 'number' ? `${total} 份` : null,
-    };
+    const primary = typeof total === 'number' ? `${total} 份` : null;
+    return failed > 0 ? bad(primary, `转换失败 ${failed} 份`) : ok(primary, '转换失败 0 份');
   }
   if (category === 'extraction') {
+    const total = refs.extracts_total;
     const pending = counts.extracts_pending;
-    return {
-      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
-      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
-      quantity: typeof pending === 'number' ? `${pending} 待审` : null,
-    };
+    const primary = typeof total === 'number' ? `${total} 条` : null;
+    if (typeof pending !== 'number') return bad(primary, '未取得待审数');
+    return pending > 0 ? bad(primary, `待审 ${pending} 条`) : ok(primary, '无待审');
   }
   if (category === 'cq') {
+    const total = refs.cq_total;
     const pending = counts.cq_pending;
-    return {
-      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
-      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
-      quantity: typeof pending === 'number' ? `${pending} 待裁定` : null,
-    };
+    const primary = typeof total === 'number' ? `${total} 题` : null;
+    if (typeof pending !== 'number') return bad(primary, '未取得待裁定数');
+    return pending > 0 ? bad(primary, `待裁定 ${pending} 条`) : ok(primary, '无待裁定');
   }
   if (category === 'quality') {
-    return { tone: 'unverified', label: '未验证', quantity: '闸门已接入，暂无历史结果' };
+    return bad(null, '闸门已接入，暂无历史结果');
   }
   if (category === 'service') {
     if (!mcp || typeof mcp.tools !== 'number') {
-      return { tone: 'unverified', label: '未验证', quantity: null };
+      return bad(null, '未检测到 MCP 服务');
     }
-    const bad = mcp.running === false || mcp.synced === false;
-    return {
-      tone: bad ? 'pending' : 'ok',
-      label: bad ? '待处理' : '正常',
-      quantity: `${mcp.tools} 个工具`,
-    };
+    const primary = `${mcp.tools} 个工具`;
+    if (mcp.running === false) return bad(primary, 'MCP 未运行');
+    if (mcp.synced === false) return bad(primary, 'MCP 未同步');
+    return ok(primary, '已同步');
   }
   if (category === 'modeling') {
+    const total = refs.advice_total;
     const pending = counts.advice_pending;
-    return {
-      tone: typeof pending === 'number' ? (pending > 0 ? 'pending' : 'ok') : 'unverified',
-      label: typeof pending === 'number' ? (pending > 0 ? '待处理' : '正常') : '未验证',
-      quantity: typeof pending === 'number' ? `${pending} 待决` : null,
-    };
+    const primary = typeof total === 'number' ? `${total} 条` : null;
+    if (typeof pending !== 'number') return bad(primary, '未取得待决数');
+    return pending > 0 ? bad(primary, `待决 ${pending} 条`) : ok(primary, '无待决');
   }
-  return { tone: 'unverified', label: '未验证', quantity: null };
+  return bad(null, null);
+}
+
+type ActivityEntry =
+  | { kind: 'event'; ts: string; item: HomeActivityItem }
+  | {
+    kind: 'browse';
+    ts: string;
+    count: number;
+    latest: HomeActivityItem;
+    actors: string[];
+  };
+
+function activityEntries(items: HomeActivityItem[]): ActivityEntry[] {
+  const browse = items.filter(isBrowseActivity);
+  const events = items.filter((item) => !isBrowseActivity(item));
+  const entries: ActivityEntry[] = events.slice(0, 5).map((item) => ({
+    kind: 'event',
+    ts: item.ts,
+    item,
+  }));
+  if (browse.length > 0) {
+    const actors = Array.from(new Set(browse.map((item) => item.actor).filter(Boolean)));
+    entries.push({
+      kind: 'browse',
+      ts: browse[0].ts,
+      count: browse.length,
+      latest: browse[0],
+      actors,
+    });
+  }
+  return entries.sort((a, b) => {
+    const ta = Date.parse(a.ts);
+    const tb = Date.parse(b.ts);
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
+    return String(b.ts).localeCompare(String(a.ts));
+  });
 }
 
 function toolNameOf(card: CapabilityCard): string {
@@ -168,6 +236,7 @@ export default function OverviewPage({
   const [error, setError] = useState<string | null>(null);
   const [localCardId, setLocalCardId] = useState<string | null>(null);
   const [mapExpanded, setMapExpanded] = useState(false);
+  const [activityExpanded, setActivityExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const controlled = activeCardId !== undefined;
@@ -177,7 +246,8 @@ export default function OverviewPage({
     setActivityLoading(true);
     setActivityError(null);
     try {
-      setActivity(await api.homeActivity(10));
+      // #650 P1-5：「全部动态」就地展开保留全部条目，取接口允许的最大条数。
+      setActivity(await api.homeActivity(50));
     } catch (err) {
       setActivity(null);
       setActivityError(`无法读取最近活动：${err instanceof Error ? err.message : String(err)}`);
@@ -364,34 +434,6 @@ export default function OverviewPage({
         </section>
       )}
 
-      <section className="home-activity" aria-label="最近活动">
-        <div className="home-section-head">
-          <h3>最近活动</h3>
-          <span className="home-muted">按时间倒序；没有时间戳的事件不展示。</span>
-        </div>
-        <AsyncSection
-          loading={activityLoading}
-          error={activityError}
-          onRetry={() => void loadActivity()}
-          loadingText="正在读取最近活动…"
-        >
-          {activity && activity.items.length === 0 ? (
-            <p className="home-muted">还没有活动记录。</p>
-          ) : activity ? (
-            <ol className="home-activity-list">
-              {activity.items.slice(0, 10).map((item: HomeActivityItem, index) => (
-                <li key={`${item.source}-${item.event_id || index}`} className="home-activity-item panel">
-                  <time dateTime={item.ts} title={item.ts}>{formatTime(item.ts)}</time>
-                  <span className="home-activity-source">{SOURCE_LABELS[item.source] || item.action || item.source}</span>
-                  <span className="home-activity-summary">{item.summary}</span>
-                  <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>
-                </li>
-              ))}
-            </ol>
-          ) : null}
-        </AsyncSection>
-      </section>
-
       {status && (
         <section className="home-key-status" aria-label="关键状态">
           <div className="home-section-head">
@@ -414,7 +456,7 @@ export default function OverviewPage({
               </span>
             </a>
             <a className="home-key-card panel" href="#/cq/cases">
-              <span className="home-key-label">CQ 题集</span>
+              <span className="home-key-label">CQ 与建议</span>
               <b className="home-key-value">
                 待裁定 {status.counts?.cq_pending ?? '—'}
               </b>
@@ -425,6 +467,93 @@ export default function OverviewPage({
           </div>
         </section>
       )}
+
+      <section className="home-activity" aria-label="最近活动">
+        <div className="home-section-head">
+          <h3>最近活动</h3>
+          <span className="home-muted">
+            默认只列 5 条状态变更 / 决策事件；纯浏览合并展示，全部条目可就地展开。
+          </span>
+        </div>
+        <AsyncSection
+          loading={activityLoading}
+          error={activityError}
+          onRetry={() => void loadActivity()}
+          loadingText="正在读取最近活动…"
+        >
+          {activity && activity.items.length === 0 ? (
+            <p className="home-muted">还没有活动记录。</p>
+          ) : activity ? (
+            <>
+              <ol className="home-activity-list">
+                {!activityExpanded && activityEntries(activity.items).map((entry) => {
+                  if (entry.kind === 'browse') {
+                    const { latest, count, actors } = entry;
+                    return (
+                      <li
+                        key="browse-merged"
+                        className="home-activity-item home-activity-browse panel"
+                        data-activity-kind="merged-browse"
+                      >
+                        <time dateTime={latest.ts} title={`${latest.ts} · 操作者 ${actors.join(' / ') || latest.actor || '—'}`}>
+                          {formatTime(latest.ts)}
+                        </time>
+                        <span className="home-activity-source">查看工作台</span>
+                        <span className="home-activity-summary">
+                          查看了工作台 × {count} · 最近 {clockText(latest.ts)}
+                          {` · 操作者 ${actors.join(' / ') || latest.actor || '—'}`}
+                        </span>
+                        <a href={latest.href} className="home-activity-link">{latest.action || '查看'} →</a>
+                      </li>
+                    );
+                  }
+                  const item = entry.item;
+                  return (
+                    <li
+                      key={`${item.source}-${item.event_id || item.summary}`}
+                      className="home-activity-item panel"
+                      data-activity-kind="event"
+                    >
+                      <time dateTime={item.ts} title={`${item.ts} · 操作者 ${item.actor || '—'}`}>
+                        {formatTime(item.ts)}
+                      </time>
+                      <span className="home-activity-source">{activityLabel(item)}</span>
+                      <span className="home-activity-summary">{item.summary}</span>
+                      <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>
+                    </li>
+                  );
+                })}
+                {activityExpanded && activity.items.map((item: HomeActivityItem, index) => (
+                  <li
+                    key={`${item.source}-${item.event_id || index}`}
+                    className="home-activity-item panel"
+                    data-activity-kind={isBrowseActivity(item) ? 'browse' : 'event'}
+                  >
+                    <time dateTime={item.ts} title={`${item.ts} · 操作者 ${item.actor || '—'}`}>
+                      {formatTime(item.ts)}
+                    </time>
+                    <span className="home-activity-source">{activityLabel(item)}</span>
+                    <span className="home-activity-summary">{item.summary}</span>
+                    <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>
+                  </li>
+                ))}
+              </ol>
+              {(activity.items.length > activityEntries(activity.items).length || activityExpanded) && (
+                <div className="home-activity-more">
+                  <button
+                    type="button"
+                    className="btn link"
+                    aria-expanded={activityExpanded}
+                    onClick={() => setActivityExpanded((value) => !value)}
+                  >
+                    {activityExpanded ? '收起动态' : `全部动态（${activity.items.length} 条）`}
+                  </button>
+                </div>
+              )}
+            </>
+          ) : null}
+        </AsyncSection>
+      </section>
 
       <section className="home-map" aria-label="能力地图">
         <div className="home-section-head">
@@ -439,12 +568,13 @@ export default function OverviewPage({
             <table className="home-map-table">
               <colgroup>
                 <col style={{ width: 170 }} />
-                <col style={{ width: 190 }} />
-                <col style={{ width: 220 }} />
-                <col style={{ width: 170 }} />
-                <col style={{ width: 86 }} />
-                <col style={{ width: 170 }} />
-                <col style={{ width: 72 }} />
+                <col style={{ width: 180 }} />
+                <col style={{ width: 200 }} />
+                <col style={{ width: 150 }} />
+                <col style={{ width: 64 }} />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 160 }} />
+                <col style={{ width: 64 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -453,7 +583,8 @@ export default function OverviewPage({
                   <th scope="col">智能体干什么</th>
                   <th scope="col">入口</th>
                   <th scope="col">状态</th>
-                  <th scope="col">数量</th>
+                  <th scope="col">主指标</th>
+                  <th scope="col">待办</th>
                   <th scope="col" aria-label="详情" />
                 </tr>
               </thead>
@@ -500,9 +631,10 @@ export default function OverviewPage({
                       <td className="home-map-state-cell">
                         <span className={`home-status-chip is-${state.tone}`}>{state.label}</span>
                       </td>
-                      <td className="home-map-quantity">
-                        {state.quantity !== null ? state.quantity : <ValueOrUnknown value={null} />}
+                      <td className="home-map-primary home-map-quantity">
+                        {state.primary !== null ? state.primary : <ValueOrUnknown value={null} />}
                       </td>
+                      <td className="home-map-todo">{state.todo ?? '—'}</td>
                       <td>
                         <button
                           type="button"

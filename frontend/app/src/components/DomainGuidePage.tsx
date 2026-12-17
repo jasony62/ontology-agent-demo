@@ -937,7 +937,7 @@ export default function DomainGuidePage({
   const classLabel =
     counts && counts.business_classes !== undefined
     && counts.business_classes !== counts.classes
-      ? `业务类（含 owl:Thing ${counts.classes}）`
+      ? `业务类（含 owl:Thing 共 ${counts.classes}）`
       : '业务类';
 
   // 内容短到无需滚动时砍掉左栏，不留装饰目录；内容变长（换包 / 展开示例）再回来。
@@ -1352,7 +1352,7 @@ export default function DomainGuidePage({
             <span>
               <TermText text="业务类" scope="overview" site="status-business" />
               {runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
-                ? `（含 owl:Thing ${runtime.counts.classes}）`
+                ? `（含 owl:Thing 共 ${runtime.counts.classes}）`
                 : ''}
             </span>
           </div>

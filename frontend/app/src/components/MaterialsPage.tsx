@@ -555,7 +555,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
             : [{ label: '资料' }]}
         subtitle={view === 'extracts' ? (
           <span className="materials-subtitle">
-            左侧看原文，右侧看抽取结果；可批量采纳、退回或改判。
+            可批量采纳、退回或改判。
             {' '}
             <details className="materials-help">
               <summary aria-label="原料审核术语说明" title="术语说明">?</summary>
@@ -713,8 +713,10 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                   onClick={() => selectMaterial(hit.file_id)}
                 >
                   <span className="materials-item-title">
+                    <span>{hit.filename || hit.file_id}</span>
+                  </span>
+                  <span className="materials-item-meta">
                     <code>{hit.file_id}</code>
-                    <span>{hit.filename}</span>
                   </span>
                   <span className="materials-item-badges">
                     <span className="materials-badge">{hit.format}</span>
@@ -762,8 +764,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                     onClick={() => selectMaterial(item.file_id)}
                   >
                     <span className="materials-item-title">
-                      <code>{item.file_id}</code>
-                      <span>{item.filename}</span>
+                      <span>{item.filename || item.file_id}</span>
                     </span>
                     <span className="materials-item-badges">
                       <span className="materials-badge">{item.format}</span>
@@ -777,7 +778,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                       )}
                     </span>
                     <span className="materials-item-meta">
-                      {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
+                      <code>{item.file_id}</code> · {item.chars} 字 · {item.tags.length ? item.tags.join('、') : '无标签'}
                       {item.referenced_by.length > 0 ? ` · 被引用 ${item.referenced_by.length}` : ''}
                     </span>
                   </button>
@@ -826,13 +827,12 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                     ← 返回列表
                   </button>
                   <h3>
-                    <code>{selectedId}</code>
-                    {active ? ` ${active.filename}` : ''}
+                    {active ? active.filename || selectedId : selectedId}
                   </h3>
                   {active && (
                     <>
                       <p className="materials-meta materials-meta-primary">
-                        {isMarkdown ? 'Markdown' : active.format} ·{' '}
+                        <code>{selectedId}</code> · {isMarkdown ? 'Markdown' : active.format} ·{' '}
                         {active.chars.toLocaleString('en-US')} 字
                         {typeof active.size === 'number' ? ` · ${formatSize(active.size)}` : ''}
                         {active.created_at ? ` · 上传于 ${formatRelativeTime(active.created_at)}` : ''}

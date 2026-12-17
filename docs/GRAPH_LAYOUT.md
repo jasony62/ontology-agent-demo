@@ -207,6 +207,8 @@ export interface LayerSpec {
     direction?: 'down' | 'up';
   };
   labelPlacement?: 'left' | 'right' | 'above' | 'below';
+  /** 自动推导 profile 使用绝对间距网格；显式 profile 缺省 false，保持原几何 */
+  autoGrid?: boolean;
 }
 
 export interface GraphLayoutProfile {
@@ -301,11 +303,12 @@ const AGENT_TASK_DIFF: GraphLayoutProfile = {
 
 适用：没有显式 profile，但 `types` 或 `graph_groups` 能形成 2–6 个稳定组。
 
-1. 按 `graph_groups` 优先分组；没有则按 `types` 的短名分组。
+1. 按 `graph_groups` 优先分组（覆盖率 `已分组个体 / 个体总数 ≥ 0.6` 且个体数 > 0）；没有则按 `types` 的短名分组。
 2. 计算组间边方向：如果 A 组指向 B 组的边显著多于反向，A 放左侧/上方。
-3. 组数 ≤4 用横向分栏；>4 用纵向分层或 2×N 网格。
+3. 组数 ≤4 用横向分栏（x 轴）；>4 用纵向分层（y 轴）。声明层生成后由 `appendResidualLayers` 按 `individual → class → property` 补齐未命中节点（group 推导的个体标「未分组个体」、其余标「其他个体」，类标「类（结构定义）」，属性标「属性」）；key 用 `__residual_*` 并在冲突时递增 `_2`、`_3`，追加后按总层数重算 `at`。显式 profile 不补层。
 4. 组内按度数排序；如果组内有 DAG 谓词，再按拓扑深度排序。
-5. 不猜具体类名；所有匹配都来自数据或领域配置。
+5. 自动推导 profile 标记 `autoGrid: true`，用绝对间距网格排版：列距 96、行距 72、块距 48；y 轴横带 `cols = floor((width-144)/96)`、row-major 填格并自上而下堆叠居中；x 轴竖栏 `slot = (width-144)/L`、`subCols = max(1, floor((slot-6)/96))`、column-major 填格，各栏中心对齐槽中心；溢出交给 `fitWithProfile`。
+6. 不猜具体类名；所有匹配都来自数据或领域配置。
 
 ### 5.2 层级图
 
@@ -321,11 +324,11 @@ const AGENT_TASK_DIFF: GraphLayoutProfile = {
 
 适用：节点 >40、边 >80，或类型/社区过多。
 
-1. 优先按 `graph_groups` / `types` 聚合；不足 2 簇时用社区发现。
-2. 每簇生成一个聚合节点，显示簇名和 `N 个节点`。
-3. 簇间边按实际边数聚合，线宽表示数量，默认不标谓词。
+1. 优先按 `graph_groups` / `types` 聚合；不足 2 簇时用社区发现。`by === 'group'` 时未分组节点按 `node.type` 拆成「类（结构定义）」「未分组个体」「属性」三簇（灰色 `#9aa0a6`），其余视角保留单一「其他」簇。
+2. 每簇生成一个聚合节点（104×46），显示簇名和 `N 个节点`；簇标签用深字 `#33455f` 配白底。
+3. 簇间边按实际边数聚合，线宽表示数量，默认不标谓词；连线数字为当前视图下全部关系条数（含默认折叠的边），簇条下方常驻说明行。
 4. 每簇保留 Top K 代表节点（度数、选中、固定优先）。
-5. 点击簇展开：显示簇内节点 + 一跳外部邻居；保留“返回总览”。
+5. 点击簇展开：成员区在左、一跳外部邻居在右，各块按 `ceil(sqrt(n))` 网格排布（格 96×64、块距 96、整体居中、块内按标签字典序），大簇溢出交 `fitWithProfile`；一跳邻居只沿非结构边计算，`edgeIds` 仍按全部边收集；保留“返回总览”。
 
 ### 5.4 聚焦视图
 
@@ -460,6 +463,7 @@ src/lib/graphLayout/
 | P3 / P3b | `cluster-overview` + `table-overview` + 展开/返回（#663 / #664） | 覆盖 60+ 节点、未知领域和无结构图 | #663–#664 已落地 |
 | P4 | `ego-focus`、搜索、布局选择器、偏好持久化（#665） | 任意图可聚焦，可手动覆盖并恢复自动 | #665 已落地 |
 | P5 | 后端 `graph_layout` 配置（#666） | 新领域不改前端 | #666 已落地 |
+| 可读性整改 | 残差层 + 分轴绝对网格、簇深字白底与说明行、展开双区网格与「其他」拆簇（#668） | 自动分层与聚合展开无堆叠、标签可读 | #668 已落地 |
 
 后端测试落点：`tests/test_sdk.py` / `tests/test_contract.py`（配置加载与 `graph_layout_config`）、`tests/test_domain_guide.py`（guide runtime 下发、通用模式为空）、`tests/test_imported_domain.py`（导入态为空）、`tests/test_domain_diagnostics.py`（scaffold 骨架配置）。前端：`graphLayout.test.ts` 覆盖纯函数与优先级，`GraphView.test.tsx` 覆盖选择器 / 聚焦 / 聚合 / 表格 / 配置来源，`graphPrefs.test.ts` 覆盖手动映射兼容。
 

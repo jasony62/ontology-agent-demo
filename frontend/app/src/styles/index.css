@@ -379,8 +379,15 @@ body {
 .graph-ego-hops button[aria-pressed='true'] {
   background: var(--primary-soft); border-color: var(--primary); color: var(--link); font-weight: 600;
 }
-.graph-cluster-bar { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.graph-cluster-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
 .graph-cluster-btn { height: 28px; padding: 0 10px; font-size: var(--fs-sm); }
+.graph-cluster-hint {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--muted);
+}
 .graph-layout-footer {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   font-size: var(--fs-sm); color: var(--muted);

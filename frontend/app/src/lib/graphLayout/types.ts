@@ -44,6 +44,8 @@ export interface LayerSpec {
     direction?: 'down' | 'up';
   };
   labelPlacement?: 'left' | 'right' | 'above' | 'below';
+  /** #668 自动推导 profile 使用绝对间距网格几何；显式 profile 缺省 false，保持原几何。 */
+  autoGrid?: boolean;
 }
 
 export interface GraphLayoutProfile {

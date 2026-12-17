@@ -272,7 +272,8 @@ function assembleClusters(
   const groups = new Map<string, string[]>();
   for (const node of snapshot.nodes) {
     const rawKey = assignOf(node);
-    const key = rawKey || '__other__';
+    // #668：「其他」按节点类型拆簇仅适用于 group 视角；其余视角保留单一「其他」簇。
+    const key = rawKey || (by === 'group' ? `__other_${node.type}__` : '__other__');
     const list = groups.get(key) ?? [];
     list.push(node.id);
     groups.set(key, list);
@@ -287,6 +288,14 @@ function assembleClusters(
     let label: string;
     if (key === '__other__') {
       label = '其他';
+    } else if (by === 'group' && key.startsWith('__other_')) {
+      label = key === '__other_class__'
+        ? '类（结构定义）'
+        : key === '__other_individual__'
+          ? '未分组个体'
+          : key === '__other_property__'
+            ? '属性'
+            : '其他';
     } else if (by === 'group') {
       label = snapshot.groupLabels.get(key) ?? readableName(key);
     } else if (by === 'top-class') {
@@ -297,9 +306,9 @@ function assembleClusters(
       label = readableName(key);
     }
     const id = `cluster|${key}`;
-    const color = by === 'group' && snapshot.groupColors.has(nodeIds[0])
+    const color = by === 'group' && !key.startsWith('__other_') && snapshot.groupColors.has(nodeIds[0])
       ? snapshot.groupColors.get(nodeIds[0])!
-      : key === '__other__'
+      : key === '__other__' || key.startsWith('__other_')
         ? '#9aa0a6'
         : groupColor(index + (GROUP_PALETTE.length - 3));
     const cluster: ClusterAggregateNode = {
@@ -365,6 +374,9 @@ export function expandCluster(
   const neighborIds = new Set<string>();
   const adjacency = new Map<string, string[]>();
   for (const edge of snapshot.edges) {
+    // #668：结构边是类定义骨架（默认折叠不画），不计入展开的一跳邻居；
+    // edgeIds 仍按全部边收集，显示继续受结构边开关控制。
+    if (edge.kind === 'structure') continue;
     const listA = adjacency.get(edge.source) ?? [];
     listA.push(edge.target);
     adjacency.set(edge.source, listA);
@@ -391,6 +403,57 @@ export function expandCluster(
     nodeIds,
     edgeIds,
   };
+}
+
+/** #668 展开簇双区网格的格距与块距：不压缩格距，溢出交 fitWithProfile 收口。 */
+export const EXPAND_CELL_WIDTH = 96;
+export const EXPAND_CELL_HEIGHT = 64;
+export const EXPAND_BLOCK_GAP = 96;
+
+/**
+ * #668 展开簇位置：成员区在左、邻居区在右，各块按 ceil(sqrt(n)) 网格排布，
+ * 格 96×64、块距 96、整体居中（单侧为空时单区居中）；块内按标签字典序。
+ */
+export function clusterExpandedPositions(
+  snapshot: GraphSnapshot,
+  expansion: Pick<ClusterExpansion, 'memberIds' | 'neighborIds'>,
+  width: number,
+  height: number,
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  const sorted = (ids: Iterable<string>) => Array.from(ids).sort((a, b) => (
+    (snapshot.nodeById.get(a)?.label ?? a).localeCompare(snapshot.nodeById.get(b)?.label ?? b)
+    || a.localeCompare(b)
+  ));
+  const zones = [sorted(expansion.memberIds), sorted(expansion.neighborIds)]
+    .filter((ids) => ids.length > 0);
+  if (zones.length === 0) return positions;
+  const blocks = zones.map((ids) => {
+    const cols = Math.max(1, Math.ceil(Math.sqrt(ids.length)));
+    const rows = Math.max(1, Math.ceil(ids.length / cols));
+    return {
+      ids,
+      cols,
+      width: cols * EXPAND_CELL_WIDTH,
+      height: rows * EXPAND_CELL_HEIGHT,
+    };
+  });
+  const totalWidth = blocks.reduce((sum, block) => sum + block.width, 0)
+    + (blocks.length - 1) * EXPAND_BLOCK_GAP;
+  let cursorX = (width - totalWidth) / 2;
+  for (const block of blocks) {
+    const top = (height - block.height) / 2;
+    block.ids.forEach((id, index) => {
+      const col = index % block.cols;
+      const row = Math.floor(index / block.cols);
+      positions.set(id, {
+        x: Math.round(cursorX + col * EXPAND_CELL_WIDTH + EXPAND_CELL_WIDTH / 2),
+        y: Math.round(top + row * EXPAND_CELL_HEIGHT + EXPAND_CELL_HEIGHT / 2),
+      });
+    });
+    cursorX += block.width + EXPAND_BLOCK_GAP;
+  }
+  return positions;
 }
 
 /** 聚合总览的确定性网格排布（供 GraphView 应用位置；避免再跑一次力导向）。 */

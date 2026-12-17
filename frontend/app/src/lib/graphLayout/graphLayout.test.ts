@@ -3,13 +3,20 @@ import type { GraphData, GraphEdge, GraphGroup, GraphNode } from '../../api/clie
 import { buildSnapshot, detectHierarchy, findBackEdges } from './infer';
 import { applyHierarchyLayout, computeHierarchyLayout } from './hierarchy';
 import {
+  appendResidualLayers,
+  applySemanticLayersLayout,
   deriveGroupProfile,
   deriveKindProfile,
   deriveSemanticProfile,
   deriveTypeProfile,
   matchLayerKey,
 } from './semanticLayers';
-import { buildClusterOverview, clusterPositions, expandCluster } from './clusterOverview';
+import {
+  buildClusterOverview,
+  clusterExpandedPositions,
+  clusterPositions,
+  expandCluster,
+} from './clusterOverview';
 import {
   decideTableFallback,
   evaluateExperimentalSignals,
@@ -532,6 +539,408 @@ describe('#663 聚合总览与展开', () => {
     expect(values.every((p) => p.x > 0 && p.x < 800 && p.y > 0 && p.y < 600)).toBe(true);
     expect(positions.get('cluster|G1')?.y).toBe(300);
     expect(clusterPositions({ ...overview, clusters: [] }, 800, 600).size).toBe(0);
+  });
+});
+
+function applyPositions(
+  snapshot: ReturnType<typeof snap>,
+  profile: GraphLayoutProfile,
+  width = 1000,
+  height = 520,
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  const fakeNodes = snapshot.nodes.map((n) => ({
+    id: () => n.id,
+    visible: () => true,
+    data: (key: string) => {
+      if (key === 'label') return n.label;
+      if (key === 'layer') {
+        return matchLayerKey(profile, { types: n.types, kind: n.type, group: n.group });
+      }
+      return undefined;
+    },
+    position: (pos: { x: number; y: number }) => {
+      positions.set(n.id, { x: pos.x, y: pos.y });
+    },
+  }));
+  const cy = {
+    width: () => width,
+    height: () => height,
+    nodes: () => ({
+      filter: (fn: (node: unknown) => boolean) => ({
+        toArray: () => fakeNodes.filter((node) => fn(node)),
+      }),
+    }),
+    edges: () => ({ forEach: () => {} }),
+  } as unknown as Parameters<typeof applySemanticLayersLayout>[0];
+  applySemanticLayersLayout(cy, profile);
+  return positions;
+}
+
+function expectNoOverlap(
+  positions: Map<string, { x: number; y: number }>,
+  minX = 42,
+  minY = 38,
+): void {
+  const list = Array.from(positions.entries());
+  for (let i = 0; i < list.length; i += 1) {
+    for (let j = i + 1; j < list.length; j += 1) {
+      const dx = Math.abs(list[i][1].x - list[j][1].x);
+      const dy = Math.abs(list[i][1].y - list[j][1].y);
+      expect(
+        dx >= minX || dy >= minY,
+        `${list[i][0]} 与 ${list[j][0]} 重叠：dx=${dx}, dy=${dy}`,
+      ).toBe(true);
+    }
+  }
+}
+
+describe('#668 图谱展示可读性整改', () => {
+  it('G8① 4 组横栏补残差后仍 x 轴、不重叠、at 按总层数递增', () => {
+    const groupNames = ['G1', 'G2', 'G3', 'G4'];
+    const nodes = groupNames.flatMap((g) => [node(`${g}a`), node(`${g}b`)]);
+    nodes.push(node('u1'), node('u2'), node('C1', 'class'), node('C2', 'class'));
+    const snapshot = snap(
+      nodes,
+      [],
+      groupNames.map((g) => group(g, [`${g}a`, `${g}b`], g)),
+    );
+    const profile = deriveGroupProfile(snapshot, { viewMode: 'materialized' })!;
+    expect(profile.layers?.map((layer) => layer.key)).toEqual([
+      'g1', 'g2', 'g3', 'g4', '__residual_individual', '__residual_class',
+    ]);
+    expect(profile.layers?.map((layer) => layer.label).slice(-2)).toEqual([
+      '未分组个体', '类（结构定义）',
+    ]);
+    expect(profile.layers?.every((layer) => layer.axis === 'x' && layer.autoGrid === true)).toBe(true);
+    expect(profile.layers?.map((layer) => layer.at)).toEqual([
+      1 / 7, 2 / 7, 3 / 7, 4 / 7, 5 / 7, 6 / 7,
+    ]);
+    const positions = applyPositions(snapshot, profile, 1000, 600);
+    expect(positions.size).toBe(12);
+    expectNoOverlap(positions);
+    for (const key of ['g1', '__residual_class']) {
+      const ys = snapshot.nodes
+        .filter((n) => matchLayerKey(profile, { types: n.types, kind: n.type, group: n.group }) === key)
+        .map((n) => positions.get(n.id)!.y)
+        .sort((a, b) => a - b);
+      expect(ys.length).toBeGreaterThan(1);
+      expect(ys[1] - ys[0]).toBeGreaterThanOrEqual(72);
+    }
+  });
+
+  it('G8② 纯 type 推导 + 无类型节点：残差层带图例、无 other', () => {
+    const snapshot = snap([
+      node('p1', 'individual', ['Person']),
+      node('p2', 'individual', ['Person']),
+      node('o1', 'individual', ['Org']),
+      node('o2', 'individual', ['Org']),
+      node('u1', 'individual'),
+      node('C1', 'class'),
+    ]);
+    const profile = deriveTypeProfile(snapshot, { viewMode: 'materialized' })!;
+    expect(profile.layers?.map((layer) => layer.label)).toEqual([
+      'Org', 'Person', '其他个体', '类（结构定义）',
+    ]);
+    expect(profile.layers?.slice(-2).map((layer) => layer.match)).toEqual([
+      { kind: 'individual' }, { kind: 'class' },
+    ]);
+    for (const n of snapshot.nodes) {
+      expect(matchLayerKey(profile, { types: n.types, kind: n.type, group: n.group })).not.toBe('other');
+    }
+  });
+
+  it('G8③ 含 property 导入态 kind 推导：属性层可见、簇拆出 __other_property__ 且灰色', () => {
+    const snapshot = snap(
+      [
+        node('C1', 'class'),
+        node('i1', 'individual'),
+        node('i2', 'individual'),
+        node('u1', 'individual'),
+        node('p1', 'property'),
+      ],
+      [],
+      [group('G1', ['i1']), group('G2', ['i2'])],
+    );
+    const kindProfile = deriveKindProfile(snapshot, {
+      viewMode: 'asserted', domain: 'imported',
+    })!;
+    expect(kindProfile.layers?.map((layer) => [layer.key, layer.label, layer.match.kind])).toEqual([
+      ['class', '类', 'class'],
+      ['individual', '个体', 'individual'],
+      ['__residual_property', '属性', 'property'],
+    ]);
+    expect(kindProfile.layers?.every((layer) => layer.autoGrid === true)).toBe(true);
+
+    const overview = buildClusterOverview(snapshot, { by: 'group' })!;
+    const propertyCluster = overview.clusters.find((cluster) => cluster.key === '__other_property__')!;
+    expect(propertyCluster.label).toBe('属性');
+    expect(propertyCluster.displayLabel).toBe('属性 · 1 个节点');
+    expect(propertyCluster.color).toBe('#9aa0a6');
+    const classCluster = overview.clusters.find((cluster) => cluster.key === '__other_class__')!;
+    expect(classCluster.label).toBe('类（结构定义）');
+    expect(classCluster.color).toBe('#9aa0a6');
+    const individualCluster = overview.clusters.find((cluster) => cluster.key === '__other_individual__')!;
+    expect(individualCluster.label).toBe('未分组个体');
+    expect(individualCluster.color).toBe('#9aa0a6');
+  });
+
+  it('G8④ 组名恰为 class / ungrouped：残差 key 避撞', () => {
+    const snapshot = snap(
+      [
+        node('c1'), node('c2'),
+        node('u1'), node('u2'),
+        node('x1'),
+        node('free'),
+        node('C1', 'class'),
+      ],
+      [],
+      [
+        group('class', ['c1', 'c2']),
+        group('ungrouped', ['u1', 'u2']),
+        group('__residual_class', ['x1']),
+      ],
+    );
+    const profile = deriveGroupProfile(snapshot, { viewMode: 'materialized' })!;
+    const keys = profile.layers!.map((layer) => layer.key);
+    expect(keys).toEqual([
+      'class', 'ungrouped', 'residual-class', '__residual_individual', '__residual_class',
+    ]);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(matchLayerKey(profile, { kind: 'individual', group: 'class' })).toBe('class');
+    expect(matchLayerKey(profile, { kind: 'individual', group: 'ungrouped' })).toBe('ungrouped');
+    expect(matchLayerKey(profile, { kind: 'individual', group: '' })).toBe('__residual_individual');
+    expect(matchLayerKey(profile, { kind: 'class', group: '' })).toBe('__residual_class');
+
+    const colliding: GraphLayoutProfile = {
+      id: 'test/collision',
+      match: {},
+      strategy: 'semantic-layers',
+      layers: [{
+        key: '__residual_class', label: '占位', match: { group: 'none' }, axis: 'x', at: 0.5,
+      }],
+    };
+    const appended = appendResidualLayers(snapshot, colliding);
+    expect(appended.layers?.map((layer) => layer.key)).toContain('__residual_class_2');
+    expect(appended.layers?.map((layer) => layer.key)).toContain('__residual_individual');
+    expect(appended.layers?.every((layer) => layer.autoGrid === true)).toBe(true);
+  });
+
+  it('G8⑤ 120 节点单层 + 可用高 455：间距 ≥72/96 无重叠，fit 缩放可接受', () => {
+    const nodes = Array.from({ length: 120 }, (_, i) => (
+      node(`n${i}`, 'individual', [], `节点${String(i).padStart(3, '0')}`)
+    ));
+    const snapshot = snap(nodes);
+    const profile: GraphLayoutProfile = {
+      id: 'test/auto-grid',
+      match: {},
+      strategy: 'semantic-layers',
+      layers: [{
+        key: 'all',
+        label: '全部',
+        match: { kind: 'individual' },
+        axis: 'y',
+        at: 0.5,
+        orderBy: { by: 'label' },
+        autoGrid: true,
+      }],
+    };
+    const positions = applyPositions(snapshot, profile, 1000, 455);
+    expect(positions.size).toBe(120);
+    const xs = [...new Set([...positions.values()].map((p) => p.x))].sort((a, b) => a - b);
+    const ys = [...new Set([...positions.values()].map((p) => p.y))].sort((a, b) => a - b);
+    expect(xs).toHaveLength(8);
+    expect(ys).toHaveLength(15);
+    for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(96);
+    for (let i = 1; i < ys.length; i += 1) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(72);
+    expectNoOverlap(positions);
+    const spanY = ys[ys.length - 1] - ys[0];
+    expect(spanY).toBe(14 * 72);
+    const fitZoom = Math.min((1000 - 56) / (7 * 96 + 34), (455 - 56) / (spanY + 30));
+    expect(fitZoom).toBeGreaterThan(0.3);
+  });
+
+  it('G8⑥ 分组覆盖率 <0.6 或个体数为 0 时不推导 group，回落 kind/type 正常', () => {
+    const lowCoverage = snap(
+      [
+        node('a1', 'individual', ['Person']),
+        node('a2', 'individual', ['Person']),
+        node('a3', 'individual', ['Person']),
+        node('b1', 'individual', ['Org']),
+        node('b2', 'individual', ['Org']),
+        node('f1', 'individual', ['Person']),
+        node('f2', 'individual', ['Person']),
+        node('f3', 'individual', ['Org']),
+        node('f4', 'individual', ['Org']),
+        node('f5', 'individual', ['Org']),
+      ],
+      [],
+      [group('G1', ['a1', 'a2', 'a3']), group('G2', ['b1', 'b2'])],
+    );
+    expect(deriveGroupProfile(lowCoverage, { viewMode: 'materialized' })).toBeNull();
+    const fallback = deriveSemanticProfile(lowCoverage, {
+      viewMode: 'materialized', domain: 'agent_task',
+    })!;
+    expect(fallback.layers?.map((layer) => layer.key)).toEqual(
+      expect.arrayContaining(['org', 'person']),
+    );
+
+    const noIndividuals = snap(
+      [node('C1', 'class'), node('C2', 'class')],
+      [],
+      [group('G1', ['C1']), group('G2', ['C2'])],
+    );
+    expect(deriveGroupProfile(noIndividuals, { viewMode: 'materialized' })).toBeNull();
+  });
+
+  it('G1 agent_task 5 组 + 残差：7 层 y 轴网格、类独立层无重叠、顺序与图例保持', () => {
+    const groupDefs: Array<[string, number]> = [
+      ['Agent', 5], ['Task', 5], ['Capability', 5], ['Tool', 5], ['Constraint', 4],
+    ];
+    const nodes = [];
+    const groups: GraphGroup[] = [];
+    for (const [name, count] of groupDefs) {
+      const members = Array.from({ length: count }, (_, i) => `${name.toLowerCase()}_${i}`);
+      members.forEach((id) => nodes.push(node(id, 'individual', [], id)));
+      groups.push(group(name, members));
+    }
+    for (let i = 0; i < 5; i += 1) nodes.push(node(`free_${i}`, 'individual', [], `未分组${i}`));
+    for (let i = 0; i < 26; i += 1) nodes.push(node(`C${i}`, 'class', [], `类${i}`));
+    const snapshot = snap(nodes, [], groups);
+    const profile = deriveGroupProfile(snapshot, {
+      viewMode: 'materialized', domain: 'agent_task',
+    })!;
+    expect(profile.layers?.map((layer) => layer.key)).toEqual([
+      'agent', 'task', 'capability', 'tool', 'constraint',
+      '__residual_individual', '__residual_class',
+    ]);
+    expect(profile.layers?.slice(5).map((layer) => layer.label)).toEqual([
+      '未分组个体', '类（结构定义）',
+    ]);
+    expect(profile.layers?.every((layer) => layer.axis === 'y' && layer.autoGrid === true)).toBe(true);
+    expect(profile.layers?.map((layer) => layer.at)).toEqual([
+      1 / 8, 2 / 8, 3 / 8, 4 / 8, 5 / 8, 6 / 8, 7 / 8,
+    ]);
+    for (const n of snapshot.nodes) {
+      expect(matchLayerKey(profile, { types: n.types, kind: n.type, group: n.group })).not.toBe('other');
+    }
+    const positions = applyPositions(snapshot, profile, 1200, 720);
+    expect(positions.size).toBe(55);
+    expectNoOverlap(positions);
+    const classPositions = snapshot.nodes
+      .filter((n) => n.type === 'class')
+      .map((n) => positions.get(n.id)!);
+    expect(new Set(classPositions.map((p) => p.x)).size).toBe(11);
+    expect(new Set(classPositions.map((p) => p.y)).size).toBe(3);
+  });
+
+  it('显式 profile 不设 autoGrid：保持原几何', () => {
+    const snapshot = snap([node('a'), node('b')]);
+    const profile: GraphLayoutProfile = {
+      id: 'test/explicit',
+      match: {},
+      strategy: 'semantic-layers',
+      layers: [{
+        key: 'one', label: '一', match: { kind: 'individual' }, axis: 'x', at: 0.5,
+      }],
+    };
+    expect(profile.layers?.[0].autoGrid).toBeUndefined();
+    const positions = applyPositions(snapshot, profile, 800, 600);
+    expect(positions.get('a')).toEqual({ x: 400, y: 216 });
+    expect(positions.get('b')).toEqual({ x: 400, y: 360 });
+  });
+
+  it('G2/G3 聚合总览：其他按类型拆簇仅 group；展开双区网格不重叠且邻居不含结构边', () => {
+    const groupDefs: Array<[string, number]> = [
+      ['Agent', 5], ['Task', 5], ['Capability', 5], ['Tool', 5], ['Constraint', 4],
+    ];
+    const nodes = [];
+    const groups: GraphGroup[] = [];
+    for (const [name, count] of groupDefs) {
+      const members = Array.from({ length: count }, (_, i) => `${name.toLowerCase()}_${i}`);
+      members.forEach((id) => nodes.push(node(id, 'individual', [], id)));
+      groups.push(group(name, members));
+    }
+    for (let i = 0; i < 5; i += 1) nodes.push(node(`free_${i}`, 'individual', [], `未分组${i}`));
+    for (let i = 0; i < 26; i += 1) nodes.push(node(`C${i}`, 'class', [], `类${i}`));
+    const edges = [
+      edge('s1', 'free_0', 'C0', 'rdf:type', 'structure'),
+      edge('b1', 'free_0', 'C1', 'rel'),
+      edge('b2', 'C1', 'C2', 'rel'),
+    ];
+    const snapshot = snap(nodes, edges, groups);
+    const overview = buildClusterOverview(snapshot, { by: 'group' })!;
+    expect(overview.clusters).toHaveLength(7);
+    expect(overview.clusters.map((cluster) => cluster.key)).toEqual(
+      expect.arrayContaining([
+        'Agent', 'Task', 'Capability', 'Tool', 'Constraint',
+        '__other_individual__', '__other_class__',
+      ]),
+    );
+    const ungrouped = overview.clusters.find((cluster) => cluster.key === '__other_individual__')!;
+    expect(ungrouped.count).toBe(5);
+    const expansion = expandCluster(snapshot, overview, ungrouped.id)!;
+    expect(expansion.memberIds.size).toBe(5);
+    expect(expansion.neighborIds.has('C0')).toBe(false);
+    expect(expansion.neighborIds.has('C1')).toBe(true);
+    expect(expansion.neighborIds.has('C2')).toBe(false);
+    expect(Array.from(expansion.edgeIds).sort()).toEqual(['b1']);
+
+    for (const cluster of overview.clusters) {
+      const item = expandCluster(snapshot, overview, cluster.id)!;
+      const positions = clusterExpandedPositions(snapshot, item, 1000, 500);
+      expect(positions.size).toBe(item.nodeIds.size);
+      expectNoOverlap(positions);
+      if (item.memberIds.size > 0 && item.neighborIds.size > 0) {
+        const memberMaxX = Math.max(...Array.from(item.memberIds).map((id) => positions.get(id)!.x));
+        const neighborMinX = Math.min(...Array.from(item.neighborIds).map((id) => positions.get(id)!.x));
+        expect(memberMaxX).toBeLessThan(neighborMinX);
+      }
+    }
+    // 单侧为空（无邻居）时单区整体居中
+    const constraint = overview.clusters.find((cluster) => cluster.key === 'Constraint')!;
+    const constraintExpansion = expandCluster(snapshot, overview, constraint.id)!;
+    expect(constraintExpansion.neighborIds.size).toBe(0);
+    const centered = clusterExpandedPositions(snapshot, constraintExpansion, 1000, 500);
+    const avgX = Array.from(constraintExpansion.memberIds)
+      .reduce((sum, id) => sum + centered.get(id)!.x, 0) / constraintExpansion.memberIds.size;
+    expect(Math.abs(avgX - 500)).toBeLessThanOrEqual(1);
+
+    // 非 group 视角不拆「其他」：type 视角保留单一 __other__「其他」
+    const typed = snap([
+      node('p1', 'individual', ['Person']),
+      node('p2', 'individual', ['Person']),
+      node('o1', 'individual', ['Org']),
+      node('o2', 'individual', ['Org']),
+      node('u1', 'individual'),
+    ]);
+    const byType = buildClusterOverview(typed, { by: 'type' })!;
+    const other = byType.clusters.find((cluster) => cluster.key === '__other__')!;
+    expect(other.label).toBe('其他');
+    expect(other.color).toBe('#9aa0a6');
+    const typeKeys = byType.clusters.map((cluster) => cluster.key);
+    expect(typeKeys).toContain('__other__');
+    expect(typeKeys).not.toContain('__other_individual__');
+  });
+
+  it('展开簇：结构边不计入一跳邻居，edgeIds 仍按全边口径收集', () => {
+    const snapshot = snap(
+      [
+        node('m1'), node('m2'), node('n1'), node('n2'),
+      ],
+      [
+        edge('e1', 'm1', 'm2', 'rdf:type', 'structure'),
+        edge('e2', 'm1', 'n1', 'rdf:type', 'structure'),
+        edge('e3', 'm1', 'n2', 'uses'),
+        edge('e4', 'm2', 'n2', 'rdf:type', 'structure'),
+      ],
+      [group('G1', ['m1', 'm2']), group('G2', ['n1', 'n2'])],
+    );
+    const overview = buildClusterOverview(snapshot, { by: 'group' })!;
+    const expansion = expandCluster(snapshot, overview, 'cluster|G1')!;
+    expect(Array.from(expansion.neighborIds)).toEqual(['n2']);
+    expect(Array.from(expansion.nodeIds).sort()).toEqual(['m1', 'm2', 'n2']);
+    expect(Array.from(expansion.edgeIds).sort()).toEqual(['e1', 'e3', 'e4']);
   });
 });
 

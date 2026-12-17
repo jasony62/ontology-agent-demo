@@ -120,12 +120,24 @@ export function applySemanticLayersLayout(cy: Core, profile: GraphLayoutProfile)
     at: layer.at,
     nodes: orderNodes(nodes.filter((node) => layerOf(node) === layer.key), layer.orderBy),
   }));
+  const otherNodes = nodes.filter((node) => layerOf(node) === 'other').sort(byDegree);
+  const autoGrid = layerSpecs.some((layer) => layer.autoGrid === true);
+  if (autoGrid) {
+    // 自动推导会补齐残差层；这里只为极端未知类型保留附加列。
+    const autoColumns = [...columns];
+    if (otherNodes.length > 0) {
+      const axis = layerSpecs.some((layer) => layer.axis === 'y') ? 'y' : 'x';
+      autoColumns.push({ key: 'other', axis, at: 1, nodes: otherNodes });
+    }
+    applyAutoGridPositions(autoColumns, width, height);
+    return;
+  }
   // 未匹配节点保持现有行为：居中按度数排序。
   columns.push({
     key: 'other',
     axis: 'x',
     at: 0.5,
-    nodes: nodes.filter((node) => layerOf(node) === 'other').sort(byDegree),
+    nodes: otherNodes,
   });
 
   const top = 72;
@@ -146,6 +158,69 @@ export function applySemanticLayersLayout(cy: Core, profile: GraphLayoutProfile)
       }
     });
   }
+}
+
+/** #668 自动推导 profile 的绝对间距网格（不读视口高度压缩间距，溢出交 fitWithProfile）。 */
+export const AUTO_GRID_COL_PITCH = 96;
+export const AUTO_GRID_ROW_PITCH = 72;
+export const AUTO_GRID_BLOCK_GAP = 48;
+export const AUTO_GRID_MARGIN = 72;
+
+interface GridColumn {
+  axis: 'x' | 'y';
+  nodes: NodeSingular[];
+}
+
+function applyAutoGridPositions(columns: GridColumn[], width: number, height: number): void {
+  const active = columns.filter((column) => column.nodes.length > 0);
+  if (active.length === 0) return;
+  const horizontal = active.every((column) => column.axis === 'y');
+  if (horizontal) {
+    // y 轴横带：按可用宽度定列数，orderBy 顺序 row-major 填格，块自上而下堆叠并整体垂直居中。
+    const cols = Math.max(1, Math.floor((width - AUTO_GRID_MARGIN * 2) / AUTO_GRID_COL_PITCH));
+    const blocks = active.map((column) => ({
+      nodes: column.nodes,
+      rows: Math.max(1, Math.ceil(column.nodes.length / cols)),
+    }));
+    const totalHeight = blocks.reduce((sum, block) => sum + block.rows * AUTO_GRID_ROW_PITCH, 0)
+      + Math.max(0, blocks.length - 1) * AUTO_GRID_BLOCK_GAP;
+    const startX = width / 2 - ((cols - 1) * AUTO_GRID_COL_PITCH) / 2;
+    let top = height / 2 - totalHeight / 2;
+    for (const block of blocks) {
+      block.nodes.forEach((node, index) => {
+        const col = index % cols;
+        const row = Math.floor(index / cols);
+        node.position({
+          x: Math.round(startX + col * AUTO_GRID_COL_PITCH),
+          y: Math.round(top + row * AUTO_GRID_ROW_PITCH + AUTO_GRID_ROW_PITCH / 2),
+        });
+      });
+      top += block.rows * AUTO_GRID_ROW_PITCH + AUTO_GRID_BLOCK_GAP;
+    }
+    return;
+  }
+  // x 轴竖栏：按层数均分槽宽，栏内子列数量随槽宽变化，节点 column-major 填格。
+  const slotCount = Math.max(1, columns.length);
+  const slotWidth = (width - AUTO_GRID_MARGIN * 2) / slotCount;
+  const subCols = Math.max(1, Math.floor((slotWidth - 6) / AUTO_GRID_COL_PITCH));
+  columns.forEach((column, index) => {
+    const nodesInColumn = column.nodes;
+    if (nodesInColumn.length === 0) return;
+    const rows = Math.max(1, Math.ceil(nodesInColumn.length / subCols));
+    const usedCols = Math.max(1, Math.ceil(nodesInColumn.length / rows));
+    const centerX = AUTO_GRID_MARGIN + (index + 0.5) * slotWidth;
+    const startX = centerX - ((usedCols - 1) * AUTO_GRID_COL_PITCH) / 2;
+    const blockHeight = rows * AUTO_GRID_ROW_PITCH;
+    const startY = height / 2 - blockHeight / 2 + AUTO_GRID_ROW_PITCH / 2;
+    nodesInColumn.forEach((node, nodeIndex) => {
+      const subCol = Math.floor(nodeIndex / rows);
+      const row = nodeIndex % rows;
+      node.position({
+        x: Math.round(startX + subCol * AUTO_GRID_COL_PITCH),
+        y: Math.round(startY + row * AUTO_GRID_ROW_PITCH),
+      });
+    });
+  });
 }
 
 /** P1 兼容别名：行为与通用 semantic-layers 布局一致。 */
@@ -218,6 +293,7 @@ function buildProfileFromLayers(
   snapshot: GraphSnapshot,
   options: DeriveLayersOptions,
   entries: Array<{ key: string; label: string; match: LayerSpec['match'] }>,
+  residualIndividualLabel = '其他个体',
 ): GraphLayoutProfile {
   const count = entries.length;
   const horizontal = count <= 4;
@@ -228,8 +304,67 @@ function buildProfileFromLayers(
     axis: horizontal ? 'x' : 'y',
     at: (index + 1) / (count + 1),
     orderBy: { by: 'degree' },
+    autoGrid: true,
   }));
-  return makeProfile(snapshot, options, layers);
+  return appendResidualLayers(
+    snapshot,
+    makeProfile(snapshot, options, layers),
+    { individualLabel: residualIndividualLabel },
+  );
+}
+
+/**
+ * #668 残差层共用：为自动推导 profile 补齐未命中任何声明层的节点，
+ * 按 class / individual / property 分桶（仅非空桶追加，顺序 individual → class → property）。
+ * 追加后按总层数重算 at，并沿用声明层的轴向；显式 profile 不调用本函数。
+ */
+export function appendResidualLayers(
+  snapshot: GraphSnapshot,
+  profile: GraphLayoutProfile,
+  options: { individualLabel?: string } = {},
+): GraphLayoutProfile {
+  const declared = profile.layers ?? [];
+  const declaredKeys = new Set(declared.map((layer) => layer.key));
+  const missing = new Set<'individual' | 'class' | 'property'>();
+  for (const node of snapshot.nodes) {
+    if (matchLayerKey(profile, { types: node.types, kind: node.type, group: node.group }) !== 'other') continue;
+    missing.add(node.type);
+  }
+  const axis: 'x' | 'y' = declared.length > 4 ? 'y' : 'x';
+  const labels: Record<'individual' | 'class' | 'property', string> = {
+    individual: options.individualLabel ?? '其他个体',
+    class: '类（结构定义）',
+    property: '属性',
+  };
+  const used = new Set(declaredKeys);
+  const residual: LayerSpec[] = [];
+  for (const bucket of ['individual', 'class', 'property'] as const) {
+    if (!missing.has(bucket)) continue;
+    const base = `__residual_${bucket}`;
+    let key = base;
+    let suffix = 2;
+    while (used.has(key)) {
+      key = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    used.add(key);
+    residual.push({
+      key,
+      label: labels[bucket],
+      match: { kind: bucket },
+      axis,
+      at: 0,
+      orderBy: { by: 'degree' },
+      autoGrid: true,
+    });
+  }
+  const layers = [...declared, ...residual].map((layer, index, all) => ({
+    ...layer,
+    // 自动推导 profile 一律使用新网格几何，包括没有残差层时。
+    autoGrid: true,
+    at: (index + 1) / (all.length + 1),
+  }));
+  return { ...profile, layers };
 }
 
 /** 按领域声明的 graph_groups 自动分层（2–6 个非空稳定组）。 */
@@ -245,6 +380,11 @@ export function deriveGroupProfile(
     groupMembers.set(node.group, (groupMembers.get(node.group) ?? 0) + 1);
   }
   if (groupMembers.size < 2 || groupMembers.size > 6) return null;
+  // #668 覆盖率门限：已分组个体 / 个体总数 < 0.6（分母为 0 直接不通过）。
+  const individuals = snapshot.nodes.filter((node) => node.type === 'individual');
+  if (individuals.length === 0) return null;
+  const groupedIndividuals = individuals.filter((node) => Boolean(node.group)).length;
+  if (groupedIndividuals / individuals.length < 0.6) return null;
   const maxRatio = Math.max(...Array.from(groupMembers.values())) / total;
   if (maxRatio > 0.7) return null;
   const ordered = orderKeysByDirection(
@@ -256,7 +396,7 @@ export function deriveGroupProfile(
     key: safeKey(group, `group-${index}`),
     label: snapshot.groupLabels.get(group) ?? group,
     match: { group },
-  })));
+  })), '未分组个体');
 }
 
 /** 按节点 kind 分 class / individual 两层（导入态默认；手动布局也可强制启用）。 */

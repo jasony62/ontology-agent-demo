@@ -98,7 +98,7 @@ import GraphView, { buildStylesheet, greedyLabelPlacement, prefSeparation } from
 import { useAppStore } from '../store/appStore';
 import { GRAPH_PREFS_KEY } from '../lib/graphPrefs';
 import { AGENT_TASK_DIFF } from '../lib/graphLayout/profiles';
-import type { GraphData } from '../api/client';
+import type { GraphData, GraphGroup } from '../api/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -262,6 +262,20 @@ describe('#635 图谱画布偏好纯函数', () => {
     });
     expect(styleOf('edge.inferred')).toMatchObject({ width: 1.5, opacity: 0.55 });
     expect(styleOf('edge.inferred.show-label')).toMatchObject({ opacity: 1 });
+  });
+
+  it('#668 聚合簇标签深字白底可读，说明行措辞视图无关并可展开', () => {
+    const sheet = buildStylesheet(11);
+    const cluster = sheet.find((s) => s.selector === 'node.cluster-node')!.style as Record<string, unknown>;
+    expect(cluster.color).toBe('#33455f');
+    expect(cluster['text-wrap']).toBe('wrap');
+    expect(cluster['text-max-width']).toBe('92px');
+    expect((sheet.find((s) => s.selector === 'node')!.style as Record<string, unknown>))
+      .not.toHaveProperty('text-background-color');
+
+    const withProfile = buildStylesheet(11, AGENT_TASK_DIFF);
+    expect((withProfile.find((s) => s.selector === 'node')!.style as Record<string, unknown>))
+      .toMatchObject({ 'text-background-color': '#ffffff', 'text-background-opacity': 0.88 });
   });
 });
 
@@ -769,6 +783,10 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(footerSource()).toBe('自动 · 聚合总览');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
       .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
+    const hint = container!.querySelector('.graph-cluster-hint');
+    expect(hint?.textContent)
+      .toBe('连线数字 = 两簇间全部关系的条数（按当前视图，含默认折叠的边）；点簇块或簇名展开');
+    expect(hint?.textContent).not.toMatch(/结构边|推理边/);
     const clusterButtons = [...container!.querySelectorAll<HTMLButtonElement>('.graph-cluster-btn')];
     expect(clusterButtons).toHaveLength(7);
     expect(clusterButtons[0].textContent).toContain('组0 · 7');
@@ -787,6 +805,85 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelectorAll('.graph-cluster-btn')).toHaveLength(7);
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
       .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
+  });
+
+  it('#668 自动分层图例补齐残差层：7 项含未分组个体与类（结构定义）', () => {
+    const nodes: GraphData['nodes'] = [];
+    const groups: GraphGroup[] = [];
+    for (let g = 0; g < 5; g += 1) {
+      const members = Array.from({ length: 3 }, (_, i) => `g${g}_n${i}`);
+      members.forEach((id) => nodes.push({ id, label: id, type: 'individual' as const }));
+      groups.push({ name: `G${g}`, class: `G${g}`, label: `组${g}`, members });
+    }
+    nodes.push({ id: 'free1', label: '未分组一', type: 'individual' as const });
+    nodes.push({ id: 'free2', label: '未分组二', type: 'individual' as const });
+    nodes.push({ id: 'C1', label: '类一', type: 'class' as const });
+    nodes.push({ id: 'C2', label: '类二', type: 'class' as const });
+    const graphData: GraphData = {
+      nodes,
+      edges: [{ id: 'e1', source: 'g0_n0', target: 'g1_n0', label: 'uses' }],
+    };
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={graphData} groups={groups} />,
+    ));
+    expect(footerSource()).toBe('自动 · 按角色分层');
+    const legend = container!.querySelector('.graph-layer-legend')!;
+    expect(legend.querySelectorAll('span')).toHaveLength(7);
+    expect(legend.textContent).toContain('组0');
+    expect(legend.textContent).toContain('未分组个体');
+    expect(legend.textContent).toContain('类（结构定义）');
+    expect(legend.textContent).not.toContain('其他');
+  });
+
+  it('#668 聚合总览按类型拆出其他簇：按钮 / 展开 / 返回与页脚计数一致', () => {
+    const nodes: GraphData['nodes'] = Array.from({ length: 49 }, (_, i) => ({
+      id: `n${i}`,
+      label: `节点${i}`,
+      type: 'individual' as const,
+    }));
+    nodes.push({ id: 'free', label: '散落个体', type: 'individual' as const });
+    nodes.push({ id: 'C1', label: '独立类', type: 'class' as const });
+    const groups: GraphGroup[] = Array.from({ length: 7 }, (_, g) => ({
+      name: `G${g}`,
+      class: `G${g}`,
+      label: `组${g}`,
+      members: Array.from({ length: 7 }, (_, i) => `n${g * 7 + i}`),
+    }));
+    const bigGraph: GraphData = {
+      nodes,
+      edges: [{ id: 'e1', source: 'n0', target: 'n1', label: 'rel' }],
+    };
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        domain="agent_task"
+        asserted={bigGraph}
+        groups={groups}
+      />,
+    ));
+    expect(footerSource()).toBe('自动 · 聚合总览');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 9 · 可见边 0 · 聚合簇 9');
+    const clusterButtons = [...container!.querySelectorAll<HTMLButtonElement>('.graph-cluster-btn')];
+    expect(clusterButtons).toHaveLength(9);
+    expect(clusterButtons.map((b) => b.textContent?.trim())).toEqual(
+      expect.arrayContaining(['类（结构定义） · 1', '未分组个体 · 1']),
+    );
+
+    const ungroupedButton = clusterButtons.find((b) => b.textContent?.includes('未分组个体'))!;
+    act(() => ungroupedButton.click());
+    expect(container!.querySelector('.graph-cluster-breadcrumb')!.textContent)
+      .toContain('展开：未分组个体');
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 1 · 可见边 0 · 聚合簇 0');
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
+    });
+    expect(container!.querySelector('.graph-cluster-breadcrumb')).toBeNull();
+    expect(container!.querySelectorAll('.graph-cluster-btn')).toHaveLength(9);
+    expect(container!.querySelector('.graph-layout-counts')!.textContent)
+      .toContain('可见节点 9 · 可见边 0 · 聚合簇 9');
   });
 
   it('#665 选中节点进入聚焦：面包屑、1/2 跳切换与返回全图', () => {

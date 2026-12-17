@@ -15,7 +15,7 @@ import { buildSnapshot } from '../lib/graphLayout/infer';
 import type { GraphSnapshot } from '../lib/graphLayout/infer';
 import { applySemanticLayersLayout, matchLayerKey } from '../lib/graphLayout/semanticLayers';
 import { applyHierarchyLayout } from '../lib/graphLayout/hierarchy';
-import { clusterPositions, expandCluster } from '../lib/graphLayout/clusterOverview';
+import { clusterExpandedPositions, clusterPositions, expandCluster } from '../lib/graphLayout/clusterOverview';
 import { egoPositions } from '../lib/graphLayout/ego';
 import type { EgoHops } from '../lib/graphLayout/ego';
 import {
@@ -115,38 +115,6 @@ function applyNodePositions(cy: Core, positions: Map<string, { x: number; y: num
     if (!node || (typeof node.nonempty === 'function' && !node.nonempty())) return;
     node.position(pos);
   });
-}
-
-/** #663 展开簇：簇内节点内圈、一跳邻居外圈，不重跑全图力导向。 */
-function applyClusterExpandedPositions(
-  cy: Core,
-  snapshot: GraphSnapshot,
-  expansion: { memberIds: Set<string>; neighborIds: Set<string> },
-): void {
-  const width = Math.max(cy.width(), 320);
-  const height = Math.max(cy.height(), 320);
-  const cx = width / 2;
-  const cyCenter = height / 2;
-  const base = Math.min(width, height) * 0.24;
-  const placeRing = (ids: string[], radius: number) => {
-    const sorted = ids.slice().sort((a, b) => (
-      (snapshot.nodeById.get(a)?.label ?? a).localeCompare(snapshot.nodeById.get(b)?.label ?? b)
-      || a.localeCompare(b)
-    ));
-    sorted.forEach((id, index) => {
-      const node = cy.getElementById(id);
-      if (!node || (typeof node.nonempty === 'function' && !node.nonempty())) return;
-      const angle = sorted.length <= 1
-        ? -Math.PI / 2
-        : (2 * Math.PI * index) / sorted.length - Math.PI / 2;
-      node.position({
-        x: Math.round(cx + Math.cos(angle) * radius),
-        y: Math.round(cyCenter + Math.sin(angle) * radius),
-      });
-    });
-  };
-  placeRing(Array.from(expansion.memberIds), base * 0.55);
-  placeRing(Array.from(expansion.neighborIds), base * 1.15);
 }
 
 // 兼容从 GraphView 导入纯函数的调用方；实现位于 lib/graphPrefs
@@ -500,7 +468,8 @@ export function buildStylesheet(
       label: 'data(label)',
       'text-valign': 'center',
       'text-halign': 'center',
-      color: '#ffffff',
+      // #668 簇标签改深字，避免与继承的白底叠成白字白底。
+      color: '#33455f',
       'font-size': fontSize,
       'font-weight': 'bold',
       'text-wrap': 'wrap',
@@ -968,7 +937,9 @@ export default function GraphView({
       if (options.expandedId) {
         const expansion = expandCluster(snapshot, layout.clusters, options.expandedId);
         if (expansion) {
-          applyClusterExpandedPositions(cy, snapshot, expansion);
+          const width = Math.max(cy.width(), 320);
+          const height = Math.max(cy.height(), 320);
+          applyNodePositions(cy, clusterExpandedPositions(snapshot, expansion, width, height));
           syncNodeLabels();
           fitWithProfile(cy, fitProfile);
           return;
@@ -1763,6 +1734,9 @@ export default function GraphView({
                 {cluster.label} · {cluster.count}
               </button>
             ))}
+            <p className="graph-cluster-hint">
+              连线数字 = 两簇间全部关系的条数（按当前视图，含默认折叠的边）；点簇块或簇名展开
+            </p>
           </div>
         )}
         {tableForceDraw && resolved.presentation === 'force-fallback' && (

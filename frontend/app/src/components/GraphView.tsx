@@ -9,15 +9,20 @@ import type { GroupView, LegendFocus } from '../lib/graphGroups';
 import { applyGraphDim } from '../lib/graphSelection';
 import { DEFAULT_GRAPH_PREFS, prefSeparation } from '../lib/graphPrefs';
 import type { GraphPrefs } from '../lib/graphPrefs';
+import { resolveProfile } from '../lib/graphLayout/resolver';
+import { applyReadableDiffLayout, matchLayerKey } from '../lib/graphLayout/semanticLayers';
+import type { GraphLayoutProfile, GraphViewMode, LayoutStrategy } from '../lib/graphLayout/types';
 import { useAppStore } from '../store/appStore';
 import OverflowMenu from './OverflowMenu';
 
 cytoscape.use(fcose);
 
-export type GraphViewMode = 'asserted' | 'materialized' | 'diff';
+export type { GraphViewMode } from '../lib/graphLayout/types';
 
 interface Props {
   viewMode: GraphViewMode;
+  /** 当前领域标识；用于解析布局 profile（缺省不命中，走默认力导向） */
+  domain?: string;
   asserted?: GraphData | null;
   inferred?: GraphData | null;
   /** 领域声明的分组（上色用）；缺省或空 = 按 类/个体 两色 */
@@ -50,6 +55,35 @@ const MIN_RESIZE_WIDTH = 120;
 /** 首次布局与「重新布局」共用同一组参数，保证两次排版观感一致 */
 function fcoseOptions(separation = 60): LayoutOptions {
   return { name: 'fcose', animate: false, randomize: true, nodeSeparation: separation } as LayoutOptions;
+}
+
+/** 按「节点 + 标签」的真实包围盒 fit：cy.fit 默认只算节点，标签会被画布裁掉。 */
+function fitGraphWithLabels(cy: Core, maxZoom: number, padding = 28, includeLabels = true): void {
+  const bb = cy.elements().renderedBoundingBox({ includeLabels, includeOverlays: false });
+  if (!bb || !Number.isFinite(bb.w) || !Number.isFinite(bb.h) || bb.w <= 0 || bb.h <= 0) return;
+  const current = cy.zoom();
+  const scale = Math.min(
+    (cy.width() - padding * 2) / bb.w,
+    (cy.height() - padding * 2) / bb.h,
+  );
+  const target = Math.max(0.1, Math.min(maxZoom, current * scale));
+  cy.zoom(target);
+  // 缩放锚点在不同 Cytoscape 版本下会带上标签偏移；缩放后再按真实包围盒居中一次。
+  const after = cy.elements().renderedBoundingBox({ includeLabels, includeOverlays: false });
+  cy.panBy({
+    x: cy.width() / 2 - (after.x1 + after.w / 2),
+    y: cy.height() / 2 - (after.y1 + after.h / 2),
+  });
+}
+
+/** 按 profile.fit 执行带标签的 fit；P1 只有命中 profile 的布局调用这里。 */
+function fitWithProfile(cy: Core, profile: GraphLayoutProfile): void {
+  fitGraphWithLabels(
+    cy,
+    profile.fit?.maxZoom ?? 1.1,
+    profile.fit?.padding ?? 28,
+    profile.fit?.includeLabels ?? true,
+  );
 }
 
 // 兼容从 GraphView 导入纯函数的调用方；实现位于 lib/graphPrefs
@@ -108,6 +142,8 @@ export interface LabelCandidate {
   /** 渲染坐标（cy.renderedPosition） */
   x: number;
   y: number;
+  /** 标签相对节点的落点；默认在节点下方（与旧行为一致） */
+  placement?: 'below' | 'right' | 'left';
 }
 
 /**
@@ -133,12 +169,29 @@ export function greedyLabelPlacement(
     }
     const width = Math.max(size, textWidth);
     const height = size * 1.35;
-    const box = {
-      x1: candidate.x - width / 2,
-      x2: candidate.x + width / 2,
-      y1: candidate.y + size * 0.7,
-      y2: candidate.y + size * 0.7 + height,
-    };
+    const placement = candidate.placement ?? 'below';
+    // 三栏讲解视图里，Agent 的标签在节点右侧、Capability 在左侧、Task 在下方。
+    // 估算框必须和 Cytoscape 的实际落点一致，否则避让算完仍会互压。
+    const box = placement === 'right'
+      ? {
+        x1: candidate.x + size * 0.9,
+        x2: candidate.x + size * 0.9 + width,
+        y1: candidate.y - height / 2,
+        y2: candidate.y + height / 2,
+      }
+      : placement === 'left'
+        ? {
+          x1: candidate.x - size * 0.9 - width,
+          x2: candidate.x - size * 0.9,
+          y1: candidate.y - height / 2,
+          y2: candidate.y + height / 2,
+        }
+        : {
+          x1: candidate.x - width / 2,
+          x2: candidate.x + width / 2,
+          y1: candidate.y + size * 0.7,
+          y2: candidate.y + size * 0.7 + height,
+        };
     const overlaps = placed.some((other) => !(
       box.x2 + gap <= other.x1
       || box.x1 >= other.x2 + gap
@@ -184,8 +237,26 @@ const IconZoomOut = () => <Icon><circle cx="7" cy="7" r="4.2" /><path d="M10.2 1
 const IconFit = () => <Icon><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" /></Icon>;
 const IconRelayout = () => <Icon><path d="M13 8a5 5 0 1 1-1.6-3.7" /><path d="M13 2.5V6h-3.5" /></Icon>;
 
-/** 初始样式表按偏好字号生成；之后字号变化走 cy.style() 增量更新，不重建实例 */
-export function buildStylesheet(fontSize: number): StylesheetStyle[] {
+/** 初始样式表按偏好字号与当前布局 profile 生成；之后字号/profile 变化走 cy.style() 更新 */
+export function buildStylesheet(
+  fontSize: number,
+  profile?: GraphLayoutProfile | null,
+): StylesheetStyle[] {
+  const layerStyles: StylesheetStyle[] = (profile?.layers ?? []).map((layer) => {
+    const placement = layer.labelPlacement ?? 'below';
+    const style = placement === 'right'
+      ? { 'text-halign': 'right', 'text-valign': 'center', 'text-margin-x': 8 }
+      : placement === 'left'
+        ? { 'text-halign': 'left', 'text-valign': 'center', 'text-margin-x': -8 }
+        : placement === 'above'
+          ? { 'text-halign': 'center', 'text-valign': 'top', 'text-margin-y': -8 }
+          : { 'text-halign': 'center', 'text-valign': 'bottom' };
+    return {
+      selector: `node[layer = "${layer.key}"]`,
+      style: style as StylesheetStyle['style'],
+    };
+  });
+  const crossLayerOpacity = profile?.edges?.crossLayerOpacity;
   return [
   {
     selector: 'node',
@@ -200,6 +271,12 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
       'font-size': fontSize,
       'text-wrap': 'wrap',
       'text-max-width': '90px',
+      // 语义分层视图里标签会压到跨栏连线上：加白底，保证名字仍能读。
+      ...(profile ? {
+        'text-background-color': '#ffffff',
+        'text-background-opacity': 0.88,
+        'text-background-padding': '2px',
+      } : {}),
     },
   },
   {
@@ -215,6 +292,7 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
     selector: 'node.hover-label',
     style: { label: 'data(label)' },
   },
+  ...layerStyles,
   {
     // 缩得很远（窄屏或整图 fit）时连类名也会糊成一团：全部收起，只留选中节点
     selector: 'node.zoom-far',
@@ -224,11 +302,6 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
     // 窄容器：节点缩小，给布局多留一点呼吸空间
     selector: 'node.compact',
     style: { width: 24, height: 16 },
-  },
-  {
-    // 放大到能看清细节时，个体标签才值得占位置
-    selector: 'node.zoom-near',
-    style: { label: 'data(label)' },
   },
   {
     selector: 'node.inferred',
@@ -299,7 +372,14 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
       'line-style': 'dashed',
       'line-color': INFERRED_COLOR,
       'target-arrow-color': INFERRED_COLOR,
+      ...(profile ? { width: 1.5 } : {}),
+      // 推理边叠在一起时按 profile 的 crossLayerOpacity 退到背景；悬停/选中会恢复不透明。
+      ...(typeof crossLayerOpacity === 'number' ? { opacity: crossLayerOpacity } : {}),
     },
+  },
+  {
+    selector: 'edge.inferred.show-label',
+    style: { opacity: 1 },
   },
   {
     // 结构边：类层级（subClassOf）/ 实例归类（rdf:type），虚线紫色，与业务边 / 推理边区分
@@ -326,7 +406,7 @@ export function buildStylesheet(fontSize: number): StylesheetStyle[] {
   },
   {
     selector: 'edge:selected',
-    style: { 'line-color': '#0078d4', 'target-arrow-color': '#0078d4', label: 'data(label)' },
+    style: { 'line-color': '#0078d4', 'target-arrow-color': '#0078d4', label: 'data(label)', opacity: 1 },
   },
   {
     // 两端都被淡化的边跟着淡化：只灰节点不灰边，画面上会留下一堆"悬空乱线"，
@@ -348,6 +428,7 @@ function elementsFromGraphData(
   viewMode: GraphViewMode,
   groupView: GroupView,
   issueLevels: Record<string, 'blocker' | 'required'> = {},
+  profile: GraphLayoutProfile | null = null,
 ): ElementDefinition[] {
   const elements: ElementDefinition[] = [];
   const seenNodes = new Set<string>();
@@ -374,10 +455,14 @@ function elementsFromGraphData(
       if (!id || seenNodes.has(id)) continue;
       seenNodes.add(id);
       const issue = !isInferred ? issueLevels[id] ?? issueLevels[id.toLowerCase()] : undefined;
+      // 分栏归属由布局 profile 的 layers[].match 决定；未命中 profile 的图不消费该字段。
+      const types = (n.types ?? []).map((t) => String(t).toLowerCase());
+      const layer = matchLayerKey(profile, types);
       const classes = [
         isInferred ? 'inferred' : '',
         issue ? `issue-${issue}` : '',
         n.type === 'class' ? 'kind-class' : 'kind-individual',
+        layer !== 'other' ? `layer-${layer}` : '',
       ].filter(Boolean).join(' ');
       elements.push({
         data: {
@@ -385,6 +470,7 @@ function elementsFromGraphData(
           // kind / group 是给「图例点击聚焦」用的筛选键：渲染只看 color，
           // 但聚焦要按「类型 / 分组」判断，靠颜色反推不行（分组可能同色）
           kind: n.type === 'class' ? 'class' : 'individual',
+          layer,
           group: groupView.groupOf.get(id) ?? '',
           label: `${(n.label ?? '').trim() || id}${issue ? ' ⚠' : ''}`,
           // diff 视图里推理新增一律走绿色（读者要一眼看出"这是新冒出来的"）；
@@ -430,11 +516,16 @@ function elementsFromGraphData(
 }
 
 export default function GraphView({
-  viewMode, asserted, inferred, groups, focus, selectedId, issueLevels,
+  viewMode, domain, asserted, inferred, groups, focus, selectedId, issueLevels,
   queryHighlight, toolbarLeading, toolbarOverflow, belowToolbar,
   overlayOpen, onNodeIndexOpen, onSelect,
 }: Props) {
   const groupView = useMemo(() => buildGroupView(groups ?? []), [groups]);
+  const profile = useMemo(() => resolveProfile(viewMode, domain), [viewMode, domain]);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const profileId = profile?.id ?? null;
+  const labelsAllByProfile = profile?.labels?.mode === 'all';
   // #635：画布偏好直接从 store 读，不新增 props（App 调用点保持不变）
   const prefs = useAppStore((s) => s.graphPrefs);
   const setGraphPrefs = useAppStore((s) => s.setGraphPrefs);
@@ -445,6 +536,8 @@ export default function GraphView({
   prefsRef.current = prefs;
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+  // 记录上一次用的是哪套布局策略：由 profile.strategy 决定，未命中 profile 走 force-fallback(fcose)。
+  const layoutModeRef = useRef<LayoutStrategy | null>(null);
   const laidOutRef = useRef(false);
   // 视图模式首次生效时重置「已布局」标记（切换 asserted/materialized/diff 需要重新排版一次）
   const viewModeRef = useRef(viewMode);
@@ -462,6 +555,13 @@ export default function GraphView({
   // #650 P1-2：初始化即「结构优先」预设；视图模式仍由外部 store 的 materialized 掌管。
   // #656 G2：标签密度纳入 #635 偏好，初值从 store 读取（默认 12）。
   const [showAllLabels, setShowAllLabels] = useState<boolean>(STRUCTURE_FIRST_PRESET.showAllLabels);
+  // 命中 labels.mode = 'all' 的 profile 时全标；切回其他视图恢复 TopN。用户仍可手动取消「全部标签」。
+  const prevLabelsAllRef = useRef(labelsAllByProfile);
+  useEffect(() => {
+    if (labelsAllByProfile) setShowAllLabels(true);
+    else if (prevLabelsAllRef.current) setShowAllLabels(false);
+    prevLabelsAllRef.current = labelsAllByProfile;
+  }, [labelsAllByProfile, profileId]);
   const [labelDensity, setLabelDensity] = useState<number>(() => prefs.labelDensity);
   useEffect(() => {
     // 恢复默认值等操作会整体替换 prefs，保持滑杆与持久化值一致。
@@ -587,9 +687,9 @@ export default function GraphView({
       (degree.get(b) ?? 0) - (degree.get(a) ?? 0)
       || a.localeCompare(b)
     ));
-    const limit = Math.max(0, Math.min(labelDensity, sorted.length));
+    const limit = Math.max(0, Math.min(showAllLabels ? sorted.length : labelDensity, sorted.length));
     return sorted.slice(0, limit);
-  }, [asserted, inferred, labelDensity]);
+  }, [asserted, inferred, labelDensity, showAllLabels]);
 
   const predicateOptions = useMemo(() => {
     const labels = new Set<string>();
@@ -623,6 +723,15 @@ export default function GraphView({
     // 既有 hover-label / :selected 样式在悬停或选中时显示。
     const zoom = typeof cy.zoom() === 'function' ? cy.zoom() : 1;
     const fontSize = prefsRef.current.fontSize * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
+    // 标签落点方向由 profile 的 layers[].labelPlacement 决定，缺省仍在节点下方。
+    const placementByLayer = new Map<string, NonNullable<LabelCandidate['placement']>>();
+    for (const layer of profileRef.current?.layers ?? []) {
+      const placement = layer.labelPlacement;
+      placementByLayer.set(
+        layer.key,
+        placement === 'right' || placement === 'left' ? placement : 'below',
+      );
+    }
     const candidates: LabelCandidate[] = [];
     for (const id of topLabelOrderRef.current) {
       const node = cy.getElementById(id);
@@ -630,11 +739,13 @@ export default function GraphView({
       if (typeof node.length === 'number' && node.length === 0) continue;
       const pos = node.renderedPosition();
       if (!pos) continue;
+      const layer = String(node.data('layer') ?? 'other');
       candidates.push({
         id,
         label: String(node.data('label') ?? id),
         x: pos.x,
         y: pos.y,
+        placement: placementByLayer.get(layer) ?? 'below',
       });
     }
     const allow = new Set(greedyLabelPlacement(candidates, fontSize).visible);
@@ -709,7 +820,7 @@ export default function GraphView({
     if (!containerRef.current) return;
     const cy = cytoscape({
       container: containerRef.current,
-      style: buildStylesheet(prefsRef.current.fontSize),
+      style: buildStylesheet(prefsRef.current.fontSize, profileRef.current),
       wheelSensitivity: 0.25,
       panningEnabled: true,
       userPanningEnabled: true,
@@ -754,7 +865,14 @@ export default function GraphView({
     cy.style().selector('edge').style({ 'font-size': v }).update();
   }, [prefs.fontSize]);
 
-  // 语义缩放：默认只显示类名；放大到 1.1 以上再显示个体标签
+  // 切换视图 / 领域后 profile 可能变化：重建样式表以切换分栏标签朝向与跨栏边透明度。
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.style(buildStylesheet(prefsRef.current.fontSize, profile));
+  }, [profile]);
+
+  // 语义缩放：只在小画布 / 缩得很远时收标签；节点标签由 TopN 与悬停 / 选中控制。
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
@@ -763,7 +881,6 @@ export default function GraphView({
     const apply = () => {
       const zoom = cy.zoom();
       const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', zoom >= 1.2 && !narrow);
       cy.nodes().toggleClass('zoom-far', zoom < 0.45 || narrow);
     };
     cy.on('zoom', apply);
@@ -776,10 +893,12 @@ export default function GraphView({
     cyRef.current?.edges().toggleClass('show-label', edgeLabels);
   }, [edgeLabels]);
 
-  // 节点标签密度 / 全部标签
+  // 节点标签密度 / 全部标签：命中 profile 后要按「节点 + 标签」重新 fit，避免底部任务名被裁。
   useEffect(() => {
     syncNodeLabels();
-  }, [showAllLabels, topLabelOrder, viewMode, asserted, inferred]);
+    const cy = cyRef.current;
+    if (profile && cy) fitWithProfile(cy, profile);
+  }, [showAllLabels, topLabelOrder, viewMode, asserted, inferred, profile]);
 
   // 边可见性（结构优先预设折叠骨架边，业务边 / 推理边默认显示；三组开关均可调）与谓词高亮
   useEffect(() => {
@@ -802,8 +921,14 @@ export default function GraphView({
       if (width < MIN_RESIZE_WIDTH || height <= 0) return;
       cy.resize();
       setCanvasWidth(cy.width());
+      // 引导条 / 图例 / 分栏变化都会改变 canvas 高度；命中 profile 时要按新尺寸重新 fit，否则底部任务名会被裁。
+      // ResizeObserver 回调可能早于 flex 高度落定，延后一帧再量。
+      if (profileRef.current) {
+        window.setTimeout(() => {
+          if (cyRef.current === cy && profileRef.current) fitWithProfile(cy, profileRef.current);
+        }, 32);
+      }
       const narrow = cy.width() < 480;
-      cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.2 && !narrow);
       cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
       cy.nodes().toggleClass('compact', narrow);
       // 分栏变窄后选中节点可能已经滑出视口：只把「看不见的」拉回中央，
@@ -825,7 +950,7 @@ export default function GraphView({
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    const elements = elementsFromGraphData(asserted, inferred, viewMode, groupView, issueLevels);
+    const elements = elementsFromGraphData(asserted, inferred, viewMode, groupView, issueLevels, profile);
 
     const nodeIds = elements.filter((el) => !('source' in el.data)).map((el) => String(el.data.id));
     const edgeIds = elements.filter((el) => 'source' in el.data).map((el) => String(el.data.id));
@@ -838,6 +963,7 @@ export default function GraphView({
 
     // 2) 增量新增 / 更新：不再整图重建，保留选中、缩放、平移与既有坐标
     const addedNodes: string[] = [];
+    const layerKeys = profile?.layers?.map((layer) => layer.key) ?? [];
     cy.batch(() => {
       for (const el of elements) {
         const id = String(el.data.id);
@@ -849,6 +975,10 @@ export default function GraphView({
           existing.toggleClass('inferred', inferred);
           existing.toggleClass('issue-blocker', el.classes === 'issue-blocker' || String(el.classes).includes('issue-blocker'));
           existing.toggleClass('issue-required', el.classes === 'issue-required' || String(el.classes).includes('issue-required'));
+          if (isNode) {
+            const layer = String(el.data.layer ?? 'other');
+            for (const key of layerKeys) existing.toggleClass(`layer-${key}`, layer === key);
+          }
         } else {
           cy.add(el);
           if (isNode) addedNodes.push(id);
@@ -892,23 +1022,35 @@ export default function GraphView({
       });
     }
 
-    // 4) 布局策略：只在首帧用 fcose 随机布局一次。
-    //    此后一律不自动重排——新增节点用手工落点（见上），改名/改色/增删关系只做增量更新。
-    //    这样既不会「按一个键整图乱跳」，也不会因孤立分量被 fCoSE 打包成网格而看着像乱掉。
-    if (!laidOutRef.current) {
+    // 4) 布局策略由 profile.strategy 决定：命中 profile 用对应策略；未命中走一次 fcose。
+    //    同一视图内新增节点用手工落点（见上），改名/改色/增删关系只做增量更新，
+    //    不因数据刷新把读者正在看的位置打乱。
+    const layoutMode: LayoutStrategy = profile?.strategy ?? 'force-fallback';
+    const hasNodes = cy.nodes().length > 0;
+    if (layoutMode === 'semantic-layers' && profile) {
+      // 数据还没到时不要占位，等第一帧节点出现后再按 profile 落位。
+      if (hasNodes && layoutModeRef.current !== layoutMode) {
+        laidOutRef.current = true;
+        layoutModeRef.current = layoutMode;
+        applyReadableDiffLayout(cy, profile);
+        // 先把 show-label 定下来，fit 才能把标签高度算进包围盒。
+        syncNodeLabels();
+        fitWithProfile(cy, profile);
+      }
+    } else if (!laidOutRef.current || layoutModeRef.current !== 'force-fallback') {
       laidOutRef.current = true;
+      layoutModeRef.current = 'force-fallback';
       cy.layout(fcoseOptions(prefSeparation(cy.width(), prefsRef.current))).run();
-      cy.fit(undefined, 28);
+      cy.fit(undefined, 48);
     }
 
     // 新增元素不继承旧元素上的状态类：视图切换 / 增删后按当前开关重新同步
     cy.edges().toggleClass('show-label', edgeLabelsRef.current);
     const narrow = cy.width() < 480;
-    cy.nodes().toggleClass('zoom-near', cy.zoom() >= 1.2 && !narrow);
     cy.nodes().toggleClass('zoom-far', cy.zoom() < 0.45 || narrow);
     // 布局完成后再做标签碰撞避让，否则节点位置尚未落定。
     syncNodeLabels();
-  }, [viewMode, asserted, inferred, groupView, issueLevels]);
+  }, [viewMode, asserted, inferred, groupView, issueLevels, profile]);
 
   // 淡化只有一个出口：#379 起 SPARQL 命中与选中 / 图例聚焦共用 applyGraphDim，
   // 优先级 选中 > 查询命中 > 图例聚焦；分两处写 dim 会互相覆盖。
@@ -976,6 +1118,13 @@ export default function GraphView({
     const cy = cyRef.current;
     if (!cy) return;
     laidOutRef.current = true;
+    // 命中 semantic-layers profile 的「重新布局 / 改间距 / 重置视图」仍按 profile 分栏，不能悄悄退回 fcose 毛球。
+    if (profile?.strategy === 'semantic-layers') {
+      applyReadableDiffLayout(cy, profile);
+      syncNodeLabels();
+      fitWithProfile(cy, profile);
+      return;
+    }
     cy.layout(fcoseOptions(prefSeparation(cy.width(), overrides ?? prefsRef.current))).run();
     cy.fit(undefined, 28);
     syncNodeLabels();
@@ -999,6 +1148,7 @@ export default function GraphView({
     const spacingChanged = prefs.nodeSeparation !== DEFAULT_GRAPH_PREFS.nodeSeparation;
     resetGraphPrefs();
     setLabelDensity(DEFAULT_GRAPH_PREFS.labelDensity);
+    setShowAllLabels(labelsAllByProfile);
     if (spacingChanged) applySpacing({ ...DEFAULT_GRAPH_PREFS });
   };
 
@@ -1026,7 +1176,7 @@ export default function GraphView({
 
   // #650 P1-2：「重置视图」回到结构优先预设并重新布局适应画布（不改本体数据）。
   const resetView = () => {
-    setShowAllLabels(STRUCTURE_FIRST_PRESET.showAllLabels);
+    setShowAllLabels(labelsAllByProfile);
     setLabelDensity(STRUCTURE_FIRST_PRESET.labelDensity);
     if (prefs.labelDensity !== STRUCTURE_FIRST_PRESET.labelDensity) {
       setGraphPrefs({ ...prefs, labelDensity: STRUCTURE_FIRST_PRESET.labelDensity });
@@ -1276,7 +1426,7 @@ export default function GraphView({
               onChange={(event) => changeLabelDensity(Number(event.target.value))}
               aria-label="标签密度"
             />
-            <span className="graph-settings-hint">当前显示 Top {labelDensity} 个节点标签；其余悬停或放大到 1.2 倍以上显示。</span>
+            <span className="graph-settings-hint">推理新增按三栏显示全部 18 个节点标签；其他视图显示 Top {labelDensity}，其余悬停或选中时显示。</span>
             <label className="graph-settings-check">
               <input
                 type="checkbox"
@@ -1387,6 +1537,18 @@ export default function GraphView({
             ))}
             {filteredEdges.length === 0 && <li className="graph-node-index-empty">没有匹配的关系</li>}
           </ul>
+        </div>
+      )}
+      {profile?.layers && profile.layers.length > 0 && (
+        <div className="graph-layer-legend" aria-label="推理新增三栏说明">
+          {profile.layers.map((layer) => {
+            const [first, ...rest] = layer.label.split(' ');
+            return (
+              <span key={layer.key}>
+                <b>{first}</b>{rest.length > 0 ? ` ${rest.join(' ')}` : ''}
+              </span>
+            );
+          })}
         </div>
       )}
       <div

@@ -15,6 +15,8 @@ import { NoticeRestoreButton } from './InferenceNotice';
 import ViewTabs from './ViewTabs';
 
 interface Props {
+  /** 当前领域标识；布局 profile 解析用（generic 模式强制不命中） */
+  domainId?: string;
   refreshing: boolean;
   onRefresh: () => void;
   onEdit: () => void;
@@ -55,6 +57,7 @@ function collectFocusCandidates(graphData: GraphData | null, inferred: GraphData
  * 右侧栏拆成「检视器 / 元素清单」两个 Tab；焦点与 SPARQL 状态跨视图可控。
  */
 export default function OntologyGraphView({
+  domainId,
   refreshing,
   onRefresh,
   onEdit,
@@ -83,6 +86,8 @@ export default function OntologyGraphView({
   const selectedId = useAppStore((s) => s.selectedId);
   const setSelectedId = useAppStore((s) => s.setSelectedId);
   const ontology = useAppStore((s) => s.ontology);
+  const ontologyMode = useAppStore((s) => s.ontologyMode);
+  const layoutDomain = ontologyMode === 'generic' ? '' : domainId;
   const [focus, setFocus] = useState<LegendFocus | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'inspector' | 'elements'>('inspector');
   // #648 P1-8：右侧图谱概览改可折叠抽屉，默认收起，把画布空间还给图谱。
@@ -319,6 +324,7 @@ export default function OntologyGraphView({
           <GraphErrorBoundary>
             <GraphView
               viewMode={viewMode}
+              domain={layoutDomain}
               asserted={viewMode === 'diff' ? null : graphData}
               inferred={materialized.inferred}
               groups={graphGroups}

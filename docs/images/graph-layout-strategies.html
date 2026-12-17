@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图谱布局策略示意</title>
+<style>
+  :root{
+    --ink:#132238; --muted:#66758a; --line:#dce4ef; --bg:#f4f7fb;
+    --green:#1f8a70; --green-soft:#e9f6f1;
+    --blue:#2f6fed; --blue-soft:#edf3ff;
+    --purple:#7b5cc7; --purple-soft:#f2eefe;
+    --orange:#d97706; --orange-soft:#fff3df;
+    --gray:#94a3b8;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+  body{padding:34px 36px 26px;}
+  .header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:24px}
+  .eyebrow{font-size:12px;letter-spacing:.18em;color:var(--muted);font-weight:600;margin-bottom:7px}
+  h1{font-size:34px;line-height:1.15;margin:0 0 8px;font-weight:750;letter-spacing:-.02em}
+  .sub{font-size:14px;color:var(--muted);margin:0}
+  .legend{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:520px}
+  .pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;
+    border-radius:999px;padding:7px 11px;font-size:12px;color:var(--muted);white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  .card{background:#fff;border:1px solid #e3eaf4;border-radius:18px;padding:20px 22px 14px;
+    box-shadow:0 8px 28px rgba(19,34,56,.055);overflow:hidden}
+  .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:2px}
+  .title{display:flex;align-items:baseline;gap:10px}
+  .num{font-size:13px;font-weight:800;color:#fff;background:var(--ink);border-radius:7px;padding:3px 7px;letter-spacing:.02em}
+  h2{font-size:21px;margin:0;font-weight:720;letter-spacing:-.01em}
+  .en{font-size:11px;color:#9aa8ba;letter-spacing:.06em;text-transform:uppercase;margin-top:3px}
+  .tag{font-size:11px;border-radius:999px;padding:5px 9px;white-space:nowrap;font-weight:600}
+  .tag.green{background:var(--green-soft);color:var(--green)}
+  .tag.blue{background:var(--blue-soft);color:var(--blue)}
+  .tag.purple{background:var(--purple-soft);color:var(--purple)}
+  .tag.orange{background:var(--orange-soft);color:var(--orange)}
+  svg{display:block;width:100%;height:auto;overflow:visible}
+  svg text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",sans-serif;}
+  .caption{font-size:12px;color:var(--muted);margin:2px 0 0;display:flex;align-items:center;gap:7px}
+  .caption b{color:var(--ink);font-weight:650}
+  .caption .bar{width:18px;height:2px;background:#cbd5e1;border-radius:2px;flex:none}
+  .bottom{margin-top:20px;background:#fff;border:1px solid #e3eaf4;border-radius:16px;
+    padding:14px 20px;display:flex;align-items:center;gap:18px;box-shadow:0 6px 20px rgba(19,34,56,.04)}
+  .bottom .label{font-size:13px;font-weight:700;white-space:nowrap}
+  .bottom .desc{font-size:12px;color:var(--muted);line-height:1.5}
+  .bottom .flow{margin-left:auto;font-size:11px;color:#7c8b9f;white-space:nowrap}
+  .bottom .flow b{color:#42526b}
+  .mini{width:150px;height:46px;flex:none}
+  .node{stroke:#fff;stroke-width:2}
+  .node-label{font-size:12px;fill:#27364b;font-weight:600}
+  .col-head{font-size:12px;font-weight:750;letter-spacing:.02em}
+  .col-sub{font-size:10px;fill:#8b9aaf}
+  .edge-label{font-size:10px;fill:#7c8b9f;font-weight:600}
+  .cluster{stroke-width:1.5;stroke-dasharray:5 5}
+  .cluster-title{font-size:15px;font-weight:750}
+  .cluster-count{font-size:21px;font-weight:800}
+  .small{font-size:11px;fill:#7c8b9f}
+  .selected-ring{fill:none;stroke:#f59e0b;stroke-width:2;stroke-dasharray:5 5}
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="eyebrow">GRAPH LAYOUT / STRATEGY MAP</div>
+      <h1>图谱布局策略示意</h1>
+      <p class="sub">默认系统自动选择；用户可聚焦，也可手动覆盖并恢复“自动”。</p>
+    </div>
+    <div class="legend">
+      <span class="pill"><i class="dot" style="background:var(--green)"></i>语义分层</span>
+      <span class="pill"><i class="dot" style="background:var(--blue)"></i>层级 DAG</span>
+      <span class="pill"><i class="dot" style="background:var(--purple)"></i>聚合总览</span>
+      <span class="pill"><i class="dot" style="background:var(--orange)"></i>聚焦 / 回边</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 1 semantic layers -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="title"><span class="num">01</span><h2>语义分层</h2></div>
+          <div class="en">semantic-layers</div>
+        </div>
+        <span class="tag green">有 2–5 个稳定角色</span>
+      </div>
+      <svg viewBox="0 0 700 310" role="img" aria-label="语义分层示意">
+        <defs>
+          <marker id="arr-green" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+            <path d="M0,0 L9,4.5 L0,9 z" fill="#1f8a70" opacity=".7"/>
+          </marker>
+          <marker id="arr-blue" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+            <path d="M0,0 L9,4.5 L0,9 z" fill="#2f6fed" opacity=".75"/>
+          </marker>
+          <marker id="arr-gray" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+            <path d="M0,0 L9,4.5 L0,9 z" fill="#94a3b8" opacity=".8"/>
+          </marker>
+          <marker id="arr-orange" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
+            <path d="M0,0 L9,4.5 L0,9 z" fill="#d97706" opacity=".9"/>
+          </marker>
+        </defs>
+
+        <rect x="30" y="34" width="140" height="246" rx="14" fill="#eef9f5" stroke="#cdebe0"/>
+        <rect x="280" y="34" width="140" height="246" rx="14" fill="#eff5ff" stroke="#d6e3ff"/>
+        <rect x="530" y="34" width="140" height="246" rx="14" fill="#f5f1ff" stroke="#e0d7f8"/>
+        <text x="100" y="22" text-anchor="middle" class="col-head" fill="#1f8a70">Agent 执行者</text>
+        <text x="350" y="22" text-anchor="middle" class="col-head" fill="#2f6fed">Task 任务</text>
+        <text x="600" y="22" text-anchor="middle" class="col-head" fill="#7b5cc7">Capability 能力</text>
+
+        <!-- edges behind nodes -->
+        <g fill="none" stroke-linecap="round">
+          <path d="M120 108 C180 98, 220 82, 326 78" stroke="#1f8a70" stroke-width="1.6" opacity=".48" marker-end="url(#arr-green)"/>
+          <path d="M120 116 C190 120, 220 145, 326 148" stroke="#1f8a70" stroke-width="1.6" opacity=".48" marker-end="url(#arr-green)"/>
+          <path d="M120 206 C190 210, 220 220, 326 222" stroke="#1f8a70" stroke-width="1.6" opacity=".48" marker-end="url(#arr-green)"/>
+          <path d="M350 164 L350 207" stroke="#2f6fed" stroke-width="1.7" opacity=".75" marker-end="url(#arr-blue)"/>
+          <path d="M372 148 C430 138, 500 122, 576 116" stroke="#2f6fed" stroke-width="1.6" opacity=".52" marker-end="url(#arr-blue)"/>
+          <path d="M372 222 C440 222, 510 210, 576 204" stroke="#2f6fed" stroke-width="1.6" opacity=".52" marker-end="url(#arr-blue)"/>
+        </g>
+
+        <!-- agent nodes -->
+        <circle cx="100" cy="105" r="18" fill="#1f8a70" class="node"/>
+        <text x="100" y="140" text-anchor="middle" class="node-label">研发Agent</text>
+        <circle cx="100" cy="205" r="18" fill="#1f8a70" class="node"/>
+        <text x="100" y="240" text-anchor="middle" class="node-label">测试Agent</text>
+
+        <!-- task nodes -->
+        <circle cx="350" cy="70" r="18" fill="#2f6fed" class="node"/>
+        <text x="350" y="46" text-anchor="middle" class="node-label">需求分析</text>
+        <circle cx="350" cy="148" r="18" fill="#2f6fed" class="node"/>
+        <text x="350" y="181" text-anchor="middle" class="node-label">模块开发</text>
+        <circle cx="350" cy="225" r="18" fill="#2f6fed" class="node"/>
+        <text x="350" y="258" text-anchor="middle" class="node-label">测试执行</text>
+
+        <!-- capability nodes -->
+        <circle cx="600" cy="112" r="18" fill="#7b5cc7" class="node"/>
+        <text x="600" y="147" text-anchor="middle" class="node-label">编码能力</text>
+        <circle cx="600" cy="200" r="18" fill="#7b5cc7" class="node"/>
+        <text x="600" y="235" text-anchor="middle" class="node-label">测试能力</text>
+
+        <text x="362" y="198" class="edge-label" fill="#2f6fed">depends_on</text>
+        <text x="595" y="292" text-anchor="middle" class="small">边只走相邻栏 · 任务依赖纵向排</text>
+      </svg>
+      <p class="caption"><span class="bar"></span><b>读法：</b>先看角色列，再沿边看“谁执行什么、任务依赖谁、任务需要什么能力”。</p>
+    </section>
+
+    <!-- 2 hierarchy -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="title"><span class="num">02</span><h2>层级图</h2></div>
+          <div class="en">hierarchy / DAG</div>
+        </div>
+        <span class="tag blue">存在高覆盖 DAG</span>
+      </div>
+      <svg viewBox="0 0 700 310" role="img" aria-label="层级图示意">
+        <text x="8" y="58" class="small">领域</text>
+        <text x="8" y="154" class="small">类</text>
+        <text x="8" y="250" class="small">个体</text>
+
+        <g fill="none" stroke-linecap="round">
+          <path d="M350 72 L350 94 M236 94 L464 94 M236 94 L236 128 M350 94 L350 128 M464 94 L464 128" stroke="#94a3b8" stroke-width="1.5" opacity=".7"/>
+          <path d="M236 168 L236 216" stroke="#94a3b8" stroke-width="1.5" opacity=".7" marker-end="url(#arr-gray)"/>
+          <path d="M350 168 L350 216" stroke="#94a3b8" stroke-width="1.5" opacity=".7" marker-end="url(#arr-gray)"/>
+          <path d="M464 168 L464 216" stroke="#94a3b8" stroke-width="1.5" opacity=".7" marker-end="url(#arr-gray)"/>
+          <path d="M350 168 C350 202, 236 202, 236 168" stroke="#d97706" stroke-width="1.7" stroke-dasharray="5 5" opacity=".8" marker-end="url(#arr-orange)"/>
+        </g>
+
+        <rect x="270" y="38" width="160" height="34" rx="17" fill="#132238" class="node"/>
+        <text x="350" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">智能体任务编排</text>
+
+        <rect x="196" y="128" width="80" height="40" rx="12" fill="#2f6fed" class="node"/>
+        <text x="236" y="153" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Agent</text>
+        <rect x="310" y="128" width="80" height="40" rx="12" fill="#2f6fed" class="node"/>
+        <text x="350" y="153" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Task</text>
+        <rect x="424" y="128" width="80" height="40" rx="12" fill="#2f6fed" class="node"/>
+        <text x="464" y="153" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">Capability</text>
+
+        <rect x="166" y="216" width="140" height="38" rx="12" fill="#eff5ff" stroke="#c9dcff"/>
+        <text x="236" y="240" text-anchor="middle" class="node-label" fill="#2f6fed">研发Agent</text>
+        <rect x="280" y="216" width="140" height="38" rx="12" fill="#eff5ff" stroke="#c9dcff"/>
+        <text x="350" y="240" text-anchor="middle" class="node-label" fill="#2f6fed">模块开发</text>
+        <rect x="394" y="216" width="140" height="38" rx="12" fill="#eff5ff" stroke="#c9dcff"/>
+        <text x="464" y="240" text-anchor="middle" class="node-label" fill="#2f6fed">编码能力</text>
+
+        <rect x="298" y="180" width="104" height="20" rx="10" fill="#fff" stroke="#f2d3a0"/>
+        <text x="350" y="194" text-anchor="middle" class="edge-label" fill="#b45309">回边保留</text>
+        <text x="560" y="154" class="small">subClassOf / rdf:type</text>
+        <text x="595" y="292" text-anchor="middle" class="small">按 DAG 深度分层 · 回边降透明</text>
+      </svg>
+      <p class="caption"><span class="bar"></span><b>读法：</b>从上往下读层级；回边不删除、不强行拉直，避免把网状关系误判成树。</p>
+    </section>
+
+    <!-- 3 cluster -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="title"><span class="num">03</span><h2>聚合总览</h2></div>
+          <div class="en">cluster-overview</div>
+        </div>
+        <span class="tag purple">超过 40 节点 / 80 边</span>
+      </div>
+      <svg viewBox="0 0 700 310" role="img" aria-label="聚合总览示意">
+        <g fill="none" stroke-linecap="round">
+          <path d="M244 98 L304 94" stroke="#7b5cc7" stroke-width="4" opacity=".28"/>
+          <path d="M512 118 C548 138, 558 166, 570 184" stroke="#7b5cc7" stroke-width="4" opacity=".28"/>
+          <path d="M348 146 C310 170, 276 190, 250 204" stroke="#7b5cc7" stroke-width="3.5" opacity=".24"/>
+          <path d="M178 174 C158 160, 150 144, 146 128" stroke="#7b5cc7" stroke-width="3" opacity=".24"/>
+        </g>
+
+        <ellipse cx="148" cy="98" rx="96" ry="54" fill="#eef9f5" stroke="#bfe5d8" class="cluster"/>
+        <text x="148" y="92" text-anchor="middle" class="cluster-title" fill="#1f8a70">Agent 组</text>
+        <text x="148" y="120" text-anchor="middle" class="cluster-count" fill="#1f8a70">12</text>
+
+        <ellipse cx="410" cy="92" rx="116" ry="66" fill="#eff5ff" stroke="#c9dcff" class="cluster"/>
+        <text x="410" y="82" text-anchor="middle" class="cluster-title" fill="#2f6fed">Task 组</text>
+        <text x="410" y="112" text-anchor="middle" class="cluster-count" fill="#2f6fed">31</text>
+        <rect x="370" y="128" width="80" height="20" rx="10" fill="#fff" stroke="#c9dcff"/>
+        <text x="410" y="142" text-anchor="middle" class="small" fill="#2f6fed">点击展开</text>
+
+        <ellipse cx="600" cy="212" rx="82" ry="50" fill="#f5f1ff" stroke="#ddd2f7" class="cluster"/>
+        <text x="600" y="206" text-anchor="middle" class="cluster-title" fill="#7b5cc7">Capability 组</text>
+        <text x="600" y="234" text-anchor="middle" class="cluster-count" fill="#7b5cc7">8</text>
+
+        <ellipse cx="178" cy="220" rx="86" ry="46" fill="#fff7ea" stroke="#f2d3a0" class="cluster"/>
+        <text x="178" y="214" text-anchor="middle" class="cluster-title" fill="#b45309">资料 组</text>
+        <text x="178" y="242" text-anchor="middle" class="cluster-count" fill="#b45309">6</text>
+
+        <!-- aggregate edge counts -->
+        <g>
+          <rect x="254" y="76" width="36" height="20" rx="10" fill="#fff" stroke="#ddd2f7"/>
+          <text x="272" y="90" text-anchor="middle" class="edge-label" fill="#7b5cc7">18</text>
+          <rect x="538" y="142" width="32" height="20" rx="10" fill="#fff" stroke="#ddd2f7"/>
+          <text x="554" y="156" text-anchor="middle" class="edge-label" fill="#7b5cc7">9</text>
+          <rect x="282" y="164" width="32" height="20" rx="10" fill="#fff" stroke="#ddd2f7"/>
+          <text x="298" y="178" text-anchor="middle" class="edge-label" fill="#7b5cc7">6</text>
+          <rect x="136" y="140" width="32" height="20" rx="10" fill="#fff" stroke="#ddd2f7"/>
+          <text x="152" y="154" text-anchor="middle" class="edge-label" fill="#7b5cc7">3</text>
+        </g>
+
+        <!-- faint inner nodes -->
+        <g fill="#fff" stroke="#b9c7d8" opacity=".8">
+          <circle cx="112" cy="80" r="4"/><circle cx="132" cy="74" r="4"/><circle cx="166" cy="86" r="4"/>
+          <circle cx="384" cy="72" r="4"/><circle cx="410" cy="66" r="4"/><circle cx="438" cy="78" r="4"/>
+          <circle cx="584" cy="200" r="4"/><circle cx="612" cy="196" r="4"/><circle cx="600" cy="222" r="4"/>
+          <circle cx="158" cy="210" r="4"/><circle cx="184" cy="206" r="4"/><circle cx="198" cy="228" r="4"/>
+        </g>
+        <text x="595" y="292" text-anchor="middle" class="small">簇间边显示数量 · 不画全量</text>
+      </svg>
+      <p class="caption"><span class="bar"></span><b>读法：</b>先看簇和簇间边数，判断整体结构；需要细节时点簇展开，不把聚合图当全量图。</p>
+    </section>
+
+    <!-- 4 ego -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="title"><span class="num">04</span><h2>聚焦视图</h2></div>
+          <div class="en">ego-focus</div>
+        </div>
+        <span class="tag orange">点选 / 搜索 / 深链</span>
+      </div>
+      <svg viewBox="0 0 700 310" role="img" aria-label="聚焦视图示意">
+        <circle cx="350" cy="155" r="76" class="selected-ring" opacity=".7"/>
+        <g fill="none" stroke-linecap="round">
+          <path d="M350 155 L206 92" stroke="#d97706" stroke-width="2.2" opacity=".62"/>
+          <path d="M350 155 L206 222" stroke="#d97706" stroke-width="2.2" opacity=".62"/>
+          <path d="M350 155 L500 92" stroke="#d97706" stroke-width="2.2" opacity=".62"/>
+          <path d="M350 155 L500 222" stroke="#d97706" stroke-width="2.2" opacity=".62"/>
+          <path d="M350 155 L350 44" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 5" opacity=".42"/>
+          <path d="M350 155 L350 274" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 5" opacity=".42"/>
+        </g>
+        <circle cx="350" cy="155" r="36" fill="#d97706" class="node"/>
+        <text x="350" y="152" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">模块开发</text>
+        <text x="350" y="168" text-anchor="middle" font-size="9" fill="#fff3df">选中</text>
+
+        <g>
+          <rect x="140" y="72" width="132" height="38" rx="12" fill="#1f8a70" class="node"/>
+          <text x="206" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">研发Agent</text>
+          <rect x="140" y="202" width="132" height="38" rx="12" fill="#1f8a70" class="node"/>
+          <text x="206" y="226" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">测试Agent</text>
+          <rect x="500" y="72" width="132" height="38" rx="12" fill="#7b5cc7" class="node"/>
+          <text x="566" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">编码能力</text>
+          <rect x="500" y="202" width="132" height="38" rx="12" fill="#7b5cc7" class="node"/>
+          <text x="566" y="226" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">测试执行</text>
+        </g>
+
+        <g opacity=".38">
+          <rect x="292" y="26" width="116" height="30" rx="10" fill="#fff" stroke="#94a3b8"/>
+          <text x="350" y="46" text-anchor="middle" font-size="11" fill="#64748b">需求分析</text>
+          <rect x="292" y="256" width="116" height="30" rx="10" fill="#fff" stroke="#94a3b8"/>
+          <text x="350" y="276" text-anchor="middle" font-size="11" fill="#64748b">测试能力</text>
+        </g>
+        <text x="350" y="302" text-anchor="middle" class="small">1–2 跳邻域 · 其余节点隐藏</text>
+      </svg>
+      <p class="caption"><span class="bar"></span><b>读法：</b>只保留选中节点周围的 1–2 跳；顶部面包屑可返回全图，不丢原布局。</p>
+    </section>
+  </div>
+
+  <div class="bottom">
+    <div class="label">小图兜底 · force-fallback</div>
+    <svg class="mini" viewBox="0 0 150 46" aria-label="力导向小图">
+      <g fill="none" stroke="#cbd5e1" stroke-width="1">
+        <path d="M22 24 L44 12 M22 24 L46 34 M44 12 L72 16 M46 34 L72 16 M72 16 L96 28 M46 34 L96 28 M96 28 L124 14 M96 28 L126 34"/>
+      </g>
+      <g fill="#94a3b8">
+        <circle cx="22" cy="24" r="4"/><circle cx="44" cy="12" r="4"/><circle cx="46" cy="34" r="4"/>
+        <circle cx="72" cy="16" r="4"/><circle cx="96" cy="28" r="4"/><circle cx="124" cy="14" r="4"/><circle cx="126" cy="34" r="4"/>
+      </g>
+    </svg>
+    <div class="desc">只在 ≤30 节点 / ≤60 边、且没有 profile 或主轴时使用；不是主路径。</div>
+    <div class="flow"><b>选择顺序</b> · 聚焦 &gt; 手动 &gt; 领域 profile &gt; 自动推导 &gt; 安全降级</div>
+  </div>
+</body>
+</html>

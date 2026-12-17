@@ -12,8 +12,8 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
-  // 全局 store 可能被上一个用例改过 viewMode，复位到当前默认「推理新增」再渲染。
-  useAppStore.setState({ viewMode: 'diff' });
+  // 全局 store 可能被上一个用例改过 viewMode，复位到当前默认「推理全貌」再渲染。
+  useAppStore.setState({ viewMode: 'materialized' });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -37,12 +37,12 @@ function buttons(): HTMLButtonElement[] {
 }
 
 describe('ViewModeToggle（#54 默认视图与口语化文案）', () => {
-  it('默认高亮「推理新增」（diff）', () => {
+  it('默认高亮「推理全貌」（materialized）', () => {
     render();
 
     const pressed = buttons().filter((b) => b.getAttribute('aria-pressed') === 'true');
     expect(pressed).toHaveLength(1);
-    expect(pressed[0].textContent).toBe('推理新增');
+    expect(pressed[0].textContent).toBe('推理全貌');
   });
 
   it('三档 label 去掉「只看 / 显示」前缀，顺序保持原始 ⊂ 全貌 ⊃ 新增', () => {

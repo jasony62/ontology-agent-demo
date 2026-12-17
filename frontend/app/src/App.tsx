@@ -527,6 +527,7 @@ export default function App() {
             />
           )}
           <OntologyGraphView
+            domainId={domainId}
             refreshing={refreshing}
             onRefresh={() => void refreshGraphContent()}
             onEdit={() => openEditorView()}

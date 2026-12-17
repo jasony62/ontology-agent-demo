@@ -10,6 +10,8 @@ interface Props {
   focus: LegendFocus | null;
   /** 点击图例项：同一项再点一次即取消聚焦（由上层维护状态） */
   onToggleFocus: (next: LegendFocus) => void;
+  /** #670 D2=A：分层视图（推理新增三栏等）的层名图例，由 GraphView 上报；无分层时为空 */
+  layerLegend?: Array<{ key: string; label: string }>;
 }
 
 /**
@@ -19,7 +21,7 @@ interface Props {
  * 挤到滚动线以下，用户读图前必须先滚侧栏。统计口径写成可对账的算式，避免
  * 137 / 107 / 811 几个数字同屏互相打架。
  */
-export default function GraphOverview({ focus, onToggleFocus }: Props) {
+export default function GraphOverview({ focus, onToggleFocus, layerLegend = [] }: Props) {
   const groups = useAppStore((s) => s.graphGroups);
   const materialized = useAppStore((s) => s.materialized);
   const stats = materialized.stats;
@@ -110,6 +112,22 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
             <span className="item"><span className="line"></span> 原始断言边</span>
             <span className="item"><span className="line dashed" style={{ borderColor: INFERRED_COLOR }}></span> 推理新增边（物化）</span>
           </div>
+
+          {layerLegend.length > 0 && (
+            <div className="overview-legend-group overview-legend-layers">
+              <span className="overview-legend-title">分层</span>
+              <div className="graph-layer-legend" aria-label="推理新增三栏说明">
+                {layerLegend.map((layer) => {
+                  const [first, ...rest] = layer.label.split(' ');
+                  return (
+                    <span key={layer.key}>
+                      <b>{first}</b>{rest.length > 0 ? ` ${rest.join(' ')}` : ''}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <p className="overview-legend-note">
             节点色 = 所属分组，形状 = 类（方）还是个体（圆）；线色 = 来源：紫虚线是结构边，灰实线是原始断言，绿虚线是推理新增。

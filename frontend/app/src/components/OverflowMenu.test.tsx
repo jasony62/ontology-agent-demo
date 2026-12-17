@@ -84,4 +84,28 @@ describe('窄屏「更多」菜单（#134 R6/R7）', () => {
     expect(panels()).toHaveLength(1);
     expect(useAppStore.getState().openOverflow).toBe('graph-toolbar');
   });
+
+  it('#670 常驻菜单可去掉 ⋯ 前缀；aria-controls 指向面板，Esc 收起后焦点回到触发按钮', () => {
+    act(() => root!.render(
+      <OverflowMenu id="graph-display" label="显示 ▾" showEllipsis={false} closeOnAction={false}>
+        <button type="button">连线标签</button>
+      </OverflowMenu>,
+    ));
+    const toggle = toggles()[0];
+    expect(toggle.textContent?.trim()).toBe('显示 ▾');
+    expect(toggle.getAttribute('aria-controls')).toBe('graph-display-menu');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const panel = container!.querySelector<HTMLElement>('.overflow-panel')!;
+    expect(panel.id).toBe('graph-display-menu');
+    expect(toggle.getAttribute('aria-controls')).toBe(panel.id);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(panels()).toHaveLength(0);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
+  });
 });

@@ -153,12 +153,22 @@ function button(text: string): HTMLButtonElement {
   return hit;
 }
 
+function openDisplayMenu(): HTMLElement {
+  const toggle = container!.querySelector<HTMLButtonElement>('.graph-display-menu .overflow-toggle')!;
+  if (toggle.getAttribute('aria-expanded') !== 'true') act(() => toggle.click());
+  return container!.querySelector<HTMLElement>('.graph-display-menu .overflow-panel')!;
+}
+
+function displayButton(text: string): HTMLButtonElement {
+  const panel = openDisplayMenu();
+  const hit = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+    .find((b) => b.textContent?.trim().replace(/^✓\s*/, '') === text);
+  if (!hit) throw new Error(`display item not found: ${text}`);
+  return hit;
+}
+
 function openSettings() {
-  const toggle = container!.querySelector<HTMLButtonElement>('.overflow-toggle')!;
-  act(() => toggle.click());
-  const menuButton = [...container!.querySelectorAll<HTMLButtonElement>('.overflow-panel button')]
-    .find((b) => b.textContent?.trim() === '画布设置')!;
-  expect(menuButton).toBeTruthy();
+  const menuButton = displayButton('画布设置');
   act(() => menuButton.click());
   return container!.querySelector<HTMLElement>('.graph-settings-panel')!;
 }
@@ -288,17 +298,23 @@ describe('#635 GraphView 画布设置接线', () => {
     const panel = openSettings();
     const pressed = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
       .map((b) => b.textContent?.trim());
-    // #650 P1-2：结构优先预设默认显示业务边与推理边，结构边折叠
-    expect(pressed).toEqual(['标准 60', '标准 11', '业务边', '推理边']);
+    // #670：画布设置面板只保留数值项，显示开关统一在「显示▾」
+    expect(pressed).toEqual(['标准 60', '标准 11']);
     expect(panel.textContent).toContain('调大后节点会重新排布，手工拖过的位置不保留');
     expect(panel.textContent).toContain('只改字号，不改节点位置');
     expect(panel.textContent).toContain('只影响画布显示，不改本体数据');
     // #650 P1-2：结构优先预设 = 结构边折叠、全部标签关闭、标签密度 12
-    const structureToggle = [...panel.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => b.textContent?.trim() === '结构边')!;
+    const structureToggle = displayButton('结构边');
     expect(structureToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(structureToggle.textContent?.trim()).toBe('结构边');
     expect(panel.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
-    expect(button('全部标签').getAttribute('aria-pressed')).toBe('false');
+    const allLabels = displayButton('全部节点标签（否则仅重点 Top12）');
+    expect(allLabels.getAttribute('aria-pressed')).toBe('false');
+    // #670：「显示▾」内开关与画布状态同步（业务边 / 推理边默认开）
+    expect(displayButton('业务边').getAttribute('aria-pressed')).toBe('true');
+    expect(displayButton('推理边').getAttribute('aria-pressed')).toBe('true');
+    expect(displayButton('连线标签').getAttribute('aria-pressed')).toBe('false');
+    expect(displayButton('业务边').textContent?.trim()).toBe('✓ 业务边');
   });
 
   it('改字号只更新 style，不触发布局也不丢坐标', () => {
@@ -372,7 +388,7 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
     const pressed = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
       .map((b) => b.textContent?.trim());
-    expect(pressed).toEqual(['标准 60', '标准 11', '业务边', '推理边']);
+    expect(pressed).toEqual(['标准 60', '标准 11']);
     expect(mock.state.layouts.some((o) => o.nodeSeparation === 60)).toBe(true);
     expect(mock.state.fits.length).toBeGreaterThan(0);
     expect(mock.state.styleCalls.some((c) => c.decl['font-size'] === 11)).toBe(true);
@@ -412,16 +428,25 @@ describe('#635 GraphView 画布设置接线', () => {
       current.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(useAppStore.getState().graphPrefs.labelDensity).toBe(6);
-    act(() => { container!.querySelector<HTMLButtonElement>('.graph-reset-view')!.click(); });
+    // #670：「恢复结构优先预设」在「显示▾」菜单里
+    const resetBtn = displayButton('恢复结构优先预设');
+    act(() => { resetBtn.click(); });
     expect(useAppStore.getState().graphPrefs.labelDensity).toBe(12);
     expect(container!.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
   });
 
-  it('#657 P2-1 页脚与顶部同口径：不双称「画布」', () => {
+  it('#657 P2-1 / #670 去重口径并入页脚，只保留一处 role=status 的可见边计数', () => {
     renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
-    const footer = container!.querySelector('.graph-edge-count')!;
-    expect(footer.textContent?.trim()).toBe('当前显示 7 条（去重边）');
+    expect(container!.querySelector('.graph-edge-count')).toBeNull();
+    const footer = container!.querySelector('.graph-layout-footer[role="status"]')!;
+    expect(footer).toBeTruthy();
+    expect(footer.textContent).toContain('可见边 7（去重边）');
     expect(footer.textContent).not.toContain('画布');
+    expect(container!.querySelector('.graph-layout-counts')?.getAttribute('title'))
+      .toBe('当前显示 7 条（去重边）');
+    const statusRegions = [...container!.querySelectorAll('[role="status"]')]
+      .filter((el) => el.textContent?.includes('可见边'));
+    expect(statusRegions).toHaveLength(1);
   });
 
   it('窄屏显示实际间距（设 60 时实际 36）', () => {
@@ -481,44 +506,46 @@ describe('#635 GraphView 画布设置接线', () => {
     }
   });
 
-  it('#650 P1-2「重置视图」恢复结构优先预设并重新布局', () => {
+  it('#650 P1-2「恢复结构优先预设」恢复默认显示并重新布局', () => {
     renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-inference-guide-close')!.click();
     });
-    const panel = openSettings();
-    const press = (text: string) => act(() => {
-      [...panel.querySelectorAll<HTMLButtonElement>('button')]
-        .find((b) => b.textContent?.trim() === text)!.click();
-    });
-    press('结构边');
-    act(() => { button('全部标签').click(); });
-    expect(button('全部标签').getAttribute('aria-pressed')).toBe('true');
-    expect(panel.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.textContent).not.toBeNull();
+    openSettings();
+    const structureBefore = displayButton('结构边');
+    act(() => { structureBefore.click(); });
+    const allLabelsBefore = displayButton('全部节点标签（否则仅重点 Top12）');
+    act(() => { allLabelsBefore.click(); });
+    const allLabels = displayButton('全部节点标签（否则仅重点 Top12）');
+    expect(allLabels.getAttribute('aria-pressed')).toBe('true');
+    expect(allLabels.textContent?.trim()).toBe('✓ 全部节点标签（否则仅重点 Top12）');
     clearSignals();
 
-    act(() => { container!.querySelector<HTMLButtonElement>('.graph-reset-view')!.click(); });
+    const resetBtn = displayButton('恢复结构优先预设');
+    act(() => { resetBtn.click(); });
 
-    expect(button('全部标签').getAttribute('aria-pressed')).toBe('false');
-    const currentPanel = container!.querySelector('.graph-settings-panel')!;
-    const structureToggle = [...currentPanel.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => b.textContent?.trim() === '结构边')!;
+    const allAfter = displayButton('全部节点标签（否则仅重点 Top12）');
+    expect(allAfter.getAttribute('aria-pressed')).toBe('false');
+    const structureToggle = displayButton('结构边');
     expect(structureToggle.getAttribute('aria-pressed')).toBe('false');
-    expect(currentPanel.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
+    expect(container!.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
     expect(mock.state.layouts.length).toBeGreaterThan(0);
     expect(mock.state.fits.length).toBeGreaterThan(0);
     expect(container!.querySelector('.graph-inference-guide')).toBeTruthy();
   });
 
-  it('#659 命中 agent_task + diff profile：走 semantic-layers、显示三栏图例、不跑 fcose', () => {
+  it('#659 命中 agent_task + diff profile：走 semantic-layers、上报分层图例、不跑 fcose', () => {
+    const onLegend = vi.fn();
     act(() => root!.render(
-      <GraphView viewMode="diff" domain="agent_task" inferred={INFERRED_GRAPH} />,
+      <GraphView viewMode="diff" domain="agent_task" inferred={INFERRED_GRAPH} onLayerLegendChange={onLegend} />,
     ));
-    const legend = container!.querySelector('.graph-layer-legend')!;
-    expect(legend).toBeTruthy();
-    expect(legend.textContent).toContain('Agent');
-    expect(legend.textContent).toContain('Task');
-    expect(legend.textContent).toContain('Capability');
+    // #670 D2=A：分层图例不在工具条下方占行，改为回调给右栏概览
+    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    const legend = onLegend.mock.calls.at(-1)?.[0] as Array<{ key: string; label: string }>;
+    expect(legend.map((layer) => layer.key)).toEqual(['agent', 'task', 'capability']);
+    expect(legend.map((layer) => layer.label).join(' ')).toContain('Agent');
+    expect(legend.map((layer) => layer.label).join(' ')).toContain('Task');
+    expect(legend.map((layer) => layer.label).join(' ')).toContain('Capability');
     expect(mock.state.layouts).toHaveLength(0);
     // 初始与 profile 变化两次建表都应带上 profile 的分栏样式。
     expect(mock.state.styleSheets.some((sheet) => sheet.some(
@@ -527,11 +554,12 @@ describe('#635 GraphView 画布设置接线', () => {
     ))).toBe(true);
   });
 
-  it('#659 未命中 profile 的领域按原 fcose 路径布局且不显示三栏图例', () => {
+  it('#659 未命中 profile 的领域按原 fcose 路径布局且不上报分层图例', () => {
+    const onLegend = vi.fn();
     act(() => root!.render(
-      <GraphView viewMode="diff" domain="ontology_playground" inferred={INFERRED_GRAPH} />,
+      <GraphView viewMode="diff" domain="ontology_playground" inferred={INFERRED_GRAPH} onLayerLegendChange={onLegend} />,
     ));
-    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    expect(onLegend.mock.calls.at(-1)?.[0]).toEqual([]);
     expect(mock.state.layouts).toHaveLength(1);
     expect(mock.state.layouts[0]).toMatchObject({ name: 'fcose' });
   });
@@ -541,10 +569,8 @@ describe('#635 GraphView 画布设置接线', () => {
     // 业务边 3 + 推理边去重后 4（b1 与断言边同 id）
     expect(useAppStore.getState().graphVisibleEdges).toBe(7);
 
-    const panel = openSettings();
-    const structureToggle = [...panel.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => b.textContent?.trim() === '结构边')!;
-    act(() => { structureToggle.click(); });
+    const structureBtn = displayButton('结构边');
+    act(() => { structureBtn.click(); });
     expect(useAppStore.getState().graphVisibleEdges).toBe(9);
   });
 });
@@ -710,7 +736,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-wrap--hidden')).toBeTruthy();
     expect(footerSource()).toBe('自动 · 表格总览');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 3 · 可见边 0 · 聚合簇 0');
+      .toContain('可见节点 3 · 可见边 0（去重边） · 聚合簇 0');
 
     const nodeRows = () => [...container!.querySelectorAll<HTMLTableRowElement>(
       '.graph-table-overview section[aria-label="节点表"] tbody tr',
@@ -782,11 +808,15 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     ));
     expect(footerSource()).toBe('自动 · 聚合总览');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
-    const hint = container!.querySelector('.graph-cluster-hint');
-    expect(hint?.textContent)
+      .toContain('可见节点 7 · 可见边 0（去重边） · 聚合簇 7');
+    // #670：簇说明不占行，改为簇条 title
+    expect(container!.querySelector('.graph-cluster-hint')).toBeNull();
+    const clusterBar = container!.querySelector('.graph-cluster-bar')!;
+    expect(clusterBar.getAttribute('title'))
       .toBe('连线数字 = 两簇间全部关系的条数（按当前视图，含默认折叠的边）；点簇块或簇名展开');
-    expect(hint?.textContent).not.toMatch(/结构边|推理边/);
+    expect(clusterBar.getAttribute('title')).not.toMatch(/结构边|推理边/);
+    // 语境行：聚合总览有簇按钮时出现
+    expect(container!.querySelector('.graph-layout-bar')).toBeTruthy();
     const clusterButtons = [...container!.querySelectorAll<HTMLButtonElement>('.graph-cluster-btn')];
     expect(clusterButtons).toHaveLength(7);
     expect(clusterButtons[0].textContent).toContain('组0 · 7');
@@ -796,7 +826,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(crumb.textContent).toContain('返回总览');
     expect(crumb.textContent).toContain('展开：组0');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 7 · 可见边 1 · 聚合簇 0');
+      .toContain('可见节点 7 · 可见边 1（去重边） · 聚合簇 0');
 
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
@@ -804,7 +834,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-cluster-breadcrumb')).toBeNull();
     expect(container!.querySelectorAll('.graph-cluster-btn')).toHaveLength(7);
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 7 · 可见边 0 · 聚合簇 7');
+      .toContain('可见节点 7 · 可见边 0（去重边） · 聚合簇 7');
   });
 
   it('#668 自动分层图例补齐残差层：7 项含未分组个体与类（结构定义）', () => {
@@ -823,16 +853,26 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
       nodes,
       edges: [{ id: 'e1', source: 'g0_n0', target: 'g1_n0', label: 'uses' }],
     };
+    const onLegend = vi.fn();
     act(() => root!.render(
-      <GraphView viewMode="materialized" domain="agent_task" asserted={graphData} groups={groups} />,
+      <GraphView
+        viewMode="materialized"
+        domain="agent_task"
+        asserted={graphData}
+        groups={groups}
+        onLayerLegendChange={onLegend}
+      />,
     ));
     expect(footerSource()).toBe('自动 · 按角色分层');
-    const legend = container!.querySelector('.graph-layer-legend')!;
-    expect(legend.querySelectorAll('span')).toHaveLength(7);
-    expect(legend.textContent).toContain('组0');
-    expect(legend.textContent).toContain('未分组个体');
-    expect(legend.textContent).toContain('类（结构定义）');
-    expect(legend.textContent).not.toContain('其他');
+    // #670：分层图例通过回调交给右栏概览，不在工具条下渲染
+    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    const legend = onLegend.mock.calls.at(-1)?.[0] as Array<{ key: string; label: string }>;
+    expect(legend).toHaveLength(7);
+    const labels = legend.map((layer) => layer.label).join(' ');
+    expect(labels).toContain('组0');
+    expect(labels).toContain('未分组个体');
+    expect(labels).toContain('类（结构定义）');
+    expect(labels).not.toContain('其他');
   });
 
   it('#668 聚合总览按类型拆出其他簇：按钮 / 展开 / 返回与页脚计数一致', () => {
@@ -863,7 +903,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     ));
     expect(footerSource()).toBe('自动 · 聚合总览');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 9 · 可见边 0 · 聚合簇 9');
+      .toContain('可见节点 9 · 可见边 0（去重边） · 聚合簇 9');
     const clusterButtons = [...container!.querySelectorAll<HTMLButtonElement>('.graph-cluster-btn')];
     expect(clusterButtons).toHaveLength(9);
     expect(clusterButtons.map((b) => b.textContent?.trim())).toEqual(
@@ -875,7 +915,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-cluster-breadcrumb')!.textContent)
       .toContain('展开：未分组个体');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 1 · 可见边 0 · 聚合簇 0');
+      .toContain('可见节点 1 · 可见边 0（去重边） · 聚合簇 0');
 
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
@@ -883,7 +923,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-cluster-breadcrumb')).toBeNull();
     expect(container!.querySelectorAll('.graph-cluster-btn')).toHaveLength(9);
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 9 · 可见边 0 · 聚合簇 9');
+      .toContain('可见节点 9 · 可见边 0（去重边） · 聚合簇 9');
   });
 
   it('#665 选中节点进入聚焦：面包屑、1/2 跳切换与返回全图', () => {
@@ -901,9 +941,10 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     const crumb = container!.querySelector('.graph-ego-breadcrumb')!;
     expect(crumb.textContent).toContain('全图');
     expect(crumb.textContent).toContain('聚焦：智能体C');
+    expect(container!.querySelector('.graph-layout-bar')).toBeTruthy();
     expect(footerSource()).toBe('聚焦 · 当前节点');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 3 · 可见边 4');
+      .toContain('可见节点 3 · 可见边 4（去重边）');
 
     const hopButtons = [...crumb.querySelectorAll<HTMLButtonElement>('.graph-ego-hops button')];
     expect(hopButtons.map((b) => b.textContent?.trim())).toEqual(['1 跳', '2 跳']);
@@ -911,7 +952,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     act(() => hopButtons[1].click());
     expect(hopButtons[1].getAttribute('aria-pressed')).toBe('true');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 5 · 可见边 9');
+      .toContain('可见节点 5 · 可见边 9（去重边）');
 
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-ego-return')!.click();
@@ -931,16 +972,19 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
         },
       },
     };
+    const onLegend = vi.fn();
     act(() => root!.render(
       <GraphView
         viewMode="materialized"
         domain="agent_task"
         asserted={HIERARCHY_GRAPH}
         graphLayout={graphLayout}
+        onLayerLegendChange={onLegend}
       />,
     ));
     expect(footerSource()).toBe('领域配置 · 按角色分层');
-    expect(container!.querySelector('.graph-layer-legend')!.textContent).toContain('全部');
+    expect((onLegend.mock.calls.at(-1)?.[0] as Array<{ label: string }>).map((l) => l.label).join(' '))
+      .toContain('全部');
 
     act(() => root!.render(
       <GraphView
@@ -948,9 +992,85 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
         domain="imported"
         asserted={HIERARCHY_GRAPH}
         graphLayout={graphLayout}
+        onLayerLegendChange={onLegend}
       />,
     ));
     expect(footerSource()).toBe('自动 · 按层级');
+    expect(onLegend.mock.calls.at(-1)?.[0]).toEqual([]);
     expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+  });
+
+  it('#670 工具条信息收敛：无「元素」按钮，显示▾ / 更多菜单与键盘语义齐全', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    // 自动布局下不再出现只有布局下拉的独立语境行
+    expect(container!.querySelector('.graph-layout-bar')).toBeNull();
+    // 「元素」入口从工具条移除（右栏「元素清单」tab 承接，窄屏由「更多」承接）
+    const visibleTexts = [...container!.querySelectorAll<HTMLButtonElement>('.graph-toolbar button')]
+      .map((b) => b.textContent?.trim());
+    expect(visibleTexts).not.toContain('元素');
+    const displayToggle = container!.querySelector<HTMLButtonElement>('.graph-display-menu .overflow-toggle')!;
+    expect(displayToggle.textContent?.trim()).toBe('显示 ▾');
+    expect(displayToggle.getAttribute('aria-haspopup')).toBe('menu');
+    expect(displayToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(displayToggle.getAttribute('aria-controls')).toBe('graph-display-menu');
+    act(() => displayToggle.click());
+    expect(displayToggle.getAttribute('aria-expanded')).toBe('true');
+    const displayPanel = container!.querySelector<HTMLElement>('.graph-display-menu .overflow-panel')!;
+    expect(displayPanel.id).toBe('graph-display-menu');
+    expect(displayPanel.getAttribute('role')).toBe('menu');
+    expect([
+      '连线标签',
+      '全部节点标签（否则仅重点 Top12）',
+      '推理边',
+      '结构边',
+      '业务边',
+      '恢复结构优先预设',
+      '画布设置',
+    ].every((label) => [...displayPanel.querySelectorAll('button')]
+      .some((b) => b.textContent?.trim().replace(/^✓\s*/, '') === label))).toBe(true);
+    // ✓ 与 aria-pressed 同步
+    const edgeLabelBtn = displayButton('连线标签');
+    expect(edgeLabelBtn.getAttribute('aria-pressed')).toBe('false');
+    act(() => edgeLabelBtn.click());
+    expect(edgeLabelBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(edgeLabelBtn.textContent?.trim()).toBe('✓ 连线标签');
+    // Esc 关闭后焦点回到触发按钮（G6）
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container!.querySelector('.graph-display-menu .overflow-panel')).toBeNull();
+    expect(document.activeElement).toBe(displayToggle);
+
+    // 「更多」含元素清单 / 缩放 / 页面动作槽位；元素清单打开后菜单收起
+    const moreToggle = container!.querySelector<HTMLButtonElement>('.graph-more .overflow-toggle')!;
+    expect(moreToggle.textContent?.trim()).toBe('⋯ 更多');
+    expect(moreToggle.getAttribute('aria-controls')).toBe('graph-toolbar-menu');
+    act(() => moreToggle.click());
+    const morePanel = container!.querySelector<HTMLElement>('.graph-toolbar .graph-more .overflow-panel')!;
+    expect([...morePanel.querySelectorAll('button')].map((b) => b.textContent?.trim()))
+      .toEqual(expect.arrayContaining(['元素清单', '放大', '缩小', '适应画布', '重新布局']));
+    act(() => {
+      [...morePanel.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.trim() === '元素清单')!.click();
+    });
+    expect(container!.querySelector('.graph-more .overflow-panel')).toBeNull();
+    expect(container!.querySelector('#graph-node-index')).toBeTruthy();
+  });
+
+  it('#670 画布设置面板只保留数值与谓词筛选，不再重复显示开关', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const panel = openSettings();
+    expect(panel.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    const labels = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .map((b) => b.textContent?.trim());
+    expect(labels).not.toContain('结构边');
+    expect(labels).not.toContain('业务边');
+    expect(labels).not.toContain('推理边');
+    expect(labels).not.toContain('全部标签');
+    expect(panel.querySelector('#graph-predicate-filter')).toBeTruthy();
+    expect(panel.textContent).toContain('节点间距');
+    expect(panel.textContent).toContain('标签字号');
+    expect(panel.textContent).toContain('标签密度');
+    expect(panel.textContent).toContain('恢复默认值');
   });
 });

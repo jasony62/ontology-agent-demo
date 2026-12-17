@@ -8,6 +8,8 @@ interface Props {
   label?: string;
   title?: string;
   className?: string;
+  /** 默认前缀「⋯ 」表示窄屏收口；图谱「显示▾」这类常驻菜单传 false */
+  showEllipsis?: boolean;
   /** 点菜单内动作后是否自动收起；含弹窗类动作的菜单传 false（收起会连带卸载弹窗） */
   closeOnAction?: boolean;
   children: ReactNode;
@@ -21,11 +23,13 @@ interface Props {
  * 点击外部或按 Esc 关闭，点菜单里的动作后也自动收起。
  */
 export default function OverflowMenu({
-  id, label = '更多', title, className, closeOnAction = true, children,
+  id, label = '更多', title, className, showEllipsis = true, closeOnAction = true, children,
 }: Props) {
   const open = useAppStore((s) => s.openOverflow === id);
   const setOpenOverflow = useAppStore((s) => s.setOpenOverflow);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = `${id}-menu`;
 
   useEffect(() => {
     if (!open) return;
@@ -38,6 +42,8 @@ export default function OverflowMenu({
       // 否则菜单先卸载会让焦点掉到 body。
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       setOpenOverflow(null);
+      // #670 G6：Esc 收起菜单后焦点回到触发按钮，键盘用户不会丢失上下文。
+      triggerRef.current?.focus();
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -50,17 +56,20 @@ export default function OverflowMenu({
   return (
     <div className={`overflow-menu${className ? ` ${className}` : ''}`} ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="secondary overflow-toggle"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={panelId}
         title={title ?? '宽度不足时收起的入口'}
         onClick={() => setOpenOverflow(open ? null : id)}
       >
-        ⋯ {label}
+        {showEllipsis ? `⋯ ${label}` : label}
       </button>
       {open && (
         <div
+          id={panelId}
           className="overflow-panel"
           role="menu"
           aria-label={label}

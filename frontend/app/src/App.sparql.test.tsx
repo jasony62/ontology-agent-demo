@@ -10,9 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 vi.mock('./components/GraphView', () => ({
   default: ({
-    toolbarLeading, toolbarOverflow, belowToolbar, overlayOpen, onNodeIndexOpen,
+    toolbarLeading, toolbarActions, toolbarOverflow, belowToolbar, overlayOpen, onNodeIndexOpen,
   }: {
     toolbarLeading?: React.ReactNode;
+    toolbarActions?: React.ReactNode;
     toolbarOverflow?: React.ReactNode;
     belowToolbar?: React.ReactNode;
     overlayOpen?: boolean;
@@ -20,8 +21,8 @@ vi.mock('./components/GraphView', () => ({
   }) => (
     <div className="graph-shell" data-overlay-open={String(Boolean(overlayOpen))}>
       <div className="graph-toolbar">
-        {toolbarLeading}{toolbarOverflow}
-        <button type="button" onClick={() => onNodeIndexOpen?.(true)}>元素</button>
+        {toolbarLeading}{toolbarActions}{toolbarOverflow}
+        <button type="button" onClick={() => onNodeIndexOpen?.(true)}>元素清单</button>
       </div>
       {belowToolbar}
     </div>
@@ -180,7 +181,7 @@ describe('#374 / #379 图谱页 SPARQL 查询', () => {
     expect(bodies[1].reasoning).toBe('none');
   });
 
-  it('#384 浮层头部「收起」关闭面板；打开「元素」时自动关闭', () => {
+  it('#384 浮层头部「收起」关闭面板；打开「元素清单」时自动关闭', () => {
     act(() => { root!.render(<App />); });
     return flush().then(() => {
       const open = [...container!.querySelectorAll('.graph-toolbar button')]
@@ -193,11 +194,11 @@ describe('#374 / #379 图谱页 SPARQL 查询', () => {
       act(() => close.click());
       expect(container!.querySelector('.graph-sparql-panel')).toBeNull();
 
-      // 再打开，然后点「元素」：面板应被关掉（两个左上浮层互斥）
+      // 再打开，然后点「元素清单」：面板应被关掉（两个左上浮层互斥）
       act(() => open.click());
       expect(container!.querySelector('.graph-sparql-panel')).toBeTruthy();
       const indexBtn = [...container!.querySelectorAll('.graph-toolbar button')]
-        .find((button) => button.textContent === '元素') as HTMLButtonElement;
+        .find((button) => button.textContent === '元素清单') as HTMLButtonElement;
       act(() => indexBtn.click());
       expect(container!.querySelector('.graph-sparql-panel')).toBeNull();
     });

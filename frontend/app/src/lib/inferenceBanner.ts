@@ -71,24 +71,29 @@ export function buildInferenceNotice(
   mat: NoticeSnapshot,
   viewMode: ViewMode,
   generic = false,
+  visibleEdges?: number | null,
 ): InferenceNoticeText | null {
   const stats = mat.stats;
   if (!stats) return null; // 数据未加载：不渲染
   const assertedEdges = mat.asserted?.edges.length ?? 0;
   const inferredEdges = mat.inferred?.edges.length ?? 0;
   const totalEdges = assertedEdges + inferredEdges;
+  const currentViewEdges = typeof visibleEdges === 'number' ? visibleEdges : totalEdges;
   const canExecute = mat.inferred?.edges.filter((e) => e.label === 'can_execute').length ?? 0;
   const domainClauseA = !generic && canExecute > 0 ? `，其中 ${canExecute} 条是「谁能做这个任务」` : '';
   const domainClauseB = !generic && canExecute > 0 ? `（${canExecute} 条「谁能做这个任务」）` : '';
-  // 三元组与连线的口径差：概览写「推出来的 545」，图上只多 22 条线——
-  // 放进悬浮提示，让第一行只讲用户眼前看到的东西。
+  // #650 P1-2：全量（声明 + 推理）与「当前视图」是两套口径——前者按图数据全集计，
+  // 后者是画布去重并折叠骨架后实际显示的连线；两个真实数字并列，差在说明里讲清。
   const detail =
-    `${stats.inferred_added} 个推理三元组在图上表现为 ${inferredEdges} 条连线` +
-    `（类型与父子类等骨架已折叠进节点）；右栏「连线」是本体图断言连线（含结构边），不含推理新增。`;
+    `全量 = 声明边 ${assertedEdges} 条 + 推理边 ${inferredEdges} 条（连线口径，不去重）；` +
+    `当前视图 ${currentViewEdges} 条是画布去重后实际显示的连线，类型 / 父子类骨架边按预设折叠进节点，` +
+    `结构边 / 业务边 / 推理边开关会改变这个数；` +
+    `${stats.inferred_added} 个推理三元组在图上表现为 ${inferredEdges} 条连线，` +
+    `三元组与连线不是同一单位；右栏「连线」是本体图断言连线（含结构边），不含推理新增。`;
 
   if (viewMode === 'materialized') {
     return {
-      lead: `画布共 ${totalEdges} 条连线：声明 ${assertedEdges} 条 + 推理新增 ${inferredEdges} 条${domainClauseA}。`,
+      lead: `全量 ${totalEdges}（声明 ${assertedEdges} + 推理 ${inferredEdges}）· 当前视图 ${currentViewEdges}（去重，部分骨架折叠进节点）${domainClauseA}。`,
       action: '绿色虚线是推理新增，点它或「看一条推理依据」查前提链。',
       detail,
     };

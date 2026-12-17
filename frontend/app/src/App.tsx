@@ -19,6 +19,7 @@ import OverflowMenu from './components/OverflowMenu';
 import NewContentBanner from './components/NewContentBanner';
 import NotFoundPage from './components/NotFoundPage';
 import PageHeader from './components/PageHeader';
+import HelpTip from './components/HelpTip';
 import ViewTabs from './components/ViewTabs';
 import OntologyGraphView from './components/OntologyGraphView';
 import OntologyEditView from './components/OntologyEditView';
@@ -463,7 +464,12 @@ export default function App() {
     : route.name === 'access-roles'
       ? '七席怎么分工'
       : route.name === 'access-mcp'
-        ? '怎么接 · 配置文本全站只在这里渲染一份'
+        ? (
+          <span className="access-subtitle-mcp">
+            把当前领域接进你的 MCP 客户端
+            <HelpTip text="完整 MCP 配置文本全站只在这里渲染一份；其他页面只保留指针与复制入口。" />
+          </span>
+        )
         : '接入';
 
   const mainScroll = route.name !== 'ontology-graph'

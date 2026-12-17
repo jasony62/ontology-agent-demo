@@ -206,7 +206,8 @@ describe('接入 › MCP 配置（#637 全站唯一完整配置）', () => {
 
     const card = container!.querySelector('.mcp-config-card')!;
     expect(card.textContent).toContain('智能体任务编排');
-    expect(card.textContent).toContain('当前领域接上智能体（唯一配置入口）');
+    expect(card.textContent).toContain('当前领域的 MCP 配置');
+    expect(card.textContent).not.toContain('唯一配置入口');
     expect(card.textContent).toContain('REST：只读能力查询端点');
     expect(card.textContent).toContain('MCP 当前领域：imported');
     expect(card.textContent).toContain('工具 15 个');

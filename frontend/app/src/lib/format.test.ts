@@ -49,7 +49,7 @@ describe('lib/format（#640 P1-2 / P1-3）', () => {
   });
 
   it('classCountLabel 给出一致的 26/27 口径', () => {
-    expect(classCountLabel(26, 27)).toBe('业务类 26（含 owl:Thing 27）');
+    expect(classCountLabel(26, 27)).toBe('业务类 26（含 owl:Thing 共 27）');
     expect(classCountLabel(27, 27)).toBe('业务类 27');
   });
 

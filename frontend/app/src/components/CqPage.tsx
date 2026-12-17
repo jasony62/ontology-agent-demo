@@ -923,7 +923,8 @@ export default function CqPage() {
   const domainLabel = displayDomain(domainName, domainInfo?.display_name);
   const domainDisplayName = domainInfo?.display_name || '';
   const evaluation = resumePreview?.evaluation ?? null;
-  const evaluationFresh = evaluation?.state === 'fresh';
+  // #650 P0-1 / P1-6：本轮是否评估统一用 currentEvaluated（只认 fresh）。
+  const currentEvaluated = evaluation?.state === 'fresh';
   const pendingActions = resumePreview?.next_actions ?? [];
   // #288：界面与评审包用同一个真实套件名，不再兜底成「默认题集」。
   // #640 P1-2：`agent_task_cq_regression` 展示业务名，原始 ID 进 title。
@@ -932,8 +933,10 @@ export default function CqPage() {
   const suiteSource = provenance?.known
     ? (provenance.seed_ontology ? `按本体播种（${provenance.seed_ontology}）` : '按本体播种')
     : provenance ? '来源未记录' : '题集文件（旧数据）';
-  const lastRun = runs[0] ?? null;
+  // #650 P0-1：历史只从 resume.last_regression 取，不与本轮评估混用。
+  const lastRun = resumePreview?.last_regression ?? null;
   const passRate = lastRun && lastRun.total > 0 ? lastRun.pass / lastRun.total : null;
+  const lastRunDate = lastRun?.ran_at ? formatTime(lastRun.ran_at).split(' ')[0] : null;
   const lifecycleSummary = resumePreview?.lifecycle?.summary;
   const delivery = lifecycleSummary?.delivery ?? null;
   const cqm = lifecycleSummary?.cqm ?? null;
@@ -943,8 +946,8 @@ export default function CqPage() {
   const cqmAvailable = !mismatch && typeof cqm === 'number' && targetQuestions > 0;
   const locatedPct = summary?.total ? Math.round((summary.located / summary.total) * 100) : 0;
   const answerablePct = summary?.total ? Math.round((summary.answerable / summary.total) * 100) : 0;
-  const trend = runs.length > 1
-    ? Math.round((runs[0].coverage_real - runs[1].coverage_real) * 100)
+  const trend = lastRun && runs.length > 1
+    ? Math.round((lastRun.coverage_real - runs[1].coverage_real) * 100)
     : null;
 
   const loadCoverage = async () => {
@@ -996,10 +999,25 @@ export default function CqPage() {
           domainName={displayDomain(domainName, domainInfo?.display_name)}
           actions={(
             <>
+              {tab === 'overview' && !currentEvaluated && (
+                <button
+                  id="cq-overview-run"
+                  type="button"
+                  className="btn"
+                  onClick={() => void runRegression()}
+                  disabled={busy != null || !summary || summary.total === 0
+                    || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
+                  title={preflight.total > 0 && preflight.noAssertion === preflight.total
+                    ? '所有题都没有回归断言，先补断言再评估'
+                    : ''}
+                >
+                  {busy === 'run' ? '评估中…' : '评估本轮'}
+                </button>
+              )}
               {tab === 'overview' && (
                 <button
                   type="button"
-                  className="btn"
+                  className={currentEvaluated ? 'btn' : 'btn secondary'}
                   onClick={() => {
                     if (unanswerableCount > 0) {
                       setGapFilter('未达线');
@@ -1013,7 +1031,7 @@ export default function CqPage() {
                   {unanswerableCount > 0 ? `处理 ${unanswerableCount} 道未达线题` : '查看题目'}
                 </button>
               )}
-              {tab === 'cases' && !evaluationFresh && (
+              {tab === 'cases' && !currentEvaluated && (
                 <button
                   id="cq-step-run"
                   type="button"
@@ -1097,7 +1115,7 @@ export default function CqPage() {
                       </div>
                       <div className="cq-tool-group">
                         <span className="cq-tool-group-label">评估</span>
-                        {evaluationFresh ? (
+                        {currentEvaluated ? (
                           <details className="cq-run-preflight">
                             <summary>评估有效（{formatLocalTime(evaluation?.ran_at)}）</summary>
                             <span>无需重跑；题集或本体改动后这里会出现「重新验证」。</span>
@@ -1312,8 +1330,8 @@ export default function CqPage() {
           {roundPanel === 'close' && (
             <div className="cq-round-form">
               <p className="guide-muted">
-                本轮：可交付 {graduatedQuestions}/{targetQuestions} · 历史回归通过 {summary?.answerable ?? 0} · 现有 {summary?.total ?? 0} 题
-                {runs[0] ? ` · 最近评估 ${runs[0].pass}/${runs[0].total}` : ' · 尚未评估'}
+                本轮：可交付 {graduatedQuestions}/{targetQuestions} · 可交付题 {summary?.answerable ?? 0} · 现有 {summary?.total ?? 0} 题
+                {lastRun ? ` · 上次批次 ${lastRun.pass}/${lastRun.total}` : ' · 尚未评估'}
                 {delivery?.ready ? ' · 已达交付线' : ` · 还差 ${delivery?.missing_questions ?? 0} 题`}
               </p>
               {closeHasPending && closePending && (
@@ -1418,9 +1436,10 @@ export default function CqPage() {
             total={data ? summary?.total ?? null : null}
             passRate={passRate}
             lastRunAt={lastRun ? formatTime(lastRun.ran_at) : undefined}
+            lastRunDate={lastRunDate ?? undefined}
             lastRunPass={lastRun?.pass ?? null}
             lastRunTotal={lastRun?.total ?? null}
-            roundEvaluated={evaluationFresh}
+            roundEvaluated={currentEvaluated}
             graduated={graduatedQuestions}
             target={targetQuestions}
             answerable={summary?.answerable ?? 0}
@@ -1517,7 +1536,7 @@ export default function CqPage() {
                     className="cq-delivery-note"
                     title={`${evaluation?.reason || '还没有跑过评估'}；去页头「评估本轮」重新验证；导出评审包见工具栏「导出 ▾」`}
                   >
-                    {!evaluationFresh && (
+                    {!currentEvaluated && (
                       <span className="cq-stale-badge">
                         {evaluation?.state === 'none' ? '未评估' : '评估可能过期'}
                       </span>
@@ -1583,7 +1602,7 @@ export default function CqPage() {
                       {quality.anchored ?? 0}
                     </span>
                     <span>已分型 {quality.validated ?? 0}</span>
-                    <span>历史回归通过 {quality.answerable ?? 0}</span>
+                    <span>可交付题 {quality.answerable ?? 0}</span>
                     <span>留存 {quality.retained ?? 0}</span>
                     <span>
                       可交付 <HelpTip text="已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；全部题可交付才算可交付。" />
@@ -1692,7 +1711,7 @@ export default function CqPage() {
             <>
               <details className="cq-quality-detail cq-fold">
                 <summary>
-                  可交付 {graduatedQuestions}/{targetQuestions} · 历史回归通过 {summary.answerable} · 现有 {summary.total} 题
+                  可交付 {graduatedQuestions}/{targetQuestions} · 可交付题 {summary.answerable} · 现有 {summary.total} 题
                 </summary>
               <section className="cq-funnel" aria-label="质量漏斗">
                 <div className="cq-funnel-steps">
@@ -1700,18 +1719,18 @@ export default function CqPage() {
                   <i>→</i>
                   <span><b>{summary.located}</b> 对上本体</span>
                   <i>→</i>
-                  <span><b>{summary.answerable}</b> 历史回归通过</span>
+                  <span><b>{summary.answerable}</b> 可交付题</span>
                   <i>→</i>
                   <span><b>{graduatedQuestions}</b> 可交付 <em>/ 目标 {targetQuestions}</em></span>
                   {summary.gap > 0 && <span className="cq-funnel-gap">没对上 {summary.gap}</span>}
                 </div>
                 <div className="cq-funnel-meta">
                   <span>覆盖（有证据）{locatedPct}%</span>
-                  <span>覆盖（历史回归通过）{answerablePct}%</span>
-                  {runs[0] && (
+                  <span>覆盖（可交付题）{answerablePct}%</span>
+                  {lastRun && (
                     <span>
-                      最近评估：{runs[0].pass}/{runs[0].total} 回归通过 · {formatLocalTime(runs[0].ran_at)}
-                      {runs[0].round_id ? ` · 轮次 ${runs[0].round_id}` : ''}
+                      上次批次：{lastRun.pass}/{lastRun.total} 回归通过{lastRunDate ? ` · ${lastRunDate}` : ''} · {formatLocalTime(lastRun.ran_at)}
+                      {lastRun.round_id ? ` · 轮次 ${lastRun.round_id}` : ''}
                       {trend === null
                         ? ''
                         : trend === 0
@@ -1996,7 +2015,7 @@ export default function CqPage() {
                               {hasLatinIdentifier(item.cq) && (
                                 <span className="cq-badge muted" title="题干里的英文是本体的类/属性/个体标识符，不是错别字">含本体标识符</span>
                               )}
-                              {item.answerable ? <span className="cq-badge ok">回归通过</span> : null}
+                              {item.answerable ? <span className="cq-badge ok">可交付题</span> : null}
                             </span>
                             {/* #310 / #311：状态独占一行、右对齐；审核信息只放详情区「审核」组。 */}
                             <span className={`cq-row-status${item.graduated ? ' ok' : ''}`}>

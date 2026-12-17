@@ -17,6 +17,7 @@ import { useDialogA11y } from '../lib/useDialogA11y';
 import { formatLocalTime } from '../lib/time';
 import { formatTime } from '../lib/format';
 import { routeHash, type Breadcrumb } from '../lib/routes';
+import { tripleAccounting } from '../lib/accounting';
 
 interface Props {
   guide: DomainGuide | null;
@@ -49,6 +50,14 @@ const ISSUE_GROUPS: Array<{ key: IssueGroupKey; label: string }> = [
   { key: 'isolated', label: '孤立个体' },
   { key: 'unanchored', label: '未锚定' },
 ];
+
+/** P1-1：底部展开说明里的分组简称（未锚定在问题行类型里叫「CQ 锚点未对上」）。 */
+const ISSUE_GROUP_BREAKDOWN: Record<IssueGroupKey, string> = {
+  uncovered: '未覆盖',
+  gate: '闸门失败',
+  isolated: '孤立个体',
+  unanchored: '锚点未对上',
+};
 
 const IGNORED_ISSUES_KEY = 'oa.quality.ignored.v1';
 
@@ -336,6 +345,25 @@ export default function OntologyQualityView({
 
   const conflictRows = Array.isArray(consistency?.conflicts) ? consistency.conflicts : [];
   const notes = Array.isArray(consistency?.notes) ? consistency.notes : [];
+  // #650 P0-2：一致性三态；绿色通过必须同时满足「本次真实运行过」+ 规则数 > 0。
+  const assignmentCount = consistency?.assignment_count;
+  const rulesKnown = typeof assignmentCount === 'number' && assignmentCount > 0;
+  const consistencyHasConflict = consistency?.consistent === false;
+  const consistencyPass = Boolean(runResult?.ranAt)
+    && consistency?.consistent === true
+    && rulesKnown;
+  const consistencyExportText = consistencyUnsupported
+    ? '当前领域未提供一致性检查'
+    : consistencyError
+      ? consistencyError
+      : consistencyHasConflict
+        ? `${conflictRows.length} 条冲突`
+        : consistencyPass
+          ? `未发现冲突 · 检查 ${assignmentCount} 条规则`
+          : assignmentCount === 0
+            ? '未判定 / 没有可检查规则'
+            : '未判定 / 尚未运行检查';
+  const accounting = tripleAccounting(counts);
 
   const issues = useMemo<IssueRow[]>(() => {
     const rows: IssueRow[] = [];
@@ -447,7 +475,7 @@ export default function OntologyQualityView({
         : ['- 当前领域未提供闸门接入信息']),
       '',
       '## 一致性与覆盖',
-      `- 一致性检查：${consistencyUnsupported ? '当前领域未提供一致性检查' : consistencyError ? consistencyError : conflictRows.length === 0 ? '未发现冲突' : `${conflictRows.length} 条冲突`}`,
+      `- 一致性检查：${consistencyExportText}`,
       `- 游离个体：${isolated ? isolated.count : '—'}`,
       `- CQ 覆盖：${coverage ? `覆盖 ${coverage.summary.mentioned}/${coverage.summary.elements} · 未覆盖 ${coverage.summary.uncovered}` : coverageError || '—'}`,
       '',
@@ -542,6 +570,12 @@ export default function OntologyQualityView({
         <span>质量状态：<b>{statusText}</b></span>
         <span>闸门已配置 {enabledGateCount ?? '—'}/{gateCount ?? '—'}</span>
         <span>最近一次运行：{runResult ? formatTime(runResult.ranAt) : '无'}</span>
+        {accounting.declaredFile !== null && accounting.assertedInGraph !== null && (
+          <span>
+            声明 {accounting.declaredFile} · 入图 {accounting.assertedInGraph}
+            （{accounting.bnodeGap ?? 0} 条 BNode 未入闭包）
+          </span>
+        )}
       </section>
 
       {guideLoading && !guide && <p className="guide-muted">正在读取质量与门禁信息…</p>}
@@ -620,6 +654,7 @@ export default function OntologyQualityView({
         <section className="quality-card panel" aria-label="一致性检查">
           <div className="quality-card-head">
             <h3>一致性检查</h3>
+            <span className="quality-muted quality-consistency-scope">独立检查，不等于 G2 闸门</span>
             <button type="button" className="btn link" onClick={() => void loadConsistency()} disabled={consistencyLoading}>重新检查</button>
           </div>
           <AsyncSection
@@ -632,12 +667,32 @@ export default function OntologyQualityView({
               <p className="quality-unknown" data-state="unsupported">当前领域未提供一致性检查</p>
             ) : consistency ? (
               <>
-                <div className={`quality-consistency-summary ${consistency.consistent === false ? 'has-conflict' : ''}`}>
-                  <b>{consistency.consistent === false ? `${conflictRows.length} 条冲突` : '未发现冲突'}</b>
-                  <span>本次检查 <ValueOrUnknown value={consistency.assignment_count} /> 条规则</span>
-                </div>
-                {consistency.consistent === undefined && (
-                  <p className="quality-unknown">接口未返回可判定字段，状态未知。</p>
+                {consistencyHasConflict ? (
+                  <div className="quality-consistency-summary has-conflict">
+                    <b>{conflictRows.length} 条冲突</b>
+                    {rulesKnown && <span>检查 {assignmentCount} 条规则</span>}
+                  </div>
+                ) : consistencyPass ? (
+                  <div className="quality-consistency-summary is-pass">
+                    <b>未发现冲突</b>
+                    <span>检查 {assignmentCount} 条规则</span>
+                  </div>
+                ) : (
+                  <div className="quality-consistency-summary is-unjudged" data-state="unjudged">
+                    <b>未判定</b>
+                    <span>
+                      {assignmentCount === 0
+                        ? '没有可检查规则'
+                        : consistency.consistent === undefined
+                          ? '接口未返回可判定字段'
+                          : !runResult?.ranAt
+                            ? '尚未运行检查'
+                            : '没有可检查规则'}
+                    </span>
+                  </div>
+                )}
+                {consistencyHasConflict && (
+                  <p className="quality-unknown">冲突需处理；可到问题清单定位冲突对象。</p>
                 )}
                 {conflictRows.length > 0 && (
                   <ul className="quality-conflict-list">
@@ -790,13 +845,22 @@ export default function OntologyQualityView({
           if (allFiltered.length === 0) {
             return <p className="quality-muted">当前筛选无结果。</p>;
           }
-          const groups = ISSUE_GROUPS.map((group) => ({
+          // #650 P1-1：组头按 allFiltered 汇总全量，不显示截断后的 shown 数量。
+          const totalGroups = ISSUE_GROUPS.map((group) => ({
             group,
+            total: allFiltered.filter(({ issue }) => issue.group === group.key).length,
+          })).filter(({ total }) => total > 0);
+          const groups = totalGroups.map(({ group, total }) => ({
+            group,
+            total,
             rows: shown.filter(({ issue }) => issue.group === group.key),
           })).filter(({ rows }) => rows.length > 0);
+          const breakdown = totalGroups
+            .map(({ group, total }) => `${ISSUE_GROUP_BREAKDOWN[group.key]} ${total}`)
+            .join(' + ');
           return (
             <>
-              {groups.map(({ group, rows }) => {
+              {groups.map(({ group, total, rows }) => {
                 const collapsed = collapsedGroups[group.key] === true;
                 return (
                   <section key={group.key} className="quality-issue-group" aria-label={`${group.label}问题`}>
@@ -807,7 +871,8 @@ export default function OntologyQualityView({
                         aria-expanded={!collapsed}
                         onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !collapsed }))}
                       >
-                        {collapsed ? '▸' : '▾'} {group.label} <span>{rows.length}</span>
+                        {collapsed ? '▸' : '▾'} {group.label}{' '}
+                        <span>{total} · {issueShowAll ? '已显示全部' : `当前显示 ${rows.length}`}</span>
                       </button>
                     </h4>
                     {!collapsed && (
@@ -867,7 +932,9 @@ export default function OntologyQualityView({
                     className="btn link"
                     onClick={() => setIssueShowAll((value) => !value)}
                   >
-                    {issueShowAll ? '只显示前 5 条' : `展开全部（${allFiltered.length} 条）`}
+                    {issueShowAll
+                      ? '只显示前 5 条'
+                      : `展开全部（${allFiltered.length} 条：${breakdown}）`}
                   </button>
                 </div>
               )}

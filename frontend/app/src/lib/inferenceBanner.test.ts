@@ -34,12 +34,23 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
   it('文案 A（全貌）：并集连线数、新增数、can_execute 条数正确，口径说明在悬浮提示', () => {
     const text = buildInferenceNotice(snapshotWith(10), 'materialized')!;
 
-    expect(text.lead).toContain('画布共 86 条连线：声明 64 条 + 推理新增 22 条');
+    // #650 P1-2：全量与当前视图并列可解释，不抹掉任一真实数字
+    expect(text.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86（去重，部分骨架折叠进节点）');
     expect(text.lead).toContain('其中 10 条是「谁能做这个任务」');
     expect(text.action).toContain('点它或「看一条推理依据」查前提链');
     // 三元组与连线的口径差不占正文，收进悬浮提示（#131）
     expect(text.detail).toContain('545 个推理三元组在图上表现为 22 条连线');
+    expect(text.detail).toContain('全量 = 声明边 64 条 + 推理边 22 条');
     expect(text.lead).not.toContain('545 个推理三元组');
+  });
+
+  it('全量 vs 当前视图：可见边数由画布上报，缺省时回退为总边数', () => {
+    const withVisible = buildInferenceNotice(snapshotWith(10), 'materialized', false, 48)!;
+    expect(withVisible.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48（去重，部分骨架折叠进节点）');
+    expect(withVisible.detail).toContain('当前视图 48 条');
+
+    const fallback = buildInferenceNotice(snapshotWith(10), 'materialized', false, null)!;
+    expect(fallback.lead).toContain('当前视图 86');
   });
 
   it('文案 B（原始）：断言数 / 隐藏的推理数正确，指向「推理全貌」', () => {
@@ -64,7 +75,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     other.stats = { triples_asserted: 100, triples_materialized: 180, inferred_added: 80 };
 
     const a = buildInferenceNotice(other, 'materialized')!;
-    expect(a.lead).toContain('画布共 38 条连线：声明 31 条 + 推理新增 7 条');
+    expect(a.lead).toContain('全量 38（声明 31 + 推理 7）· 当前视图 38（去重，部分骨架折叠进节点）');
     // 没有 can_execute 边（如 fault_diag）→ 不出现领域句，也不出现 0 条的空话
     expect(a.lead).not.toContain('谁能做这个任务');
     expect(a.detail).toContain('80 个推理三元组');
@@ -74,7 +85,8 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     for (const viewMode of ['materialized', 'asserted', 'diff'] as const) {
       const text = buildInferenceNotice(snapshotWith(10), viewMode, true)!;
       expect(`${text.lead}${text.action}`).not.toContain('谁能做这个任务');
-      expect(text.lead).toContain('22 条');
+      expect(text.lead).toContain('22');
+      expect(text.lead).toContain('64');
     }
   });
 

@@ -63,12 +63,12 @@ export function suiteDisplayName(suite: string, domainName?: string): string {
 
 /**
  * 类数量统一口径（#639 P0-3）：类计数含 owl:Thing 兜底根，业务类不含。
- * 展示为 `业务类 26（含 owl:Thing 27）`；两者相等时不加括号。
+ * 展示为 `业务类 26（含 owl:Thing 共 27）`；两者相等时不加括号。
  */
 export function classCountLabel(business: number, total: number): string {
   return business === total
     ? `业务类 ${business}`
-    : `业务类 ${business}（含 owl:Thing ${total}）`;
+    : `业务类 ${business}（含 owl:Thing 共 ${total}）`;
 }
 
 export interface McpSyncLike {

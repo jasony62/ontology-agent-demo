@@ -98,19 +98,12 @@ function CollapsibleCard({
         <div className="ef-row-main">
           <div className="ef-row-titleline" onClick={onToggle} title="点击展开/折叠">
             <b className="ef-row-title" title={title}>{title}</b>
-            <details className="ef-row-more" onClick={(e) => e.stopPropagation()}>
-              <summary tabIndex={0} aria-label={`更多操作：${title}`} title="更多操作">⋯</summary>
-              <div className="ef-row-menu">
-                <button
-                  type="button"
-                  className="btn danger"
-                  aria-label={`删除 ${title}`}
-                  onClick={onDelete}
-                >
-                  删除
-                </button>
-              </div>
-            </details>
+            <DangerMenu
+              ariaLabel={`更多操作：${title}`}
+              actionLabel="删除"
+              actionAriaLabel={`删除 ${title}`}
+              onConfirm={onDelete}
+            />
           </div>
           <div className="ef-row-subline" onClick={onToggle} title="点击展开/折叠">
             <span className="ef-row-id" title={id}>{id}</span>

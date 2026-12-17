@@ -23,7 +23,7 @@ export default function NotFoundPage({ attemptedHash, breadcrumbs, domainName }:
         actions={<a className="btn" href="#/overview">返回概览</a>}
       />
       <div className="panel not-found-card">
-        <p>页面不存在（404）。地址可能已变更或输入有误。旧地址兼容层会继续保留两个发布版本；也可以从页头返回概览重新开始。</p>
+        <p>页面不存在（404）。地址可能已变更或输入有误，请检查地址，或从页头返回概览重新开始。</p>
       </div>
     </section>
   );

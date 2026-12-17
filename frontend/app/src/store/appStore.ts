@@ -62,6 +62,9 @@ interface AppState {
   // #635：图谱画布个人偏好（节点间距 / 标签字号），浏览器本地持久化；
   // 与「标签」开关、视图模式、选中项分离，恢复默认不动那四项。
   graphPrefs: GraphPrefs;
+  // #650 P1-2：图谱画布当前实际可见连线数（去重后），供推理横幅与全量口径并列展示；
+  // null = 画布尚未挂载或未上报。
+  graphVisibleEdges: number | null;
 
   setBackendOk: (ok: boolean, info?: Record<string, unknown>) => void;
   setOntology: (o: Ontology | null) => void;
@@ -82,6 +85,7 @@ interface AppState {
   setOpenOverflow: (id: string | null) => void;
   setGraphPrefs: (v: GraphPrefs) => void;
   resetGraphPrefs: () => void;
+  setGraphVisibleEdges: (count: number | null) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -108,6 +112,7 @@ export const useAppStore = create<AppState>((set) => ({
   noticeDismissed: isNoticeDismissed(),
   openOverflow: null,
   graphPrefs: loadGraphPrefs(),
+  graphVisibleEdges: null,
 
   setBackendOk: (ok, info) => set({ backendOk: ok, backendInfo: info ?? null }),
   setOntology: (o) => set({ ontology: o }),
@@ -139,4 +144,5 @@ export const useAppStore = create<AppState>((set) => ({
     set({ graphPrefs: { ...DEFAULT_GRAPH_PREFS } });
     clearStoredGraphPrefs();
   },
+  setGraphVisibleEdges: (count) => set({ graphVisibleEdges: count }),
 }));

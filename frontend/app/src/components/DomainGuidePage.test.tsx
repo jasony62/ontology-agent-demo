@@ -397,7 +397,7 @@ describe('DomainGuidePage（#103 当前领域单页）', () => {
     };
     render(<DomainGuidePage guide={withGuide(guide)} error={null} loading={false} onRetry={() => {}} />);
     expect(container!.textContent).toContain('业务类');
-    expect(container!.textContent).toContain('（含 owl:Thing 4）');
+    expect(container!.textContent).toContain('（含 owl:Thing 共 4）');
   });
 
   it('只读示例：下拉候选来自 runtime.individuals，换值后请求体同步变化', async () => {

@@ -38,6 +38,9 @@ vi.mock('cytoscape', () => {
     length: 0,
     forEach: () => {},
     map: () => [],
+    position: () => collection,
+    renderedPosition: () => ({ x: 0, y: 0 }),
+    empty: () => true,
   };
   const styleApi = {
     selector: (selector: string) => ({
@@ -79,6 +82,7 @@ vi.mock('cytoscape-fcose', () => ({ default: {} }));
 import GraphView, { buildStylesheet, prefSeparation } from './GraphView';
 import { useAppStore } from '../store/appStore';
 import { GRAPH_PREFS_KEY } from '../lib/graphPrefs';
+import type { GraphData } from '../api/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,6 +94,41 @@ function renderView(overlayOpen = false, onNodeIndexOpen?: (open: boolean) => vo
     <GraphView viewMode="materialized" overlayOpen={overlayOpen} onNodeIndexOpen={onNodeIndexOpen} />,
   ));
 }
+
+function renderGraph(asserted: GraphData, inferred: GraphData) {
+  act(() => root!.render(
+    <GraphView viewMode="materialized" asserted={asserted} inferred={inferred} />,
+  ));
+}
+
+const ASSERTED_GRAPH: GraphData = {
+  nodes: [
+    { id: 'a', label: '任务A', type: 'class' },
+    { id: 'b', label: '任务B', type: 'class' },
+    { id: 'c', label: '智能体C', type: 'individual' },
+    { id: 'd', label: '登录开发', type: 'individual' },
+    { id: 'e', label: '审核结论', type: 'individual' },
+  ],
+  edges: [
+    { id: 's1', source: 'a', target: 'b', label: 'subClassOf', kind: 'structure' },
+    { id: 's2', source: 'b', target: 'a', label: 'rdf:type', kind: 'structure' },
+    { id: 'b1', source: 'a', target: 'c', label: 'rel1', kind: 'asserted' },
+    { id: 'b2', source: 'c', target: 'd', label: 'rel2' },
+    { id: 'b3', source: 'd', target: 'e', label: 'rel3' },
+  ],
+};
+
+const INFERRED_GRAPH: GraphData = {
+  nodes: ASSERTED_GRAPH.nodes,
+  edges: [
+    { id: 'i1', source: 'a', target: 'c', label: 'can_execute', provenance: 'inferred' },
+    { id: 'i2', source: 'c', target: 'd', label: 'depends_on', provenance: 'inferred' },
+    { id: 'i3', source: 'd', target: 'e', label: 'can_review', provenance: 'inferred' },
+    { id: 'i4', source: 'e', target: 'a', label: 'required_by', provenance: 'inferred' },
+    // 与断言边同 id：去重口径下只算一条
+    { id: 'b1', source: 'a', target: 'c', label: 'rel1', provenance: 'inferred' },
+  ],
+};
 
 function button(text: string): HTMLButtonElement {
   const hit = [...container!.querySelectorAll<HTMLButtonElement>('button')]
@@ -117,6 +156,7 @@ function clearSignals() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   mock.state.width = 1000;
   clearSignals();
   useAppStore.setState({
@@ -124,6 +164,7 @@ beforeEach(() => {
     openOverflow: null,
     viewMode: 'materialized',
     selectedId: null,
+    graphVisibleEdges: null,
   });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -136,6 +177,8 @@ afterEach(() => {
   container?.remove();
   container = null;
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  useAppStore.setState({ graphVisibleEdges: null });
   vi.restoreAllMocks();
 });
 
@@ -165,10 +208,17 @@ describe('#635 GraphView 画布设置接线', () => {
     const panel = openSettings();
     const pressed = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
       .map((b) => b.textContent?.trim());
-    expect(pressed).toEqual(['标准 60', '标准 11']);
+    // #650 P1-2：结构优先预设默认显示业务边与推理边，结构边折叠
+    expect(pressed).toEqual(['标准 60', '标准 11', '业务边', '推理边']);
     expect(panel.textContent).toContain('调大后节点会重新排布，手工拖过的位置不保留');
     expect(panel.textContent).toContain('只改字号，不改节点位置');
     expect(panel.textContent).toContain('只影响画布显示，不改本体数据');
+    // #650 P1-2：结构优先预设 = 结构边折叠、全部标签关闭、标签密度 12
+    const structureToggle = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '结构边')!;
+    expect(structureToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(panel.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
+    expect(button('全部标签').getAttribute('aria-pressed')).toBe('false');
   });
 
   it('改字号只更新 style，不触发布局也不丢坐标', () => {
@@ -233,7 +283,7 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
     const pressed = [...panel.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
       .map((b) => b.textContent?.trim());
-    expect(pressed).toEqual(['标准 60', '标准 11']);
+    expect(pressed).toEqual(['标准 60', '标准 11', '业务边', '推理边']);
     expect(mock.state.layouts.some((o) => o.nodeSeparation === 60)).toBe(true);
     expect(mock.state.fits.length).toBeGreaterThan(0);
     expect(mock.state.styleCalls.some((c) => c.decl['font-size'] === 11)).toBe(true);
@@ -258,5 +308,82 @@ describe('#635 GraphView 画布设置接线', () => {
     // SPARQL 打开（overlayOpen 变 true）时收起设置浮层
     renderView(true, onNodeIndexOpen);
     expect(container!.querySelector('.graph-settings-panel')).toBeNull();
+  });
+
+  it('#650 P1-2 首次进入显示 10 秒「先看三条推理结论」引导，手动关闭后本会话不再弹出', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const guide = container!.querySelector('.graph-inference-guide')!;
+    expect(guide).toBeTruthy();
+    const items = [...guide.querySelectorAll('li')];
+    expect(items).toHaveLength(3);
+    // 优先级 can_execute > can_review > required_by；depends_on 排后
+    expect(items[0].textContent).toContain('can_execute');
+    expect(items[1].textContent).toContain('can_review');
+    expect(items[2].textContent).toContain('required_by');
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-inference-guide-close')!.click();
+    });
+    expect(container!.querySelector('.graph-inference-guide')).toBeNull();
+    expect(window.sessionStorage.getItem('ontology:graph:structure-first-guide-seen')).toBe('1');
+
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    expect(container!.querySelector('.graph-inference-guide')).toBeNull();
+  });
+
+  it('#650 P1-2 引导 10 秒后自动收起并记为已读', () => {
+    vi.useFakeTimers();
+    try {
+      renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+      expect(container!.querySelector('.graph-inference-guide')).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(container!.querySelector('.graph-inference-guide')).toBeNull();
+      expect(window.sessionStorage.getItem('ontology:graph:structure-first-guide-seen')).toBe('1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#650 P1-2「重置视图」恢复结构优先预设并重新布局', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-inference-guide-close')!.click();
+    });
+    const panel = openSettings();
+    const press = (text: string) => act(() => {
+      [...panel.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.trim() === text)!.click();
+    });
+    press('结构边');
+    act(() => { button('全部标签').click(); });
+    expect(button('全部标签').getAttribute('aria-pressed')).toBe('true');
+    expect(panel.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.textContent).not.toBeNull();
+    clearSignals();
+
+    act(() => { container!.querySelector<HTMLButtonElement>('.graph-reset-view')!.click(); });
+
+    expect(button('全部标签').getAttribute('aria-pressed')).toBe('false');
+    const currentPanel = container!.querySelector('.graph-settings-panel')!;
+    const structureToggle = [...currentPanel.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '结构边')!;
+    expect(structureToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(currentPanel.querySelector<HTMLInputElement>('#graph-label-density')?.value).toBe('12');
+    expect(mock.state.layouts.length).toBeGreaterThan(0);
+    expect(mock.state.fits.length).toBeGreaterThan(0);
+    expect(container!.querySelector('.graph-inference-guide')).toBeTruthy();
+  });
+
+  it('#650 P1-2 上报当前视图可见边数：默认折叠结构边并去重，开结构边后增加', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    // 业务边 3 + 推理边去重后 4（b1 与断言边同 id）
+    expect(useAppStore.getState().graphVisibleEdges).toBe(7);
+
+    const panel = openSettings();
+    const structureToggle = [...panel.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '结构边')!;
+    act(() => { structureToggle.click(); });
+    expect(useAppStore.getState().graphVisibleEdges).toBe(9);
   });
 });

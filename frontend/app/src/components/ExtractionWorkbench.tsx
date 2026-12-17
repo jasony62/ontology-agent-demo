@@ -807,7 +807,7 @@ export default function ExtractionWorkbench({
             <p className="materials-empty">
               {items.length === 0
                 ? '当前筛选无结果，可清除筛选查看全部原料。'
-                : '从列表选择一条原料，左侧看原文，右侧看抽取结果。'}
+                : '从列表选择一条原料查看抽取结果。'}
             </p>
           ) : detailLoading && !detailExtract ? (
             <p className="materials-muted">正在读取原料详情…</p>

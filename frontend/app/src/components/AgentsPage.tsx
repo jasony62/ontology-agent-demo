@@ -29,7 +29,8 @@ const HIDDEN_GROUP_LABELS: Record<string, string> = {
 
 /** 来源标识 → 中文名（#648 P1-9）：页面不出现 training_log / mcp 等源码标识。 */
 const SOURCE_LABELS: Record<string, string> = {
-  mcp: 'MCP 通道',
+  // #650 P2-3：名册里 mcp 未署名，展示层标「未署名」；技术详情（title / 原始值）仍保留 mcp。
+  mcp: 'MCP 通道（未署名）',
   training_log: '训练日志',
   training: '训练日志',
   guanjia: '管家通道',
@@ -153,6 +154,8 @@ export default function AgentsPage({
   const [wizardStep, setWizardStep] = useState(0);
   const [sampleCardId, setSampleCardId] = useState('');
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
+  // #650 P1-3：多张能力卡折叠为一个入口；记录当前展开的卡片名菜单键。
+  const [openCardsMenu, setOpenCardsMenu] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -284,6 +287,8 @@ export default function AgentsPage({
   const anonymousEvents = data?.summary.anonymous_events ?? 0;
   const denominatorNote = `可见留痕 ${visibleTotal} 条中 ${anonymousEvents} 条未归属；隐藏 ${hiddenTotal} 条另计`;
   const capabilityCardName = (cardId: string) => cards.find((item) => item.id === cardId)?.name || '能力卡';
+  // #650 P1-3：能力卡 id 先去重（保留首次出现顺序），同名按钮最多渲染一个。
+  const uniqueCapabilityCards = (ids: string[]) => Array.from(new Set(ids.filter(Boolean)));
   const delegableRoles = visibleRoles.filter((role) => role.has_agent_card);
   const humanRoles = visibleRoles.filter((role) => !role.has_agent_card);
 
@@ -293,7 +298,7 @@ export default function AgentsPage({
         <div
           key={metric.key}
           className={`agents-metric${metric.available ? '' : ' unavailable'}`}
-          title={metric.source ? `来源：${sourceLabel(metric.source)}` : undefined}
+          title={metric.source ? `来源：${metric.source === 'mcp' ? metric.source : sourceLabel(metric.source)}` : undefined}
         >
           <dt>{aliasText(metric.label)}</dt>
           <dd>
@@ -371,7 +376,7 @@ export default function AgentsPage({
         <footer className="agents-card-foot">
           <div className="agents-sources">
             {card.sources.map((source) => (
-              <span key={source} className="agents-source-chip" title={sourceLabel(source)}>
+              <span key={source} className="agents-source-chip" title={source}>
                 {sourceLabel(source)}
               </span>
             ))}
@@ -381,22 +386,55 @@ export default function AgentsPage({
               </span>
             )}
           </div>
-          {card.capability_cards.length > 0 && (
-            <div className="agents-card-cards">
-              {card.capability_cards.map((cardId) => (
+          {(() => {
+            const cardIds = uniqueCapabilityCards(card.capability_cards);
+            if (cardIds.length === 0) return null;
+            const menuKey = `identity:${card.id}`;
+            if (cardIds.length === 1) {
+              const cardId = cardIds[0];
+              return (
+                <div className="agents-card-cards">
+                  <button
+                    type="button"
+                    className="btn link"
+                    title={`查看能力卡 ${capabilityCardName(cardId)}（${cardId}）`}
+                    aria-label={`查看能力卡 ${capabilityCardName(cardId)}`}
+                    onClick={() => setActiveCardId(cardId)}
+                  >
+                    查看能力卡
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <div className="agents-card-cards">
                 <button
-                  key={cardId}
                   type="button"
                   className="btn link"
-                  title={`查看能力卡 ${capabilityCardName(cardId)}（${cardId}）`}
-                  aria-label={`查看能力卡 ${capabilityCardName(cardId)}`}
-                  onClick={() => setActiveCardId(cardId)}
+                  aria-expanded={openCardsMenu === menuKey}
+                  title={`查看 ${cardIds.length} 张能力卡`}
+                  onClick={() => setOpenCardsMenu((cur) => (cur === menuKey ? null : menuKey))}
                 >
-                  查看能力卡
+                  查看能力卡（{cardIds.length}）
                 </button>
-              ))}
-            </div>
-          )}
+                {openCardsMenu === menuKey && (
+                  <div className="agents-card-cards-menu" role="menu" aria-label="能力卡列表">
+                    {cardIds.map((cardId) => (
+                      <button
+                        key={cardId}
+                        type="button"
+                        role="menuitem"
+                        className="btn link"
+                        onClick={() => { setActiveCardId(cardId); setOpenCardsMenu(null); }}
+                      >
+                        {capabilityCardName(cardId)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </footer>
       </article>
     );
@@ -439,48 +477,76 @@ export default function AgentsPage({
             )}
           </div>
         )}
-        {role.capability_cards.length > 0 && (
-          <div className="agents-role-cards">
-            {role.capability_cards.map((cardId) => {
-              const link = CAPABILITY_PAGE_LINKS[cardId];
-              const cardName = capabilityCardName(cardId);
-              return (
-                <span key={cardId} className="agents-role-card-link">
-                  {link ? (
-                    <>
-                      <a
-                        className="btn link"
-                        href={link.href}
-                        title={`${link.target}（${cardId}）`}
-                      >
-                        {link.label}
-                      </a>
-                      <button
-                        type="button"
-                        className="btn link"
-                        title={`查看能力卡 ${cardName}（${cardId}）`}
-                        aria-label={`查看能力卡 ${cardName}`}
-                        onClick={() => setActiveCardId(cardId)}
-                      >
-                        查看能力卡
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn link"
-                      title={`查看能力卡 ${cardName}（${cardId}）`}
-                      aria-label={`查看能力卡 ${cardName}`}
-                      onClick={() => setActiveCardId(cardId)}
-                    >
-                      查看能力卡
-                    </button>
+        {(() => {
+          const cardIds = uniqueCapabilityCards(role.capability_cards);
+          if (cardIds.length === 0) return null;
+          // #650 P1-3：同一岗位的卡片入口收拢——「去…」按目标页去重只留一个主入口，
+          // 「查看能力卡」整个岗位只渲染一个（多张显示数量，点开展开卡片名列表）。
+          const links = cardIds
+            .map((cardId) => CAPABILITY_PAGE_LINKS[cardId])
+            .filter((link): link is { label: string; href: string; target: string } => Boolean(link));
+          const seenLinks = new Set<string>();
+          const uniqueLinks = links.filter((link) => {
+            if (seenLinks.has(link.href)) return false;
+            seenLinks.add(link.href);
+            return true;
+          });
+          const firstWithLink = cardIds.find((cardId) => CAPABILITY_PAGE_LINKS[cardId]);
+          const menuKey = `role:${role.code}`;
+          return (
+            <div className="agents-role-cards">
+              {uniqueLinks.map((link) => (
+                <a
+                  key={link.href}
+                  className="btn link"
+                  href={link.href}
+                  title={`${link.target}（${firstWithLink ?? link.target}）`}
+                >
+                  {link.label}
+                </a>
+              ))}
+              {cardIds.length === 1 ? (
+                <button
+                  type="button"
+                  className="btn link"
+                  title={`查看能力卡 ${capabilityCardName(cardIds[0])}（${cardIds[0]}）`}
+                  aria-label={`查看能力卡 ${capabilityCardName(cardIds[0])}`}
+                  onClick={() => setActiveCardId(cardIds[0])}
+                >
+                  查看能力卡
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn link"
+                    aria-expanded={openCardsMenu === menuKey}
+                    title={`查看 ${cardIds.length} 张能力卡`}
+                    onClick={() => setOpenCardsMenu((cur) => (cur === menuKey ? null : menuKey))}
+                  >
+                    查看能力卡（{cardIds.length}）
+                  </button>
+                  {openCardsMenu === menuKey && (
+                    <div className="agents-card-cards-menu" role="menu" aria-label="能力卡列表">
+                      {cardIds.map((cardId) => (
+                        <button
+                          key={cardId}
+                          type="button"
+                          role="menuitem"
+                          className="btn link"
+                          title={`查看能力卡 ${capabilityCardName(cardId)}（${cardId}）`}
+                          onClick={() => { setActiveCardId(cardId); setOpenCardsMenu(null); }}
+                        >
+                          {capabilityCardName(cardId)}
+                        </button>
+                      ))}
+                    </div>
                   )}
-                </span>
-              );
-            })}
-          </div>
-        )}
+                </>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };

@@ -574,8 +574,11 @@ describe('概览（#637，由 #632 首页改写）', () => {
     expect(status.querySelector('.home-period-note')?.textContent).toBe('监控 5 项');
     expect(status.querySelectorAll('.home-badge')).toHaveLength(5);
     const table = container!.querySelector('.home-map-table')!;
-    expect(table.querySelectorAll('thead th').length).toBe(7);
-    expect(table.querySelectorAll('colgroup col')).toHaveLength(7);
+    // #650 P2-2：数量拆成「主指标 / 待办」两列，状态只管正常 / 异常
+    expect(table.querySelectorAll('thead th').length).toBe(8);
+    expect(table.querySelectorAll('colgroup col')).toHaveLength(8);
+    expect([...table.querySelectorAll('thead th')].map((th) => th.textContent))
+      .toEqual(['能力线', '人干什么', '智能体干什么', '入口', '状态', '主指标', '待办', '']);
     // #646：能力地图默认只露前 3 条，展开全部后六条齐备
     expect(container!.querySelectorAll('.home-map-row')).toHaveLength(3);
     const expand = [...container!.querySelectorAll<HTMLButtonElement>('.home-map-more button')]
@@ -594,7 +597,10 @@ describe('概览（#637，由 #632 首页改写）', () => {
       expect(cells).toHaveLength(2);
       expect(cells[0]).toContain('人工职责');
       expect(cells[1]).toContain('智能体职责');
-      expect(card.querySelector('.home-status-chip')).toBeTruthy();
+      const chip = card.querySelector('.home-status-chip')!;
+      expect(['正常', '异常']).toContain(chip.textContent);
+      expect(card.querySelector('.home-map-primary')).toBeTruthy();
+      expect(card.querySelector('.home-map-todo')).toBeTruthy();
     }
     const qualityRow = cards.find((card) => card.getAttribute('data-category') === 'quality')!;
     expect(qualityRow.textContent).toContain('闸门已接入，暂无历史结果');
@@ -677,6 +683,53 @@ describe('概览（#637，由 #632 首页改写）', () => {
     expect(rows[0].textContent).toContain('收轮 r1');
     expect(rows[0].querySelector('.home-activity-link')?.getAttribute('href')).toBe('#/cq/training');
     expect(rows[1].textContent).toContain('保存本体');
+  });
+
+  it('#650 P1-5 / P2-1 关键状态 3 卡在活动前、第三卡为「CQ 与建议」，活动默认 5 事件 + 合并浏览，全部动态就地展开', async () => {
+    const browse = (ts: string, actor: string) => ({
+      source: 'training', kind: 'workbench_viewed', ts, actor,
+      summary: '查看了工作台', action: '查看', href: '#/overview',
+    });
+    const events = Array.from({ length: 6 }, (_, index) => ({
+      source: 'training', kind: 'regression_run',
+      ts: `2026-12-16T0${6 - index}:00:00+00:00`, actor: 'chutiguan',
+      summary: `事件 ${index + 1}`, action: '查看', href: '#/cq',
+    }));
+    const items = [
+      browse('2026-12-16T07:50:00+00:00', 'web'),
+      browse('2026-12-16T07:40:00+00:00', 'web'),
+      browse('2026-12-16T07:30:00+00:00', 'mcp'),
+      ...events,
+    ];
+    const calls = await renderHome({
+      activity: { ...HOME_ACTIVITY, total: items.length, items },
+    });
+
+    expect(calls.some((url) => url === '/api/home/activity?limit=50')).toBe(true);
+    const keyStatus = container!.querySelector('.home-key-status')!;
+    expect(keyStatus).toBeTruthy();
+    const keyCards = [...keyStatus.querySelectorAll('.home-key-card')];
+    expect(keyCards.map((card) => card.querySelector('.home-key-label')?.textContent))
+      .toEqual(['资料库', '原料抽取', 'CQ 与建议']);
+    expect(keyCards[2].textContent).toContain('改进建议');
+    const activity = container!.querySelector('.home-activity')!;
+    expect(keyStatus.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const rows = [...container!.querySelectorAll('.home-activity-item')];
+    expect(rows).toHaveLength(6);
+    expect(rows[0].getAttribute('data-activity-kind')).toBe('merged-browse');
+    expect(rows[0].textContent).toMatch(/查看了工作台 × 3 · 最近 \d{2}:\d{2} · 操作者 web \/ mcp/);
+    expect(rows.some((row) => row.textContent?.includes('事件 6'))).toBe(false);
+    const more = container!.querySelector<HTMLButtonElement>('.home-activity-more button')!;
+    expect(more.textContent).toBe('全部动态（9 条）');
+
+    await act(async () => { more.click(); });
+    const expandedRows = [...container!.querySelectorAll('.home-activity-item')];
+    expect(expandedRows).toHaveLength(9);
+    expect(container!.querySelector('[data-activity-kind="merged-browse"]')).toBeNull();
+    expect(expandedRows.some((row) => row.textContent?.includes('事件 6'))).toBe(true);
+    expect(expandedRows.filter((row) => row.getAttribute('data-activity-kind') === 'browse')).toHaveLength(3);
+    expect(container!.querySelector('.home-activity-more button')?.textContent).toBe('收起动态');
   });
 
   it('打开能力卡抽屉会请求 ?id= 详情并展示全部文档字段，关闭按钮可退出', async () => {
@@ -803,9 +856,69 @@ describe('智能体名册（#632）', () => {
     // 来源 chip 与指标来源标题中文化，不直接露源码标识
     expect(container!.querySelector('.agents-source-chip')?.textContent).toBe('训练日志');
     expect(container!.querySelector('[data-agent-id="agent:guanjia"] .agents-metric')?.getAttribute('title')).toBe('来源：训练日志');
+    // #650 P2-3：mcp 显示层标「未署名」，技术详情（title）保留原值
+    const mcpChip = container!.querySelector('[data-agent-id="empty"] .agents-source-chip')!;
+    expect(mcpChip.textContent).toBe('MCP 通道（未署名）');
+    expect(mcpChip.getAttribute('title')).toBe('mcp');
     const hiddenHuman = container!.querySelector('[data-agent-id="hidden:human"]');
     expect(hiddenHuman).toBeNull();
     expect(container!.querySelector('.agents-hidden .agents-muted')?.textContent).not.toContain('human');
+  });
+
+  it('#650 P1-3 岗位卡「查看能力卡」最多一个：多张折叠成菜单，能力卡去重，入口去重', async () => {
+    const duplicatedRoles = AGENTS.roles.map((role) => {
+      if (role.code === 'guanjia') {
+        return {
+          ...role,
+          capability_cards: ['cq-training', 'cq-training', 'service-open', 'service-open'],
+        };
+      }
+      if (role.code === 'AD') {
+        return { ...role, capability_cards: ['quality-gates', 'quality-gates'] };
+      }
+      return role;
+    });
+    await renderAgents({ agents: { ...AGENTS, roles: duplicatedRoles } });
+
+    const guanjia = [...container!.querySelectorAll('.agents-role-item')]
+      .find((item) => item.getAttribute('data-role-code') === 'guanjia')!;
+    const cardButtons = [...guanjia.querySelectorAll<HTMLButtonElement>('button')]
+      .filter((button) => (button.textContent || '').startsWith('查看能力卡'));
+    expect(cardButtons).toHaveLength(1);
+    expect(cardButtons[0].textContent).toBe('查看能力卡（2）');
+    await act(async () => { cardButtons[0].click(); });
+    const menu = guanjia.querySelector('.agents-card-cards-menu')!;
+    expect(menu).toBeTruthy();
+    const menuItems = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(menuItems.map((item) => item.textContent)).toEqual(['题库与训练', '服务与开放']);
+    await act(async () => { menuItems[0].click(); });
+    await flush();
+    expect(container!.querySelector('.cards-drawer')).toBeTruthy();
+
+    const ad = [...container!.querySelectorAll('.agents-role-item')]
+      .find((item) => item.getAttribute('data-role-code') === 'AD')!;
+    const links = [...ad.querySelectorAll<HTMLAnchorElement>('a')]
+      .filter((link) => (link.textContent || '').includes('去质量检查'));
+    expect(links).toHaveLength(1);
+    const adCardButtons = [...ad.querySelectorAll<HTMLButtonElement>('button')]
+      .filter((button) => (button.textContent || '').startsWith('查看能力卡'));
+    expect(adCardButtons).toHaveLength(1);
+    expect(adCardButtons[0].textContent).toBe('查看能力卡');
+  });
+
+  it('#650 P1-3 身份卡能力卡去重后只渲染一个「查看能力卡」', async () => {
+    const cards = AGENTS.cards.map((card) => (
+      card.id === 'agent:guanjia'
+        ? { ...card, capability_cards: ['cq-training', 'cq-training'] }
+        : card
+    ));
+    await renderAgents({ agents: { ...AGENTS, cards } });
+
+    const identity = container!.querySelector('[data-agent-id="agent:guanjia"]')!;
+    const buttons = [...identity.querySelectorAll<HTMLButtonElement>('button')]
+      .filter((button) => (button.textContent || '').startsWith('查看能力卡'));
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toBe('查看能力卡');
   });
 
   it('七席都没有登记时给页级三步空态，岗位筛选支持旧别名（#648 P1-6）', async () => {

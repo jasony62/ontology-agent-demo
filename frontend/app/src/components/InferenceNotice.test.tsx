@@ -54,6 +54,7 @@ beforeEach(() => {
     viewMode: 'materialized',
     noticeDismissed: false,
     selectedId: null,
+    graphVisibleEdges: null,
     materialized,
   });
   container = document.createElement('div');
@@ -73,10 +74,21 @@ describe('推理提示横幅（#55）', () => {
   it('默认渲染文案 A，数字来自 store 数据而非常量', () => {
     render();
     const text = bannerText();
-    expect(text).toContain('画布共 86 条连线：声明 64 条 + 推理新增 22 条');
+    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86（去重，部分骨架折叠进节点）');
     expect(text).toContain('其中 10 条是「谁能做这个任务」');
+    // #650 P1-2：口径说明 ? 浮层与当前视图上报
+    expect(container!.querySelector('.inference-banner-lead .cq-help')).toBeTruthy();
     // 恢复按钮只在关闭后出现
     expect(container!.querySelector('[aria-label="显示图谱提示"]')).toBeNull();
+  });
+
+  it('画布上报的可见边数进入「当前视图」并同步 ? 说明', () => {
+    useAppStore.setState({ graphVisibleEdges: 48 });
+    render();
+    const text = bannerText()!;
+    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48（去重，部分骨架折叠进节点）');
+    expect(container!.querySelector('.inference-banner-lead .cq-help')?.getAttribute('aria-label'))
+      .toContain('当前视图 48 条');
   });
 
   it('generic 模式照常渲染，但不出现领域能力字样', () => {
@@ -141,7 +153,7 @@ describe('推理提示横幅（#55）', () => {
       restore.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
-    expect(bannerText()).toContain('画布共 86 条连线');
+    expect(bannerText()).toContain('全量 86（声明 64 + 推理 22）');
     expect(sessionStorage.getItem('ontology:inference-banner:dismissed')).toBeNull();
     expect(useAppStore.getState().noticeDismissed).toBe(false);
     // 恢复后关闭按钮重新可用，形成完整闭环

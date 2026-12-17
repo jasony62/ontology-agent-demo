@@ -100,6 +100,16 @@ export default function OntologyGraphView({
   // #648 P1-8：右侧图谱概览改可折叠抽屉，默认收起，把画布空间还给图谱。
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [filter, setFilter] = useState('');
+  // #670 D2=A：分层图例由 GraphView 上报（只有命中分层 profile 时非空），移入右栏概览「图例」折叠区
+  const [layerLegend, setLayerLegend] = useState<Array<{ key: string; label: string }>>([]);
+  const handleLayerLegendChange = useCallback((next: Array<{ key: string; label: string }>) => {
+    setLayerLegend((prev) => {
+      if (prev.length === next.length && prev.every((item, index) => item.key === next[index].key && item.label === next[index].label)) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
 
   // 换领域 / 重载本体后旧焦点可能指向不存在的组
   useEffect(() => {
@@ -342,46 +352,40 @@ export default function OntologyGraphView({
               issueLevels={issueLevels}
               queryHighlight={sparqlResult ? { nodes: sparqlResult.nodes, edges: sparqlResult.edges } : null}
               toolbarLeading={(
+                <span className="graph-tool-group graph-tool-group-view">
+                  <ViewModeToggle />
+                  <NoticeRestoreButton />
+                </span>
+              )}
+              toolbarActions={(
                 <>
-                  <span className="graph-tool-group graph-tool-group-view">
-                    <ViewModeToggle />
-                    <NoticeRestoreButton />
-                  </span>
-                  <span className="graph-tool-group graph-tool-group-actions">
-                    <button
-                      type="button"
-                      className="btn secondary graph-toolbar-sparql"
-                      aria-expanded={sparqlOpen}
-                      onClick={() => setSparqlOpen((open) => !open)}
-                      title="执行 SPARQL 并淡化未命中的节点 / 连线"
-                    >
-                      SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
+                  <button
+                    type="button"
+                    className="btn secondary graph-toolbar-sparql"
+                    aria-expanded={sparqlOpen}
+                    onClick={() => setSparqlOpen((open) => !open)}
+                    title="执行 SPARQL 并淡化未命中的节点 / 连线"
+                  >
+                    SPARQL 查询{sparqlResult ? ' · 已高亮' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn secondary"
+                    disabled={refreshing}
+                    onClick={onRefresh}
+                    title="重新读取本体与改进建议；不会重载领域代码，也不会覆盖未保存的编辑"
+                  >
+                    {refreshing ? '刷新中…' : '刷新'}
+                  </button>
+                  <span className="graph-toolbar-create">
+                    <button type="button" className="btn secondary" onClick={onEdit}>
+                      编辑本体
                     </button>
-                    <button
-                      type="button"
-                      className="btn secondary"
-                      disabled={refreshing}
-                      onClick={onRefresh}
-                      title="重新读取本体与改进建议；不会重载领域代码，也不会覆盖未保存的编辑"
-                    >
-                      {refreshing ? '刷新中…' : '刷新'}
-                    </button>
-                    <span className="graph-toolbar-create">
-                      <button type="button" className="btn secondary" onClick={onEdit}>
-                        编辑本体
-                      </button>
-                    </span>
                   </span>
                 </>
               )}
               toolbarOverflow={(
                 <>
-                  <button type="button" className="btn secondary" disabled={refreshing} onClick={onRefresh}>
-                    {refreshing ? '刷新中…' : '刷新'}
-                  </button>
-                  <button type="button" className="btn secondary" onClick={onEdit}>
-                    编辑本体
-                  </button>
                   <button
                     type="button"
                     className="btn secondary"
@@ -390,11 +394,18 @@ export default function OntologyGraphView({
                   >
                     SPARQL 查询
                   </button>
+                  <button type="button" className="btn secondary" disabled={refreshing} onClick={onRefresh}>
+                    {refreshing ? '刷新中…' : '刷新'}
+                  </button>
+                  <button type="button" className="btn secondary" onClick={onEdit}>
+                    编辑本体
+                  </button>
                 </>
               )}
               belowToolbar={sparqlPanel}
               overlayOpen={sparqlOpen}
               onNodeIndexOpen={handleNodeIndexOpen}
+              onLayerLegendChange={handleLayerLegendChange}
               onSelect={handleSelect}
             />
           </GraphErrorBoundary>
@@ -413,7 +424,7 @@ export default function OntologyGraphView({
             </button>
             {overviewOpen && (
               <div id="graph-overview-panel" className="graph-overview-panel">
-                <GraphOverview focus={focus} onToggleFocus={toggleFocus} />
+                <GraphOverview focus={focus} onToggleFocus={toggleFocus} layerLegend={layerLegend} />
               </div>
             )}
           </div>

@@ -109,4 +109,28 @@ describe('图谱概览四组信息（#134 R5）', () => {
     const html = container!.innerHTML;
     expect(html.indexOf('图例')).toBeLessThan(html.indexOf('推理结果'));
   });
+
+  it('#670 分层视图的层名图例展示在「图例」折叠区内，无分层时不渲染', () => {
+    render();
+    expect(container!.querySelector('.overview-legend-layers')).toBeNull();
+
+    act(() => root!.render(
+      <GraphOverview
+        focus={null}
+        onToggleFocus={() => {}}
+        layerLegend={[
+          { key: 'agent', label: 'Agent 执行者' },
+          { key: 'task', label: 'Task 任务' },
+          { key: 'capability', label: 'Capability 能力' },
+        ]}
+      />,
+    ));
+    const legend = container!.querySelector('.overview-legend-layers .graph-layer-legend')!;
+    expect(legend).toBeTruthy();
+    expect(legend.querySelectorAll('span')).toHaveLength(3);
+    expect(legend.textContent).toContain('Agent');
+    expect(legend.textContent).toContain('Task');
+    expect(legend.textContent).toContain('Capability');
+    expect(legend.querySelector('b')?.textContent).toBe('Agent');
+  });
 });

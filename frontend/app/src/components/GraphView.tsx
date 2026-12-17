@@ -60,6 +60,8 @@ interface Props {
   queryHighlight?: { nodes: string[]; edges: string[] } | null;
   /** 工具栏前置控件（视图模式切换等），与搜索 / 缩放同排以节省画布上方空间 */
   toolbarLeading?: ReactNode;
+  /** #670：宽屏留在工具条右端的页面动作（SPARQL / 刷新 / 编辑本体）；≤ 容器阈值时收进「更多」 */
+  toolbarActions?: ReactNode;
   /** 窄屏收进「更多」的操作（新建入口等）；宽度不足时由 CSS 显示菜单 */
   toolbarOverflow?: ReactNode;
   /** 工具栏下方、画布上方的面板（#384：SPARQL 查询浮层） */
@@ -68,6 +70,8 @@ interface Props {
   overlayOpen?: boolean;
   /** 「元素」清单开合通知：打开时调用方应关闭自己的浮层 */
   onNodeIndexOpen?: (open: boolean) => void;
+  /** #670：把当前布局 profile 的分层图例上报给右栏概览（图例移入 GraphOverview 后不在工具条下占行） */
+  onLayerLegendChange?: (layers: Array<{ key: string; label: string }>) => void;
   onSelect?: (id: string | null) => void;
 }
 
@@ -587,8 +591,8 @@ function layoutSignatureOf(
 
 export default function GraphView({
   viewMode, domain, workspaceId, graphLayout, asserted, inferred, groups, focus, selectedId, issueLevels,
-  queryHighlight, toolbarLeading, toolbarOverflow, belowToolbar,
-  overlayOpen, onNodeIndexOpen, onSelect,
+  queryHighlight, toolbarLeading, toolbarActions, toolbarOverflow, belowToolbar,
+  overlayOpen, onNodeIndexOpen, onLayerLegendChange, onSelect,
 }: Props) {
   const groupView = useMemo(() => buildGroupView(groups ?? []), [groups]);
   // #635：画布偏好直接从 store 读，不新增 props（App 调用点保持不变）
@@ -628,6 +632,14 @@ export default function GraphView({
   const profileRef = useRef<GraphLayoutProfile | null>(styleProfile);
   profileRef.current = styleProfile;
   const profileId = styleProfile?.id ?? null;
+  const layerLegend = useMemo(
+    () => (styleProfile?.layers ?? []).map((layer) => ({ key: layer.key, label: layer.label })),
+    [styleProfile],
+  );
+  // #670 D2=A：分层图例移入右栏概览的「图例」折叠区，由调用方转交给 GraphOverview。
+  useEffect(() => {
+    onLayerLegendChange?.(layerLegend);
+  }, [layerLegend, onLayerLegendChange]);
   // #665：聚焦时邻域标签全开；手动 profile 的 labels.mode=all 同样全开。
   const labelsAllByProfile = styleProfile?.labels?.mode === 'all' || resolved.presentation === 'ego-focus';
   const layoutKey = `${domain ?? ''}|${viewMode}|${workspaceId ?? ''}`;
@@ -693,8 +705,12 @@ export default function GraphView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 窄屏实际间距提示需要当前画布宽度；容器尺寸变化时同步
   const [canvasWidth, setCanvasWidth] = useState(0);
-  const indexBtnRef = useRef<HTMLButtonElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const indexPanelRef = useRef<HTMLDivElement>(null);
+  // #670 D1=A：工具栏「元素」按钮移除，元素清单入口在右栏 tab / 窄屏「更多」；关闭浮层时把焦点还给「更多」触发按钮
+  const focusIndexTrigger = () => {
+    shellRef.current?.querySelector<HTMLButtonElement>('.graph-more .overflow-toggle')?.focus();
+  };
   const nodeIndex = useMemo(() => {
     const map = new Map<string, { id: string; label: string; kind: 'class' | 'individual' }>();
     for (const g of [asserted, inferred]) {
@@ -972,7 +988,7 @@ export default function GraphView({
   const pick = (id: string) => {
     selectRef.current?.(id);
     setNodeIndexOpen(false);
-    indexBtnRef.current?.focus();
+    focusIndexTrigger();
   };
 
   // 清单打开后：焦点进入第一项，Esc 关闭并把焦点还给触发按钮
@@ -982,7 +998,7 @@ export default function GraphView({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setNodeIndexOpen(false);
-      indexBtnRef.current?.focus();
+      focusIndexTrigger();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -1537,8 +1553,15 @@ export default function GraphView({
     return { nodes: snapshot.nodeCount, edges: visibleEdgeCount, clusters: 0 };
   }, [resolved, expandedClusterId, snapshot, visibleEdgeCount]);
 
+  const showEgoBar = resolved.presentation === 'ego-focus' && Boolean(resolved.ego);
+  const showClusterExpanded = resolved.presentation === 'cluster-overview' && Boolean(expandedClusterId);
+  const showClusterBar = resolved.presentation === 'cluster-overview' && !expandedClusterId && Boolean(resolved.clusters);
+  const showTableReturn = tableForceDraw && resolved.presentation === 'force-fallback';
+  const showLayoutBar = showEgoBar || showClusterExpanded || showClusterBar || showTableReturn;
+  const clusterBarHint = '连线数字 = 两簇间全部关系的条数（按当前视图，含默认折叠的边）；点簇块或簇名展开';
+
   return (
-    <div className="graph-shell">
+    <div className="graph-shell" ref={shellRef}>
       <div className="graph-toolbar">
         {toolbarLeading}
         <span className="graph-tool-group graph-tool-group-search">
@@ -1556,66 +1579,95 @@ export default function GraphView({
             <span className="graph-hit graph-hit-empty" role="status" aria-live="polite">无匹配节点</span>
           )}
         </span>
-        <span className="graph-tool-group graph-tool-group-display">
+        <span className="graph-tool-group graph-tool-group-layout">
+          <label className="graph-layout-selector-label">
+            <select
+              className="graph-layout-selector"
+              aria-label="布局选择器"
+              title="选择图谱布局策略"
+              value={manualStrategy ?? 'auto'}
+              onChange={(event) => changeManualStrategy(event.target.value as ManualLayoutStrategy)}
+            >
+              {LAYOUT_SELECTOR_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        </span>
+        {/* #670：显示类开关与画布设置收敛到「显示▾」，项前 ✓ 与 aria-pressed 同步当前状态 */}
+        <OverflowMenu
+          id="graph-display"
+          className="graph-display-menu"
+          label="显示 ▾"
+          showEllipsis={false}
+          title="画布显示开关、结构优先预设与画布设置"
+          closeOnAction={false}
+        >
           <button
-            ref={indexBtnRef}
             type="button"
-            className={`secondary graph-index-toggle${nodeIndexOpen ? ' active' : ''}`}
-            aria-expanded={nodeIndexOpen}
-            aria-controls="graph-node-index"
-            onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}
-            title="以列表方式浏览全部节点（键盘与读屏可用）"
-          >
-            元素
-          </button>
-          <button
-            type="button"
-            className={`secondary graph-label-toggle${edgeLabels ? ' active' : ''}`}
-            onClick={() => setEdgeLabels((v) => !v)}
+            className="graph-label-toggle"
             aria-pressed={edgeLabels}
             title="显示或隐藏连线标签（悬停单条边也会显示）"
+            onClick={() => setEdgeLabels((v) => !v)}
           >
-            标签
+            {edgeLabels ? '✓ ' : ''}连线标签
           </button>
           <button
             type="button"
-            className={`secondary graph-all-label-toggle${showAllLabels ? ' active' : ''}`}
-            onClick={() => setShowAllLabels((v) => !v)}
+            className="graph-all-label-toggle"
             aria-pressed={showAllLabels}
             title="显示全部节点标签；关闭时只显示度数最高的 Top12，其余悬停或放大查看"
+            onClick={() => setShowAllLabels((v) => !v)}
           >
-            全部标签
+            {showAllLabels ? '✓ ' : ''}全部节点标签（否则仅重点 Top12）
           </button>
           <button
             type="button"
-            className={`secondary graph-inferred-edge-toggle${showInferredEdges ? ' active' : ''}`}
-            onClick={() => setShowInferredEdges((v) => !v)}
+            className="graph-inferred-edge-toggle"
             aria-pressed={showInferredEdges}
             title="显示或隐藏推理新增边；结构优先预设默认显示"
+            onClick={() => setShowInferredEdges((v) => !v)}
           >
-            推理边
+            {showInferredEdges ? '✓ ' : ''}推理边
           </button>
           <button
             type="button"
-            className="secondary graph-reset-view"
-            onClick={resetView}
+            className="graph-structure-edge-toggle"
+            aria-pressed={showStructureEdges}
+            title="类型 / 父子类骨架边；结构优先预设默认折叠进节点"
+            onClick={() => setShowStructureEdges((v) => !v)}
+          >
+            {showStructureEdges ? '✓ ' : ''}结构边
+          </button>
+          <button
+            type="button"
+            className="graph-business-edge-toggle"
+            aria-pressed={showBusinessEdges}
+            title="业务断言边；结构优先预设默认显示"
+            onClick={() => setShowBusinessEdges((v) => !v)}
+          >
+            {showBusinessEdges ? '✓ ' : ''}业务边
+          </button>
+          <div className="graph-display-divider" role="separator" />
+          <button
+            type="button"
+            className="graph-reset-view"
             title="恢复「结构优先」预设：折叠骨架边、显示业务边与推理边、Top12 标签，并重新布局"
+            onClick={() => { resetView(); setOpenOverflow(null); }}
           >
-            重置视图
+            恢复结构优先预设
           </button>
-          {/* #635：宽屏直接给入口；窄屏 / 较窄画布列由「更多」菜单承接 */}
           <button
             type="button"
-            className={`secondary graph-settings-toggle${settingsOpen ? ' active' : ''}`}
+            className="graph-settings-item"
             aria-expanded={settingsOpen}
             aria-controls="graph-canvas-settings"
-            onClick={() => { setNodeIndexOpen(false); setSettingsOpen((v) => !v); }}
-            title="调整节点间距、标签字号与标签密度"
+            onClick={() => { setOpenOverflow(null); setNodeIndexOpen(false); setSettingsOpen(true); }}
           >
-            画布设置
+            {settingsOpen ? '✓ ' : ''}画布设置
           </button>
-        </span>
-        <span className="graph-tool-group graph-tool-group-actions">
+        </OverflowMenu>
+        <span className="graph-tool-group graph-tool-group-actions graph-tool-group-zoom">
           <span className="graph-zoom-btns">
             <button className="secondary" onClick={() => zoomBy(1.25)} title="放大" aria-label="放大"><IconZoomIn /></button>
             <button className="secondary" onClick={() => zoomBy(0.8)} title="缩小" aria-label="缩小"><IconZoomOut /></button>
@@ -1623,132 +1675,116 @@ export default function GraphView({
             <button className="secondary" onClick={relayout} title="重新计算节点位置并适应画布" aria-label="重新布局"><IconRelayout /></button>
           </span>
         </span>
-        {/* #134 R3/R6：缩放（最低优先级）与新建入口在窄屏收进「更多」，工具栏保持单行 */}
-        <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的缩放与新建入口" closeOnAction={false}>
+        {toolbarActions && (
+          <span className="graph-tool-group graph-tool-group-actions graph-tool-group-page-actions">
+            {toolbarActions}
+          </span>
+        )}
+        {/* #134 R3/R6 + #670：页面动作 / 缩放 / 元素清单在窄画布列收进「更多」，每个功能仍可达 */}
+        <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的页面动作、缩放与元素清单">
           {toolbarOverflow && <div className="graph-more-create">{toolbarOverflow}</div>}
+          <button
+            type="button"
+            className="graph-more-index"
+            aria-expanded={nodeIndexOpen}
+            aria-controls="graph-node-index"
+            onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}
+          >
+            {nodeIndexOpen ? '✓ 元素清单' : '元素清单'}
+          </button>
           <div className="graph-more-zoom">
-            <button type="button" onClick={() => { setSettingsOpen(false); setNodeIndexOpen((v) => !v); }}>
-              {nodeIndexOpen ? '✓ 元素清单' : '元素清单'}
-            </button>
-            <button type="button" onClick={() => setEdgeLabels((v) => !v)}>
-              {edgeLabels ? '✓ 连线标签' : '连线标签'}
-            </button>
-            <button type="button" onClick={() => setShowAllLabels((v) => !v)}>
-              {showAllLabels ? '✓ 全部标签' : '全部标签'}
-            </button>
-            <button type="button" onClick={() => setShowInferredEdges((v) => !v)}>
-              {showInferredEdges ? '✓ 推理边' : '推理边'}
-            </button>
-            <button type="button" onClick={resetView}>重置视图</button>
             <button type="button" onClick={() => zoomBy(1.25)}>放大</button>
             <button type="button" onClick={() => zoomBy(0.8)}>缩小</button>
             <button type="button" onClick={() => cyRef.current?.fit(undefined, 28)}>适应画布</button>
             <button type="button" onClick={relayout}>重新布局</button>
-            <button
-              type="button"
-              aria-expanded={settingsOpen}
-              onClick={() => { setOpenOverflow(null); setSettingsOpen(true); }}
-            >
-              画布设置
-            </button>
           </div>
         </OverflowMenu>
       </div>
       {belowToolbar}
-      <div className="graph-layout-bar" role="region" aria-label="图谱布局">
-        <label className="graph-layout-selector-label">
-          <span>布局</span>
-          <select
-            className="graph-layout-selector"
-            aria-label="布局选择器"
-            value={manualStrategy ?? 'auto'}
-            onChange={(event) => changeManualStrategy(event.target.value as ManualLayoutStrategy)}
-          >
-            {LAYOUT_SELECTOR_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        </label>
-        {resolved.presentation === 'ego-focus' && resolved.ego && (
-          <nav className="graph-ego-breadcrumb" aria-label="聚焦导航">
-            <button
-              type="button"
-              className="btn link graph-ego-full"
-              onClick={() => selectRef.current?.(null)}
-            >
-              全图
-            </button>
-            <span aria-hidden="true">/</span>
-            <span className="graph-ego-current">聚焦：{resolved.ego.centerLabel}</span>
-            <span className="graph-ego-hops" role="group" aria-label="聚焦跳数">
+      {showLayoutBar && (
+        <div className="graph-layout-bar" role="region" aria-label="图谱布局">
+          {showEgoBar && resolved.ego && (
+            <nav className="graph-ego-breadcrumb" aria-label="聚焦导航">
               <button
                 type="button"
-                className={`secondary${egoHops === 1 ? ' active' : ''}`}
-                aria-pressed={egoHops === 1}
-                onClick={() => setEgoHops(1)}
+                className="btn link graph-ego-full"
+                onClick={() => selectRef.current?.(null)}
               >
-                1 跳
+                全图
               </button>
+              <span aria-hidden="true">/</span>
+              <span className="graph-ego-current">聚焦：{resolved.ego.centerLabel}</span>
+              <span className="graph-ego-hops" role="group" aria-label="聚焦跳数">
+                <button
+                  type="button"
+                  className={`secondary${egoHops === 1 ? ' active' : ''}`}
+                  aria-pressed={egoHops === 1}
+                  onClick={() => setEgoHops(1)}
+                >
+                  1 跳
+                </button>
+                <button
+                  type="button"
+                  className={`secondary${egoHops === 2 ? ' active' : ''}`}
+                  aria-pressed={egoHops === 2}
+                  onClick={() => setEgoHops(2)}
+                >
+                  2 跳
+                </button>
+              </span>
               <button
                 type="button"
-                className={`secondary${egoHops === 2 ? ' active' : ''}`}
-                aria-pressed={egoHops === 2}
-                onClick={() => setEgoHops(2)}
+                className="btn secondary graph-ego-return"
+                onClick={() => selectRef.current?.(null)}
               >
-                2 跳
+                返回全图
               </button>
-            </span>
-            <button
-              type="button"
-              className="btn secondary graph-ego-return"
-              onClick={() => selectRef.current?.(null)}
-            >
-              返回全图
-            </button>
-          </nav>
-        )}
-        {resolved.presentation === 'cluster-overview' && expandedClusterId && (
-          <nav className="graph-cluster-breadcrumb" aria-label="聚合导航">
-            <button
-              type="button"
-              className="btn link graph-cluster-return"
-              onClick={() => setExpandedClusterId(null)}
-            >
-              返回总览
-            </button>
-            <span aria-hidden="true">/</span>
-            <span>展开：{expandedCluster?.label ?? expandedClusterId.replace(/^cluster\|/, '')}</span>
-          </nav>
-        )}
-        {resolved.presentation === 'cluster-overview' && !expandedClusterId && resolved.clusters && (
-          <div className="graph-cluster-bar" aria-label="聚合簇列表">
-            {resolved.clusters.clusters.map((cluster) => (
+            </nav>
+          )}
+          {showClusterExpanded && (
+            <nav className="graph-cluster-breadcrumb" aria-label="聚合导航">
               <button
-                key={cluster.id}
                 type="button"
-                className="btn secondary graph-cluster-btn"
-                aria-label={`展开簇 ${cluster.label}`}
-                title={`点击展开「${cluster.label}」及其一跳邻居`}
-                onClick={() => setExpandedClusterId(cluster.id)}
+                className="btn link graph-cluster-return"
+                onClick={() => setExpandedClusterId(null)}
               >
-                {cluster.label} · {cluster.count}
+                返回总览
               </button>
-            ))}
-            <p className="graph-cluster-hint">
-              连线数字 = 两簇间全部关系的条数（按当前视图，含默认折叠的边）；点簇块或簇名展开
-            </p>
-          </div>
-        )}
-        {tableForceDraw && resolved.presentation === 'force-fallback' && (
-          <button
-            type="button"
-            className="btn secondary graph-table-return"
-            onClick={() => setTableForceDraw(false)}
-          >
-            返回表格总览
-          </button>
-        )}
-      </div>
+              <span aria-hidden="true">/</span>
+              <span>展开：{expandedCluster?.label ?? expandedClusterId!.replace(/^cluster\|/, '')}</span>
+            </nav>
+          )}
+          {showClusterBar && resolved.clusters && (
+            <div
+              className="graph-cluster-bar"
+              aria-label="聚合簇列表"
+              title={clusterBarHint}
+            >
+              {resolved.clusters.clusters.map((cluster) => (
+                <button
+                  key={cluster.id}
+                  type="button"
+                  className="btn secondary graph-cluster-btn"
+                  aria-label={`展开簇 ${cluster.label}`}
+                  title={`点击展开「${cluster.label}」及其一跳邻居`}
+                  onClick={() => setExpandedClusterId(cluster.id)}
+                >
+                  {cluster.label} · {cluster.count}
+                </button>
+              ))}
+            </div>
+          )}
+          {showTableReturn && (
+            <button
+              type="button"
+              className="btn secondary graph-table-return"
+              onClick={() => setTableForceDraw(false)}
+            >
+              返回表格总览
+            </button>
+          )}
+        </div>
+      )}
       {guideOpen && guideConclusions.length > 0 && (
         <div className="graph-inference-guide" role="region" aria-label="先看三条推理结论">
           <div className="graph-inference-guide-head">
@@ -1832,45 +1868,9 @@ export default function GraphView({
               aria-label="标签密度"
             />
             <span className="graph-settings-hint">推理新增按三栏显示全部 18 个节点标签；其他视图显示 Top {labelDensity}，其余悬停或选中时显示。</span>
-            <label className="graph-settings-check">
-              <input
-                type="checkbox"
-                checked={showAllLabels}
-                onChange={(event) => setShowAllLabels(event.target.checked)}
-              />
-              全部标签
-            </label>
           </div>
           <div className="graph-settings-group">
-            <div className="graph-settings-label" id="graph-settings-edge-label">连线显示</div>
-            <div className="graph-settings-options" role="group" aria-labelledby="graph-settings-edge-label">
-              <button
-                type="button"
-                className={`secondary${showStructureEdges ? ' active' : ''}`}
-                aria-pressed={showStructureEdges}
-                onClick={() => setShowStructureEdges((v) => !v)}
-                title="类型 / 父子类骨架边；结构优先预设默认折叠进节点"
-              >
-                结构边
-              </button>
-              <button
-                type="button"
-                className={`secondary${showBusinessEdges ? ' active' : ''}`}
-                aria-pressed={showBusinessEdges}
-                onClick={() => setShowBusinessEdges((v) => !v)}
-              >
-                业务边
-              </button>
-              <button
-                type="button"
-                className={`secondary${showInferredEdges ? ' active' : ''}`}
-                aria-pressed={showInferredEdges}
-                onClick={() => setShowInferredEdges((v) => !v)}
-              >
-                推理边
-              </button>
-            </div>
-            <span className="graph-settings-hint">「结构优先」预设折叠骨架边、显示业务边与推理边；三组开关可随时改回。</span>
+            {/* #670：显示开关统一收进工具条「显示▾」，面板只保留数值与谓词筛选项 */}
             <label className="graph-settings-label" htmlFor="graph-predicate-filter">谓词筛选</label>
             <select
               id="graph-predicate-filter"
@@ -1896,7 +1896,7 @@ export default function GraphView({
         <div id="graph-node-index" className="graph-node-index" role="region" aria-label="图谱元素列表" ref={indexPanelRef}>
           <div className="graph-node-index-head">
             <span>共 {nodeIndex.length} 个节点 · {edgeIndex.length} 条关系</span>
-            <button type="button" className="btn ghost" onClick={() => { setNodeIndexOpen(false); indexBtnRef.current?.focus(); }}>关闭</button>
+            <button type="button" className="btn ghost" onClick={() => { setNodeIndexOpen(false); focusIndexTrigger(); }}>关闭</button>
           </div>
           <div className="graph-node-index-filter">
             <input
@@ -1944,18 +1944,6 @@ export default function GraphView({
           </ul>
         </div>
       )}
-      {styleProfile?.layers && styleProfile.layers.length > 0 && (
-        <div className="graph-layer-legend" aria-label="推理新增三栏说明">
-          {styleProfile.layers.map((layer) => {
-            const [first, ...rest] = layer.label.split(' ');
-            return (
-              <span key={layer.key}>
-                <b>{first}</b>{rest.length > 0 ? ` ${rest.join(' ')}` : ''}
-              </span>
-            );
-          })}
-        </div>
-      )}
       {isTableOverview && (
         <GraphTableOverview
           snapshot={snapshot}
@@ -1969,21 +1957,21 @@ export default function GraphView({
         ref={containerRef}
         id="graph"
         className={`graph-wrap${isTableOverview ? ' graph-wrap--hidden' : ''}`}
-        aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素」列表逐一浏览`}
+        aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素清单」逐一浏览`}
       />
+      {/* #670：去重口径并入页脚，只保留这一处 role="status" 播报可见边计数 */}
       <div className="graph-layout-footer" role="status">
         <span className="graph-layout-source">{resolved.sourceLabel}</span>
-        <span className="graph-layout-counts">
-          可见节点 {footerCounts.nodes} · 可见边 {footerCounts.edges} · 聚合簇 {footerCounts.clusters}
+        <span
+          className="graph-layout-counts"
+          title={`当前显示 ${footerCounts.edges} 条（去重边）`}
+        >
+          可见节点 {footerCounts.nodes} · 可见边 {footerCounts.edges}（去重边） · 聚合簇 {footerCounts.clusters}
         </span>
         {resolved.notice && (
           <span className="graph-layout-notice">{resolved.notice}</span>
         )}
       </div>
-      {/* #657 P2-1：与顶部「当前视图」同口径，不双称「画布」。 */}
-      <p className="graph-edge-count" role="status">
-        当前显示 {visibleEdgeCount} 条（去重边）
-      </p>
     </div>
   );
 }

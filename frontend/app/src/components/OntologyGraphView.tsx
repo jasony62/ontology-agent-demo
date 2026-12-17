@@ -9,6 +9,7 @@ import { replaceRouteQuery } from '../lib/routes';
 import GraphView from './GraphView';
 import GraphErrorBoundary from './GraphErrorBoundary';
 import GraphSidePanel from './GraphSidePanel';
+import GraphOverview from './GraphOverview';
 import ViewModeToggle from './ViewModeToggle';
 import { NoticeRestoreButton } from './InferenceNotice';
 import ViewTabs from './ViewTabs';
@@ -382,6 +383,7 @@ export default function OntologyGraphView({
           </GraphErrorBoundary>
         </div>
         <aside className="graph-side graph-side-ia" aria-label="图谱侧栏">
+          <GraphOverview focus={focus} onToggleFocus={toggleFocus} />
           <ViewTabs
             className="graph-side-tabs"
             ariaLabel="图谱侧栏视图"
@@ -389,15 +391,13 @@ export default function OntologyGraphView({
             active={sidebarTab}
             onSelect={(key) => setSidebarTab(key as 'inspector' | 'elements')}
             items={[
-              { key: 'inspector', label: '检视器' },
+              { key: 'inspector', label: '选中项' },
               { key: 'elements', label: '元素清单' },
             ]}
           />
           <div className="graph-side-body" id="graph-side-panel" role="tabpanel">
             {sidebarTab === 'inspector' ? (
               <GraphSidePanel
-                focus={focus}
-                onToggleFocus={toggleFocus}
                 onEditInPanel={onEditFor}
               />
             ) : (

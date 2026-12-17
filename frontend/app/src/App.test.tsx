@@ -118,7 +118,7 @@ describe('资料页第四页签（#622）', () => {
     expect(container!.querySelector('.materials-detail h3')?.textContent).toContain('mat_0001');
   });
 
-  it('hashchange 到 #materials 切到资料页，点「更多」菜单也能进入', async () => {
+  it('hashchange 到 #materials 切到资料页，一级导航也能进入', async () => {
     await renderAt('/');
     expect(container!.querySelector('.materials-page')).toBeNull();
 
@@ -130,10 +130,8 @@ describe('资料页第四页签（#622）', () => {
     expect(container!.querySelector('.materials-page')).toBeTruthy();
 
     await renderAt('/');
-    const toggle = container!.querySelector('.overflow-toggle') as HTMLButtonElement;
-    act(() => toggle.click());
-    const entry = [...container!.querySelectorAll('.overflow-panel button')]
-      .find((item) => item.textContent === '资料') as HTMLButtonElement;
+    const entry = [...container!.querySelectorAll<HTMLAnchorElement>('.app-nav a')]
+      .find((item) => item.textContent === '资料')!;
     expect(entry).toBeTruthy();
     act(() => entry.click());
     await flush();
@@ -363,5 +361,81 @@ describe('五对象信息架构（#637）', () => {
     expect(back).toBeTruthy();
     expect(container!.querySelector('.app-nav a.active')).toBeNull();
     expect(document.title).toBe('未找到页面 · — · 本体图谱工作台');
+  });
+});
+
+describe('页头分层（#640 P1-1）', () => {
+  const HEALTH = {
+    status: 'ok', system_version: '0.10.3', ontology_version: '1.4',
+    domain: 'agent_task', reasoner: 'OWL 2 RL (owlrl)',
+  };
+  const DOMAINS = {
+    current: 'agent_task',
+    display_name: '智能体任务编排',
+    root: '/tmp',
+    installed: ['agent_task', 'ontology_playground'],
+    installed_details: [
+      { name: 'agent_task', display_name: '智能体任务编排' },
+      { name: 'ontology_playground', display_name: '本体试炼场' },
+    ],
+    mode: 'domain',
+    name: 'agent_task',
+  };
+
+  function stubHeaderCalls() {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => HEALTH } as unknown as Response;
+      }
+      if (url.endsWith('/api/domains')) {
+        return { ok: true, status: 200, json: async () => DOMAINS } as unknown as Response;
+      }
+      throw new Error('offline');
+    }));
+  }
+
+  it('任何宽度只有一个主操作「导入」+「更多」，其余动作按本体文件与系统分组', async () => {
+    stubHeaderCalls();
+    await renderAt('/');
+
+    const actions = container!.querySelector('.app-header-actions-layer')!;
+    expect([...actions.children].map((node) => node.className)).not.toContain('toolbar');
+    const primary = actions.querySelector<HTMLButtonElement>('.header-primary')!;
+    expect(primary.textContent).toBe('导入');
+    expect(actions.querySelectorAll('.header-primary')).toHaveLength(1);
+
+    const toggle = actions.querySelector<HTMLButtonElement>('.overflow-toggle')!;
+    act(() => toggle.click());
+    const groups = [...actions.querySelectorAll('.overflow-group-label')];
+    expect(groups.map((node) => node.textContent)).toEqual(['本体文件', '系统']);
+    const labels = [...actions.querySelectorAll('.overflow-panel button, .overflow-panel a')]
+      .map((node) => node.textContent);
+    for (const label of ['导入', '导出', 'OWL 源码', '重载', 'API 文档', '关于本系统']) {
+      expect(labels).toContain(label);
+    }
+  });
+
+  it('健康状态收成圆点并通过悬浮说明给出连接状态与版本', async () => {
+    stubHeaderCalls();
+    await renderAt('/');
+
+    const health = container!.querySelector('.health.health-dot')!;
+    expect(health.getAttribute('role')).toBe('status');
+    expect(health.getAttribute('title')).toContain('后端已连接');
+    expect(health.getAttribute('title')).toContain('v0.10.3');
+  });
+
+  it('领域下拉选项用中文展示名，原始 ID 放在 title', async () => {
+    stubHeaderCalls();
+    await renderAt('/');
+
+    const options = [...container!.querySelectorAll<HTMLOptionElement>('.domain-switch select option')];
+    expect(options.map((option) => option.value)).toEqual(['agent_task', 'ontology_playground']);
+    expect(options.map((option) => option.textContent)).toEqual(['智能体任务编排', '本体试炼场']);
+    expect(options.map((option) => option.getAttribute('title'))).toEqual([
+      '智能体任务编排（agent_task）',
+      '本体试炼场（ontology_playground）',
+    ]);
   });
 });

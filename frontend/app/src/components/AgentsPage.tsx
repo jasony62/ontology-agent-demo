@@ -3,6 +3,8 @@ import { api } from '../api/client';
 import type { AgentCard, AgentsResponse, CapabilityCard } from '../api/client';
 import CapabilityCardDrawer from './CapabilityCardDrawer';
 import CopyBlock from './CopyBlock';
+import { displayDomain, formatTime } from '../lib/format';
+import { TERM_ALIASES } from '../lib/copy';
 
 /**
  * 智能体名册（#632）：只读投影、可重算。
@@ -24,6 +26,35 @@ const HIDDEN_GROUP_LABELS: Record<string, string> = {
   other: '非智能体留痕',
   non_delegable: '不可委托（裁定放行岗 AU）',
 };
+
+function formatMaybe(value: string | null | undefined, display?: string | null): string {
+  const raw = String(value ?? '').trim();
+  if (raw) return formatTime(raw);
+  const text = String(display ?? '').trim();
+  return text || '—';
+}
+
+function aliasText(text: string): string {
+  let out = text;
+  for (const [from, to] of Object.entries(TERM_ALIASES)) out = out.split(from).join(to);
+  return out;
+}
+
+/** 岗位能力卡 → 目标页（#641 P1-10）：业务页前缀 + 目标页名。 */
+const CAPABILITY_PAGE_LINKS: Record<string, { label: string; href: string; target: string }> = {
+  'quality-gates': { label: '去质量检查', href: '#/ontology/quality', target: '质量检查' },
+  'extraction-scoring': { label: '去原料评分', href: '#/materials/extracts?status=raw', target: '原料审核' },
+};
+
+/** 标题旁「?」说明气泡：设计说明收进这里，页面正文只留一句定位（#641 P1-10）。 */
+function HelpPopover({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <details className="agents-help">
+      <summary aria-label={label} title="说明">?</summary>
+      <div className="agents-help-body">{children}</div>
+    </details>
+  );
+}
 
 const KIND_LABELS: Record<string, string> = {
   agent: '具名智能体',
@@ -175,8 +206,12 @@ export default function AgentsPage({
           className={`agents-metric${metric.available ? '' : ' unavailable'}`}
           title={metric.source ? `来源：${metric.source}` : undefined}
         >
-          <dt>{metric.label}</dt>
-          <dd>{metric.display}</dd>
+          <dt>{aliasText(metric.label)}</dt>
+          <dd>
+            {metric.key === 'recent_at' || metric.key === 'recent'
+              ? formatMaybe(typeof metric.value === 'string' ? metric.value : null, metric.display)
+              : metric.display}
+          </dd>
         </div>
       ))}
     </dl>
@@ -221,7 +256,7 @@ export default function AgentsPage({
 
         {isAnonymous && (
           <p className="agents-anonymous-ratio">
-            未归因占比 <b>{card.anonymous_ratio_display || '—'}</b>
+            未归属占比 <b>{card.anonymous_ratio_display || '—'}</b>
             {typeof card.anonymous_events === 'number' && (
               <span className="agents-muted">（匿名事件 {card.anonymous_events} 条）</span>
             )}
@@ -230,7 +265,7 @@ export default function AgentsPage({
 
         {isSession && card.session && (
           <p className="agents-session-meta">
-            客户端 {card.session.client_name || '—'} · 初始化 {card.session.initialized_at || '—'} ·
+            客户端 {card.session.client_name || '—'} · 初始化 {formatTime(card.session.initialized_at)} ·
             写动作 {card.session.write_actions} · 工具调用 {card.session.tool_calls}
           </p>
         )}
@@ -274,12 +309,13 @@ export default function AgentsPage({
     >
       {!embedded && (
       <header className="agents-head">
-        <div>
+        <div className="agents-head-title">
           <h2>智能体名册</h2>
-          <p className="agents-lead">
+          <HelpPopover label="名册说明">
             只读投影、可重算：从账本事件、抽取 provenance 与 MCP 会话登记聚合。
-            {' '}名册不是权限系统、不做配额，也不托管智能体进程。
-          </p>
+            名册不是权限系统、不做配额，也不托管智能体进程。
+          </HelpPopover>
+          <p className="agents-lead">这里看谁在用、用了什么工具、哪些没归到人。</p>
         </div>
         <div className="agents-head-actions">
           <button
@@ -295,9 +331,16 @@ export default function AgentsPage({
       )}
       {embedded && mode === 'roster' && (
         <div className="agents-embedded-toolbar">
-          <button type="button" className="btn secondary" onClick={() => void load()} disabled={loading}>
-            {loading ? '刷新中…' : '刷新名册'}
-          </button>
+          <p className="agents-lead">这里看谁在用、用了什么工具、哪些没归到人。</p>
+          <div className="agents-embedded-toolbar-actions">
+            <HelpPopover label="名册说明">
+              只读投影、可重算：从账本事件、抽取 provenance 与 MCP 会话登记聚合。
+              名册不是权限系统、不做配额，也不托管智能体进程。
+            </HelpPopover>
+            <button type="button" className="btn secondary" onClick={() => void load()} disabled={loading}>
+              {loading ? '刷新中…' : '刷新名册'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -314,19 +357,25 @@ export default function AgentsPage({
 
       {data && (
         <>
-          {(mode === 'full' || mode === 'roster') && (
+          {(mode === 'full' || mode === 'roster') && (() => {
+            const visibleTotal = data.summary.trace_total_visible
+              ?? visibleCards.reduce((sum, card) => sum + (card.kind === 'empty' ? 0 : Number(card.trace_total || 0)), 0);
+            const hiddenTotal = data.summary.trace_total_hidden
+              ?? hiddenCards.reduce((sum, card) => sum + (card.kind === 'empty' ? 0 : Number(card.trace_total || 0)), 0);
+            const grandTotal = data.summary.trace_total ?? visibleTotal + hiddenTotal;
+            return (
           <section className="agents-summary panel" aria-label="名册摘要">
             <div className="agents-summary-main">
               <div className="agents-summary-metric">
-                <span>最近落账</span>
-                <b>{data.metrics.recent_at_display}</b>
+                <span>最近记录</span>
+                <b>{formatMaybe(data.metrics.recent_at ?? data.summary.recent_at, data.metrics.recent_at_display)}</b>
               </div>
               <div className="agents-summary-metric">
                 <span>留痕总数</span>
-                <b>{data.metrics.trace_total_display}</b>
+                <b>{data.metrics.trace_total_display ?? data.summary.trace_total_display}</b>
               </div>
               <div className="agents-summary-metric">
-                <span>未归因占比</span>
+                <span>未归属占比</span>
                 <b>{data.summary.anonymous_ratio_display}</b>
               </div>
               <div className="agents-summary-metric">
@@ -334,27 +383,30 @@ export default function AgentsPage({
                 <b>{data.summary.sessions}</b>
               </div>
             </div>
-            <p className="agents-muted">
-              主指标两格全类型统一（最近落账 + 留痕总数）；第三格按岗位动态选择，数据面未接入显示「—」。
-              {data.empty ? ' 当前尚无智能体留痕。' : ''}
+            <p className="agents-summary-total">
+              合计 <b>{grandTotal}</b> = 可见卡 <b>{visibleTotal}</b> + 默认隐藏卡 {hiddenCards.length} 张共 <b>{hiddenTotal}</b>
+              {data.empty ? '。当前尚无智能体留痕。' : '。默认隐藏卡可在下方「默认隐藏的留痕」展开查看。'}
             </p>
             <div className="agents-human panel">
               <h4>人类留痕</h4>
               <p className="agents-human-metrics">
-                最近落账 <b>{data.human.recent_at_display}</b> · 留痕总数 <b>{data.human.trace_total_display}</b>
+                最近记录 <b>{formatMaybe(data.human.recent_at, data.human.recent_at_display)}</b>
+                {' · '}留痕总数 <b>{data.human.trace_total_display}</b>
               </p>
               <p className="agents-muted">{data.human.note}</p>
             </div>
           </section>
-          )}
+            );
+          })()}
 
           {(mode === 'full' || mode === 'roster') && (
           <section className="agents-cards" aria-label="身份卡">
             <div className="agents-section-head">
               <h3>身份卡</h3>
-              <span className="agents-muted">
-                五类穷举：具名智能体 / MCP 会话 / 手工指令 / 匿名通道桶 / 空态引导（非身份卡）。
-              </span>
+              <span className="agents-muted">共 {visibleCards.length} 张</span>
+              <HelpPopover label="身份卡说明">
+                五类覆盖：具名智能体 / MCP 会话 / 手工指令 / 匿名通道桶 / 空态引导（非身份卡）。
+              </HelpPopover>
             </div>
             {visibleCards.length === 0 && !loading && (
               <p className="agents-muted">暂无可见身份卡。</p>
@@ -369,9 +421,10 @@ export default function AgentsPage({
             <section className="agents-hidden" aria-label="默认隐藏的留痕">
               <div className="agents-section-head">
                 <h3>默认隐藏的留痕</h3>
-                <span className="agents-muted">
+                <span className="agents-muted">{hiddenCards.length} 张 · 默认归并</span>
+                <HelpPopover label="隐藏留痕说明">
                   human / system / CLI 脚本 / 测试残留默认归并；展开与收起只是本页视图操作，账本只读、不改写。
-                </span>
+                </HelpPopover>
               </div>
               <div className="agents-hidden-groups">
                 {hiddenGroups.map(([group, groupCards]) => {
@@ -408,9 +461,10 @@ export default function AgentsPage({
           <section className="agents-roles panel" aria-label="岗位视角">
             <div className="agents-section-head">
               <h3>岗位视角（七席）</h3>
-              <span className="agents-muted">
+              <span className="agents-muted">共 {visibleRoles.length} 席</span>
+              <HelpPopover label="岗位说明">
                 教学层：岗位只是 actor 命名约定，不设绑定、不做权限校验；actor 对齐岗位代号时身份卡显示岗位徽标。
-              </span>
+              </HelpPopover>
             </div>
             {roleFilter && (
               <p className="agents-role-filter-note">
@@ -433,18 +487,61 @@ export default function AgentsPage({
                     )}
                   </div>
                   <p className="agents-role-responsibility">{role.responsibility}</p>
+                  {(() => {
+                    const members = (data.cards ?? []).filter(
+                      (card) => card.kind !== 'empty' && card.role?.code === role.code,
+                    );
+                    const latest = members
+                      .filter((card) => card.recent_at)
+                      .sort((a, b) => String(b.recent_at).localeCompare(String(a.recent_at)))[0];
+                    return (
+                      <div className="agents-role-activity">
+                        <p className="agents-role-registered">
+                          当前登记：{members.length > 0
+                            ? members.map((card) => card.name || card.id).join('、')
+                            : '暂无登记'}
+                        </p>
+                        <p className="agents-role-recent">
+                          最近操作：{latest
+                            ? `${latest.name || latest.id} · ${formatTime(latest.recent_at)}`
+                            : '暂无记录'}
+                        </p>
+                      </div>
+                    );
+                  })()}
                   {role.capability_cards.length > 0 && (
                     <div className="agents-role-cards">
-                      {role.capability_cards.map((cardId) => (
-                        <button
-                          key={cardId}
-                          type="button"
-                          className="btn link"
-                          onClick={() => setActiveCardId(cardId)}
-                        >
-                          {cardId}
-                        </button>
-                      ))}
+                      {role.capability_cards.map((cardId) => {
+                        const link = CAPABILITY_PAGE_LINKS[cardId];
+                        return (
+                          <span key={cardId} className="agents-role-card-link">
+                            {link ? (
+                              <>
+                                <a className="btn link" href={link.href} title={`目标页：${link.target}`}>
+                                  {link.label}
+                                </a>
+                                <span className="agents-role-target">目标页：{link.target}</span>
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  title={`查看能力卡 ${cardId}`}
+                                  onClick={() => setActiveCardId(cardId)}
+                                >
+                                  能力卡
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn link"
+                                onClick={() => setActiveCardId(cardId)}
+                              >
+                                {cardId}
+                              </button>
+                            )}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -458,9 +555,10 @@ export default function AgentsPage({
           <section className="agents-wizard panel" aria-label="接入向导">
             <div className="agents-section-head">
               <h3>接入向导</h3>
-              <span className="agents-muted">
-                三步接入：复制配置 → 连接验证 → 第一单（教学演示，不落账、不生成任务实例）。
-              </span>
+              <span className="agents-muted">三步接入</span>
+              <HelpPopover label="接入向导说明">
+                复制配置 → 连接验证 → 第一单（教学演示，不记录账本、不生成任务实例）。
+              </HelpPopover>
             </div>
             <div className="wizard-steps" role="tablist" aria-label="接入向导步骤">
               {steps.map((step, index) => (
@@ -501,7 +599,7 @@ export default function AgentsPage({
                           </div>
                           <div className="wizard-endpoint">
                             <span className="wizard-endpoint-label">领域 / 传输</span>
-                            <code>{data.mcp.domain} · {data.mcp.transport}</code>
+                            <code>{displayDomain(data.domain, data.display_name)} · {data.mcp.transport}</code>
                           </div>
                         </div>
                         <CopyBlock code={mcpConfigText} label="MCP 配置" />
@@ -546,7 +644,7 @@ export default function AgentsPage({
                               {session.client_name || `MCP 会话 ${session.session_id.slice(0, 8)}`}
                             </span>
                             <span className="agents-muted">
-                              初始化 {session.initialized_at || '—'} · 最近 {session.last_seen_at || '—'} ·
+                              初始化 {formatTime(session.initialized_at)} · 最近 {formatTime(session.last_seen_at)} ·
                               工具调用 {session.tool_calls} · 写动作 {session.write_actions}
                             </span>
                           </li>
@@ -583,7 +681,7 @@ export default function AgentsPage({
                         <CopyBlock
                           code={sampleCard.example_prompt}
                           label={`${sampleCard.name}示例指令`}
-                          note="复制给外部智能体试跑；教学演示不落账、不生成任务实例。"
+                          note="复制给外部智能体试跑；教学演示不记录账本、不生成任务实例。"
                         />
                         <p className="agents-muted">
                           {currentStep.example_prompt_hint

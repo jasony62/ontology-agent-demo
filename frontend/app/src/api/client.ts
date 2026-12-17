@@ -180,6 +180,8 @@ export interface DomainInfo {
   imported?: boolean;
   root: string;
   installed: string[];
+  /** #640 P1-1：已安装领域的展示名，下拉用中文名、原始 ID 放 title */
+  installed_details?: Array<{ name: string; display_name?: string }>;
   /** domain=引擎属于领域；generic=加载了自定义本体，领域推理由此不可用 */
   mode: 'domain' | 'generic';
   name: string;
@@ -196,6 +198,9 @@ export interface McpSyncStatus {
   synced: boolean;
   api_domain: string;
   mcp_domain?: string | null;
+  /** #640 P1-3：领域相同也会因内容版本不同而未同步，需分字段判断。 */
+  api_epoch?: string | null;
+  mcp_epoch?: string | null;
   tools?: number | null;
   domain_tools?: number | null;
   loaded_at?: string | null;
@@ -1999,6 +2004,9 @@ export interface AgentsResponse {
     recent_at_display: string;
     trace_total: number;
     trace_total_display: string;
+    /** #639 P0-3：合计 = 可见卡 + 默认隐藏卡 */
+    trace_total_visible?: number;
+    trace_total_hidden?: number;
   };
   metrics: {
     recent_at: string | null;

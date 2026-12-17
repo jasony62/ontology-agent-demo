@@ -13,6 +13,7 @@ import PageHeader from './PageHeader';
 import AsyncSection from './AsyncSection';
 import ValueOrUnknown from './ValueOrUnknown';
 import { navigate, resolveDomainDisplayName, routeHash, type Breadcrumb } from '../lib/routes';
+import { displayDomain, formatTime } from '../lib/format';
 
 /**
  * 概览（#637，由 #632 首页改写）：五项待办 + 六行能力地图表 + 最近活动 + 空态三路径。
@@ -49,20 +50,6 @@ const SOURCE_LABELS: Record<string, string> = {
   audit: '本体保存',
 };
 
-function relativeTime(ts: string): string {
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return ts || '—';
-  const diffMs = Date.now() - date.getTime();
-  if (diffMs < 0) return date.toLocaleString('zh-CN');
-  const minutes = Math.floor(diffMs / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days} 天前`;
-  return date.toLocaleString('zh-CN');
-}
 
 function capabilityStatus(
   card: CapabilityCard,
@@ -85,7 +72,7 @@ function capabilityStatus(
     return typeof pending === 'number' ? `${pending} 待裁定` : null;
   }
   if (category === 'quality') {
-    return '已接通 · 未验历史';
+    return '已接入 · 未验历史';
   }
   if (category === 'service') {
     if (!mcp || typeof mcp.tools !== 'number') return null;
@@ -189,6 +176,7 @@ export default function OverviewPage({
   const displayName = domainName || resolveDomainDisplayName(null, status ? {
     display_name: status.display_name || status.domain,
   } : null);
+  const domainWithId = displayDomain(status?.domain, displayName);
 
   return (
     <section className="home-page overview-page" aria-label="概览">
@@ -196,7 +184,7 @@ export default function OverviewPage({
         title="概览"
         breadcrumbs={breadcrumbs}
         domainName={displayName}
-        subtitle={summaryLine || `当前领域 ${displayName}${status?.generated_at ? ` · 生成于 ${status.generated_at}` : ''}`}
+        subtitle={summaryLine || `当前领域 ${domainWithId}${status?.generated_at ? ` · 生成于 ${formatTime(status.generated_at)}` : ''}`}
         actions={(
           <button
             type="button"
@@ -223,12 +211,16 @@ export default function OverviewPage({
       )}
 
       {status && (
-        <section className="home-status" aria-label="待办">
+        <section
+          className="home-status"
+          aria-label="待办"
+          title={`只呈现现状、不排序不建议；点击计数直达对应筛选视图。${status.generated_at ? ` 生成于 ${formatTime(status.generated_at)}` : ''}`}
+        >
           <div className="home-section-head">
-            <h3>待办</h3>
-            <span className="home-muted">
+            <h3>待办 <span className="home-period-note" title="本期先展示这些待办信号，不代表其它质量问题不存在">第 1 期 {badges.length} 项</span></h3>
+            <span className="sr-only">
               只呈现现状、不排序不建议；点击计数直达对应筛选视图。
-              {status.generated_at ? ` 生成于 ${status.generated_at}` : ''}
+              {status.generated_at ? ` 生成于 ${formatTime(status.generated_at)}` : ''}
             </span>
           </div>
           <div className="home-badges">
@@ -299,6 +291,14 @@ export default function OverviewPage({
         {cards.length > 0 && (
           <div className="home-map-table-wrap panel">
             <table className="home-map-table">
+              <colgroup>
+                <col style={{ width: 200 }} />
+                <col style={{ width: 210 }} />
+                <col style={{ width: 250 }} />
+                <col style={{ width: 240 }} />
+                <col style={{ width: 100 }} />
+                <col style={{ width: 72 }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">能力线</th>
@@ -316,7 +316,7 @@ export default function OverviewPage({
                   return (
                     <tr
                       key={card.id}
-                      className="home-map-card home-map-row"
+                      className="home-map-row"
                       data-card-id={card.id}
                       data-category={card.category}
                       onClick={() => navigate(href)}
@@ -376,7 +376,7 @@ export default function OverviewPage({
             <ol className="home-activity-list">
               {activity.items.map((item: HomeActivityItem, index) => (
                 <li key={`${item.source}-${item.event_id || index}`} className="home-activity-item panel">
-                  <time dateTime={item.ts} title={item.ts}>{relativeTime(item.ts)}</time>
+                  <time dateTime={item.ts} title={item.ts}>{formatTime(item.ts)}</time>
                   <span className="home-activity-source">{SOURCE_LABELS[item.source] || item.action || item.source}</span>
                   <span className="home-activity-summary">{item.summary}</span>
                   <a href={item.href} className="home-activity-link">{item.action || '查看'} →</a>

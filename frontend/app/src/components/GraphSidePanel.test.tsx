@@ -50,78 +50,30 @@ afterEach(() => {
 });
 
 describe('图谱右侧栏', () => {
-  it('未选中元素时展示图谱概览：三元组统计与图例', () => {
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+  it('未选中元素时只给「点节点查看详情」空态（图谱概览已常驻在 Tab 上方）', () => {
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const text = el.textContent ?? '';
 
-    expect(text).toContain('图谱概览');
-    expect(text).toContain('文件里声明的');
-    expect(text).toContain('120');
-    expect(text).toContain('推理后的全部');
-    expect(text).toContain('168');
-    expect(text).toContain('推理新增');
-    expect(text).toContain('48');
-    expect(text).toContain('图例');
-    expect(text).toContain('执行者（2）');
-    expect(text).toContain('结构边（类层级 / 实例归类）');
+    expect(text).toContain('点节点查看详情');
+    expect(text).not.toContain('图谱概览');
   });
 
-  it('点击图例项回传聚焦目标', () => {
-    const onToggleFocus = vi.fn();
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={onToggleFocus} onEditInPanel={() => {}} />);
-    const button = Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('执行者'));
-    expect(button).toBeTruthy();
-    act(() => button!.click());
-    expect(onToggleFocus).toHaveBeenCalledWith({ kind: 'group', name: 'Agent' });
-  });
-
-  it('选中节点后切换为检视器，不再显示概览', () => {
+  it('选中节点后切换为检视器，不再显示空态', () => {
     useAppStore.setState({ selectedId: 'RequirementAnalysis' });
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const text = el.textContent ?? '';
 
     expect(text).not.toContain('图谱概览');
     expect(text).toContain('RequirementAnalysis');
   });
 
-  it('选中边后保留检视器，关系详情不被概览顶掉', () => {
+  it('选中边后保留检视器，关系详情不被空态顶掉', () => {
     useAppStore.setState({ selectedId: 'edge|A--rel--B' });
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const text = el.textContent ?? '';
 
     expect(text).not.toContain('图谱概览');
     expect(text).toContain('关系 ·');
-  });
-
-  it('#127 导入态不再提示「点导入并开始推理」，改为下一步引导', () => {
-    useAppStore.setState({
-      ontologyMode: 'imported',
-      syncedToBackend: false,
-      guideHealth: {
-        profile: 'reasoning_ready',
-        profile_label: '有推理素材：2 个个体 + 1 条公理',
-        facts: { individuals: 2, axioms: 1, inferred: 40, business_inferred: 3 },
-        expectations: [],
-        suggestion: '切到「推理新增」看结论。',
-      },
-    });
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
-    const text = el.textContent ?? '';
-
-    expect(text).not.toContain('点击「导入并开始推理」');
-    expect(text).toContain('有推理素材：2 个个体 + 1 条公理');
-    const next = Array.from(el.querySelectorAll('button'))
-      .find((b) => b.textContent?.includes('切到「推理新增」'));
-    expect(next).toBeTruthy();
-    act(() => next!.click());
-    expect(useAppStore.getState().viewMode).toBe('diff');
-  });
-
-  it('#131 图例解释 Thing 是什么', () => {
-    useAppStore.setState({ ontologyMode: 'default' });
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
-    expect(el.textContent).toContain('Thing');
-    expect(el.textContent).toContain('兜底类');
   });
 });
 
@@ -168,7 +120,7 @@ describe('图谱右侧编辑框（#91 融合重构）', () => {
 
   it('选中可写的类 → 只读详情 + 在线编辑入口', () => {
     seed('agent');
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const text = el.textContent ?? '';
     expect(text).toContain('Agent');
     expect(text).toContain('只读');
@@ -181,7 +133,7 @@ describe('图谱右侧编辑框（#91 融合重构）', () => {
 
   it('个体详情只读，不提供删除与改类型控件', () => {
     seed('dev_agent');
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     expect(el.textContent).toContain('研发Agent');
     expect(el.textContent).toContain('所属类型');
     expect(el.querySelector('select')).toBeNull();
@@ -192,14 +144,14 @@ describe('图谱右侧编辑框（#91 融合重构）', () => {
   it('点「去在线编辑修改」回传定位请求', () => {
     seed('agent');
     const onEdit = vi.fn();
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={onEdit} />);
+    const el = render(<GraphSidePanel onEditInPanel={onEdit} />);
     const cta = Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('去在线编辑修改'))!;
     act(() => cta.click());
     expect(onEdit).toHaveBeenCalledWith({ id: 'agent', name: 'Agent', kind: 'class' });
   });
 
   it('选中结构边 → 只读指路，不出现输入框', () => {    seed('edge|agent--subClassOf--task');
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const text = el.textContent ?? '';
     expect(text).toContain('结构边 · 父类');
     expect(text).toContain('改「父类」字段');
@@ -213,7 +165,7 @@ describe('图谱右侧编辑框（#91 融合重构）', () => {
 
   it('详情可返回概览，并可顺着子类跳到对应元素（首页复评）', () => {
     seed('task');
-    const el = render(<GraphSidePanel focus={null} onToggleFocus={() => {}} onEditInPanel={() => {}} />);
+    const el = render(<GraphSidePanel onEditInPanel={() => {}} />);
     const sub = Array.from(el.querySelectorAll<HTMLButtonElement>('.element-link-btn'))
       .find((b) => b.textContent === 'Agent')!;
     expect(sub).toBeTruthy();

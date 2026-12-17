@@ -218,7 +218,7 @@ function makeRoute(
   } else if (name === 'materials' && extra.materialId) {
     breadcrumbs = [
       { label: '资料', hash: '#/materials' },
-      { label: `资料 ${extra.materialId}` },
+      { label: extra.materialId! },
     ];
   } else if (name.startsWith('ontology-')) {
     breadcrumbs = [

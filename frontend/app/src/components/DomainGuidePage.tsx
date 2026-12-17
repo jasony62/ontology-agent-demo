@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { api } from '../api/client';
 import type { DomainGuide, GuideCapabilitySlot, GuideExample, GuideParadigmCheck, GuideRulesFile, GuideRulesReport, GuideRuntime, McpSyncStatus } from '../api/client';
 import { formatLocalTime } from '../lib/time';
+import { classCountLabel, displayDomain, mcpSyncReason } from '../lib/format';
 import { GlossaryProvider, TermText } from './TermText';
 import CopyBlock, { pretty } from './CopyBlock';
 import { navigate } from '../lib/routes';
@@ -883,12 +884,12 @@ export default function DomainGuidePage({
       return true;
     }
   });
-  // #138 R7：术语提示开关；关闭后不渲染任何标记（本地记住）。
+  // #138 R7 / #641 P2：术语提示默认关，用户显式开启后本地记住。
   const [glossaryOn, setGlossaryOn] = useState(() => {
     try {
-      return window.localStorage.getItem('oa.glossary.off.v1') !== '1';
+      return window.localStorage.getItem('oa.glossary.off.v1') === '0';
     } catch {
-      return true;
+      return false;
     }
   });
   const toggleGlossary = () => {
@@ -934,8 +935,8 @@ export default function DomainGuidePage({
   const classLabel =
     counts && counts.business_classes !== undefined
     && counts.business_classes !== counts.classes
-      ? `类（业务类 ${counts.business_classes}）`
-      : '类';
+      ? `业务类（含 owl:Thing ${counts.classes}）`
+      : '业务类';
 
   // 内容短到无需滚动时砍掉左栏，不留装饰目录；内容变长（换包 / 展开示例）再回来。
   useEffect(() => {
@@ -1343,7 +1344,19 @@ export default function DomainGuidePage({
           </b>
         </div>
         <div className="guide-status-facts">
-          <div><b>{businessClasses}</b><span><TermText text="业务类" scope="overview" site="status-business" /></span></div>
+          <div
+            title={runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
+              ? classCountLabel(businessClasses, runtime.counts.classes)
+              : undefined}
+          >
+            <b>{businessClasses}</b>
+            <span>
+              <TermText text="业务类" scope="overview" site="status-business" />
+              {runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
+                ? `（含 owl:Thing ${runtime.counts.classes}）`
+                : ''}
+            </span>
+          </div>
           <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="overview" site="status-individuals" /></span></div>
           <div><b>{runtime.counts.inferred}</b><span><TermText text="推理新增" scope="overview" site="status-inferred" /></span></div>
           {/* #378 反馈：业务派生是一个独立指标，数字与其它指标并排；解释交给术语气泡 */}
@@ -1421,9 +1434,6 @@ export default function DomainGuidePage({
                 {active === section.id && <span className="guide-toc-pos">{String(index + 1).padStart(2, '0')}/{sectionCount}</span>}
               </button>
             ))}
-            <div className="guide-toc-progress">
-              正在看 {visibleSections.find((s) => s.id === active)?.no ?? visibleSections[0]?.no ?? '01'} / {sectionCount}
-            </div>
           </nav>
         )}
 
@@ -1844,7 +1854,13 @@ export default function DomainGuidePage({
                   <div><b>{runtime.counts.triples}</b><span>推理后三元组</span></div>
                   <div><b>{runtime.counts.asserted}</b><span>文件里声明的</span></div>
                   <div><b>{runtime.counts.inferred}</b><span>推出来的</span></div>
-                  <div><b>{runtime.counts.classes}</b><span title="类计数含 owl:Thing 兜底根；业务类不含">{classLabel}</span></div>
+                  <div title={runtime.counts.business_classes !== undefined && runtime.counts.business_classes !== runtime.counts.classes
+                    ? classCountLabel(businessClasses, runtime.counts.classes)
+                    : undefined}
+                  >
+                    <b>{businessClasses}</b>
+                    <span title="业务类不含 owl:Thing 兜底根；括号内为含 owl:Thing 的类总数">{classLabel}</span>
+                  </div>
                   <div><b>{runtime.counts.individuals}</b><span><TermText text="个体" scope="trust" site="trust-individuals" /></span></div>
                 </div>
                 {mergedTriples > 0 && (
@@ -1973,11 +1989,11 @@ export default function DomainGuidePage({
             </p>
             {mcpSync?.running ? (
               <p className={mcpSync.synced ? 'guide-muted' : 'guide-muted mcp-warn-text'}>
-                MCP 当前领域：<b>{mcpSync.mcp_domain || '未知'}</b>
+                MCP 当前领域：<b>{mcpSync.mcp_domain ? displayDomain(mcpSync.mcp_domain, mcpSync.mcp_domain === guide.domain ? guide.display_name : undefined) : '未知'}</b>
                 {' · '}工具 {mcpSync.tools ?? '—'} 个（领域专属 {mcpSync.domain_tools ?? 0} 个）
                 {mcpSync.synced
                   ? ' · 与页面一致'
-                  : ` · 与页面不一致（页面为 ${mcpSync.api_domain}）`}
+                  : ` · ${mcpSyncReason(mcpSync, (id) => displayDomain(id, id === guide.domain ? guide.display_name : undefined))}`}
                 {mcpSync.degraded && (
                   <span className="mcp-warn-text">
                     {' '}· 已降级启动（{mcpSync.degraded_reason || '当前没有导入态本体'}）
@@ -2180,7 +2196,7 @@ export default function DomainGuidePage({
                             className={`guide-gate-chip${gate.enabled ? '' : ' off'}`}
                             title={gate.enabled ? '写入预检会执行这道闸门' : '已在 pipeline/gates.json 关闭'}
                           >
-                            {gate.id} {gate.name} · {gate.enabled ? '已接通' : '已关闭'}
+                            {gate.id} {gate.name} · {gate.enabled ? '已启用' : '已关闭'}
                           </span>
                         ))}
                         {runtime.gates.skipped.map((gate) => (

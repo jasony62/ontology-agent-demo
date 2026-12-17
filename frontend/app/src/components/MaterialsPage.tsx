@@ -14,6 +14,7 @@ import PageHeader from './PageHeader';
 import ViewTabs from './ViewTabs';
 import { useDialogA11y } from '../lib/useDialogA11y';
 import { canonicalizeHash, navigate, routeHash } from '../lib/routes';
+import { displayDomain } from '../lib/format';
 
 /**
  * 资料页（#622）：领域包 `materials/` 资产的第四页签。
@@ -147,7 +148,7 @@ function renderMarkdown(source: string): string {
   }
 }
 
-export default function MaterialsPage({ domainName }: { domainName?: string } = {}) {
+export default function MaterialsPage({ domainName, domainId }: { domainName?: string; domainId?: string } = {}) {
   const [items, setItems] = useState<MaterialItem[]>([]);
   const [domain, setDomain] = useState('');
   const [epoch, setEpoch] = useState('');
@@ -173,7 +174,9 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
 
   const [busyAction, setBusyAction] = useState<'' | 'delete' | 'tags' | 'convert'>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [tagDraft, setTagDraft] = useState('');
+  const [tagDraft, setTagDraft] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState('');
+  const [tagEditIndex, setTagEditIndex] = useState<number | null>(null);
 
   const [content, setContent] = useState<MaterialReadResponse | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
@@ -309,7 +312,9 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
   const activeTagsKey = active ? active.tags.join('\u0000') : '';
 
   useEffect(() => {
-    setTagDraft(activeTagsKey ? activeTagsKey.split('\u0000').join(', ') : '');
+    setTagDraft(activeTagsKey ? activeTagsKey.split('\u0000') : []);
+    setTagInput('');
+    setTagEditIndex(null);
   }, [selectedId, activeTagsKey]);
 
   const reportError = useCallback(async (err: unknown) => {
@@ -415,15 +420,63 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
     }
   };
 
+  const normalizeTagList = (raw: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      for (const part of item.split(/[,，]/)) {
+        const tag = part.trim();
+        if (!tag || seen.has(tag)) continue;
+        seen.add(tag);
+        out.push(tag);
+      }
+    }
+    return out;
+  };
+
+  const commitTagInput = () => {
+    const incoming = normalizeTagList([tagInput]);
+    if (incoming.length === 0) return;
+    setTagDraft((current) => {
+      if (tagEditIndex !== null && tagEditIndex >= 0 && tagEditIndex < current.length) {
+        const next = current.slice();
+        next.splice(tagEditIndex, 1, incoming[0]);
+        return normalizeTagList([...next, ...incoming.slice(1)]);
+      }
+      return normalizeTagList([...current, ...incoming]);
+    });
+    setTagInput('');
+    setTagEditIndex(null);
+  };
+
+  const removeTag = (index: number) => {
+    setTagDraft((current) => current.filter((_, i) => i !== index));
+    setTagEditIndex((current) => (current === null ? null : current === index ? null : current > index ? current - 1 : current));
+  };
+
+  const editTag = (index: number) => {
+    setTagDraft((current) => {
+      const value = current[index];
+      if (typeof value === 'string') {
+        setTagInput(value);
+        setTagEditIndex(index);
+      }
+      return current;
+    });
+  };
+
   const handleSaveTags = async (event: FormEvent) => {
     event.preventDefault();
     if (!selectedId) return;
-    const tags = tagDraft.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
+    // 输入框里尚未回车的标签也一并算入保存，不丢用户刚敲的内容。
+    const tags = normalizeTagList([...tagDraft, tagInput]);
     setBusyAction('tags');
     setFeedback(null);
     try {
       await api.materialsUpdateTags(selectedId, tags, epoch);
       await loadList();
+      setTagInput('');
+      setTagEditIndex(null);
       setFeedback({ kind: 'ok', text: `已更新 ${selectedId} 的标签。` });
     } catch (err) {
       await reportError(err);
@@ -452,30 +505,36 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
     }
   };
 
+  const track = active?.track || content?.track || '';
+  const isMarkdown = track === 'convert'
+    || active?.format === 'md'
+    || active?.ext === 'md'
+    || active?.ext === 'markdown'
+    || content?.source === 'md';
   const renderedHtml = useMemo(() => {
     if (!content || content.content_base64) return '';
-    if ((active?.track || content.track) !== 'convert') return '';
+    if (!isMarkdown) return '';
     if (viewMode !== 'rendered') return '';
     return renderMarkdown(content.content);
-  }, [active?.track, content, viewMode]);
-
-  const track = active?.track || content?.track || '';
+  }, [content, isMarkdown, viewMode]);
   const busy = busyAction !== '' || uploading;
+  const currentDomainId = domain || domainId || '';
+  const currentDomainName = domainName && currentDomainId === domainId ? domainName : undefined;
 
   return (
     <section className="materials-page" aria-label="资料管理">
       <PageHeader
         className="materials-head"
         title={view === 'extracts' ? '原料审核' : '资料'}
-        domainName={domainName || domain}
+        domainName={domainName || currentDomainId}
         breadcrumbs={view === 'extracts'
           ? [{ label: '资料', hash: '#/materials' }, { label: '原料审核' }]
           : selectedId
-            ? [{ label: '资料', hash: '#/materials' }, { label: `资料 ${selectedId}` }]
+            ? [{ label: '资料', hash: '#/materials' }, { label: selectedId }]
             : [{ label: '资料' }]}
         subtitle={(
           <span>
-            当前领域 <code>{domainName || domain || '—'}</code> ·{' '}
+            当前领域 <code>{displayDomain(currentDomainId, currentDomainName)}</code> ·{' '}
             {view === 'extracts'
               ? 'evidence 原文 ⇄ payload 左右对照、批量流转与改判'
               : (
@@ -489,19 +548,21 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
         )}
         actions={(
           <>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setUploadOpen(true)}
-            >
-              上传资料
-            </button>
+            {view === 'materials' && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setUploadOpen(true)}
+              >
+                上传资料
+              </button>
+            )}
             <button
               type="button"
               className="btn secondary"
               onClick={() => setPromptsOpen(true)}
             >
-              抽取提示词
+              提取提示词
             </button>
             {view === 'materials' && (
               <button
@@ -703,15 +764,6 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
             </div>
           )}
 
-          <div className="materials-upload-pointer panel">
-            <h3>上传资料</h3>
-            <p className="materials-muted">
-              上传入口已移到页面上方「上传资料」按钮；上传、转换与转换失败重试仍在当前领域内完成。
-            </p>
-            <button type="button" className="btn" onClick={() => setUploadOpen(true)}>
-              打开上传弹窗
-            </button>
-          </div>
         </aside>
 
         <section className="materials-detail panel" aria-label="资料详情">
@@ -798,6 +850,66 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
                   )}
                 </div>
               </header>
+              {active && (
+                <form className="materials-tags tags-chip-editor" onSubmit={handleSaveTags}>
+                  <span className="field-label">标签</span>
+                  <div className="materials-tag-chips" aria-label="资料标签列表">
+                    {tagDraft.map((tag, index) => (
+                      <span key={`${tag}-${index}`} className="materials-tag-chip">
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          className="materials-tag-chip-btn"
+                          aria-label={`编辑标签 ${tag}`}
+                          title="编辑"
+                          onClick={() => editTag(index)}
+                        >
+                          ✎
+                        </button>
+                        <button
+                          type="button"
+                          className="materials-tag-chip-btn"
+                          aria-label={`删除标签 ${tag}`}
+                          title="删除"
+                          onClick={() => removeTag(index)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                    {tagDraft.length === 0 && <span className="materials-muted">暂无标签</span>}
+                  </div>
+                  <div className="materials-tag-input-row">
+                    <input
+                      aria-label="资料标签"
+                      placeholder={tagEditIndex !== null ? '修改标签后回车' : '输入标签后回车添加'}
+                      value={tagInput}
+                      onChange={(event) => setTagInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+                          event.preventDefault();
+                          commitTagInput();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy || !tagInput.trim()}
+                      onClick={commitTagInput}
+                    >
+                      {tagEditIndex !== null ? '更新标签' : '添加标签'}
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn secondary"
+                      disabled={busy}
+                    >
+                      {busyAction === 'tags' ? '保存中…' : '保存标签'}
+                    </button>
+                  </div>
+                </form>
+              )}
               {confirmDeleteId === selectedId && active && active.referenced_by.length > 0 && (
                 <div className="materials-delete-warn" role="alert">
                   这份资料被 {active.referenced_by.length} 条建议引用：
@@ -824,27 +936,7 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
               )}
               {active?.note && <p className="materials-meta">{active.note}</p>}
 
-              {active && (
-                <form className="materials-tags" onSubmit={handleSaveTags}>
-                  <label className="field">
-                    <span className="field-label">标签（逗号分隔）</span>
-                    <input
-                      aria-label="资料标签"
-                      value={tagDraft}
-                      onChange={(event) => setTagDraft(event.target.value)}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    className="btn secondary"
-                    disabled={busy}
-                  >
-                    {busyAction === 'tags' ? '保存中…' : '保存标签'}
-                  </button>
-                </form>
-              )}
-
-              {track === 'convert' ? (
+              {track === 'convert' || (track === 'inline' && isMarkdown) ? (
                 <div className="materials-toolbar">
                   <div className="materials-view-toggle" role="group" aria-label="正文视图">
                     <button
@@ -853,7 +945,7 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
                       aria-pressed={viewMode === 'rendered'}
                       onClick={() => setViewMode('rendered')}
                     >
-                      预览
+                      {track === 'convert' ? '预览' : '渲染'}
                     </button>
                     <button
                       type="button"
@@ -861,13 +953,15 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
                       aria-pressed={viewMode === 'source'}
                       onClick={() => setViewMode('source')}
                     >
-                      源码
+                      {track === 'convert' ? '源码' : '原文'}
                     </button>
                   </div>
                   <span className="materials-meta">
-                    {content && track === 'convert'
-                      ? (content.source === 'md' ? '转换产物（Markdown）' : '原始件')
-                      : '转换产物（Markdown）'}
+                    {track === 'inline'
+                      ? 'inline 直读轨 · Markdown 渲染（原文逐字保留）'
+                      : content && isMarkdown
+                        ? (content.source === 'md' ? '转换产物（Markdown）' : '原始件')
+                        : '转换产物（Markdown）'}
                   </span>
                 </div>
               ) : track === 'inline' ? (
@@ -883,7 +977,7 @@ export default function MaterialsPage({ domainName }: { domainName?: string } = 
                   <div className="materials-muted-box">
                     该原始件为二进制内容，无法文本预览。
                   </div>
-                ) : track === 'convert' && viewMode === 'rendered' ? (
+                ) : isMarkdown && viewMode === 'rendered' ? (
                   <div
                     className="materials-markdown"
                     dangerouslySetInnerHTML={{ __html: renderedHtml }}

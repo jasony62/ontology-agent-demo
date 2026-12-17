@@ -39,6 +39,7 @@ import {
   useHashRoute,
 } from './lib/routes';
 import type { AppRoute } from './lib/routes';
+import { displayDomain, domainLabel, mcpSyncReason } from './lib/format';
 
 /** 页面标题里的本体副行：文件名 · 版本 · 计数（缺字段统一显示 —，不编造 0）。 */
 function ontologySubtitle(
@@ -129,6 +130,13 @@ export default function App() {
   const editorDirty = useEditorStore((s) => s.dirty);
 
   const domainDisplay = resolveDomainDisplayName(guide, domainInfo);
+  const domainId = domainInfo?.current || guide?.domain || '';
+  const domainNameFor = useCallback((id: string) => {
+    const detail = domainInfo?.installed_details?.find((item) => item.name === id);
+    if (detail?.display_name) return domainLabel(id, detail.display_name);
+    if (id === domainId && domainDisplay) return domainDisplay;
+    return id;
+  }, [domainInfo, domainId, domainDisplay]);
 
   // 每次路由变化同步页面标题：视图 · 领域 · 本体图谱工作台（#637）
   useEffect(() => {
@@ -411,7 +419,7 @@ export default function App() {
         setMcpWarning(`MCP 同步失败：${res.mcp_error || res.reason || '未知原因'}`);
       } else {
         setMcpWarning(null);
-        setDomainNote(`MCP 已同步：${res.mcp_domain || res.api_domain} · ${res.tools ?? '—'} 个工具`);
+        setDomainNote(`MCP 已同步：${domainNameFor(res.mcp_domain || res.api_domain)} · ${res.tools ?? '—'} 个工具`);
         window.setTimeout(() => setDomainNote(null), 4000);
       }
     } catch (e) {
@@ -665,13 +673,26 @@ export default function App() {
                       显式显示：展示名用后端给的 display_name，不把 imported 这种
                       内部标识挂到页头。 */}
                   {!domainInfo.installed.includes(domainInfo.current) && (
-                    <option value={domainInfo.current}>
+                    <option
+                      value={domainInfo.current}
+                      title={displayDomain(domainInfo.current, domainInfo.display_name)}
+                    >
                       {domainInfo.display_name || domainInfo.current}
                     </option>
                   )}
-                  {domainInfo.installed.map((n) => (
-                    <option key={n} value={n}>{n}</option>
-                  ))}
+                  {domainInfo.installed.map((n) => {
+                    const detail = domainInfo.installed_details?.find((item) => item.name === n);
+                    const label = domainLabel(n, detail?.display_name);
+                    return (
+                      <option
+                        key={n}
+                        value={n}
+                        title={displayDomain(n, detail?.display_name)}
+                      >
+                        {label}
+                      </option>
+                    );
+                  })}
                 </>
               ) : (
                 <option value="">—</option>
@@ -709,7 +730,7 @@ export default function App() {
                   className="mode-badge mcp-warn mcp-action"
                   disabled={domainBusy}
                   aria-label="MCP 未同步，点击立即同步"
-                  title={`${mcpSync.reason || 'MCP 仍是旧领域'}；点击立即同步`}
+                  title={`${mcpSyncReason(mcpSync, domainNameFor)}；点击立即同步`}
                   onClick={() => void syncMcpNow()}
                 >
                   MCP 未同步
@@ -721,58 +742,43 @@ export default function App() {
         </div>
 
         <div className="app-header-right app-header-layer app-header-actions-layer">
-          <span className={`health ${backendOk ? 'ok' : ''}`}>
-            {backendOk ? '后端已连接' : '后端未连接'}
-            {backendOk && sysVersion && (
-              <span className="app-version" title={`系统版本 v${sysVersion}（发版号，与 git tag 一致）`}>
-                {' · '}v{sysVersion}
-              </span>
-            )}
+          <span
+            className={`health health-dot${backendOk ? ' ok' : ''}`}
+            role="status"
+            title={backendOk
+              ? `后端已连接${sysVersion ? ` · 系统版本 v${sysVersion}` : ''}`
+              : '后端未连接：请确认服务已启动'}
+          >
+            <span className="sr-only">
+              {backendOk ? '后端已连接' : '后端未连接'}
+              {backendOk && sysVersion && (
+                <span className="app-version" title={`系统版本 v${sysVersion}（发版号，与 git tag 一致）`}>
+                  {' · '}v{sysVersion}
+                </span>
+              )}
+            </span>
           </span>
-          <div className="toolbar header-actions">
-            <button onClick={() => setImportOpen(true)}>导入</button>
+          {/* #640 P1-1：任何宽度只留一个主操作「导入」+「更多」；其余动作按组收进菜单。 */}
+          <button type="button" className="header-primary" onClick={() => setImportOpen(true)}>
+            导入
+          </button>
+          <OverflowMenu id="header" className="header-more" title="更多动作">
+            <span className="overflow-group-label">本体文件</span>
+            <button type="button" onClick={() => setImportOpen(true)}>导入</button>
             {ontologyMode === 'imported' && (
-              <button onClick={() => setClearImportedOpen(true)} title="退出导入态，或按粒度清理磁盘数据（写清题集去留与重新导入结果）">
-                管理导入数据
-              </button>
+              <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>
             )}
-            <button className="secondary" onClick={() => setExportOpen(true)}>导出</button>
+            <button type="button" onClick={() => setExportOpen(true)}>导出</button>
+            <button type="button" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
+            <span className="overflow-group-label">系统</span>
             <button
-              className="secondary"
+              type="button"
               onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
               disabled={domainBusy || !domainInfo}
               title="L2 重载：重读领域代码（adapter.py）并重建引擎；改了领域 Python 代码后用它（L1 重载本体不会重跑包代码）"
             >
               重载
             </button>
-            <button className="secondary" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
-            <a className="toolbar-link secondary" href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
-          </div>
-          {/* #134 R6：≤1200px 页头动作与窄屏导航收进「更多」，保证恒定单行；动作全量保留 */}
-          <OverflowMenu id="header" className="header-more" title="宽度不足时收起的页头入口">
-            {PRIMARY_NAV.map((item) => (
-              <button
-                key={item.object}
-                type="button"
-                className="menu-nav-item"
-                onClick={() => go(item.href)}
-              >
-                {item.label}
-              </button>
-            ))}
-            <button type="button" onClick={() => setImportOpen(true)}>导入本体</button>
-            {ontologyMode === 'imported' && (
-              <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>
-            )}
-            <button type="button" onClick={() => setExportOpen(true)}>导出本体</button>
-            <button
-              type="button"
-              onClick={() => void runDomainAction('重载领域', () => api.reloadDomain())}
-              disabled={domainBusy || !domainInfo}
-            >
-              重载领域（重读领域代码）
-            </button>
-            <button type="button" onClick={() => setSourceOpen(true)} disabled={!sourceName}>OWL 源码</button>
             <a href="/api-docs" target="_blank" rel="noreferrer">API 文档</a>
             <button type="button" onClick={() => setAboutOpen(true)}>关于本系统</button>
           </OverflowMenu>
@@ -813,6 +819,7 @@ export default function App() {
           <MaterialsPage
             key={`materials-${domainEpoch}`}
             domainName={domainDisplay}
+            domainId={domainId}
           />
         )}
 

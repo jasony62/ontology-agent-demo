@@ -13,6 +13,7 @@ import ValueOrUnknown from './ValueOrUnknown';
 import { RuleFileItem, ruleSlug } from './DomainGuidePage';
 import { useDialogA11y } from '../lib/useDialogA11y';
 import { formatLocalTime } from '../lib/time';
+import { formatTime } from '../lib/format';
 import { routeHash, type Breadcrumb } from '../lib/routes';
 
 interface Props {
@@ -28,12 +29,45 @@ interface Props {
   embedded?: boolean;
 }
 
+type IssueGroupKey = 'uncovered' | 'gate' | 'isolated' | 'unanchored';
+
 interface IssueRow {
   type: string;
+  group: IssueGroupKey;
   subject: string;
   summary: string;
   action: string;
   href: string;
+}
+
+/** #641 P1-9：问题清单按四类分组，组内保留原始类型与动作。 */
+const ISSUE_GROUPS: Array<{ key: IssueGroupKey; label: string }> = [
+  { key: 'uncovered', label: '未覆盖' },
+  { key: 'gate', label: '闸门失败' },
+  { key: 'isolated', label: '孤立个体' },
+  { key: 'unanchored', label: '未锚定' },
+];
+
+const IGNORED_ISSUES_KEY = 'oa.quality.ignored.v1';
+
+interface IgnoredIssue {
+  reason: string;
+  at: string;
+}
+
+function issueKey(issue: IssueRow, index: number): string {
+  return `${issue.group}|${issue.type}|${issue.subject}|${index}`;
+}
+
+function loadIgnoredIssues(): Record<string, IgnoredIssue> {
+  try {
+    const raw = window.localStorage.getItem(IGNORED_ISSUES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, IgnoredIssue> : {};
+  } catch {
+    return {};
+  }
 }
 
 function recordSummary(value: unknown): string {
@@ -91,6 +125,15 @@ export default function OntologyQualityView({
   const [criteriaOpen, setCriteriaOpen] = useState(false);
   const criteriaRef = useDialogA11y(() => setCriteriaOpen(false), criteriaOpen);
   const rulesRef = useRef<HTMLDivElement | null>(null);
+  // #641 P1-9：运行结果只在真实跑过一次检查后出现；问题忽略原因持久化在本机。
+  const [runBusy, setRunBusy] = useState(false);
+  const [runResult, setRunResult] = useState<{ ok: boolean; ranAt: string } | null>(null);
+  const [ignoredIssues, setIgnoredIssues] = useState<Record<string, IgnoredIssue>>(() => loadIgnoredIssues());
+  const [ignoringKey, setIgnoringKey] = useState<string | null>(null);
+  const [ignoreReason, setIgnoreReason] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [qualityNotice, setQualityNotice] = useState<string | null>(null);
+  const [qualityError, setQualityError] = useState<string | null>(null);
 
   const loadConsistency = useCallback(async () => {
     setConsistencyLoading(true);
@@ -145,6 +188,89 @@ export default function OntologyQualityView({
     void loadAudit();
     void loadCoverage();
   }, [loadConsistency, loadAudit, loadCoverage]);
+
+  const persistIgnored = (next: Record<string, IgnoredIssue>) => {
+    setIgnoredIssues(next);
+    try {
+      window.localStorage.setItem(IGNORED_ISSUES_KEY, JSON.stringify(next));
+    } catch {
+      /* localStorage 不可用时仅保留本次会话状态 */
+    }
+  };
+
+  const runChecks = async () => {
+    setRunBusy(true);
+    setQualityError(null);
+    let ok = true;
+    let conflictCount = 0;
+    let uncoveredCount = 0;
+    let isolatedCount = 0;
+    try {
+      const [consResult, covResult] = await Promise.allSettled([
+        api.consistency(),
+        api.cqCoverage(),
+      ]);
+      if (consResult.status === 'fulfilled') {
+        setConsistency(consResult.value);
+        setConsistencyUnsupported(false);
+        conflictCount = Array.isArray(consResult.value.conflicts) ? consResult.value.conflicts.length : 0;
+        if (consResult.value.consistent === false || conflictCount > 0) ok = false;
+      } else {
+        const err = consResult.reason;
+        if (err instanceof ApiError && (err.status === 400 || err.status === 501)) {
+          setConsistencyUnsupported(true);
+        } else if (err instanceof Error && /未提供|未声明|not.*support|501|400/i.test(err.message)) {
+          setConsistencyUnsupported(true);
+        } else {
+          ok = false;
+          setConsistencyError(`一致性检查失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (covResult.status === 'fulfilled') {
+        setCoverage(covResult.value);
+        uncoveredCount = covResult.value.summary?.uncovered ?? 0;
+        const unmatched = covResult.value.summary?.unmatched_anchors ?? 0;
+        const locateErrors = covResult.value.summary?.locate_errors ?? 0;
+        if (uncoveredCount > 0 || unmatched > 0 || locateErrors > 0) ok = false;
+      } else {
+        ok = false;
+        setCoverageError(`无法读取 CQ 覆盖度：${covResult.reason instanceof Error ? covResult.reason.message : String(covResult.reason)}`);
+      }
+      isolatedCount = guide?.runtime.isolated_individuals?.count ?? 0;
+      if (isolatedCount > 0) ok = false;
+      setRunResult({ ok, ranAt: new Date().toISOString() });
+    } finally {
+      setRunBusy(false);
+    }
+  };
+
+  const bulkGenerateCq = async () => {
+    setBulkBusy(true);
+    setQualityError(null);
+    setQualityNotice(null);
+    try {
+      await api.cqRequestCases({ note: '质量页问题清单：请根据未覆盖与未锚定项批量生成 CQ 题目' });
+      setQualityNotice('已请求智能体批量生成 CQ 题目；结果会出现在「CQ › 题目」。');
+    } catch (err) {
+      setQualityError(`批量生成 CQ 题目失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const ignoreIssue = (key: string) => {
+    const reason = ignoreReason.trim();
+    if (!reason) return;
+    persistIgnored({ ...ignoredIssues, [key]: { reason, at: new Date().toISOString() } });
+    setIgnoringKey(null);
+    setIgnoreReason('');
+  };
+
+  const restoreIssue = (key: string) => {
+    const next = { ...ignoredIssues };
+    delete next[key];
+    persistIgnored(next);
+  };
 
   const rules = guide?.runtime.rules ?? null;
   const ruleFiles = rules?.files ?? [];
@@ -216,6 +342,7 @@ export default function OntologyQualityView({
       );
       rows.push({
         type: '一致性冲突',
+        group: 'gate',
         subject,
         summary: recordSummary(conflict),
         action: '去图谱定位',
@@ -226,6 +353,7 @@ export default function OntologyQualityView({
       for (const element of coverage.uncovered ?? []) {
         rows.push({
           type: 'CQ 未覆盖',
+          group: 'uncovered',
           subject: element.label ? `${element.label}（${element.name}）` : element.name,
           summary: `未被 CQ 题目提及（${element.kind}）`,
           action: '去 CQ',
@@ -235,6 +363,7 @@ export default function OntologyQualityView({
       for (const anchor of coverage.unmatched_anchors ?? []) {
         rows.push({
           type: 'CQ 锚点未对上',
+          group: 'unanchored',
           subject: anchor.term,
           summary: `来源：${anchor.source || '—'}`,
           action: '去 CQ',
@@ -245,6 +374,7 @@ export default function OntologyQualityView({
     for (const item of isolated?.individuals ?? []) {
       rows.push({
         type: '孤立个体',
+        group: 'isolated',
         subject: item.label ? `${item.label}（${item.name}）` : item.name,
         summary: `没有连线${item.types.length ? ` · ${item.types.join(' / ')}` : ''}`,
         action: '去图谱',
@@ -280,6 +410,8 @@ export default function OntologyQualityView({
         }
       : null,
     issues,
+    ignored_issues: ignoredIssues,
+    last_run: runResult,
   });
 
   const exportMarkdown = () => {
@@ -293,14 +425,14 @@ export default function OntologyQualityView({
       `- 推理新增：${counts?.inferred ?? '—'}`,
       `- 规则派生：${rules?.total_derived ?? '—'}`,
       '',
-      '## 四闸接通状态',
+      '## 四闸接入状态',
       ...(gates
         ? [
-            ...gates.verified.map((g) => `- ${g.id} ${g.name}：已接通`),
+            ...gates.verified.map((g) => `- ${g.id} ${g.name}：已接入`),
             ...gates.skipped.map((g) => `- ${g.id} ${g.name}：已跳过（${g.reason}）`),
             ...gates.closed.map((g) => `- ${g.id} ${g.name}：已关闭（${g.reason ?? '已关闭'}）`),
           ]
-        : ['- 当前领域未提供闸门接通信息']),
+        : ['- 当前领域未提供闸门接入信息']),
       '',
       '## 一致性与覆盖',
       `- 一致性检查：${consistencyUnsupported ? '当前领域未提供一致性检查' : consistencyError ? consistencyError : conflictRows.length === 0 ? '未发现冲突' : `${conflictRows.length} 条冲突`}`,
@@ -337,6 +469,9 @@ export default function OntologyQualityView({
     <>
       <button type="button" className="btn secondary quality-export-md" onClick={exportMarkdown}>导出 Markdown</button>
       <button type="button" className="btn secondary quality-export-json" onClick={exportJson}>导出 JSON</button>
+      <button type="button" className="btn secondary quality-run" onClick={() => void runChecks()} disabled={runBusy}>
+        {runBusy ? '检查中…' : '运行检查'}
+      </button>
       <button type="button" className="btn secondary" onClick={() => setCriteriaOpen(true)}>口径说明</button>
       <button
         type="button"
@@ -381,14 +516,22 @@ export default function OntologyQualityView({
         </div>
       )}
 
-      <section className="quality-section" aria-label="四闸接通状态">
+      <section className="quality-section" aria-label="四闸接入状态">
         <div className="home-section-head">
-          <h3>四闸接通状态</h3>
+          <h3>四闸接入状态</h3>
           <span className="home-muted">
             {gates
-              ? `第 1 期只展示接通状态与检查结果；已接通 ${gates.verified.length} · 已跳过 ${gates.skipped.length} · 已关闭 ${gates.closed.length}`
-              : '当前领域未提供闸门接通信息'}
+              ? `第 1 期只展示接入状态与检查结果；已接入 ${gates.verified.length} · 已跳过 ${gates.skipped.length} · 已关闭 ${gates.closed.length}`
+              : '当前领域未提供闸门接入信息'}
           </span>
+          {runResult && (
+            <span
+              className={`quality-run-result ${runResult.ok ? 'is-pass' : 'is-fail'}`}
+              title={`上次运行：${runResult.ranAt}`}
+            >
+              {runResult.ok ? '通过' : '失败'} · 上次运行 {formatTime(runResult.ranAt)}
+            </span>
+          )}
         </div>
         {!gates ? (
           <div className="panel quality-unknown">
@@ -399,7 +542,7 @@ export default function OntologyQualityView({
           <div className="quality-gates">
             {gates.verified.map((gate) => (
               <article key={`v-${gate.id}`} className="panel quality-gate-card" data-status="verified">
-                <header><code>{gate.id}</code><span className="quality-gate-status is-verified">已接通</span></header>
+                <header><code>{gate.id}</code><span className="quality-gate-status is-verified">已接入</span></header>
                 <h4>{gate.name}</h4>
                 <p>{gate.enabled ? '写入预检会执行这道闸门' : '已在 pipeline/gates.json 关闭'}</p>
               </article>
@@ -440,7 +583,7 @@ export default function OntologyQualityView({
               <>
                 <div className={`quality-consistency-summary ${consistency.consistent === false ? 'has-conflict' : ''}`}>
                   <b>{consistency.consistent === false ? `${conflictRows.length} 条冲突` : '未发现冲突'}</b>
-                  <span>已检查分配 <ValueOrUnknown value={consistency.assignment_count} /></span>
+                  <span>本次检查 <ValueOrUnknown value={consistency.assignment_count} /> 条规则</span>
                 </div>
                 {consistency.consistent === undefined && (
                   <p className="quality-unknown">接口未返回可判定字段，状态未知。</p>
@@ -557,23 +700,90 @@ export default function OntologyQualityView({
       <section className="quality-card panel" aria-label="可定位问题">
         <div className="quality-card-head">
           <h3>问题清单</h3>
-          <span className="quality-muted">每行一个可定位问题；失败时给可执行动作。</span>
+          <span className="quality-muted">按类型分组；每行保留定位动作与「去 CQ」链接。</span>
+          <button
+            type="button"
+            className="btn secondary quality-bulk-cq"
+            disabled={bulkBusy || issues.length === 0}
+            onClick={() => void bulkGenerateCq()}
+            title="请求智能体针对未覆盖 / 未锚定问题批量生成 CQ 题目"
+          >
+            {bulkBusy ? '请求中…' : '批量生成 CQ 题目'}
+          </button>
         </div>
+        {qualityNotice && <p className="quality-notice" role="status">{qualityNotice}</p>}
+        {qualityError && <p className="quality-error" role="alert">{qualityError}</p>}
         {issues.length === 0 ? (
           <p className="quality-muted">
             {consistencyLoading || coverageLoading ? '正在汇总问题…' : '当前没有可定位问题。'}
           </p>
         ) : (
-          <ul className="quality-issues">
-            {issues.map((issue, index) => (
-              <li key={`${issue.type}-${issue.subject}-${index}`} className="quality-issue-row">
-                <span className="quality-issue-type">{issue.type}</span>
-                <code className="quality-issue-subject">{issue.subject}</code>
-                <span className="quality-issue-summary">{issue.summary}</span>
-                <a className="btn link" href={issue.href}>{issue.action}</a>
-              </li>
-            ))}
-          </ul>
+          <>
+            {ISSUE_GROUPS.map((group) => {
+              const rows = issues
+                .map((issue, index) => ({ issue, key: issueKey(issue, index) }))
+                .filter(({ issue, key }) => issue.group === group.key && !ignoredIssues[key]);
+              if (rows.length === 0) return null;
+              return (
+                <section key={group.key} className="quality-issue-group" aria-label={`${group.label}问题`}>
+                  <h4>{group.label} <span>{rows.length}</span></h4>
+                  <ul className="quality-issues">
+                    {rows.map(({ issue, key }) => (
+                      <li key={key} className="quality-issue-row">
+                        <span className="quality-issue-type">{issue.type}</span>
+                        <code className="quality-issue-subject">{issue.subject}</code>
+                        <span className="quality-issue-summary">{issue.summary}</span>
+                        <a className="btn link" href={issue.href}>{issue.action}</a>
+                        <button
+                          type="button"
+                          className="btn link quality-issue-ignore"
+                          onClick={() => { setIgnoringKey(key); setIgnoreReason(''); }}
+                        >
+                          忽略并记录理由
+                        </button>
+                        {ignoringKey === key && (
+                          <span className="quality-ignore-form">
+                            <input
+                              aria-label="忽略理由"
+                              placeholder="填写忽略理由（必填）"
+                              value={ignoreReason}
+                              onChange={(event) => setIgnoreReason(event.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={!ignoreReason.trim()}
+                              onClick={() => ignoreIssue(key)}
+                            >
+                              确认忽略
+                            </button>
+                            <button type="button" className="btn ghost" onClick={() => setIgnoringKey(null)}>取消</button>
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+            {Object.keys(ignoredIssues).length > 0 && (
+              <details className="quality-ignored">
+                <summary>已忽略 {Object.keys(ignoredIssues).length} 条</summary>
+                <ul>
+                  {Object.entries(ignoredIssues).map(([key, item]) => {
+                    const [group, type, subject] = key.split('|');
+                    return (
+                      <li key={key}>
+                        <span>{ISSUE_GROUPS.find((g) => g.key === group)?.label || group} · {type} · {subject}</span>
+                        <span className="quality-muted">理由：{item.reason} · {formatTime(item.at)}</span>
+                        <button type="button" className="btn link" onClick={() => restoreIssue(key)}>恢复显示</button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+          </>
         )}
       </section>
 
@@ -664,9 +874,9 @@ export default function OntologyQualityView({
               </section>
               {gates && (
                 <section>
-                  <h4>闸门接通与开关</h4>
+                  <h4>闸门接入与开关</h4>
                   <ul>
-                    {gates.verified.map((g) => <li key={`cv-${g.id}`}>{g.id} {g.name}：已接通</li>)}
+                    {gates.verified.map((g) => <li key={`cv-${g.id}`}>{g.id} {g.name}：已接入</li>)}
                     {gates.skipped.map((g) => <li key={`cs-${g.id}`}>{g.id} {g.name}：已跳过（{g.reason}）</li>)}
                     {gates.closed.map((g) => <li key={`cc-${g.id}`}>{g.id} {g.name}：已关闭（{g.reason || '已关闭'}）</li>)}
                   </ul>

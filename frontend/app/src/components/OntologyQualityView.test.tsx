@@ -135,6 +135,7 @@ const COVERAGE: CqCoverageResponse = {
 
 interface StubOptions {
   consistencyUnsupported?: boolean;
+  clean?: boolean;
 }
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -158,6 +159,9 @@ function stubQualityCalls(options: StubOptions = {}) {
       if (options.consistencyUnsupported) {
         return jsonRes({ detail: { code: 'NOT_SUPPORTED', message: '当前领域未提供一致性检查' } }, 400);
       }
+      if (options.clean) {
+        return jsonRes({ consistent: true, assignment_count: 3, conflicts: [], notes: [] });
+      }
       return jsonRes({
         consistent: false,
         assignment_count: 3,
@@ -169,7 +173,23 @@ function stubQualityCalls(options: StubOptions = {}) {
       return jsonRes({ ontology_id: 'ws-1', entries: [AUDIT] });
     }
     if (path === '/api/domains/current/cq/coverage') {
+      if (options.clean) {
+        return jsonRes({
+          ...COVERAGE,
+          summary: {
+            ...COVERAGE.summary,
+            mentioned: 2, uncovered: 0, mention_coverage: 1,
+            cases_without_anchor: 0, unmatched_anchors: 0,
+          },
+          elements: COVERAGE.elements.map((item) => ({ ...item, mentioned: true, case_ids: ['Q1'] })),
+          uncovered: [],
+          unmatched_anchors: [],
+        });
+      }
       return jsonRes(COVERAGE);
+    }
+    if (path === '/api/domains/current/cq/cases/request') {
+      return jsonRes({ ok: true, action: { id: 'act-1' } });
     }
     throw new Error(`unexpected fetch ${method} ${url}`);
   }));
@@ -216,7 +236,7 @@ afterEach(() => {
 });
 
 describe('本体 › 质量（#637 第一期接线）', () => {
-  it('四闸按已接通 / 已跳过 / 已关闭如实呈现，不出现未支持的「通过」文案', async () => {
+  it('四闸按已接入 / 已跳过 / 已关闭如实呈现，不出现未支持的「通过」文案', async () => {
     stubQualityCalls();
     renderQuality();
     await flush();
@@ -224,7 +244,7 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const cards = [...container!.querySelectorAll<HTMLElement>('.quality-gate-card')];
     expect(cards.map((card) => card.dataset.status)).toEqual(['verified', 'skipped', 'closed']);
     expect(cards.map((card) => card.querySelector('header')?.textContent)).toEqual([
-      'G1已接通', 'G3已跳过', 'G4已关闭',
+      'G1已接入', 'G3已跳过', 'G4已关闭',
     ]);
     expect(cards[1].textContent).toContain('导入态跳过');
     expect(cards[2].textContent).toContain('pipeline 关闭');
@@ -245,7 +265,7 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const cards = [...container!.querySelectorAll<HTMLElement>('.quality-card')];
     const consistency = cards.find((card) => card.getAttribute('aria-label') === '一致性检查')!;
     expect(consistency.textContent).toContain('1 条冲突');
-    expect(consistency.textContent).toContain('已检查分配 3');
+    expect(consistency.textContent).toContain('本次检查 3 条规则');
     expect(consistency.textContent).toContain('双派给两人');
     expect(consistency.textContent).toContain('备注一');
 
@@ -260,14 +280,19 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const isolated = cards.find((card) => card.getAttribute('aria-label') === '孤立个体')!;
     expect(isolated.querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
 
+    // #641 P1-9：问题清单按「未覆盖 / 闸门失败 / 孤立个体 / 未锚定」分组
+    const groups = [...container!.querySelectorAll('.quality-issue-group')];
+    expect(groups.map((group) => group.querySelector('h4')?.textContent?.replace(/\s*\d+$/, '').trim()))
+      .toEqual(['未覆盖', '闸门失败', '孤立个体', '未锚定']);
     const issueRows = [...container!.querySelectorAll('.quality-issue-row')];
     expect(issueRows.map((row) => row.querySelector('.quality-issue-type')?.textContent)).toEqual([
-      '一致性冲突', 'CQ 未覆盖', 'CQ 锚点未对上', '孤立个体',
+      'CQ 未覆盖', '一致性冲突', '孤立个体', 'CQ 锚点未对上',
     ]);
-    expect(issueRows[0].querySelector('a')?.getAttribute('href')).toContain('#/ontology/graph?focus=');
-    expect(issueRows[1].querySelector('a')?.getAttribute('href')).toBe('#/cq');
-    expect(issueRows[3].textContent).toContain('ind_orphan');
-    expect(issueRows[3].querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
+    expect(issueRows[0].querySelector('a')?.getAttribute('href')).toBe('#/cq');
+    expect(issueRows[1].querySelector('a')?.getAttribute('href')).toContain('#/ontology/graph?focus=');
+    expect(issueRows[2].textContent).toContain('ind_orphan');
+    expect(issueRows[2].querySelector('a')?.getAttribute('href')).toBe('#/ontology/graph?focus=ind_orphan');
+    expect(issueRows[3].querySelector('a')?.getAttribute('href')).toBe('#/cq');
   });
 
   it('R 编号锚点定位并展开对应规则文件详情', async () => {
@@ -310,7 +335,7 @@ describe('本体 › 质量（#637 第一期接线）', () => {
       expect(blobs).toHaveLength(1);
       const mdText = await blobs[0].text();
       expect(mdText).toContain('# 质量与门禁报告 · 智能体任务领域');
-      expect(mdText).toContain('G1 DL 格式：已接通');
+      expect(mdText).toContain('G1 DL 格式：已接入');
       expect(mdText).toContain('G3 物化冒烟：已跳过（导入态跳过）');
       expect(mdText).toContain('G4 SHACL 形状：已关闭（pipeline 关闭）');
       expect(mdText).toContain('一致性检查：1 条冲突');
@@ -389,13 +414,107 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     renderQuality(guide);
     await flush();
 
-    const gateSection = container!.querySelector('section[aria-label="四闸接通状态"]')!;
-    expect(gateSection.textContent).toContain('当前领域未提供闸门信息');
+    const gateSection = container!.querySelector('section[aria-label="四闸接入状态"]')!;
+    expect(gateSection.textContent).toContain('当前领域未提供闸门接入信息');
     expect(gateSection.querySelector('.value-or-unknown')?.textContent).toBe('—');
     expect(gateSection.textContent).not.toContain('G1');
     const isolated = [...container!.querySelectorAll<HTMLElement>('.quality-card')]
       .find((card) => card.getAttribute('aria-label') === '孤立个体')!;
     expect(isolated.textContent).toContain('状态未知');
     expect(isolated.querySelector('.value-or-unknown')?.textContent).toBe('—');
+  });
+
+  it('#641 P1-9 运行检查后显示通过 / 失败与上次运行时间，未运行时不显示', async () => {
+    stubQualityCalls({ clean: true });
+    const cleanGuide: DomainGuide = {
+      ...GUIDE,
+      runtime: { ...GUIDE.runtime, isolated_individuals: { count: 0, individuals: [] } },
+    };
+    renderQuality(cleanGuide);
+    await flush();
+    expect(container!.querySelector('.quality-run-result')).toBeNull();
+
+    const run = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '运行检查')!;
+    await act(async () => { run.click(); });
+    await flush();
+    const pass = container!.querySelector('.quality-run-result')!;
+    expect(pass.textContent).toContain('通过');
+    expect(pass.textContent).toContain('上次运行');
+    expect(pass.classList.contains('is-pass')).toBe(true);
+
+    // 清理后再运行一次：冲突出现 → 失败
+    vi.unstubAllGlobals();
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+    const runFail = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '运行检查')!;
+    await act(async () => { runFail.click(); });
+    await flush();
+    const fail = container!.querySelector('.quality-run-result')!;
+    expect(fail.textContent).toContain('失败');
+    expect(fail.classList.contains('is-fail')).toBe(true);
+  });
+
+  it('#641 P1-9 已接入状态灰显，不是绿色通过', async () => {
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+    const status = container!.querySelector('.quality-gate-status.is-verified')!;
+    expect(status.textContent).toBe('已接入');
+    expect(status.closest('.quality-gate-card')?.getAttribute('data-status')).toBe('verified');
+  });
+
+  it('#641 P1-9 忽略问题必须填理由，刷新后保留并可恢复显示', async () => {
+    window.localStorage.clear();
+    stubQualityCalls();
+    renderQuality();
+    await flush();
+
+    const row = container!.querySelectorAll('.quality-issue-row')[0];
+    const ignore = [...row.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '忽略并记录理由')!;
+    await act(async () => { ignore.click(); });
+    const input = row.querySelector<HTMLInputElement>('input[aria-label="忽略理由"]')!;
+    const confirm = [...row.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '确认忽略')!;
+    expect(confirm.disabled).toBe(true);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(input, '资质项暂不出题');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { confirm.click(); });
+    await flush();
+
+    expect([...container!.querySelectorAll('.quality-issue-type')]
+      .some((node) => node.textContent === 'CQ 未覆盖')).toBe(false);
+    const details = container!.querySelector('details.quality-ignored')!;
+    expect(details.textContent).toContain('已忽略 1 条');
+    expect(details.textContent).toContain('资质项暂不出题');
+    expect(window.localStorage.getItem('oa.quality.ignored.v1')).toContain('资质项暂不出题');
+
+    const restore = [...details.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '恢复显示')!;
+    await act(async () => { restore.click(); });
+    await flush();
+    expect([...container!.querySelectorAll('.quality-issue-type')]
+      .some((node) => node.textContent === 'CQ 未覆盖')).toBe(true);
+    expect(container!.querySelector('details.quality-ignored')).toBeNull();
+  });
+
+  it('#641 P1-9 批量生成 CQ 题目走 CQ 请求接口并提示去题目页', async () => {
+    const calls = stubQualityCalls();
+    renderQuality();
+    await flush();
+    const bulk = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '批量生成 CQ 题目')!;
+    await act(async () => { bulk.click(); });
+    await flush();
+    const req = calls.find((call) => call.url.endsWith('/api/domains/current/cq/cases/request'));
+    expect(req?.method).toBe('POST');
+    expect(container!.querySelector('.quality-notice')?.textContent)
+      .toContain('CQ › 题目');
   });
 });

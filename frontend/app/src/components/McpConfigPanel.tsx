@@ -3,6 +3,7 @@ import CopyBlock, { pretty } from './CopyBlock';
 import AsyncSection from './AsyncSection';
 import AgentsPage from './AgentsPage';
 import { resolveDomainDisplayName } from '../lib/routes';
+import { displayDomain, mcpSyncReason } from '../lib/format';
 
 interface Props {
   guide: DomainGuide | null;
@@ -41,6 +42,7 @@ export default function McpConfigPanel({
   domainName,
 }: Props) {
   const displayName = domainName || resolveDomainDisplayName(guide, null);
+  const domainWithId = guide ? displayDomain(guide.domain, displayName) : displayName;
 
   if (!guide) {
     return (
@@ -94,11 +96,11 @@ export default function McpConfigPanel({
           <div>
             <h3>当前领域接上智能体（唯一配置入口）</h3>
             <p className="guide-muted">
-              {displayName} · {imported ? '导入的本体' : generic ? '通用模式' : '领域模式'} · 端点主机已按当前访问地址替换
+              {domainWithId} · {imported ? '导入的本体' : generic ? '通用模式' : '领域模式'} · 端点主机已按当前访问地址替换
             </p>
           </div>
-          <span className="mcp-config-domain" title={`当前领域：${displayName}`}>
-            <code>{mcp.domain}</code>
+          <span className="mcp-config-domain" title={`当前领域：${displayDomain(mcp.domain, displayName)}`}>
+            <code>{displayDomain(mcp.domain, displayName)}</code>
           </span>
         </header>
 
@@ -117,11 +119,11 @@ export default function McpConfigPanel({
 
         {mcpSync?.running ? (
           <p className={mcpSync.synced ? 'guide-muted mcp-sync-line' : 'guide-muted mcp-warn-text mcp-sync-line'}>
-            MCP 当前领域：<b>{mcpSync.mcp_domain || '未知'}</b>
+            MCP 当前领域：<b>{mcpSync.mcp_domain ? displayDomain(mcpSync.mcp_domain, mcpSync.mcp_domain === guide.domain ? displayName : undefined) : '未知'}</b>
             {' · '}工具 {mcpSync.tools ?? '—'} 个（领域专属 {mcpSync.domain_tools ?? 0} 个）
             {mcpSync.synced
               ? ' · 与页面一致'
-              : ` · 与页面不一致（页面为 ${mcpSync.api_domain}）`}
+              : ` · ${mcpSyncReason(mcpSync, (id) => displayDomain(id, id === guide.domain ? displayName : undefined))}`}
             {mcpSync.degraded && (
               <span className="mcp-warn-text">
                 {' '}· 已降级启动（{mcpSync.degraded_reason || '当前没有导入态本体'}）

@@ -567,10 +567,15 @@ describe('概览（#637，由 #632 首页改写）', () => {
     await renderHome();
 
     expect(container!.querySelector('.home-page')).toBeTruthy();
+    const status = container!.querySelector('.home-status')!;
+    expect(status.querySelector('.home-period-note')?.textContent).toBe('第 1 期 5 项');
+    expect(status.querySelectorAll('.home-badge')).toHaveLength(5);
     const table = container!.querySelector('.home-map-table')!;
     expect(table.querySelectorAll('thead th').length).toBe(6);
-    const cards = [...container!.querySelectorAll('.home-map-card')];
+    expect(table.querySelectorAll('colgroup col')).toHaveLength(6);
+    const cards = [...container!.querySelectorAll('.home-map-row')];
     expect(cards).toHaveLength(6);
+    expect(container!.querySelectorAll('tr.home-map-card')).toHaveLength(0);
     expect(cards.map((card) => card.querySelector('th a')?.textContent)).toEqual(
       CARD_SEEDS.map(([, name]) => name),
     );
@@ -581,7 +586,7 @@ describe('概览（#637，由 #632 首页改写）', () => {
       expect(card.textContent).toContain('智能体职责');
     }
     const qualityRow = cards.find((card) => card.getAttribute('data-category') === 'quality')!;
-    expect(qualityRow.textContent).toContain('已接通 · 未验历史');
+    expect(qualityRow.textContent).toContain('已接入 · 未验历史');
     const serviceRow = cards.find((card) => card.getAttribute('data-category') === 'service')!;
     expect(serviceRow.textContent).toContain('12 个工具');
     const materialsRow = cards.find((card) => card.getAttribute('data-category') === 'materials')!;
@@ -733,7 +738,7 @@ describe('智能体名册（#632）', () => {
     // 主指标统一两格 + 第三格按岗位动态选；数据面未接入显示「—」
     const agentMetrics = [...visible[0].querySelectorAll('.agents-metric')];
     expect(agentMetrics.map((item) => item.querySelector('dt')?.textContent))
-      .toEqual(['最近落账', '留痕总数', '回归通过率']);
+      .toEqual(['最近记录', '留痕总数', '回归通过率']);
     expect(agentMetrics[2].textContent).toContain('—');
     expect(agentMetrics[2].classList.contains('unavailable')).toBe(true);
     expect(visible[0].querySelector('.agents-role-badge')?.textContent)
@@ -742,20 +747,31 @@ describe('智能体名册（#632）', () => {
 
     // 摘要与人类留痕
     const summary = container!.querySelector('.agents-summary')!.textContent ?? '';
-    expect(summary).toContain('2026-12-16 08:00');
+    expect(summary).toMatch(/12-16 \d{2}:\d{2}/);
     expect(summary).toContain('14');
     expect(summary).toContain('25.0%');
     expect(summary).toContain('人类留痕');
     expect(summary).toContain('AU');
-    // 名册定位说明在页头：只读投影、不是权限系统、不托管进程
-    expect(container!.querySelector('.agents-lead')?.textContent).toContain('名册不是权限系统');
+    // 页头只保留一句定位；设计说明收进「?」浮层
+    expect(container!.querySelector('.agents-lead')?.textContent).toContain('这里看谁在用');
+    expect(container!.querySelector('.agents-lead')?.textContent).not.toContain('名册不是权限系统');
+    expect(container!.querySelector('.agents-help')?.textContent).toContain('名册不是权限系统');
 
-    // 七席岗位视角：AU 没有智能体卡、标记不可委托
+    // 七席岗位视角：AU 没有智能体卡、标记不可委托；岗位卡给出业务文案与目标页
     const roleItems = [...container!.querySelectorAll('.agents-role-item')];
     expect(roleItems).toHaveLength(7);
     const au = roleItems.find((item) => item.getAttribute('data-role-code') === 'AU')!;
     expect(au.classList.contains('non-delegable')).toBe(true);
     expect(au.textContent).toContain('无智能体卡 · 不可委托');
+    const ad = roleItems.find((item) => item.getAttribute('data-role-code') === 'AD')!;
+    expect(ad.textContent).toContain('去质量检查');
+    expect(ad.textContent).toContain('目标页：质量检查');
+    const evidence = roleItems.find((item) => item.getAttribute('data-role-code') === 'zhengjuguan')!;
+    expect(evidence.textContent).toContain('去原料评分');
+    expect(evidence.textContent).toContain('目标页：原料审核');
+    const guanjia = roleItems.find((item) => item.getAttribute('data-role-code') === 'guanjia')!;
+    expect(guanjia.textContent).toContain('当前登记：');
+    expect(guanjia.textContent).toContain('最近操作：');
   });
 
   it('human / CLI / 测试残留默认归并，展开与收起仅视图层且记忆到 localStorage', async () => {

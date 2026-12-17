@@ -998,7 +998,7 @@ describe('资料页（#622）', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const state = stubMaterials();
     await renderPage('#materials');
-    await act(async () => { buttonByText('抽取提示词').click(); });
+    await act(async () => { buttonByText('提取提示词').click(); });
     await flush();
 
     const dialog = container!.querySelector<HTMLElement>('[role="dialog"][aria-label="抽取提示词配置"]')!;

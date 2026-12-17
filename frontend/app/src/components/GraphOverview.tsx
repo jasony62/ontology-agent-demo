@@ -137,7 +137,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
                     </>
                   )
                 ) : (
-                  <> 原因与下一步见「当前领域」页的说明，不必重复导入。</>
+                  <> 原因与下一步见「本体 › 说明」的说明，不必重复导入。</>
                 )}
               </>
             )}
@@ -158,7 +158,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
         )}
 
         <p className="overview-next">
-          <a href="#guide">去「当前领域」页</a> 看这份本体能问什么、怎么接进去。
+          <a href="#/ontology/guide">去「本体 › 说明」</a> 看这份本体能问什么、怎么接进去。
         </p>
       </section>
 
@@ -175,12 +175,12 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
               <span className="num">{stats.triples_materialized}</span>
             </div>
             <div className="overview-stat">
-              <span className="label">推理新增</span>
+              <span className="label">推理新增三元组</span>
               <span className="num inferred">{stats.inferred_added}</span>
             </div>
             <p className="overview-legend-note">
               三元组口径：{stats.triples_asserted} + {stats.inferred_added} = {stats.triples_materialized}；
-              推理新增在画布上表现为 {inferredEdges} 条连线（类型 / 父子类骨架折叠进节点）。
+              画布上的「推理新增边」是 {inferredEdges} 条连线（画布连线数，与三元组的 {stats.inferred_added} 不同口径；类型 / 父子类骨架折叠进节点）。
             </p>
           </div>
         ) : (
@@ -205,7 +205,7 @@ export default function GraphOverview({ focus, onToggleFocus }: Props) {
           </div>
         </div>
         <p className="overview-legend-note">
-          「连线」是本体图断言连线（含结构边）；「推理全貌」会再叠加 {inferredEdges} 条推理新增连线。
+          「连线」是本体图断言连线（含结构边）；「推理全貌」会再叠加 {inferredEdges} 条推理新增边（画布连线数，与三元组不同单位）。
         </p>
       </section>
 

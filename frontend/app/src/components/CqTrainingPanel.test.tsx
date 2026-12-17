@@ -104,6 +104,12 @@ function stubFetch(
         json: async () => ({ ok: true, action: { action_id: 'a2', action: 'generate_cases' } }),
       } as unknown as Response;
     }
+    if (url.includes('/cq/actions/') && url.endsWith('/complete') && method === 'POST') {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ ok: true, event: { action_id: 'a1', status: 'cancelled' } }),
+      } as unknown as Response;
+    }
     if (url.includes('/cq/cases/Q1/events')) {
       return {
         ok: true, status: 200,
@@ -406,13 +412,13 @@ describe('训练现场（#198 / #203）', () => {
     expect(container!.textContent).toContain('回答已记录 #Q1');
   });
 
-  it('没有进行中的轮次时，授权条写明「当前未开轮」', async () => {
+  it('没有进行中的轮次时，授权条写明「当前未发起新一轮」', async () => {
     stubFetch({ ...RESUME, current_round: '' });
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
     const bar = container!.querySelector('.cq-round-authorize')!;
-    expect(bar.textContent).toContain('本次授权（当前未开轮）');
+    expect(bar.textContent).toContain('本次授权（当前未发起新一轮）');
     expect(bar.textContent).not.toContain('本轮授权');
   });
 
@@ -850,10 +856,83 @@ describe('训练现场（#198 / #203）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('智能体待办 1 项');
     expect(text).toContain('生成候选题');
+    // #641 P1-11：等待条改日期 + 相对时间，不再显示「已等待 743 小时」
+    const waiting = container!.querySelector('.cq-waiting')!;
+    expect(waiting.textContent).toMatch(/请求于 \d{2}-\d{2} \d{2}:\d{2} · /);
+    expect(waiting.textContent).not.toContain('已等待');
+    expect(waiting.textContent).not.toContain('+00:00');
     // 有待裁定时首屏先给活，「流程正常」让位（没有待办时仍然显示）
     expect(text).not.toContain('流程正常 · 熔断未触发');
     // 0 值统计弱化，不与真实数据同权重
     expect(container!.querySelectorAll('.cq-training-stat.zero').length).toBeGreaterThan(0);
+
+    // 「取消请求」沿用现有处置完成接口，状态为 cancelled
+    const cancel = [...waiting.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '取消请求')!;
+    expect(cancel).toBeTruthy();
+    await act(async () => { cancel.click(); });
+    await flush();
+    const completeCall = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      String(url).includes('/cq/actions/a1/complete') && String(init?.method) === 'POST');
+    expect(completeCall).toBeTruthy();
+    expect(JSON.parse(String((completeCall![1] as RequestInit).body)).status).toBe('cancelled');
+    expect(container!.textContent).toContain('已取消这次请求');
+  });
+
+  it('#641 P1-11 题卡拆分「历史是否通过」与「本轮是否可交付」，不再共用一个「还差」', async () => {
+    const failedCase = {
+      ...RESUME.lifecycle!.cases[0],
+      case_id: 'Q5', short_id: 'Q5', cq: '历史未通过且本轮不可交付的题',
+      stage: 'regression', stage_label: '回归未通过',
+      pending_decision: null, latest_decision: null, decisions: [],
+      last_run: { state: 'fail', ran_at: '2026-11-16T00:25:48+00:00' },
+      graduated: false, missing: ['assertion'],
+    };
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [], resolved_decisions: [],
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: [failedCase],
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          stages: { ...RESUME.lifecycle!.summary.stages, pending: 0, resolved: 0, regression: 1 },
+          pending_questions: 0, resolved_questions: 0,
+          decision_counts: { pending: 0, followup: 0, resolved: 0 },
+        },
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const card = container!.querySelector('.cq-case-card')!;
+    expect(card.textContent).not.toContain('还差：');
+    const history = card.querySelector('.cq-case-outcome-history')!;
+    expect(history.textContent).toContain('历史是否通过');
+    expect(history.textContent).toContain('回归未通过');
+    expect(history.textContent).toMatch(/\d{2}-\d{2} \d{2}:\d{2}/);
+    const delivery = card.querySelector('.cq-case-outcome-delivery')!;
+    expect(delivery.textContent).toContain('本轮是否可交付');
+    expect(delivery.textContent).toContain('暂不可交付');
+  });
+
+  it('#641 P1-11 回归通过率分母为 0 时显示「—」而不是 0%', async () => {
+    stubFetch({
+      ...RESUME,
+      summary: { ...RESUME.summary, total: 0, coverage_real: 0.5 },
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        summary: { ...RESUME.lifecycle!.summary, questions: 0 },
+        cases: [],
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+
+    const stat = container!.querySelector('.cq-training-stat')!;
+    expect(stat.textContent).toContain('回归通过率');
+    expect(stat.querySelector('b')?.textContent).toBe('—');
+    expect(stat.textContent).not.toContain('0%');
   });
 
   it('现场读取失败时有可见错误与重试（#271）', async () => {

@@ -80,6 +80,8 @@ export function buildInferenceNotice(
   const totalEdges = assertedEdges + inferredEdges;
   const currentViewEdges = typeof visibleEdges === 'number' ? visibleEdges : totalEdges;
   const canExecute = mat.inferred?.edges.filter((e) => e.label === 'can_execute').length ?? 0;
+  const collapsedEdges = Math.max(0, totalEdges - currentViewEdges);
+  const collapsedClause = collapsedEdges > 0 ? `，折叠 ${collapsedEdges} 条骨架边` : '';
   const domainClauseA = !generic && canExecute > 0 ? `，其中 ${canExecute} 条是「谁能做这个任务」` : '';
   const domainClauseB = !generic && canExecute > 0 ? `（${canExecute} 条「谁能做这个任务」）` : '';
   // #650 P1-2：全量（声明 + 推理）与「当前视图」是两套口径——前者按图数据全集计，
@@ -93,7 +95,7 @@ export function buildInferenceNotice(
 
   if (viewMode === 'materialized') {
     return {
-      lead: `全量 ${totalEdges}（声明 ${assertedEdges} + 推理 ${inferredEdges}）· 当前视图 ${currentViewEdges}（去重，部分骨架折叠进节点）${domainClauseA}。`,
+      lead: `全量 ${totalEdges}（声明 ${assertedEdges} + 推理 ${inferredEdges}）· 当前视图 ${currentViewEdges}${collapsedClause}${domainClauseA}。`,
       action: '绿色虚线是推理新增，点它或「看一条推理依据」查前提链。',
       detail,
     };

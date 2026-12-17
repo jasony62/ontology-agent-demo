@@ -736,7 +736,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-wrap--hidden')).toBeTruthy();
     expect(footerSource()).toBe('自动 · 表格总览');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 3 · 可见边 0（去重边） · 聚合簇 0');
+      .toContain('可见节点 3 · 可见边 0（去重边）');
 
     const nodeRows = () => [...container!.querySelectorAll<HTMLTableRowElement>(
       '.graph-table-overview section[aria-label="节点表"] tbody tr',
@@ -826,7 +826,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(crumb.textContent).toContain('返回总览');
     expect(crumb.textContent).toContain('展开：组0');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 7 · 可见边 1（去重边） · 聚合簇 0');
+      .toContain('可见节点 7 · 可见边 1（去重边）');
 
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
@@ -915,7 +915,7 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-cluster-breadcrumb')!.textContent)
       .toContain('展开：未分组个体');
     expect(container!.querySelector('.graph-layout-counts')!.textContent)
-      .toContain('可见节点 1 · 可见边 0（去重边） · 聚合簇 0');
+      .toContain('可见节点 1 · 可见边 0（去重边）');
 
     act(() => {
       container!.querySelector<HTMLButtonElement>('.graph-cluster-return')!.click();
@@ -1073,4 +1073,16 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(panel.textContent).toContain('标签密度');
     expect(panel.textContent).toContain('恢复默认值');
   });
+  it('图谱页首屏提供常驻图例速览（类 / 个体 / 断言 / 结构 / 推理新增），且不混入 role=status', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const legend = container!.querySelector('.graph-layout-legend')!;
+    expect(legend.textContent).toContain('类');
+    expect(legend.textContent).toContain('个体（按分组着色）');
+    expect(legend.textContent).toContain('断言');
+    expect(legend.textContent).toContain('结构');
+    expect(legend.textContent).toContain('推理新增');
+    const footerStatus = container!.querySelector('.graph-layout-footer[role="status"]')!;
+    expect(footerStatus.contains(legend)).toBe(false);
+  });
+
 });

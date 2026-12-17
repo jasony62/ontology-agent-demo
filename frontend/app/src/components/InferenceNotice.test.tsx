@@ -74,7 +74,7 @@ describe('推理提示横幅（#55）', () => {
   it('默认渲染文案 A，数字来自 store 数据而非常量', () => {
     render();
     const text = bannerText();
-    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86（去重，部分骨架折叠进节点）');
+    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86');
     expect(text).toContain('其中 10 条是「谁能做这个任务」');
     // #650 P1-2：口径说明 ? 浮层与当前视图上报
     expect(container!.querySelector('.inference-banner-lead .cq-help')).toBeTruthy();
@@ -86,7 +86,7 @@ describe('推理提示横幅（#55）', () => {
     useAppStore.setState({ graphVisibleEdges: 48 });
     render();
     const text = bannerText()!;
-    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48（去重，部分骨架折叠进节点）');
+    expect(text).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48，折叠 38 条骨架边');
     expect(container!.querySelector('.inference-banner-lead .cq-help')?.getAttribute('aria-label'))
       .toContain('当前视图 48 条');
   });

@@ -35,7 +35,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     const text = buildInferenceNotice(snapshotWith(10), 'materialized')!;
 
     // #650 P1-2：全量与当前视图并列可解释，不抹掉任一真实数字
-    expect(text.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86（去重，部分骨架折叠进节点）');
+    expect(text.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 86');
     expect(text.lead).toContain('其中 10 条是「谁能做这个任务」');
     expect(text.action).toContain('点它或「看一条推理依据」查前提链');
     // 三元组与连线的口径差不占正文，收进悬浮提示（#131）
@@ -46,7 +46,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
 
   it('全量 vs 当前视图：可见边数由画布上报，缺省时回退为总边数', () => {
     const withVisible = buildInferenceNotice(snapshotWith(10), 'materialized', false, 48)!;
-    expect(withVisible.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48（去重，部分骨架折叠进节点）');
+    expect(withVisible.lead).toContain('全量 86（声明 64 + 推理 22）· 当前视图 48，折叠 38 条骨架边');
     expect(withVisible.detail).toContain('当前视图 48 条');
 
     const fallback = buildInferenceNotice(snapshotWith(10), 'materialized', false, null)!;
@@ -75,7 +75,7 @@ describe('buildInferenceNotice：计数全部来自数据，禁止常量', () =>
     other.stats = { triples_asserted: 100, triples_materialized: 180, inferred_added: 80 };
 
     const a = buildInferenceNotice(other, 'materialized')!;
-    expect(a.lead).toContain('全量 38（声明 31 + 推理 7）· 当前视图 38（去重，部分骨架折叠进节点）');
+    expect(a.lead).toContain('全量 38（声明 31 + 推理 7）· 当前视图 38');
     // 没有 can_execute 边（如 fault_diag）→ 不出现领域句，也不出现 0 条的空话
     expect(a.lead).not.toContain('谁能做这个任务');
     expect(a.detail).toContain('80 个推理三元组');

@@ -129,6 +129,9 @@ export { prefSeparation };
  * 折叠类型 / 父子类骨架边，显示业务边与推理边，节点标签保持 Top12，避免首屏被 137 条边糊满。
  * 三态视图与「全部标签」「结构边 / 业务边 / 推理边」开关全部保留，随时可改回。
  */
+/** 节点标签在屏幕上的最小可读字号（px）；fit 缩小后按 1/zoom 补偿 model 字号 */
+const MIN_NODE_LABEL_PX = 11;
+
 const STRUCTURE_FIRST_PRESET = {
   showAllLabels: false,
   labelDensity: 12,
@@ -511,7 +514,6 @@ export function buildStylesheet(
 
 function baseElements(
   snapshot: GraphSnapshot,
-  viewMode: GraphViewMode,
   groupView: GroupView,
   issueLevels: Record<string, 'blocker' | 'required'> | undefined,
   profile: GraphLayoutProfile | null,
@@ -535,11 +537,11 @@ function baseElements(
         layer,
         group: node.group,
         label: `${node.label}${issue ? ' ⚠' : ''}`,
-        color: node.inferred && viewMode === 'diff'
-          ? INFERRED_COLOR
-          : node.type === 'class'
-            ? CLASS_COLOR
-            : groupView.colorOf.get(node.id) ?? INDIVIDUAL_COLOR,
+        // 节点色始终只表示所属分组（图例契约）：推理新增由绿色虚线描边（node.inferred）
+        // 与绿色虚线边表达，不再在 diff 视图里覆盖成统一推理绿。
+        color: node.type === 'class'
+          ? CLASS_COLOR
+          : groupView.colorOf.get(node.id) ?? INDIVIDUAL_COLOR,
       },
       classes: classes || undefined,
     });
@@ -817,8 +819,37 @@ export default function GraphView({
       || a.localeCompare(b)
     ));
     const limit = Math.max(0, Math.min(showAllLabels ? sorted.length : labelDensity, sorted.length));
+    // 语义分层 / 分栏布局：默认标签不只取全局度数 TopN，先保证每一层 / 每一列有
+    // 至少 2 个关键节点带名（避免某一整栏全是无名点），剩余名额再按全局度数补齐。
+    if (styleProfile?.layers?.length && !showAllLabels) {
+      const layerOf = new Map<string, string>();
+      for (const node of snapshot.nodes) {
+        const id = norm((node.id ?? '').trim());
+        if (!id) continue;
+        layerOf.set(id, matchLayerKey(styleProfile, { types: node.types, kind: node.type, group: node.group }));
+      }
+      const perLayer = Math.max(2, Math.ceil(limit / Math.max(1, styleProfile.layers.length)));
+      const picked: string[] = [];
+      const pickedSet = new Set<string>();
+      for (const layer of styleProfile.layers) {
+        const inLayer = sorted.filter((id) => layerOf.get(id) === layer.key);
+        for (const id of inLayer.slice(0, perLayer)) {
+          if (picked.length >= limit) break;
+          if (pickedSet.has(id)) continue;
+          picked.push(id);
+          pickedSet.add(id);
+        }
+      }
+      for (const id of sorted) {
+        if (picked.length >= limit) break;
+        if (pickedSet.has(id)) continue;
+        picked.push(id);
+        pickedSet.add(id);
+      }
+      return picked;
+    }
     return sorted.slice(0, limit);
-  }, [asserted, inferred, labelDensity, showAllLabels]);
+  }, [asserted, inferred, labelDensity, showAllLabels, styleProfile, snapshot]);
 
   const predicateOptions = useMemo(() => {
     const labels = new Set<string>();
@@ -841,9 +872,24 @@ export default function GraphView({
   const predicateRef = useRef('');
   predicateRef.current = predicate;
 
+  // 标签字号下限：Cytoscape 的 font-size 随 zoom 缩放，整图 fit 后 11px 只剩数像素。
+  // 低于 MIN_NODE_LABEL_PX 时按 1/zoom 补偿 model 字号，保证屏幕渲染字号不低于 11px。
+  const labelFontModelRef = useRef(prefs.fontSize);
+  const syncLabelFontSize = (cy: Core, zoomValue?: number) => {
+    const zoom = zoomValue ?? (typeof cy.zoom === 'function' ? cy.zoom() : 1);
+    const base = prefsRef.current.fontSize;
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const modelSize = Math.max(base, MIN_NODE_LABEL_PX / Math.max(safeZoom, 0.2));
+    if (Math.abs(labelFontModelRef.current - modelSize) < 0.05) return;
+    labelFontModelRef.current = modelSize;
+    cy.style().selector('node').style({ 'font-size': modelSize }).update();
+  };
+
   const syncNodeLabels = () => {
     const cy = cyRef.current;
     if (!cy) return;
+    const currentZoom = typeof cy.zoom === 'function' ? cy.zoom() : 1;
+    syncLabelFontSize(cy, currentZoom);
     if (showAllLabelsRef.current) {
       cy.nodes().forEach((node) => { node.toggleClass('show-label', true); });
       return;
@@ -927,8 +973,8 @@ export default function GraphView({
     };
     if (layout.presentation === 'semantic-layers' && layout.profile) {
       applySemanticLayersLayout(cy, layout.profile);
-      syncNodeLabels();
       fitWithProfile(cy, layout.profile);
+      syncNodeLabels();
       return;
     }
     if (layout.presentation === 'hierarchy') {
@@ -937,16 +983,16 @@ export default function GraphView({
         direction: layout.profile?.hierarchy?.direction ?? 'down',
         sinkAtTop: layout.profile?.hierarchy?.sinkAtTop ?? true,
       });
-      syncNodeLabels();
       fitWithProfile(cy, fitProfile);
+      syncNodeLabels();
       return;
     }
     if (layout.presentation === 'ego-focus' && layout.ego) {
       const width = Math.max(cy.width(), 320);
       const height = Math.max(cy.height(), 320);
       applyNodePositions(cy, egoPositions(snapshot, layout.ego, width, height));
-      syncNodeLabels();
       fitWithProfile(cy, fitProfile);
+      syncNodeLabels();
       return;
     }
     if (layout.presentation === 'cluster-overview' && layout.clusters) {
@@ -956,16 +1002,16 @@ export default function GraphView({
           const width = Math.max(cy.width(), 320);
           const height = Math.max(cy.height(), 320);
           applyNodePositions(cy, clusterExpandedPositions(snapshot, expansion, width, height));
-          syncNodeLabels();
           fitWithProfile(cy, fitProfile);
+          syncNodeLabels();
           return;
         }
       }
       const width = Math.max(cy.width(), 320);
       const height = Math.max(cy.height(), 320);
       applyNodePositions(cy, clusterPositions(layout.clusters, width, height));
-      syncNodeLabels();
       fitWithProfile(cy, fitProfile);
+      syncNodeLabels();
     }
   };
 
@@ -1065,8 +1111,10 @@ export default function GraphView({
     const cy = cyRef.current;
     if (!cy) return;
     const v = prefs.fontSize;
+    labelFontModelRef.current = v;
     cy.style().selector('node').style({ 'font-size': v }).update();
     cy.style().selector('edge').style({ 'font-size': v }).update();
+    syncLabelFontSize(cy);
   }, [prefs.fontSize]);
 
   // 切换视图 / 领域后 profile 可能变化：重建样式表以切换分栏标签朝向与跨栏边透明度。
@@ -1086,6 +1134,7 @@ export default function GraphView({
       const zoom = cy.zoom();
       const narrow = cy.width() < 480;
       cy.nodes().toggleClass('zoom-far', zoom < 0.45 || narrow);
+      syncLabelFontSize(cy, zoom);
     };
     cy.on('zoom', apply);
     apply();
@@ -1164,7 +1213,7 @@ export default function GraphView({
       : null;
     const expandedId = expanded ? expanded.clusterId : null;
 
-    const base = baseElements(snapshot, viewMode, groupView, issueLevels, styleProfile);
+    const base = baseElements(snapshot, groupView, issueLevels, styleProfile);
     const elements: ElementDefinition[] = [];
     for (const el of base) {
       const isEdge = 'source' in (el.data as Record<string, unknown>);
@@ -1960,17 +2009,32 @@ export default function GraphView({
         aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素清单」逐一浏览`}
       />
       {/* #670：去重口径并入页脚，只保留这一处 role="status" 播报可见边计数 */}
-      <div className="graph-layout-footer" role="status">
-        <span className="graph-layout-source">{resolved.sourceLabel}</span>
-        <span
-          className="graph-layout-counts"
-          title={`当前显示 ${footerCounts.edges} 条（去重边）`}
-        >
-          可见节点 {footerCounts.nodes} · 可见边 {footerCounts.edges}（去重边） · 聚合簇 {footerCounts.clusters}
+      <div className="graph-layout-footer-row">
+        <span className="graph-layout-legend" aria-label="图例速览">
+          <span className="legend-key"><i className="legend-shape legend-shape--class" aria-hidden="true" /> 类</span>
+          <span className="legend-key"><i className="legend-shape legend-shape--individual" aria-hidden="true" /> 个体（按分组着色）</span>
+          <span className="legend-key"><i className="legend-line legend-line--asserted" aria-hidden="true" /> 断言</span>
+          <span className="legend-key"><i className="legend-line legend-line--structure" aria-hidden="true" /> 结构</span>
+          <span className="legend-key"><i className="legend-line legend-line--inferred" aria-hidden="true" /> 推理新增</span>
+          {styleProfile?.layers?.length && styleProfile.layers.length <= 4 && (
+            <span className="legend-key legend-key--layers">
+              分层：{styleProfile.layers.map((layer) => layer.label).join(' / ')}
+            </span>
+          )}
         </span>
-        {resolved.notice && (
-          <span className="graph-layout-notice">{resolved.notice}</span>
-        )}
+        <div className="graph-layout-footer" role="status">
+          <span className="graph-layout-source">{resolved.sourceLabel}</span>
+          <span
+            className="graph-layout-counts"
+            title={`当前显示 ${footerCounts.edges} 条（去重边）`}
+          >
+            可见节点 {footerCounts.nodes} · 可见边 {footerCounts.edges}（去重边）
+            {footerCounts.clusters > 0 ? ` · 聚合簇 ${footerCounts.clusters}` : ''}
+          </span>
+          {resolved.notice && (
+            <span className="graph-layout-notice">{resolved.notice}</span>
+          )}
+        </div>
       </div>
     </div>
   );

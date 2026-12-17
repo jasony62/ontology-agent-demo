@@ -42,6 +42,10 @@ export default function GraphOverview({ focus, onToggleFocus, layerLegend = [] }
   const individuals = graphData?.nodes.filter((n) => n.type === 'individual').length ?? 0;
   const edges = graphData?.edges.length ?? 0;
   const inferredEdges = materialized.inferred?.edges.length ?? 0;
+  const groupedMembers = new Set(groups.flatMap((g) => g.members ?? []));
+  const ungroupedCount = graphData?.nodes.filter(
+    (n) => n.type === 'individual' && !groupedMembers.has(n.id),
+  ).length ?? 0;
   // #646 P0-1：统一三元组口径。物化 stats 可能来自旧后端，缺字段时按
   // triples_source → triples_asserted 回落，保证页面仍能显示可对账的算式。
   const accountingCounts = stats ? {
@@ -103,6 +107,14 @@ export default function GraphOverview({ focus, onToggleFocus, layerLegend = [] }
               >
                 <span className="dot" style={{ background: INDIVIDUAL_COLOR }}></span> 个体（Individual）
               </button>
+            )}
+            {legend.length > 0 && ungroupedCount > 0 && (
+              <span
+                className="item"
+                title="未出现在 graph_groups 里的个体，使用中性灰蓝以区别于各分组"
+              >
+                <span className="dot" style={{ background: INDIVIDUAL_COLOR }}></span> 未分组（{ungroupedCount}）
+              </span>
             )}
           </div>
 

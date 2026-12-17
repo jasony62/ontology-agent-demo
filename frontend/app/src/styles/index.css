@@ -106,6 +106,8 @@ body {
 .header-primary:hover { background: var(--primary-hover); }
 .overflow-panel .overflow-group-label { display: block; padding: 5px 10px 2px; font-size: var(--fs-xs); color: var(--muted); font-weight: 600; }
 .overflow-panel .overflow-group-label:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 7px; }
+/* #653 A-1：导航组只在 ≤900px 显示；宽屏隐藏导航组时「本体文件」就是首个可见分组，不保留上边框 */
+.overflow-panel .overflow-group-label.menu-nav-first { margin-top: 0; border-top: 0; padding-top: 2px; }
 .app-header-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; min-width: 0; }
 .app-nav { display: flex; gap: 4px; flex: 0 0 auto; }
 /* 领域包切换器：深底浅字、与 .toolbar 的实心按钮区分——它切的是"当前上下文"，不是执行动作 */
@@ -217,6 +219,7 @@ body {
 /* 页头「更多」（≤1200px）与工具栏「更多」默认隐藏，由下方断点打开 */
 .header-more { display: block; }
 .graph-more { display: none; }
+.overflow-panel .menu-nav-label,
 .overflow-panel .menu-nav-item { display: none; }
 .graph-more-create { display: none; }
 /* #25：导入提示 */
@@ -564,12 +567,13 @@ textarea.source-editor {
 .method.put { background: #fff4e5; color: #b06000; }
 .method.patch { background: #f3e8fd; color: #7b3fa0; }
 .method.delete { background: #fce8e6; color: #c5221f; }
-.code-block { position: relative; background: #1e1e1e; border-radius: 8px; margin: 4px 0; }
-.code-block pre { margin: 0; padding: 8px 12px 12px; overflow: auto; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; color: #d4d4d4; }
+.code-block { position: relative; background: #1e1e1e; border-radius: 8px; margin: 4px 0; min-width: 0; max-width: 100%; }
+.code-block pre { margin: 0; padding: 8px 12px 12px; overflow: auto; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; color: #d4d4d4; }
 .code-block-head { display: flex; justify-content: flex-end; padding: 5px 6px 0; }
 .code-copy {
   background: rgba(255,255,255,.12); color: #e6e6e6;
   border: none; border-radius: 5px; font-size: 11px; padding: 3px 9px; cursor: pointer;
+  white-space: nowrap;
 }
 .code-copy:hover { background: rgba(255,255,255,.22); }
 .guide-notes { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: #44566b; line-height: 1.8; }
@@ -1552,7 +1556,11 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 @media (max-width: 900px) {
   .app-nav { display: none; }
-  .overflow-panel .menu-nav-item { display: block; }
+  /* #653 A-1：窄屏「更多」内呈现五对象入口，44px 触控高度、当前页高亮并由 aria-current 标记 */
+  .overflow-panel .menu-nav-label { display: block; }
+  .overflow-panel .menu-nav-item { display: flex; align-items: center; min-height: 44px; }
+  .overflow-panel .menu-nav-item.active { color: var(--primary); font-weight: 600; background: var(--primary-soft); }
+  .overflow-panel .overflow-group-label.menu-nav-first { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 7px; }
 }
 
 /* ============================================================
@@ -5009,4 +5017,52 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 @media (max-width: 560px) {
   .agents-role-grid { grid-template-columns: 1fr; }
+}
+
+/* ============================================================
+   #652 / #653 / #654 全量检查整改（写在文件末尾，确保覆盖早先同名规则）
+   ============================================================ */
+
+/* #654 B-3：启动失败横幅里的 ? 帮助 */
+.error-banner .cq-help { flex: 0 0 auto; margin-left: 6px; vertical-align: middle; }
+
+/* #654 B-4：问题清单错误态 + 重试 */
+.quality-issue-errors { display: flex; flex-direction: column; gap: 6px; }
+.quality-issue-errors .quality-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.quality-issue-errors .quality-error-retry { flex: 0 0 auto; white-space: nowrap; }
+
+/* #653 A-3：MCP 配置区输入方式保持单行，不把「立即同步」拆字 */
+.mcp-config-panel .btn,
+.mcp-config-panel .mcp-sync-action { white-space: nowrap; }
+
+/* #654 B-1：CQ 概览 KPI 在 ≤1200px 改 2×2（1440 保持四列） */
+@media (max-width: 1200px) {
+  .cq-overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* #654 B-6：四闸在 1024 / 768 均为 2×2，卡片不挤成 3+1 */
+  .quality-gates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* #653 A-3：MCP 双栏在 ≤1000px 改单列堆叠 */
+@media (max-width: 1000px) {
+  .guide-mcp-grid { grid-template-columns: minmax(0, 1fr); }
+  .guide-mcp-grid .guide-card { min-width: 0; }
+}
+
+/* #653 A-2：≤900px 编辑三栏纵向堆叠，不横向排开、不裁切 */
+@media (max-width: 900px) {
+  .editor-panel { overflow: visible; min-width: 0; }
+  .editor-body { flex-direction: column; flex-wrap: nowrap; gap: var(--sp-2); }
+  .ef-nav {
+    flex: 0 0 auto; width: 100%; min-width: 0; flex-direction: row;
+    overflow-x: auto; overflow-y: hidden; padding: 4px;
+  }
+  .ef-nav-item { width: auto; flex: 0 0 auto; white-space: nowrap; padding: 7px 10px; }
+  .ef-workspace {
+    flex: 0 0 auto; width: 100%; max-width: none; min-width: 0;
+    overflow-y: visible;
+  }
+  .editor-props-panel {
+    flex: 0 0 auto; width: 100%; flex-basis: auto; min-width: 0;
+    overflow-y: visible;
+  }
 }

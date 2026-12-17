@@ -70,7 +70,7 @@ export default function OntologyGuideView({
                 ? `${runtime.counts.triples} 三元组 · ${runtime.counts.classes} 类 · ${runtime.counts.individuals} 个体 · 推理新增 ${runtime.counts.inferred}`
                 : '—'}
             </li>
-            <li><b>怎么用：</b>在 02 区挑一道示例题试跑；变更能力只在 03 区声明，写操作走各自确认流程。</li>
+            <li><b>怎么用：</b>在「能问它什么」里挑一道示例题试跑；变更能力只在「能让它做什么」声明，写操作走各自确认流程。</li>
           </ul>
         </section>
       )}
@@ -92,12 +92,12 @@ export default function OntologyGuideView({
       />
       <section className="panel ontology-guide-pointers" aria-label="已迁移的章节">
         <p>
-          04 问「凭什么可信」与规则文件清单已移至{' '}
-          <a href="#/ontology/quality">本体 › 质量</a>；06 问运行态口径也在该页的口径说明抽屉。
+          质量结论、规则文件清单与运行态口径见{' '}
+          <a href="#/ontology/quality">本体 › 质量</a>。
         </p>
         <p>
-          05 问「怎么接进去」的完整 MCP 配置见{' '}
-          <a href="#/access/mcp">接入 › MCP 配置</a>（全站唯一一份配置文本，CQ 概览保留 cq_url 指针）。
+          当前领域的完整 MCP 配置见{' '}
+          <a href="#/access/mcp">接入 › MCP 配置</a>。
         </p>
       </section>
     </div>

@@ -120,6 +120,8 @@ export default function App() {
   const [mcpWarning, setMcpWarning] = useState<string | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);
   const [domainNote, setDomainNote] = useState<string | null>(null);
+  // #654 B-3：启动失败时，完整启动命令收进错误横幅的「?」详情，正文只说端口与结论。
+  const [startupHelp, setStartupHelp] = useState<string | null>(null);
 
   // #374：图谱页内的 SPARQL 查询与命中高亮（查询文本由用户输入，不预置示例）。
   // 状态挂在 App，便于说明 / 质量视图跨视图回填后切到图谱执行。
@@ -210,10 +212,12 @@ export default function App() {
     try {
       const health = await api.health();
       setBackendOk(true, health);
+      setStartupHelp(null);
     } catch (e) {
       setBackendOk(false);
-      setError(
-        `服务未启动：${e instanceof Error ? e.message : String(e)}\n请先启动推理 API（cd <项目根目录> && make run，或 uvicorn api.main:app --port 8000）。`,
+      setError('无法连接当前服务，请确认 8001 端口推理服务已启动');
+      setStartupHelp(
+        `完整启动命令：cd <项目根目录> && make run；或 .venv/bin/uvicorn api.main:app --host 127.0.0.1 --port 8001。连接错误：${e instanceof Error ? e.message : String(e)}`,
       );
       return;
     }
@@ -777,7 +781,26 @@ export default function App() {
             导入
           </button>
           <OverflowMenu id="header" className="header-more" title="更多动作">
-            <span className="overflow-group-label">本体文件</span>
+            {/* #653 A-1：窄屏主导航收进「更多」，复用同一份 PRIMARY_NAV，保留 aria-current 与键盘可达 */}
+            <span className="overflow-group-label menu-nav-label">页面导航</span>
+            {PRIMARY_NAV.map((item) => {
+              const active = primaryActive(item.object);
+              return (
+                <a
+                  key={`menu-nav-${item.object}`}
+                  href={item.href}
+                  className={`menu-nav-item${active ? ' active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    go(item.href);
+                  }}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
+            <span className="overflow-group-label menu-nav-first">本体文件</span>
             <button type="button" onClick={() => setImportOpen(true)}>导入</button>
             {ontologyMode === 'imported' && (
               <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>
@@ -823,7 +846,12 @@ export default function App() {
             </button>
           </div>
         )}
-        {error && <div className="error-banner" role="alert">{error}</div>}
+        {error && (
+          <div className="error-banner" role="alert">
+            <span className="error-banner-text">{error}</span>
+            {startupHelp && <HelpTip text={startupHelp} />}
+          </div>
+        )}
 
         {(route.name === 'overview' || route.name === 'capability') && renderOverview()}
 

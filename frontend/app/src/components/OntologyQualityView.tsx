@@ -289,6 +289,18 @@ export default function OntologyQualityView({
     persistIgnored(next);
   };
 
+  // #654 B-4：问题清单的数据源出错时只呈现错误态 + 重试，不把「检查失败」说成「没有问题」。
+  const issueErrors: Array<{ key: string; message: string; onRetry: () => void }> = [];
+  if (consistencyError) {
+    issueErrors.push({ key: 'consistency', message: consistencyError, onRetry: () => void loadConsistency() });
+  }
+  if (coverageError) {
+    issueErrors.push({ key: 'coverage', message: coverageError, onRetry: () => void loadCoverage() });
+  }
+  if (qualityError) {
+    issueErrors.push({ key: 'quality', message: qualityError, onRetry: () => void bulkGenerateCq() });
+  }
+
   const rules = guide?.runtime.rules ?? null;
   const ruleFiles = rules?.files ?? [];
   const gates = guide?.runtime.gates;
@@ -345,23 +357,24 @@ export default function OntologyQualityView({
 
   const conflictRows = Array.isArray(consistency?.conflicts) ? consistency.conflicts : [];
   const notes = Array.isArray(consistency?.notes) ? consistency.notes : [];
-  // #650 P0-2：一致性三态；绿色通过必须同时满足「本次真实运行过」+ 规则数 > 0。
+  // #650 P0-2：一致性三态；绿色通过必须同时满足「本次真实运行过」+ 有分配记录。
+  // #652：assignment_count 是已分配记录数，不是规则数；文案统一按「分配」口径。
   const assignmentCount = consistency?.assignment_count;
-  const rulesKnown = typeof assignmentCount === 'number' && assignmentCount > 0;
+  const hasAssignments = typeof assignmentCount === 'number' && assignmentCount > 0;
   const consistencyHasConflict = consistency?.consistent === false;
   const consistencyPass = Boolean(runResult?.ranAt)
     && consistency?.consistent === true
-    && rulesKnown;
+    && hasAssignments;
   const consistencyExportText = consistencyUnsupported
     ? '当前领域未提供一致性检查'
     : consistencyError
       ? consistencyError
       : consistencyHasConflict
-        ? `${conflictRows.length} 条冲突`
+        ? `${conflictRows.length} 条冲突${hasAssignments ? ` · 检查 ${assignmentCount} 条分配` : ''}`
         : consistencyPass
-          ? `未发现冲突 · 检查 ${assignmentCount} 条规则`
+          ? `已检查 ${assignmentCount} 条分配，未发现冲突`
           : assignmentCount === 0
-            ? '未判定 / 没有可检查规则'
+            ? '未判定 / 当前无分配记录，未执行合规冲突检查 / 状态未知'
             : '未判定 / 尚未运行检查';
   const accounting = tripleAccounting(counts);
 
@@ -480,9 +493,11 @@ export default function OntologyQualityView({
       `- CQ 覆盖：${coverage ? `覆盖 ${coverage.summary.mentioned}/${coverage.summary.elements} · 未覆盖 ${coverage.summary.uncovered}` : coverageError || '—'}`,
       '',
       '## 可定位问题',
-      ...(issues.length
-        ? issues.map((issue) => `- [${issue.type}] ${issue.subject}：${issue.summary}（${issue.action} ${issue.href}）`)
-        : ['- 当前没有可定位问题']),
+      ...(issueErrors.length
+        ? issueErrors.map((item) => `- 读取问题清单失败：${item.message}`)
+        : issues.length
+          ? issues.map((issue) => `- [${issue.type}] ${issue.subject}：${issue.summary}（${issue.action} ${issue.href}）`)
+          : ['- 当前没有可定位问题']),
       '',
       '## 最近审计',
       ...((audit ?? []).length
@@ -591,7 +606,7 @@ export default function OntologyQualityView({
           <h3>四闸接入状态</h3>
           <span className="home-muted">
             {gates
-              ? `第 1 期只展示接入状态与检查结果；已接入 ${gates.verified.length} · 已跳过 ${gates.skipped.length} · 已关闭 ${gates.closed.length}`
+              ? `已接入 ${gates.verified.length} · 已跳过 ${gates.skipped.length} · 已关闭 ${gates.closed.length}`
               : '当前领域未提供闸门接入信息'}
           </span>
           {runResult && (
@@ -670,24 +685,23 @@ export default function OntologyQualityView({
                 {consistencyHasConflict ? (
                   <div className="quality-consistency-summary has-conflict">
                     <b>{conflictRows.length} 条冲突</b>
-                    {rulesKnown && <span>检查 {assignmentCount} 条规则</span>}
+                    {hasAssignments && <span>{' · '}检查 {assignmentCount} 条分配</span>}
                   </div>
                 ) : consistencyPass ? (
                   <div className="quality-consistency-summary is-pass">
-                    <b>未发现冲突</b>
-                    <span>检查 {assignmentCount} 条规则</span>
+                    <b>已检查 {assignmentCount} 条分配，未发现冲突</b>
                   </div>
                 ) : (
                   <div className="quality-consistency-summary is-unjudged" data-state="unjudged">
                     <b>未判定</b>
                     <span>
                       {assignmentCount === 0
-                        ? '没有可检查规则'
+                        ? '当前无分配记录，未执行合规冲突检查 / 状态未知'
                         : consistency.consistent === undefined
                           ? '接口未返回可判定字段'
                           : !runResult?.ranAt
                             ? '尚未运行检查'
-                            : '没有可检查规则'}
+                            : '当前无分配记录，未执行合规冲突检查 / 状态未知'}
                     </span>
                   </div>
                 )}
@@ -828,8 +842,22 @@ export default function OntologyQualityView({
           </button>
         </div>
         {qualityNotice && <p className="quality-notice" role="status">{qualityNotice}</p>}
-        {qualityError && <p className="quality-error" role="alert">{qualityError}</p>}
-        {issues.length === 0 ? (
+        {issueErrors.length > 0 ? (
+          <div className="quality-issue-errors" role="alert">
+            {issueErrors.map((item) => (
+              <p key={item.key} className="quality-error">
+                <span>{item.message}</span>
+                <button
+                  type="button"
+                  className="btn link quality-error-retry"
+                  onClick={item.onRetry}
+                >
+                  重试
+                </button>
+              </p>
+            ))}
+          </div>
+        ) : issues.length === 0 ? (
           <p className="quality-muted">
             {consistencyLoading || coverageLoading ? '正在汇总问题…' : '当前没有可定位问题。'}
           </p>

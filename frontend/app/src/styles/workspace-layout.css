@@ -202,3 +202,9 @@
 .workspace-tab.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .workspace-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .workspace-narrow-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+
+/* #653 A-2：窄屏编辑三栏纵向堆叠后不再由面板裁切，改由页面滚动 */
+@media (max-width: 900px) {
+  .editor-panel { overflow: visible; }
+  .editor-panel > .editor-body { flex: 0 0 auto; }
+}

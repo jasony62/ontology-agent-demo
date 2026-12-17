@@ -138,6 +138,9 @@ interface StubOptions {
   clean?: boolean;
   noRules?: boolean;
   manyUncovered?: boolean;
+  failConsistency?: boolean;
+  failCoverage?: boolean;
+  failBulk?: boolean;
 }
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -158,6 +161,9 @@ function stubQualityCalls(options: StubOptions = {}) {
     const parsed = new URL(url, 'http://localhost');
     const path = parsed.pathname;
     if (path === '/api/domains/current/consistency') {
+      if (options.failConsistency) {
+        return jsonRes({ detail: '一致性接口暂时不可用' }, 500);
+      }
       if (options.consistencyUnsupported) {
         return jsonRes({ detail: { code: 'NOT_SUPPORTED', message: '当前领域未提供一致性检查' } }, 400);
       }
@@ -178,6 +184,9 @@ function stubQualityCalls(options: StubOptions = {}) {
       return jsonRes({ ontology_id: 'ws-1', entries: [AUDIT] });
     }
     if (path === '/api/domains/current/cq/coverage') {
+      if (options.failCoverage) {
+        return jsonRes({ detail: '覆盖度接口暂时不可用' }, 500);
+      }
       if (options.manyUncovered) {
         const missing = Array.from({ length: 7 }, (_, index) => ({
           name: `Uncovered${index + 1}`,
@@ -215,6 +224,9 @@ function stubQualityCalls(options: StubOptions = {}) {
       return jsonRes(COVERAGE);
     }
     if (path === '/api/domains/current/cq/cases/request') {
+      if (options.failBulk) {
+        return jsonRes({ detail: '批量生成接口暂时不可用' }, 500);
+      }
       return jsonRes({ ok: true, action: { id: 'act-1' } });
     }
     throw new Error(`unexpected fetch ${method} ${url}`);
@@ -307,6 +319,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     expect(cards[1].textContent).toContain('导入态跳过');
     expect(cards[2].textContent).toContain('pipeline 关闭');
     expect(container!.textContent).not.toContain('通过');
+    // #654 B-2：路线图口径不外泄
+    expect(container!.querySelector('.quality-section')?.textContent).not.toContain('第 1 期');
   });
 
   it('一致性走 POST、审计带 limit=20、覆盖度与问题清单可定位到图谱 / CQ', async () => {
@@ -323,7 +337,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const cards = [...container!.querySelectorAll<HTMLElement>('.quality-card')];
     const consistency = cards.find((card) => card.getAttribute('aria-label') === '一致性检查')!;
     expect(consistency.textContent).toContain('1 条冲突');
-    expect(consistency.textContent).toContain('检查 3 条规则');
+    expect(consistency.textContent).toContain('检查 3 条分配');
+    expect(consistency.textContent).not.toContain('条规则');
     expect(consistency.textContent).toContain('独立检查，不等于 G2 闸门');
     expect(consistency.textContent).toContain('双派给两人');
     expect(consistency.textContent).toContain('备注一');
@@ -395,12 +410,15 @@ describe('本体 › 质量（#637 第一期接线）', () => {
 
     const summary = container!.querySelector('.quality-consistency-summary.is-pass')!;
     expect(summary).toBeTruthy();
-    expect(summary.textContent).toContain('未发现冲突');
-    expect(summary.textContent).toContain('检查 3 条规则');
+    expect(summary.textContent).toContain('已检查 3 条分配，未发现冲突');
+    expect(summary.textContent).not.toContain('规则');
     expect(container!.querySelector('.quality-run-result.is-pass')).toBeTruthy();
+    const md = await exportMarkdownText();
+    expect(md).toContain('一致性检查：已检查 3 条分配，未发现冲突');
+    expect(md).not.toContain('检查 3 条规则');
   });
 
-  it('#650 P0-2 0 条规则显示「没有可检查规则」，不显示绿色通过或 0 冲突', async () => {
+  it('#650 P0-2 / #652 0 条分配显示「当前无分配记录」，不显示绿色通过或 0 冲突', async () => {
     stubQualityCalls({ noRules: true });
     renderQuality(cleanGuide());
     await flush();
@@ -408,12 +426,15 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     const summary = container!.querySelector('.quality-consistency-summary')!;
     expect(summary.classList.contains('is-unjudged')).toBe(true);
     expect(summary.textContent).toContain('未判定');
-    expect(summary.textContent).toContain('没有可检查规则');
+    expect(summary.textContent).toContain('当前无分配记录，未执行合规冲突检查 / 状态未知');
+    expect(summary.textContent).not.toContain('没有可检查规则');
     expect(summary.textContent).not.toContain('检查 0 条规则');
     expect(container!.querySelector('.quality-consistency-summary.is-pass')).toBeNull();
     expect(container!.querySelectorAll('.is-pass')).toHaveLength(0);
     const md = await exportMarkdownText();
-    expect(md).toContain('一致性检查：未判定 / 没有可检查规则');
+    expect(md).toContain('一致性检查：未判定 / 当前无分配记录，未执行合规冲突检查 / 状态未知');
+    expect(md).not.toContain('没有可检查规则');
+    expect(md).not.toContain('检查 0 条规则');
   });
 
   it('#650 P1-1 问题组头按全量汇总，底部展开说明分项条数，展开后行数对得上', async () => {
@@ -506,7 +527,8 @@ describe('本体 › 质量（#637 第一期接线）', () => {
       expect(mdText).toContain('G1 DL 格式：已接入');
       expect(mdText).toContain('G3 物化冒烟：已跳过（导入态跳过）');
       expect(mdText).toContain('G4 SHACL 形状：已关闭（pipeline 关闭）');
-      expect(mdText).toContain('一致性检查：1 条冲突');
+      expect(mdText).toContain('一致性检查：1 条冲突 · 检查 3 条分配');
+      expect(mdText).not.toContain('检查 3 条规则');
       expect(mdText).toContain('游离个体：1');
       expect(mdText).toContain('覆盖 1/2 · 未覆盖 1');
       expect(mdText).toContain('agent_task_ontology.owl');
@@ -705,5 +727,54 @@ describe('本体 › 质量（#637 第一期接线）', () => {
     expect(req?.method).toBe('POST');
     expect(container!.querySelector('.quality-notice')?.textContent)
       .toContain('CQ › 题目');
+  });
+
+  it('#654 B-4 一致性 / 覆盖度失败时问题清单只显示错误态与重试，不说「当前没有可定位问题」', async () => {
+    window.localStorage.clear();
+    const calls = stubQualityCalls({ failConsistency: true, failCoverage: true, clean: true });
+    renderQuality(cleanGuide());
+    await flush();
+
+    const section = container!.querySelector('section[aria-label="可定位问题"]')!;
+    expect(section.querySelector('.quality-issue-errors')).toBeTruthy();
+    expect(section.textContent).toContain('一致性检查失败：一致性接口暂时不可用');
+    expect(section.textContent).toContain('无法读取 CQ 覆盖度：覆盖度接口暂时不可用');
+    expect(section.textContent).not.toContain('当前没有可定位问题');
+    expect(section.querySelectorAll('.quality-issue-row')).toHaveLength(0);
+
+    const retries = [...section.querySelectorAll<HTMLButtonElement>('.quality-error-retry')];
+    expect(retries).toHaveLength(2);
+    const before = calls.filter((call) => call.url.endsWith('/api/domains/current/consistency')).length;
+    await act(async () => { retries[0].click(); });
+    await flush();
+    const after = calls.filter((call) => call.url.endsWith('/api/domains/current/consistency')).length;
+    expect(after).toBe(before + 1);
+    expect(section.querySelector('.quality-issue-errors')).toBeTruthy();
+
+    const md = await exportMarkdownText();
+    expect(md).toContain('读取问题清单失败：');
+    expect(md).not.toContain('当前没有可定位问题');
+  });
+
+  it('#654 B-4 批量生成失败时问题清单显示错误态 + 重试，不显示空态或问题列表', async () => {
+    window.localStorage.clear();
+    stubQualityCalls({ failBulk: true });
+    renderQuality();
+    await flush();
+
+    const bulk = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '批量生成 CQ 题目')!;
+    await act(async () => { bulk.click(); });
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('.quality-bulk-dialog button')]
+      .find((button) => button.textContent?.startsWith('确认生成'))!;
+    await act(async () => { confirm.click(); });
+    await flush();
+
+    const section = container!.querySelector('section[aria-label="可定位问题"]')!;
+    expect(section.querySelector('.quality-issue-errors')?.textContent)
+      .toContain('批量生成 CQ 题目失败：批量生成接口暂时不可用');
+    expect(section.querySelectorAll('.quality-issue-row')).toHaveLength(0);
+    expect(section.textContent).not.toContain('当前没有可定位问题');
+    expect(section.querySelector<HTMLButtonElement>('.quality-error-retry')?.textContent).toBe('重试');
   });
 });

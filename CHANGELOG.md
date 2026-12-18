@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-18
+
 ### Fixed
 
 - **待裁定 CQ 徽标深链落空（#642）**：概览待办徽标「待裁定 CQ」计数来自 `lifecycle.summary.pending_questions`（题级待裁定），落点却是 `#/cq/cases?gap=待裁定`——题集页 gap 筛选键闭集 `MISSING_ORDER` 里没有「待裁定」，点进去恒空。现在徽标落 `#/cq/overview`（CQ 概览「待裁定」数字取自同一字段，再点进训练现场逐题处理），`filter` 元数据同步；`tests/test_cowork.py` 补同源同数回归。

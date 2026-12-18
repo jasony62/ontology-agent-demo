@@ -193,8 +193,6 @@ body {
 .graph-hit { font-size: 12px; color: #0b57a0; background: #eef3f8; padding: 2px 8px; border-radius: 10px; flex: 0 0 auto; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .graph-toolbar-create { display: inline-flex; flex: 0 0 auto; }
 .graph-toolbar-create .btn { padding: 6px 9px; white-space: nowrap; }
-.graph-zoom-btns { display: flex; gap: 4px; flex: 0 0 auto; }
-.graph-zoom-btns button { padding: 4px 9px; font-size: 13px; white-space: nowrap; }
 .view-toggle { flex: 0 0 auto; }
 .view-toggle button { white-space: nowrap; }
 
@@ -222,7 +220,6 @@ body {
 .overflow-panel button:hover:not(:disabled),
 .overflow-panel a:hover { background: #eef3f8; }
 .overflow-panel button:disabled { opacity: .5; cursor: not-allowed; }
-.overflow-panel .graph-more-zoom { display: flex; flex-direction: column; gap: 2px; }
 /* #670：「显示▾」常驻菜单与「更多」收口菜单的宽度 / 换行 */
 .graph-display-menu .overflow-panel {
   min-width: 232px; max-width: min(280px, calc(100vw - 24px));
@@ -343,22 +340,107 @@ body {
   color: #0b57a0; font: inherit; cursor: pointer; text-decoration: underline;
 }
 .overview-section { border-top: 1px solid var(--border); padding-top: 10px; }
-.legend.overview-legend { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 8px; margin: 0; font-size: 13px; }
-.overview-legend-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-.overview-legend-title {
-  flex: 0 0 100%;
-  font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em;
-}
 .overview-footnote { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
 .overview-legend-note { margin: 4px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
 .overview-legend-note code { font-size: 11px; }
 
 .graph-wrap { position: relative; width: 100%; height: 520px; background: #fff; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-/* #670 D2=A：分层图例移入右栏概览「图例」折叠区，随侧栏宽度自动换行 */
+
+/* ============================================================
+   #676：画布舞台与浮层（缩放右上 / 图例左下）
+   - Cytoscape 仍挂在 .graph-wrap，浮层作为兄弟叠在其上；
+   - 舞台浮层 z-index 10 < 左上既有浮层 29/30 < overflow 菜单 60；
+   - .graph-wrap 的 520px 高度作为无 flex 兜底，工作区高度链见 workspace-layout.css。
+   ============================================================ */
+.graph-canvas-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.graph-canvas-stage--hidden { display: none; }
+.graph-canvas-stage > .graph-wrap { flex: 1 1 auto; min-height: 0; }
+
+.graph-canvas-zoom {
+  position: absolute; top: 8px; right: 8px; z-index: 10;
+  display: flex; flex-direction: column; gap: 4px; padding: 4px;
+  background: rgba(255, 255, 255, .94);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+.graph-zoom-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff; color: var(--primary); cursor: pointer;
+  transition: background var(--t-base), border-color var(--t-base), transform var(--t-fast);
+}
+.graph-zoom-btn:hover { background: var(--primary-soft); border-color: var(--border-strong); }
+.graph-zoom-btn:active { transform: translateY(1px); }
+.graph-zoom-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.legend.graph-canvas-legend {
+  position: absolute; left: 8px; bottom: 8px; z-index: 10;
+  display: flex; flex-direction: column; flex-wrap: nowrap; gap: 0;
+  width: clamp(196px, 30%, 220px); max-width: calc(100% - 56px);
+  max-height: min(60%, 380px);
+  margin: 0; padding: 0; overflow: hidden;
+  background: rgba(255, 255, 255, .94);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  color: var(--text); font-size: var(--fs-sm);
+  pointer-events: auto;
+}
+.graph-legend-toggle {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 6px 10px; border: 0; border-radius: var(--radius-lg);
+  background: transparent; color: var(--heading);
+  font: inherit; font-size: var(--fs-sm2); font-weight: 600;
+  cursor: pointer; text-align: left;
+}
+.graph-legend-toggle:hover { background: var(--surface-hover); }
+.graph-legend-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.graph-canvas-legend:not(.is-collapsed) .graph-legend-toggle {
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.graph-legend-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 6px 8px 8px;
+}
+.graph-legend-body[hidden],
+.graph-legend-group-body[hidden] { display: none; }
+.graph-legend-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.graph-legend-group-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 2px; border: 0; background: transparent;
+  color: var(--muted); font: inherit; font-size: var(--fs-xs); font-weight: 600;
+  letter-spacing: .04em; cursor: pointer; text-align: left;
+}
+.graph-legend-group-toggle:hover { color: var(--heading); }
+.graph-legend-group-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; border-radius: 4px; }
+.graph-legend-group-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.graph-canvas-legend .item { width: 100%; min-width: 0; }
+.legend.graph-canvas-legend .item.clickable { margin: 0; padding: 3px 6px; border-radius: 6px; }
+.legend.graph-canvas-legend .item.clickable:hover { background: var(--surface-hover); border-color: var(--border); }
+.legend.graph-canvas-legend .item.clickable.active { background: var(--primary-soft); border-color: var(--primary); color: var(--link); }
+.legend.graph-canvas-legend .item.clickable:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.graph-legend-label { flex: 1 1 auto; min-width: 0; line-height: 1.35; }
+.graph-legend-item--static { color: var(--text); }
+.graph-legend-count {
+  flex: 0 0 auto; margin-left: auto; padding-left: 6px;
+  color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+}
+.legend.graph-canvas-legend .item.clickable.active .graph-legend-count { color: var(--link); }
+.graph-legend-note { margin: 2px 0 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--muted); }
+.graph-legend-note code { font-size: 10px; }
+.graph-legend-layer-item { min-width: 0; overflow-wrap: anywhere; }
+/* #676：分层图例随浮层宽度自动换行（原右栏概览内亦同） */
 .graph-layer-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 0; min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
 .graph-layer-legend b { color: var(--fg); font-weight: 600; }
-.overview-legend-layers { align-items: baseline; }
-.overview-legend-layers .graph-layer-legend { flex: 1 1 100%; }
+.graph-canvas-legend .graph-layer-legend { gap: 3px 10px; font-size: var(--fs-xs); }
 
 /* #661–#665：布局栏 / 聚焦与聚合面包屑 / 页脚 / 表格总览 */
 .graph-layout-bar {
@@ -2729,7 +2811,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .app-header-right { flex: 0 0 auto; margin-left: auto; }
   .app-main { padding: 12px; gap: 8px; }
   .graph-side { min-width: 0; overflow-x: hidden; }
-  .overview-legend, .overview-legend-group { flex-wrap: wrap; }
   .panel, .overview-section { min-width: 0; }
 }
 @media (max-width: 520px) {
@@ -2797,16 +2878,16 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .workspace-graph .graph-toolbar { padding-right: 28px; }
 
 .graph-toolbar > button,
-.graph-toolbar .graph-toolbar-create,
-.graph-toolbar .graph-zoom-btns { flex: 0 0 auto; }
+.graph-toolbar .graph-toolbar-create { flex: 0 0 auto; }
 .graph-search { white-space: nowrap; }
 
 /* 整块宽度不足以并排：画布与侧栏上下堆叠（与工具栏收纳无关） */
 @container graph-pane (max-width: 900px) {
   .workspace-graph .graph-row { flex-direction: column; gap: 8px; }
-  /* #656 G3：窄屏画布列 / 画布壳保底高度，画布不再被压扁；侧栏仍在画布下方 */
+  /* #656 G3 / #676：窄屏画布列 / 画布壳 / 舞台保底高度，画布不再被压扁；侧栏仍在画布下方 */
   .workspace-graph .graph-col { flex: 1 1 auto; min-height: 560px; }
   .workspace-graph .graph-shell { min-height: 460px; }
+  .workspace-graph .graph-canvas-stage { min-height: 360px; }
   .workspace-graph .graph-side {
     flex: 0 0 auto; width: 100%; min-width: 0; max-height: 46%;
     border-top: 1px solid var(--border); padding-top: 8px;
@@ -2814,11 +2895,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 
 /* ============================================================
-   #670：图谱工具条容器断点（集中维护；容器=画布列 graph-canvas）
-   依据重构后控件实测自然宽（宽屏可见约 10 个控件）：
+   #670 / #676：图谱工具条容器断点（集中维护；容器=画布列 graph-canvas）
+   依据重构后控件实测自然宽（宽屏可见约 8 个控件；缩放组已常驻画布右上）：
    - ≤1120：页面动作（SPARQL / 刷新 / 编辑本体）收进「更多」；显示开关始终在「显示▾」；
    - ≤980 ：允许折行（此时全宽自然宽约 963px，留 17px 余量），不改变 DOM 顺序以保证 Tab 顺序一致；
-   - ≤820 ：缩放组（4 图标）收进「更多」；
    - ≤520 ：极窄容器折行 + 44px 触控，各控件保持 DOM 顺序。
    只依据画布列宽度，不读领域名 / 节点数 / 视图模式。
    ============================================================ */
@@ -2826,10 +2906,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .graph-toolbar .graph-tool-group-page-actions { display: none; }
   .graph-toolbar .graph-more { display: block; }
 }
-/* #670 G5：「更多」只列出当前真正收起的入口——缩放可见时不重复列缩放，右栏并排时不重复列元素清单 */
-@container graph-canvas (min-width: 821px) {
-  .graph-toolbar .graph-more-zoom { display: none; }
-}
+/* #670 G5：「更多」只列出当前真正收起的入口——右栏并排时不重复列元素清单 */
 @container graph-pane (min-width: 901px) {
   .graph-toolbar .graph-more-index { display: none; }
 }
@@ -2838,9 +2915,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .graph-toolbar .graph-layout-selector { max-width: 100%; }
   /* 折行后「更多」落在一行左侧，菜单向左对齐避免越出视口 */
   .graph-toolbar .graph-more .overflow-panel { left: 0; right: auto; }
-}
-@container graph-canvas (max-width: 820px) {
-  .graph-toolbar .graph-tool-group-zoom { display: none; }
 }
 
 /* #661–#665：窄画布列下布局栏与表格总览不横向裁切 */
@@ -2869,6 +2943,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .graph-toolbar .overflow-toggle { height: auto; min-height: 44px; padding: 0 12px; font-size: 13px; }
   .graph-toolbar .graph-layout-selector { min-height: 44px; font-size: 14px; }
   .view-toggle--toolbar button { min-height: 44px; padding: 6px 10px; font-size: 13px; }
+  /* #676：窄容器下画布缩放按钮放大到 44px 触控目标 */
+  .graph-canvas-zoom .graph-zoom-btn { width: 44px; height: 44px; }
 }
 @container graph-pane (max-width: 520px) {
   .graph-node-item { min-height: 44px; align-items: center; font-size: 13px; }
@@ -2900,12 +2976,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .graph-toolbar button.secondary:disabled { opacity: .45; cursor: not-allowed; }
 .graph-toolbar button.secondary[aria-pressed='true'],
 .graph-toolbar button.secondary.active { background: var(--primary-soft); border-color: var(--primary); color: var(--link); }
-.graph-zoom-btns button { min-width: 30px; padding: 0 8px; }
 .graph-toolbar .overflow-toggle { height: 30px; padding: 0 12px; border-radius: var(--radius-sm); }
 
 /* 工具栏 SVG 图标：统一尺寸与垂直居中 */
 .graph-icon { display: block; width: 18px; height: 18px; }
-.graph-zoom-btns button { display: inline-flex; align-items: center; justify-content: center; }
 
 /* CQ 页窄屏：工具栏按组换行，页面不横向溢出 */
 @media (max-width: 720px) {
@@ -4961,12 +5035,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .graph-overview-toggle:hover { background: var(--surface-hover); }
 .graph-overview-panel { min-width: 0; overflow: auto; }
-.overview-section--legend { border-top: 0; padding-top: 0; }
-.overview-help summary {
-  cursor: pointer; color: var(--link); font-size: var(--fs-sm2); list-style: none;
-  display: inline-flex; align-items: center; gap: 4px;
-}
-.overview-help summary::-webkit-details-marker { display: none; }
 .overview-hint-title { display: inline; }
 .overview-reconcile { margin: 0 0 8px; }
 

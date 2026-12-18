@@ -37,8 +37,9 @@ describe('图谱工具栏容器查询挂载点（#516 / #670）', () => {
     );
     expect(indexCss).toContain('@container graph-canvas (max-width: 1120px)');
     expect(indexCss).toContain('@container graph-canvas (max-width: 980px)');
-    expect(indexCss).toContain('@container graph-canvas (max-width: 820px)');
     expect(indexCss).toContain('@container graph-canvas (max-width: 520px)');
+    // #676：缩放组已常驻画布右上，820 档不再承担收缩放
+    expect(indexCss).not.toContain('@container graph-canvas (max-width: 820px)');
   });
 
   it('#670 搜索组有下限、非搜索项不压缩，不再按视口 1200 隐藏图谱控件', () => {
@@ -48,12 +49,13 @@ describe('图谱工具栏容器查询挂载点（#516 / #670）', () => {
     expect(indexCss).not.toMatch(/@media \(max-width: 1200px\) \{[^}]*\.graph-zoom-btns/);
   });
 
-  it('#670 页面动作 / 缩放分档收进「更多」，窄屏触控 44px', () => {
+  it('#670 页面动作分档收进「更多」，窄屏触控 44px；#676 缩放不再进工具条 / 更多', () => {
     const actions = containerBlock(indexCss, 'graph-canvas', 1120);
     expect(actions).toContain('.graph-tool-group-page-actions');
     expect(actions).toContain('.graph-more');
-    const zoom = containerBlock(indexCss, 'graph-canvas', 820);
-    expect(zoom).toContain('.graph-tool-group-zoom');
+    expect(indexCss).not.toContain('.graph-tool-group-zoom');
+    expect(indexCss).not.toContain('.graph-more-zoom');
+    expect(indexCss).not.toContain('.graph-zoom-btns');
   });
 
   it('#670 折行不改变 DOM 顺序（Tab 顺序一致），「更多」面板在折行后左对齐不越界', () => {
@@ -61,8 +63,7 @@ describe('图谱工具栏容器查询挂载点（#516 / #670）', () => {
     expect(wrap).toContain('flex-wrap: wrap');
     expect(wrap).toContain('left: 0; right: auto');
     expect(indexCss).not.toMatch(/\.graph-toolbar[^{]*\{[^}]*\border:/);
-    // #670 G5：「更多」只列出当前真正收起的入口，避免与可见入口 / 右栏 tab 重复
-    expect(indexCss).toMatch(/@container graph-canvas \(min-width: 821px\)[\s\S]*?\.graph-more-zoom \{ display: none; \}/);
+    // #670 G5 / #676：「更多」只列出当前真正收起的入口，右栏并排时不重复列元素清单
     expect(indexCss).toMatch(/@container graph-pane \(min-width: 901px\)[\s\S]*?\.graph-more-index \{ display: none; \}/);
   });
 
@@ -182,8 +183,9 @@ describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
     expect(indexCss).toMatch(/\.quality-issue-errors \.quality-error-retry \{[^}]*white-space: nowrap/);
   });
 
-  it('#656 G3 ≤900px 图谱画布高度链：画布自身 360px 下限覆盖同文件 min-height:0', () => {
+  it('#656 G3 / #676 ≤900px 图谱画布高度链：舞台与画布均为 360px 下限覆盖 min-height:0', () => {
     const narrow = containerBlock(layoutCss, 'graph-pane', 900);
+    expect(narrow).toContain('.workspace-graph .graph-canvas-stage { min-height: 360px; }');
     expect(narrow).toContain('.workspace-graph .graph-wrap { min-height: 360px; }');
     expect(narrow).toContain('.workspace-graph .graph-col { min-height: 560px; }');
     expect(narrow).toContain('.workspace-graph .graph-shell { min-height: 460px; }');
@@ -191,5 +193,62 @@ describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
     expect(indexBlock).toContain('.workspace-graph .graph-col');
     expect(indexBlock).toContain('min-height: 560px');
     expect(indexBlock).toContain('.workspace-graph .graph-shell { min-height: 460px; }');
+    expect(indexBlock).toContain('.workspace-graph .graph-canvas-stage { min-height: 360px; }');
+  });
+});
+
+describe('画布缩放控件与图例浮层（#676）', () => {
+  it('舞台包装画布与两个浮层，高度链迁到舞台，画布仍在舞台内撑满', () => {
+    expect(indexCss).toMatch(
+      /\.graph-canvas-stage \{[^}]*position: relative;[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*display: flex;/,
+    );
+    expect(indexCss).toContain('.graph-canvas-stage--hidden { display: none; }');
+    expect(indexCss).toMatch(/\.graph-canvas-stage > \.graph-wrap \{[^}]*flex: 1 1 auto;[^}]*min-height: 0/);
+    expect(layoutCss).toMatch(
+      /\.workspace-graph \.graph-canvas-stage \{[^}]*flex: 1 1 auto;[^}]*min-height: 0/,
+    );
+    expect(indexCss).toMatch(/\.graph-wrap \{[^}]*height: 520px/);
+  });
+
+  it('缩放组在画布右上、图例卡片在画布左下，浮层 z-index 低于左上浮层与 overflow 菜单', () => {
+    expect(indexCss).toMatch(
+      /\.graph-canvas-zoom \{[^}]*position: absolute;[^}]*top: 8px; right: 8px;[^}]*z-index: 10;[^}]*flex-direction: column;/,
+    );
+    expect(indexCss).toMatch(
+      /\.legend\.graph-canvas-legend \{[^}]*position: absolute;[^}]*left: 8px; bottom: 8px;[^}]*z-index: 10;/,
+    );
+    const zoomZ = indexCss.match(/\.graph-canvas-zoom \{[^}]*z-index: (\d+)/)?.[1];
+    const legendZ = indexCss.match(/\.legend\.graph-canvas-legend \{[^}]*z-index: (\d+)/)?.[1];
+    const nodeIndexZ = indexCss.match(/\.graph-node-index \{[^}]*z-index: (\d+)/)?.[1];
+    const overflowZ = indexCss.match(/\.overflow-panel \{[^}]*z-index: (\d+)/)?.[1];
+    expect(Number(zoomZ)).toBeGreaterThanOrEqual(5);
+    expect(Number(zoomZ)).toBeLessThan(Number(nodeIndexZ));
+    expect(Number(legendZ)).toBeGreaterThanOrEqual(5);
+    expect(Number(legendZ)).toBeLessThan(Number(nodeIndexZ));
+    expect(Number(nodeIndexZ)).toBeLessThan(Number(overflowZ));
+  });
+
+  it('缩放按钮 32px，窄容器放大到 44px 触控', () => {
+    expect(indexCss).toMatch(
+      /\.graph-zoom-btn \{[^}]*width: 32px; height: 32px;/,
+    );
+    const narrow = containerBlock(indexCss, 'graph-canvas', 520);
+    expect(narrow).toContain('.graph-canvas-zoom .graph-zoom-btn { width: 44px; height: 44px; }');
+  });
+
+  it('图例卡片宽度 196–220px、最大高度 min(60%, 380px)、内部滚动并拦截指针事件', () => {
+    const legendRule = indexCss.match(/\.legend\.graph-canvas-legend \{([^}]*)\}/)?.[1] ?? '';
+    expect(legendRule).toContain('width: clamp(196px, 30%, 220px)');
+    expect(legendRule).toContain('max-height: min(60%, 380px)');
+    expect(legendRule).toContain('pointer-events: auto');
+    expect(legendRule).toContain('flex-direction: column');
+    expect(indexCss).toMatch(/\.graph-legend-body \{[^}]*overflow-y: auto;/);
+    expect(indexCss).toMatch(/\.graph-legend-body\[hidden\],\s*\.graph-legend-group-body\[hidden\] \{ display: none; \}/);
+  });
+
+  it('右栏概览不再保留图例块规则', () => {
+    expect(indexCss).not.toContain('.overview-legend {');
+    expect(indexCss).not.toContain('.overview-section--legend');
+    expect(indexCss).not.toContain('.overview-help summary');
   });
 });

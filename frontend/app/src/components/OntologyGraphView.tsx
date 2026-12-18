@@ -100,17 +100,6 @@ export default function OntologyGraphView({
   // #648 P1-8：右侧图谱概览改可折叠抽屉，默认收起，把画布空间还给图谱。
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [filter, setFilter] = useState('');
-  // #670 D2=A：分层图例由 GraphView 上报（只有命中分层 profile 时非空），移入右栏概览「图例」折叠区
-  const [layerLegend, setLayerLegend] = useState<Array<{ key: string; label: string }>>([]);
-  const handleLayerLegendChange = useCallback((next: Array<{ key: string; label: string }>) => {
-    setLayerLegend((prev) => {
-      if (prev.length === next.length && prev.every((item, index) => item.key === next[index].key && item.label === next[index].label)) {
-        return prev;
-      }
-      return next;
-    });
-  }, []);
-
   // 换领域 / 重载本体后旧焦点可能指向不存在的组
   useEffect(() => {
     setFocus(null);
@@ -405,7 +394,7 @@ export default function OntologyGraphView({
               belowToolbar={sparqlPanel}
               overlayOpen={sparqlOpen}
               onNodeIndexOpen={handleNodeIndexOpen}
-              onLayerLegendChange={handleLayerLegendChange}
+              onToggleLegendFocus={toggleFocus}
               onSelect={handleSelect}
             />
           </GraphErrorBoundary>
@@ -424,7 +413,7 @@ export default function OntologyGraphView({
             </button>
             {overviewOpen && (
               <div id="graph-overview-panel" className="graph-overview-panel">
-                <GraphOverview focus={focus} onToggleFocus={toggleFocus} layerLegend={layerLegend} />
+                <GraphOverview />
               </div>
             )}
           </div>

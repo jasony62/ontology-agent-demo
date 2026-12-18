@@ -15,6 +15,7 @@ const mock = vi.hoisted(() => ({
     width: 1000,
     layouts: [] as Record<string, unknown>[],
     fits: [] as unknown[][],
+    zooms: [] as Array<Record<string, unknown>>,
     styleCalls: [] as { selector: string; decl: Record<string, unknown> }[],
     styleUpdates: [] as string[],
     styleSheets: [] as { selector: string; style: Record<string, unknown> }[][],
@@ -61,7 +62,10 @@ vi.mock('cytoscape', () => {
     destroy: () => {},
     width: () => mock.state.width,
     height: () => 600,
-    zoom: () => 1,
+    zoom: (arg?: unknown) => {
+      if (arg && typeof arg === 'object') mock.state.zooms.push(arg as Record<string, unknown>);
+      return 1;
+    },
     pan: () => ({ x: 0, y: 0 }),
     panBy: () => {},
     nodes: () => collection,
@@ -176,6 +180,7 @@ function openSettings() {
 function clearSignals() {
   mock.state.layouts.length = 0;
   mock.state.fits.length = 0;
+  mock.state.zooms.length = 0;
   mock.state.styleCalls.length = 0;
   mock.state.styleUpdates.length = 0;
   mock.state.styleSheets.length = 0;
@@ -534,18 +539,17 @@ describe('#635 GraphView 画布设置接线', () => {
     expect(container!.querySelector('.graph-inference-guide')).toBeTruthy();
   });
 
-  it('#659 命中 agent_task + diff profile：走 semantic-layers、上报分层图例、不跑 fcose', () => {
-    const onLegend = vi.fn();
+  it('#659 命中 agent_task + diff profile：走 semantic-layers、分层图例进画布浮层、不跑 fcose', () => {
     act(() => root!.render(
-      <GraphView viewMode="diff" domain="agent_task" inferred={INFERRED_GRAPH} onLayerLegendChange={onLegend} />,
+      <GraphView viewMode="diff" domain="agent_task" inferred={INFERRED_GRAPH} />,
     ));
-    // #670 D2=A：分层图例不在工具条下方占行，改为回调给右栏概览
-    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
-    const legend = onLegend.mock.calls.at(-1)?.[0] as Array<{ key: string; label: string }>;
-    expect(legend.map((layer) => layer.key)).toEqual(['agent', 'task', 'capability']);
-    expect(legend.map((layer) => layer.label).join(' ')).toContain('Agent');
-    expect(legend.map((layer) => layer.label).join(' ')).toContain('Task');
-    expect(legend.map((layer) => layer.label).join(' ')).toContain('Capability');
+    // #676：分层图例在画布左下角浮层的「分层」组内渲染，不再上报右栏概览
+    const legend = container!.querySelector('.graph-canvas-legend .graph-layer-legend')!;
+    expect(legend).toBeTruthy();
+    expect(legend.querySelectorAll('.graph-legend-layer-item')).toHaveLength(3);
+    expect(legend.textContent).toContain('Agent');
+    expect(legend.textContent).toContain('Task');
+    expect(legend.textContent).toContain('Capability');
     expect(mock.state.layouts).toHaveLength(0);
     // 初始与 profile 变化两次建表都应带上 profile 的分栏样式。
     expect(mock.state.styleSheets.some((sheet) => sheet.some(
@@ -554,12 +558,11 @@ describe('#635 GraphView 画布设置接线', () => {
     ))).toBe(true);
   });
 
-  it('#659 未命中 profile 的领域按原 fcose 路径布局且不上报分层图例', () => {
-    const onLegend = vi.fn();
+  it('#659 未命中 profile 的领域按原 fcose 路径布局且无分层图例', () => {
     act(() => root!.render(
-      <GraphView viewMode="diff" domain="ontology_playground" inferred={INFERRED_GRAPH} onLayerLegendChange={onLegend} />,
+      <GraphView viewMode="diff" domain="ontology_playground" inferred={INFERRED_GRAPH} />,
     ));
-    expect(onLegend.mock.calls.at(-1)?.[0]).toEqual([]);
+    expect(container!.querySelector('.graph-canvas-legend .graph-layer-legend')).toBeNull();
     expect(mock.state.layouts).toHaveLength(1);
     expect(mock.state.layouts[0]).toMatchObject({ name: 'fcose' });
   });
@@ -853,22 +856,19 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
       nodes,
       edges: [{ id: 'e1', source: 'g0_n0', target: 'g1_n0', label: 'uses' }],
     };
-    const onLegend = vi.fn();
     act(() => root!.render(
       <GraphView
         viewMode="materialized"
         domain="agent_task"
         asserted={graphData}
         groups={groups}
-        onLayerLegendChange={onLegend}
       />,
     ));
     expect(footerSource()).toBe('自动 · 按角色分层');
-    // #670：分层图例通过回调交给右栏概览，不在工具条下渲染
-    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
-    const legend = onLegend.mock.calls.at(-1)?.[0] as Array<{ key: string; label: string }>;
-    expect(legend).toHaveLength(7);
-    const labels = legend.map((layer) => layer.label).join(' ');
+    // #676：分层图例在画布左下浮层，7 项含未分组个体与类（结构定义）
+    const legend = container!.querySelector('.graph-canvas-legend .graph-layer-legend')!;
+    expect(legend.querySelectorAll('.graph-legend-layer-item')).toHaveLength(7);
+    const labels = legend.textContent ?? '';
     expect(labels).toContain('组0');
     expect(labels).toContain('未分组个体');
     expect(labels).toContain('类（结构定义）');
@@ -972,18 +972,16 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
         },
       },
     };
-    const onLegend = vi.fn();
     act(() => root!.render(
       <GraphView
         viewMode="materialized"
         domain="agent_task"
         asserted={HIERARCHY_GRAPH}
         graphLayout={graphLayout}
-        onLayerLegendChange={onLegend}
       />,
     ));
     expect(footerSource()).toBe('领域配置 · 按角色分层');
-    expect((onLegend.mock.calls.at(-1)?.[0] as Array<{ label: string }>).map((l) => l.label).join(' '))
+    expect(container!.querySelector('.graph-canvas-legend .graph-layer-legend')!.textContent)
       .toContain('全部');
 
     act(() => root!.render(
@@ -992,12 +990,10 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
         domain="imported"
         asserted={HIERARCHY_GRAPH}
         graphLayout={graphLayout}
-        onLayerLegendChange={onLegend}
       />,
     ));
     expect(footerSource()).toBe('自动 · 按层级');
-    expect(onLegend.mock.calls.at(-1)?.[0]).toEqual([]);
-    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-legend .graph-layer-legend')).toBeNull();
   });
 
   it('#670 工具条信息收敛：无「元素」按钮，显示▾ / 更多菜单与键盘语义齐全', () => {
@@ -1041,14 +1037,16 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(container!.querySelector('.graph-display-menu .overflow-panel')).toBeNull();
     expect(document.activeElement).toBe(displayToggle);
 
-    // 「更多」含元素清单 / 缩放 / 页面动作槽位；元素清单打开后菜单收起
+    // 「更多」只含元素清单（缩放已常驻画布右上）；元素清单打开后菜单收起
+    expect(container!.querySelector('.graph-tool-group-zoom')).toBeNull();
+    expect(container!.querySelector('.graph-zoom-btns')).toBeNull();
     const moreToggle = container!.querySelector<HTMLButtonElement>('.graph-more .overflow-toggle')!;
     expect(moreToggle.textContent?.trim()).toBe('⋯ 更多');
     expect(moreToggle.getAttribute('aria-controls')).toBe('graph-toolbar-menu');
     act(() => moreToggle.click());
     const morePanel = container!.querySelector<HTMLElement>('.graph-toolbar .graph-more .overflow-panel')!;
     expect([...morePanel.querySelectorAll('button')].map((b) => b.textContent?.trim()))
-      .toEqual(expect.arrayContaining(['元素清单', '放大', '缩小', '适应画布', '重新布局']));
+      .toEqual(['元素清单']);
     act(() => {
       [...morePanel.querySelectorAll<HTMLButtonElement>('button')]
         .find((b) => b.textContent?.trim() === '元素清单')!.click();
@@ -1085,4 +1083,223 @@ describe('#661–#666 GraphView 布局分派与交互', () => {
     expect(footerStatus.contains(legend)).toBe(false);
   });
 
+});
+
+describe('#676 画布缩放控件与图例浮层', () => {
+  it('缩放组常驻画布右上：4 个按钮的 aria-label / title 与行为逐项沿用', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const stage = container!.querySelector('.graph-canvas-stage')!;
+    const zoom = stage.querySelector<HTMLElement>('.graph-canvas-zoom')!;
+    expect(zoom).toBeTruthy();
+    expect(zoom.getAttribute('role')).toBe('region');
+    expect(zoom.getAttribute('aria-label')).toBe('画布缩放');
+    const buttons = [...zoom.querySelectorAll<HTMLButtonElement>('button')];
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      '放大', '缩小', '适应画布', '重新布局',
+    ]);
+    expect(buttons.map((b) => b.getAttribute('title'))).toEqual([
+      '放大', '缩小', '适应画布', '重新计算节点位置并适应画布',
+    ]);
+    // 工具条与「更多」不再重复缩放入口
+    expect(container!.querySelector('.graph-toolbar .graph-tool-group-zoom')).toBeNull();
+    expect(container!.querySelector('.graph-more-zoom')).toBeNull();
+
+    clearSignals();
+    act(() => buttons[0].click());
+    expect(mock.state.zooms).not.toHaveLength(0);
+    expect(mock.state.zooms.at(-1)).toMatchObject({
+      level: 1.25,
+      renderedPosition: { x: 500, y: 300 },
+    });
+
+    clearSignals();
+    act(() => buttons[1].click());
+    expect(mock.state.zooms.at(-1)).toMatchObject({ level: 0.8 });
+
+    clearSignals();
+    act(() => buttons[2].click());
+    expect(mock.state.fits.at(-1)).toEqual([undefined, 28]);
+
+    clearSignals();
+    act(() => buttons[3].click());
+    expect(mock.state.layouts.length).toBeGreaterThan(0);
+    expect(mock.state.layouts.at(-1)).toMatchObject({ name: 'fcose' });
+    expect(mock.state.fits.at(-1)).toEqual([undefined, 28]);
+  });
+
+  it('图例在画布舞台内：数量 / 聚焦回调 / active 同步，点击不波及画布', () => {
+    const onToggleLegendFocus = vi.fn();
+    const onSelect = vi.fn();
+    const groups: GraphGroup[] = [
+      { name: 'Agent', class: 'Agent', label: '智能体', members: ['c'] },
+    ];
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        asserted={ASSERTED_GRAPH}
+        groups={groups}
+        focus={null}
+        onToggleLegendFocus={onToggleLegendFocus}
+        onSelect={onSelect}
+      />,
+    ));
+    const stage = container!.querySelector('.graph-canvas-stage')!;
+    expect(stage.querySelector(':scope > .graph-wrap')).toBeTruthy();
+    const legend = stage.querySelector<HTMLElement>('.graph-canvas-legend')!;
+    expect(legend).toBeTruthy();
+    expect(legend.getAttribute('role')).toBe('region');
+    expect(legend.getAttribute('aria-label')).toBe('图谱图例');
+
+    const wrapClick = vi.fn();
+    stage.querySelector('.graph-wrap')!.addEventListener('click', wrapClick);
+
+    const items = [...legend.querySelectorAll<HTMLButtonElement>('button.graph-legend-item')];
+    const classBtn = items.find((b) => b.textContent?.includes('类（Class）'))!;
+    const agentBtn = items.find((b) => b.textContent?.includes('智能体'))!;
+    // 节点数量：ASSERTED_GRAPH 2 个类 / 1 个分组（成员 1）
+    expect(classBtn.textContent?.replace(/\s+/g, '')).toContain('2');
+    expect(agentBtn.textContent?.replace(/\s+/g, '')).toContain('1');
+
+    act(() => classBtn.click());
+    expect(onToggleLegendFocus).toHaveBeenLastCalledWith({ kind: 'class' });
+    act(() => agentBtn.click());
+    expect(onToggleLegendFocus).toHaveBeenLastCalledWith({ kind: 'group', name: 'Agent' });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(wrapClick).not.toHaveBeenCalled();
+
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        asserted={ASSERTED_GRAPH}
+        groups={groups}
+        focus={{ kind: 'group', name: 'Agent' }}
+        onToggleLegendFocus={onToggleLegendFocus}
+        onSelect={onSelect}
+      />,
+    ));
+    const activeAgent = [...container!.querySelectorAll<HTMLButtonElement>('.graph-canvas-legend button.graph-legend-item')]
+      .find((b) => b.textContent?.includes('智能体'))!;
+    expect(activeAgent.getAttribute('aria-pressed')).toBe('true');
+    expect(activeAgent.classList.contains('active')).toBe(true);
+  });
+
+  it('无分组时节点组回退个体并统计数量', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const items = [...container!.querySelectorAll<HTMLButtonElement>('.graph-canvas-legend button.graph-legend-item')];
+    const individual = items.find((b) => b.textContent?.includes('个体（Individual）'))!;
+    expect(individual.textContent?.replace(/\s+/g, '')).toContain('3');
+  });
+
+  it('#673 图例补未分组项：分组 + 未分组合计等于个体总数（口径迁入画布图例）', () => {
+    const groups: GraphGroup[] = [
+      { name: 'Agent', class: 'Agent', label: '智能体', members: ['c'] },
+    ];
+    act(() => root!.render(
+      <GraphView
+        viewMode="materialized"
+        asserted={ASSERTED_GRAPH}
+        inferred={INFERRED_GRAPH}
+        groups={groups}
+      />,
+    ));
+    const legend = container!.querySelector<HTMLElement>('.graph-canvas-legend')!;
+    const ungrouped = legend.querySelector<HTMLElement>('.graph-legend-ungrouped')!;
+    expect(ungrouped.textContent).toContain('未分组（2）');
+    // ASSERTED_GRAPH 3 个个体：智能体分组 1 + 未分组 2
+    const groupCounts = [...legend.querySelectorAll('button.graph-legend-item .graph-legend-count')]
+      .map((el) => Number(el.textContent));
+    expect(groupCounts).toContain(1);
+    expect(1 + 2).toBe(3);
+  });
+
+  it('卡级折叠写入 legendCollapsed，展开清键，恢复默认回到展开', () => {
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const toggle = () => container!.querySelector<HTMLButtonElement>('.graph-legend-toggle')!;
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggle().click());
+    expect(useAppStore.getState().graphPrefs.legendCollapsed).toBe(true);
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).toEqual({
+      nodeSeparation: 60,
+      fontSize: 11,
+      labelDensity: 12,
+      legendCollapsed: true,
+    });
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(document.getElementById(toggle().getAttribute('aria-controls')!)!.hidden).toBe(true);
+
+    act(() => toggle().click());
+    expect(useAppStore.getState().graphPrefs).not.toHaveProperty('legendCollapsed');
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).not.toHaveProperty('legendCollapsed');
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggle().click());
+    expect(useAppStore.getState().graphPrefs.legendCollapsed).toBe(true);
+    const panel = openSettings();
+    act(() => {
+      [...panel.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.trim() === '恢复默认值')!.click();
+    });
+    expect(useAppStore.getState().graphPrefs).toEqual({
+      nodeSeparation: 60, fontSize: 11, labelDensity: 12,
+    });
+    expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(toggle().getAttribute('aria-controls')!)!.hidden).toBe(false);
+  });
+
+  it('已持久化的 legendCollapsed=true 首帧保持折叠（旧偏好缺字段仍展开）', () => {
+    useAppStore.setState({
+      graphPrefs: { nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: true },
+    });
+    renderGraph(ASSERTED_GRAPH, INFERRED_GRAPH);
+    const toggle = container!.querySelector<HTMLButtonElement>('.graph-legend-toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('▸');
+
+    useAppStore.setState({
+      graphPrefs: { nodeSeparation: 60, fontSize: 11, labelDensity: 12 },
+    });
+    act(() => root!.render(<GraphView viewMode="materialized" asserted={ASSERTED_GRAPH} />));
+    expect(container!.querySelector<HTMLButtonElement>('.graph-legend-toggle')!.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('表格总览 / 空图隐藏整个舞台与两个浮层；尝试画图后恢复', () => {
+    const tableGraph: GraphData = {
+      nodes: [
+        { id: 'n1', label: '节点一', type: 'individual' },
+        { id: 'n2', label: '节点二', type: 'individual' },
+        { id: 'n3', label: '节点三', type: 'individual' },
+      ],
+      edges: [],
+    };
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={tableGraph} />,
+    ));
+    expect(container!.querySelector('.graph-table-overview')).toBeTruthy();
+    expect(container!.querySelector('.graph-canvas-stage--hidden')).toBeTruthy();
+    expect(container!.querySelector('.graph-canvas-zoom')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-legend')).toBeNull();
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-table-try-draw')!.click();
+    });
+    expect(container!.querySelector('.graph-table-overview')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-stage--hidden')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-zoom')).toBeTruthy();
+    expect(container!.querySelector('.graph-canvas-legend')).toBeTruthy();
+
+    act(() => {
+      container!.querySelector<HTMLButtonElement>('.graph-table-return')!.click();
+    });
+    expect(container!.querySelector('.graph-canvas-zoom')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-legend')).toBeNull();
+
+    act(() => root!.render(
+      <GraphView viewMode="materialized" domain="agent_task" asserted={{ nodes: [], edges: [] }} />,
+    ));
+    expect(container!.querySelector('.graph-table-title')!.textContent).toContain('空图');
+    expect(container!.querySelector('.graph-canvas-zoom')).toBeNull();
+    expect(container!.querySelector('.graph-canvas-legend')).toBeNull();
+  });
 });

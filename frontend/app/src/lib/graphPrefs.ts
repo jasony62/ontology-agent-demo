@@ -33,6 +33,11 @@ export interface GraphPrefs {
    * 无手动覆盖时整个字段省略，保持 #635/#656 旧对象的精确形状。
    */
   manualStrategies?: Record<string, string>;
+  /**
+   * #676：画布左下图例卡片是否折叠（仅 true 写入；缺省 = 展开）。
+   * 旧偏好缺该字段时按字段级兼容处理，不整体回落默认。
+   */
+  legendCollapsed?: boolean;
 }
 
 /**
@@ -102,17 +107,22 @@ export function loadGraphPrefs(): GraphPrefs {
       return fallback();
     }
     const manualStrategies = parseManualStrategies(candidate.manualStrategies);
-    const withManual = (prefs: GraphPrefs): GraphPrefs => (
-      manualStrategies ? { ...prefs, manualStrategies } : prefs
-    );
+    // #676：仅显式 true 保留折叠状态；缺省 / 非布尔一律按展开（字段级兼容，不整体回落）
+    const legendCollapsed = candidate.legendCollapsed === true ? true : undefined;
+    const withOptional = (prefs: GraphPrefs): GraphPrefs => {
+      let next = prefs;
+      if (manualStrategies) next = { ...next, manualStrategies };
+      if (legendCollapsed) next = { ...next, legendCollapsed };
+      return next;
+    };
     const density = candidate.labelDensity;
     if (density === undefined) {
-      return withManual({ nodeSeparation: sep, fontSize: font, labelDensity: DEFAULT_GRAPH_PREFS.labelDensity });
+      return withOptional({ nodeSeparation: sep, fontSize: font, labelDensity: DEFAULT_GRAPH_PREFS.labelDensity });
     }
     if (!isInRange(density, GRAPH_PREFS_RANGE.labelDensity.min, GRAPH_PREFS_RANGE.labelDensity.max)) {
       return fallback();
     }
-    return withManual({ nodeSeparation: sep, fontSize: font, labelDensity: density });
+    return withOptional({ nodeSeparation: sep, fontSize: font, labelDensity: density });
   } catch {
     return fallback();
   }
@@ -128,6 +138,8 @@ export function saveGraphPrefs(prefs: GraphPrefs): void {
     };
     const manual = parseManualStrategies(prefs.manualStrategies);
     if (manual) payload.manualStrategies = manual;
+    // #676：仅折叠时写入 true；展开 / 缺省不写，保持旧对象精确形状
+    if (prefs.legendCollapsed === true) payload.legendCollapsed = true;
     storage()?.setItem(GRAPH_PREFS_KEY, JSON.stringify(payload));
   } catch {
     /* 浏览器本地偏好写不进去就只当本次会话生效 */

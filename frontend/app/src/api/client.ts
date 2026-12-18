@@ -200,6 +200,34 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** #679：已安装领域详情（列表行 + 详情抽屉共用） */
+export interface InstalledDomainDetail {
+  name: string;
+  display_name?: string;
+  version?: string | null;
+  guide_version?: string | number | null;
+  source?: string | null;
+  source_kind?: string;
+  status?: string;
+  health?: {
+    ok?: boolean;
+    drift?: boolean | null;
+    checksum?: string | null;
+    actual_checksum?: string | null;
+    rules?: Record<string, unknown> | null;
+  };
+  capabilities?: string[];
+  capabilities_count?: number;
+  cq_coverage?: { cases?: number; suite?: string };
+  last_validated_at?: string | null;
+  updated_at?: string | null;
+  checksum?: string | null;
+  owner_project_id?: string | null;
+  current_release?: string | null;
+  onto_file?: string | null;
+  installed_at?: string | null;
+}
+
 /** 领域包状态（GET /api/domains）：当前领域 + 已安装清单 */
 export interface DomainInfo {
   current: string;
@@ -209,8 +237,8 @@ export interface DomainInfo {
   imported?: boolean;
   root: string;
   installed: string[];
-  /** #640 P1-1：已安装领域的展示名，下拉用中文名、原始 ID 放 title */
-  installed_details?: Array<{ name: string; display_name?: string }>;
+  /** #640 P1-1：已安装领域的展示名，下拉用中文名、原始 ID 放 title；#679 扩展读取面字段 */
+  installed_details?: InstalledDomainDetail[];
   /** domain=引擎属于领域；generic=加载了自定义本体，领域推理由此不可用 */
   mode: 'domain' | 'generic';
   name: string;
@@ -219,6 +247,220 @@ export interface DomainInfo {
   loaded_at?: string;
   capabilities?: string[];
   triples?: number;
+}
+
+export interface DomainAuditEntry {
+  id?: string;
+  timestamp?: string | null;
+  action: string;
+  package?: string | null;
+  version?: string | null;
+  actor?: string | null;
+  role?: string | null;
+  project_id?: string | null;
+  artifact_seq?: number | null;
+  checksum?: string | null;
+  backup_id?: string | null;
+  result?: string | null;
+  error?: string | null;
+  submitted_by?: string | null;
+  validated_by?: string | null;
+  approved_by?: string | null;
+  installed_by?: string | null;
+  from_version?: string | null;
+  [key: string]: unknown;
+}
+
+export interface DomainDetailResponse {
+  name: string;
+  display_name: string;
+  identity: {
+    name: string;
+    display_name: string;
+    version?: string | null;
+    source?: string | null;
+    checksum?: string | null;
+    owner_project_id?: string | null;
+    current_release?: string | null;
+    updated_at?: string | null;
+    capabilities_count?: number;
+    cq_coverage?: { cases?: number; suite?: string };
+    last_validated_at?: string | null;
+  };
+  health: Record<string, unknown>;
+  content: {
+    files: string[];
+    file_count: number;
+    onto_file?: string | null;
+    capabilities?: string[];
+    cq_coverage?: { cases?: number; suite?: string };
+  };
+  releases: DomainRelease[];
+  guide: Record<string, unknown> | null;
+  audit: DomainAuditEntry[];
+}
+
+export interface DomainRelease {
+  version: string;
+  previous?: string;
+  domain?: string;
+  project_id?: string;
+  artifact_seq?: number;
+  checksum?: string;
+  content_id?: string;
+  content_ids?: Record<string, string | null>;
+  generated_at?: string;
+  created_at?: string;
+  created_by?: string;
+  status?: 'current' | 'available' | 'deprecated' | 'revoked' | 'active' | string;
+  installed?: boolean;
+  deprecated?: boolean;
+  revoked?: boolean;
+  deprecated_reason?: string | null;
+  revoked_reason?: string | null;
+  package_zip?: string;
+  package_zip_exists?: boolean;
+}
+
+export interface DomainArtifact {
+  artifact_seq: number;
+  filename: string;
+  size: number;
+  sha256: string;
+  checksum: string;
+  content_id: string;
+  idempotency_key?: string | null;
+  submitted_by: string;
+  submitted_at: string;
+  source?: string;
+  idempotent_replay?: boolean;
+}
+
+export interface DomainValidationCheck {
+  name: string;
+  ok: boolean;
+  detail?: string;
+  expected?: string;
+  actual?: string;
+  present?: boolean;
+}
+
+export interface DomainValidation {
+  ok: boolean;
+  status: 'installable' | 'fix' | string;
+  artifact_seq: number;
+  checksum?: string | null;
+  content_id?: string;
+  package_name?: string | null;
+  declared_version?: string | null;
+  checks: DomainValidationCheck[];
+  errors: string[];
+  fixes: string[];
+  validated_by: string;
+  validated_at: string;
+  info?: Record<string, unknown> | null;
+}
+
+export interface DomainReview {
+  review_id: string;
+  project_id?: string;
+  artifact_seq: number;
+  decision: 'approve' | 'return' | 'reject' | string;
+  comment: string;
+  reviewed_by: string;
+  created_at: string;
+}
+
+export interface DomainToken {
+  token_id: string;
+  project_id: string;
+  actor: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at?: string | null;
+  revoked: boolean;
+  revoked_at?: string | null;
+  expired: boolean;
+  active: boolean;
+}
+
+export interface DomainSourceInfo {
+  kind: string;
+  path?: string | null;
+  url?: string | null;
+  commit?: string | null;
+  checkout_commit?: string | null;
+  checksum?: string | null;
+  last_sync_at?: string | null;
+  last_sync_attempt_at?: string | null;
+  last_error?: string | null;
+  has_snapshot?: boolean;
+  has_unsynced_changes?: boolean;
+  uses_snapshot_for_install?: boolean;
+  converted_from?: string;
+  snapshot_dir?: string | null;
+  snapshot_files?: string[];
+  last_snapshot_at?: string | null;
+  sync_state?: string;
+}
+
+export interface DomainProjectSummary {
+  id: string;
+  name: string;
+  status: string;
+  archived: boolean;
+  dev_agent?: string;
+  package_name?: string | null;
+  source_kind?: string;
+  origin?: Record<string, unknown>;
+  updated_at?: string | null;
+  created_at?: string | null;
+  pending_human?: boolean;
+  artifact_seq?: number;
+  current_artifact_seq?: number | null;
+  approved_artifact_seq?: number | null;
+  installed_version?: string | null;
+  goal?: string;
+  last_activity?: string | null;
+}
+
+export interface DomainProjectDetail extends DomainProjectSummary {
+  goal?: string;
+  brief: Record<string, unknown>;
+  task_packet: Record<string, unknown> | null;
+  source_ref?: Record<string, unknown>;
+  artifacts: DomainArtifact[];
+  validation: DomainValidation | null;
+  reviews: DomainReview[];
+  releases: DomainRelease[];
+  timeline: Array<{ ts: string; action: string; actor: string; result?: string; [key: string]: unknown }>;
+  install_records: DomainAuditEntry[];
+  tokens: DomainToken[];
+  source: DomainSourceInfo;
+}
+
+export interface AuthoringContract {
+  contract_version: string;
+  plugin_api: string;
+  sdk_package?: string;
+  allowed_imports?: string[];
+  required_exports?: Array<{ name: string; kind?: string; description?: string }>;
+  optional_exports?: string[];
+  guide_required_slots?: string[];
+  forbidden?: string[];
+  validation_scope?: string;
+  dev_prompt?: string;
+  [key: string]: unknown;
+}
+
+export interface AuthoringCompat {
+  p0_scope?: string;
+  plugin_api?: string;
+  guide_versions?: string[];
+  sdk_package?: string;
+  python?: string;
+  matrix: Array<{ component: string; supported?: string; required?: string; notes?: string }>;
+  [key: string]: unknown;
 }
 
 /** #277：MCP 领域同步状态 */
@@ -2820,6 +3062,201 @@ export const api = {
 
   /** L2 同包重载：重读领域代码（adapter.py）+ 重建引擎，改领域代码后用它 */
   reloadDomain: () => request<DomainSwitchResult>('/api/domains/reload', { method: 'POST' }),
+
+  /** #681：鉴权模式状态（本机可信 / 双 token） */
+  authStatus: () =>
+    request<{ mode: string; token_required: boolean; admin_token_configured: boolean; remote_mode: boolean; warning?: string | null }>(
+      '/api/auth/status',
+    ),
+
+  /** #679：领域包中心读取面 */
+  domainDetail: (name: string) =>
+    request<DomainDetailResponse>(`/api/domains/${encodeURIComponent(name)}`),
+  domainHealth: (name: string) =>
+    request<Record<string, unknown>>(`/api/domains/${encodeURIComponent(name)}/health`),
+  domainAudit: (name: string) =>
+    request<{ package: string; entries: DomainAuditEntry[] }>(
+      `/api/domains/${encodeURIComponent(name)}/audit`,
+    ),
+  domainExportUrl: (name: string) => `/api/domains/${encodeURIComponent(name)}/export`,
+  packages: () =>
+    request<{ packages: Array<Record<string, unknown>>; count: number }>('/api/packages'),
+  packageDetail: (name: string) =>
+    request<{ package: Record<string, unknown>; project: DomainProjectDetail | null }>(
+      `/api/packages/${encodeURIComponent(name)}`,
+    ),
+
+  /** #679：authoring 契约 / 模板 / 兼容矩阵 */
+  authoringContract: () => request<AuthoringContract>('/api/authoring/contract'),
+  authoringTemplates: () =>
+    request<{
+      templates: Array<{ id: string; name: string; description?: string; files?: string[]; download_url?: string }>;
+      _minimal: { id: string; name?: string; files: Record<string, string> };
+    }>('/api/authoring/templates'),
+  authoringCompat: () => request<AuthoringCompat>('/api/authoring/compat'),
+  authoringTemplateDownloadUrl: (id = '_minimal') =>
+    `/api/authoring/templates/${encodeURIComponent(id)}`,
+
+  /** #679–#684：DomainProject 协作面 */
+  domainProjects: (includeArchived = true) =>
+    request<{ projects: DomainProjectSummary[]; count: number }>(
+      `/api/domain-projects?include_archived=${includeArchived}`,
+    ),
+  domainProject: (id: string) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}`),
+  createDomainProject: (payload: Record<string, unknown>) =>
+    request<DomainProjectDetail>('/api/domain-projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateDomainProject: (id: string, patch: Record<string, unknown>) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  planDomainProject: (id: string, payload: Record<string, unknown>) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  archiveDomainProject: (id: string) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/archive`, { method: 'POST' }),
+  deleteDomainProject: (id: string) =>
+    request<{ ok: boolean; deleted: string }>(`/api/domain-projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  submitDomainArtifact: (id: string, file: File, idempotencyKey: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('idempotency_key', idempotencyKey);
+    return request<DomainArtifact>(`/api/domain-projects/${encodeURIComponent(id)}/artifacts`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+  validateDomainArtifact: (id: string, artifactSeq?: number | null) =>
+    request<DomainValidation>(`/api/domain-projects/${encodeURIComponent(id)}/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(artifactSeq != null ? { artifact_seq: artifactSeq } : {}),
+    }),
+  reviewDomainProject: (
+    id: string,
+    payload: { artifact_seq: number; decision: 'approve' | 'return' | 'reject'; comment?: string },
+  ) =>
+    request<DomainReview>(`/api/domain-projects/${encodeURIComponent(id)}/reviews`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  createDomainRelease: (id: string, version: string, artifactSeq: number) =>
+    request<DomainRelease>(`/api/domain-projects/${encodeURIComponent(id)}/releases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version, artifact_seq: artifactSeq }),
+    }),
+  listDomainReleases: (id: string) =>
+    request<{ releases: DomainRelease[] }>(`/api/domain-projects/${encodeURIComponent(id)}/releases`),
+  diffDomainReleases: (id: string, oldVersion: string, newVersion: string) =>
+    request<{
+      any_change: boolean;
+      changes: Record<string, { before?: string | null; after?: string | null; changed: boolean }>;
+      from?: Record<string, unknown>;
+      to?: Record<string, unknown>;
+    }>(`/api/domain-projects/${encodeURIComponent(id)}/releases/diff?old=${encodeURIComponent(oldVersion)}&new=${encodeURIComponent(newVersion)}`),
+  installDomainRelease: (id: string, version: string) =>
+    request<Record<string, unknown> & { installed: boolean; release_version: string; checksum?: string; backup_id?: string | null; mcp_sync?: Record<string, unknown> }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/install`,
+      { method: 'POST' },
+    ),
+  deprecateDomainRelease: (id: string, version: string, reason: string) =>
+    request<DomainRelease>(`/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/deprecate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }),
+  revokeDomainRelease: (id: string, version: string, reason: string) =>
+    request<DomainRelease>(`/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }),
+  setDomainProjectSource: (id: string, payload: Record<string, unknown>) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/source`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  syncDomainProjectSource: (id: string) =>
+    request<{ ok: boolean; source: DomainSourceInfo; artifact?: DomainArtifact | null; artifact_error?: string | null }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/source/sync`,
+      { method: 'POST' },
+    ),
+  convertDomainProjectSource: (id: string) =>
+    request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/source/convert`, { method: 'POST' }),
+  fromImportedWorkspace: (workspaceId: string) =>
+    request<DomainProjectDetail>(`/api/domain-projects/from-imported/${encodeURIComponent(workspaceId)}`, { method: 'POST' }),
+
+  /** #680 / #683：已安装领域生命周期 */
+  installDomainPackage: (file: File, version: string, idempotencyKey: string, name = '') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('version', version);
+    form.append('idempotency_key', idempotencyKey);
+    if (name) form.append('name', name);
+    return request<Record<string, unknown>>('/api/domains/install', { method: 'POST', body: form });
+  },
+  rollbackDomain: (name: string, targetVersion?: string) =>
+    request<Record<string, unknown>>(`/api/domains/${encodeURIComponent(name)}/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(targetVersion ? { target_version: targetVersion } : {}),
+    }),
+  updateDomainToRelease: (name: string, payload: { project_id?: string; version: string }) =>
+    request<Record<string, unknown>>(`/api/domains/${encodeURIComponent(name)}/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  uninstallDomain: (name: string) =>
+    request<Record<string, unknown>>(`/api/domains/${encodeURIComponent(name)}?confirm=${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+
+  /** #681：项目级 AGENT_TOKEN 管理 */
+  issueAgentToken: (projectId: string, expiresInSeconds = 86400) =>
+    request<{ token: string; token_id: string; project_id: string; expires_at: string; actor: string; warning?: string }>(
+      '/api/admin/agent-tokens',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, expires_in_seconds: expiresInSeconds }),
+      },
+    ),
+  listAgentTokens: (projectId?: string) =>
+    request<{ tokens: DomainToken[] }>(
+      `/api/admin/agent-tokens${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
+    ),
+  revokeAgentToken: (tokenId: string) =>
+    request<{ ok: boolean; token: DomainToken }>(`/api/admin/agent-tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    }),
+
+  /** #679：导入工作区切换 / 源文件导出 */
+  activateWorkspace: (workspaceId: string) =>
+    request<{ status: string; workspace_id: string; domain: string; display_name?: string; loaded_at?: string; triples?: number } & McpFollowResult>(
+      `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/activate`,
+      { method: 'POST' },
+    ),
+  workspaceSourceUrl: (workspaceId: string) =>
+    `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/source`,
+
+  /** #679：全局审计与安装记录 */
+  globalAudit: (limit = 300) =>
+    request<{ entries: DomainAuditEntry[]; install_records: DomainAuditEntry[]; count: number }>(
+      `/api/domain-projects/audit?limit=${limit}`,
+    ),
 
   /**
    * 当前领域使用说明（唯一出口）：声明 + 运行态实测 + 对账 + 示例题。

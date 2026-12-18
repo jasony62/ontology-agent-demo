@@ -1,0 +1,772 @@
+"""领域包中心 FastAPI 路由（薄封装，不复制安装逻辑）。"""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+
+from domain_center import authoring, auth, store
+from domain_center.auth import AuthError, Principal, require_admin, require_principal, require_project_scope
+
+router = APIRouter()
+
+
+def _main():
+    import importlib
+
+    return importlib.import_module("api.main")
+
+
+def _actor(request: Request) -> str:
+    principal = require_principal(request)
+    request.state.principal = principal
+    return principal.actor
+
+
+def _ok_audit(request: Request, action: str, **fields: Any) -> None:
+    principal = require_principal(request)
+    try:
+        store.record_audit({
+            "action": action,
+            "actor": principal.actor,
+            "role": principal.role,
+            "project_id": principal.project_id,
+            "result": "ok",
+            **fields,
+        })
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------- 鉴权状态 / token 管理
+
+@router.get("/api/auth/status", tags=["领域包中心"], summary="鉴权模式状态")
+def auth_status():
+    return auth.auth_status()
+
+
+@router.get("/api/admin/agent-tokens", tags=["领域包中心"], summary="项目级 AGENT_TOKEN 列表（不含明文）")
+def list_tokens(request: Request, project_id: str = Query("")):
+    require_admin(request)
+    return {"tokens": auth.list_agent_tokens(project_id=project_id or None)}
+
+
+@router.post("/api/admin/agent-tokens", tags=["领域包中心"], summary="签发项目级 AGENT_TOKEN（明文只返回一次）")
+def issue_token(request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        raise HTTPException(status_code=400, detail="project_id 必填")
+    # 校验项目存在；跨项目 token 不应签发给不存在项目。
+    store.get_project(project_id)
+    ttl = payload.get("expires_in_seconds", payload.get("ttl_seconds"))
+    if ttl is not None:
+        try:
+            ttl = int(ttl)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="expires_in_seconds 必须是整数")
+    try:
+        issued = auth.issue_agent_token(
+            project_id,
+            actor=str(payload.get("actor") or "").strip() or None,
+            ttl_seconds=ttl,
+            expires_at=str(payload.get("expires_at") or "").strip() or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _ok_audit(request, "token.issued", project_id=project_id, token_id=issued.get("token_id"),
+              expires_at=issued.get("expires_at"), actor=principal.actor)
+    return {**issued, "warning": "明文只显示一次，请妥善保存；服务端只存哈希"}
+
+
+@router.delete("/api/admin/agent-tokens/{token_id}", tags=["领域包中心"], summary="吊销 AGENT_TOKEN")
+def revoke_token(token_id: str, request: Request):
+    require_admin(request)
+    try:
+        record = auth.revoke_agent_token(token_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc))
+    _ok_audit(request, "token.revoked", project_id=record.get("project_id"), token_id=token_id)
+    return {"ok": True, "token": record}
+
+
+# ---------------------------------------------------------------- Authoring 读面
+
+@router.get("/api/authoring/contract", tags=["领域包中心"], summary="领域包开发契约")
+def authoring_contract():
+    return authoring.CONTRACT
+
+
+@router.get("/api/authoring/templates", tags=["领域包中心"], summary="领域包模板（含 _minimal）")
+def authoring_templates():
+    return authoring.templates_payload()
+
+
+@router.get("/api/authoring/templates/{template_name}", tags=["领域包中心"], summary="下载领域包模板 zip")
+def authoring_template_download(template_name: str):
+    try:
+        data = authoring.template_zip(template_name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"模板不存在：{template_name}")
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{template_name}.zip"'},
+    )
+
+
+@router.get("/api/authoring/compat", tags=["领域包中心"], summary="最小兼容矩阵")
+def authoring_compat():
+    return authoring.COMPAT
+
+
+# ---------------------------------------------------------------- 全局注册表与全局审计
+
+def _enrich_package(entry: dict) -> dict:
+    main_mod = _main()
+    try:
+        installed_list = main_mod.DOMAINS.installed()
+        details = {item["name"]: item for item in main_mod.DOMAINS.installed_details()}
+    except Exception:  # noqa: BLE001
+        installed_list, details = [], {}
+    name = entry.get("name")
+    detail = details.get(name) or {}
+    return {
+        **entry,
+        "installed": name in installed_list,
+        "installed_version": detail.get("version"),
+        "health": detail.get("health"),
+        "source": detail.get("source"),
+    }
+
+
+@router.get("/api/packages", tags=["领域包中心"], summary="全局包注册表")
+def list_packages(request: Request):
+    require_admin(request)
+    entries = [_enrich_package(item) for item in store.registry_entries()]
+    return {"packages": entries, "count": len(entries)}
+
+
+@router.get("/api/packages/{name}", tags=["领域包中心"], summary="全局包详情")
+def package_detail(name: str, request: Request):
+    require_admin(request)
+    entry = store.registry_entry(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"包不存在：{name}")
+    enriched = _enrich_package(entry)
+    project = None
+    owner_id = entry.get("owner_project_id")
+    if owner_id:
+        try:
+            project = store.get_project(str(owner_id))
+        except store.StoreError:
+            project = None
+    return {"package": enriched, "project": project}
+
+
+# ---------------------------------------------------------------- DomainProject
+
+@router.get("/api/domain-projects/audit", tags=["领域包中心"], summary="全局审计与安装记录")
+def global_audit(request: Request, limit: int = Query(300, ge=1, le=2000)):
+    require_admin(request)
+    entries = store.list_audit(limit=limit)
+    return {
+        "entries": entries,
+        "install_records": store.list_install_records(),
+        "count": len(entries),
+    }
+
+
+@router.get("/api/domain-projects", tags=["领域包中心"], summary="领域包项目清单")
+def list_domain_projects(request: Request, include_archived: bool = Query(True)):
+    require_admin(request)
+    projects = store.list_projects(include_archived=include_archived)
+    return {"projects": projects, "count": len(projects)}
+
+
+@router.post("/api/domain-projects", tags=["领域包中心"], summary="创建领域包项目")
+def create_domain_project(request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    project = store.create_project(payload, actor=principal.actor)
+    return project
+
+
+@router.post("/api/domain-projects/from-imported/{workspace_id}", tags=["领域包中心"], summary="从导入本体创建领域包项目")
+def create_project_from_imported(workspace_id: str, request: Request):
+    principal = require_admin(request)
+    return store.from_imported(workspace_id, actor=principal.actor)
+
+
+@router.get("/api/domain-projects/{project_id}", tags=["领域包中心"], summary="项目详情")
+def domain_project_detail(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    return store.get_project(project_id)
+
+
+@router.patch("/api/domain-projects/{project_id}", tags=["领域包中心"], summary="更新项目 brief / 名称")
+def patch_domain_project(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    if principal.role == "agent":
+        allowed = {"brief", "goal", "scope", "non_goals", "cqs", "terms", "examples", "rules_source", "acceptance", "dev_agent"}
+        forbidden = sorted(key for key in payload if key not in allowed)
+        if forbidden:
+            raise AuthError(403, f"AGENT_TOKEN 只能更新 brief，不能修改：{', '.join(forbidden)}", code="FORBIDDEN")
+        payload = {key: value for key, value in payload.items() if key in allowed}
+        # agent 不能改 dev_agent 之外的元数据；dev_agent 可以保留。
+    return store.update_project(project_id, payload, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/plan", tags=["领域包中心"], summary="人工/管理员填写 plan 并生成任务包")
+def plan_domain_project(project_id: str, request: Request, payload: dict | None = Body(None)):
+    principal = require_admin(request)
+    return store.plan_project(project_id, payload or {}, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/archive", tags=["领域包中心"], summary="归档项目")
+def archive_domain_project(project_id: str, request: Request):
+    principal = require_admin(request)
+    return store.archive_project(project_id, actor=principal.actor)
+
+
+@router.delete("/api/domain-projects/{project_id}", tags=["领域包中心"], summary="删除未安装项目")
+def delete_domain_project(project_id: str, request: Request):
+    principal = require_admin(request)
+    return store.delete_project(project_id, actor=principal.actor)
+
+
+@router.get("/api/domain-projects/{project_id}/artifacts", tags=["领域包中心"], summary="项目产物列表")
+def list_project_artifacts(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    return {"artifacts": store.list_artifacts(project_id)}
+
+
+@router.post("/api/domain-projects/{project_id}/artifacts", tags=["领域包中心"], summary="提交产物 zip")
+async def submit_project_artifact(
+    project_id: str,
+    request: Request,
+    file: UploadFile | None = File(None, description="领域包 zip 产物（顶层直接是包根）"),
+    idempotency_key: str = Form("", description="幂等键：同一键重复提交返回同一 artifact"),
+):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    if file is None:
+        raise HTTPException(status_code=400, detail="必须上传 package.zip")
+    data = await file.read()
+    artifact = store.submit_artifact(
+        project_id,
+        filename=file.filename or "package.zip",
+        data=data,
+        idempotency_key=idempotency_key or None,
+        actor=principal.actor,
+    )
+    return artifact
+
+
+@router.post("/api/domain-projects/{project_id}/validate", tags=["领域包中心"], summary="契约校验（P0 只做契约校验）")
+def validate_project_artifact(project_id: str, request: Request, payload: dict | None = Body(None)):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    payload = payload or {}
+    seq = payload.get("artifact_seq")
+    try:
+        seq = int(seq) if seq is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="artifact_seq 必须是整数")
+    return store.validate_artifact(project_id, artifact_seq=seq, actor=principal.actor)
+
+
+@router.get("/api/domain-projects/{project_id}/validation", tags=["领域包中心"], summary="当前/最近校验报告")
+def get_project_validation(project_id: str, request: Request, artifact_seq: int | None = Query(None)):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    directory, project = store._load_project(project_id)
+    seq = artifact_seq or project.get("current_artifact_seq")
+    return {"validation": store._read_validation(directory, seq)}
+
+
+@router.post("/api/domain-projects/{project_id}/reviews", tags=["领域包中心"], summary="人工审核 approve / return / reject")
+def review_project_artifact(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    seq = payload.get("artifact_seq")
+    try:
+        seq_int = int(seq) if seq is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="artifact_seq 必须是整数")
+    return store.submit_review(
+        project_id,
+        artifact_seq=seq_int,
+        decision=str(payload.get("decision") or ""),
+        comment=str(payload.get("comment") or payload.get("note") or ""),
+        actor=principal.actor,
+    )
+
+
+@router.get("/api/domain-projects/{project_id}/reviews", tags=["领域包中心"], summary="项目审核列表")
+def list_project_reviews(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    detail = store.get_project(project_id)
+    return {"reviews": detail.get("reviews") or []}
+
+
+@router.get("/api/domain-projects/{project_id}/releases", tags=["领域包中心"], summary="项目 release 列表")
+def list_project_releases(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    return {"releases": store.list_releases(project_id)}
+
+
+@router.post("/api/domain-projects/{project_id}/releases", tags=["领域包中心"], summary="创建 release（只能引用已批准产物）")
+def create_project_release(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    seq = payload.get("artifact_seq")
+    try:
+        seq_int = int(seq) if seq is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="artifact_seq 必须是整数")
+    return store.create_release(
+        project_id,
+        version=str(payload.get("version") or ""),
+        artifact_seq=seq_int,
+        actor=principal.actor,
+    )
+
+
+@router.get("/api/domain-projects/{project_id}/releases/diff", tags=["领域包中心"], summary="版本内容身份对比")
+def diff_project_releases(
+    project_id: str,
+    request: Request,
+    old: str = Query(..., description="旧版本"),
+    new: str = Query(..., description="新版本"),
+):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    _ = principal
+    return store.diff_release_versions(project_id, old, new)
+
+
+@router.post("/api/domain-projects/{project_id}/releases/{version}/install", tags=["领域包中心"], summary="安装指定 release")
+def install_project_release(project_id: str, version: str, request: Request):
+    principal = require_admin(request)
+    return store.install_release(project_id, version, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/releases/{version}/deprecate", tags=["领域包中心"], summary="弃用 release")
+def deprecate_project_release(project_id: str, version: str, request: Request, payload: dict | None = Body(None)):
+    principal = require_admin(request)
+    reason = str((payload or {}).get("reason") or (payload or {}).get("note") or "")
+    return store.set_release_blocked(project_id, version, action="deprecate", reason=reason, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/releases/{version}/revoke", tags=["领域包中心"], summary="撤回 release（不删包体）")
+def revoke_project_release(project_id: str, version: str, request: Request, payload: dict | None = Body(None)):
+    principal = require_admin(request)
+    reason = str((payload or {}).get("reason") or (payload or {}).get("note") or "")
+    return store.set_release_blocked(project_id, version, action="revoke", reason=reason, actor=principal.actor)
+
+
+@router.get("/api/domain-projects/{project_id}/timeline", tags=["领域包中心"], summary="项目时间线")
+def project_timeline(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    directory, _ = store._load_project(project_id)
+    return {"timeline": store._read_timeline(directory)}
+
+
+@router.post("/api/domain-projects/{project_id}/source", tags=["领域包中心"], summary="登记外部目录 / Git 来源（仅 ADMIN）")
+def set_project_source(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    return store.set_project_source(project_id, payload, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/source/sync", tags=["领域包中心"], summary="生成只读快照（源不可达保留最后快照）")
+def sync_project_source(project_id: str, request: Request):
+    principal = require_admin(request)
+    return store.sync_source(project_id, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/source/convert", tags=["领域包中心"], summary="转系统托管")
+def convert_project_source(project_id: str, request: Request):
+    principal = require_admin(request)
+    return store.convert_source(project_id, actor=principal.actor)
+
+
+# ---------------------------------------------------------------- 已安装领域读面 / 生命周期
+
+def _installed_package_dir(name: str) -> Path:
+    main_mod = _main()
+    if name not in main_mod.DOMAINS.installed():
+        raise HTTPException(status_code=404, detail=f"未安装领域：{name}")
+    return Path(main_mod.DOMAINS.settings.root) / name
+
+
+def _domain_health(name: str) -> dict:
+    from domains.installer import validate_package
+
+    main_mod = _main()
+    package_dir = _installed_package_dir(name)
+    details = {item["name"]: item for item in main_mod.DOMAINS.installed_details()}
+    detail = details.get(name) or {}
+    drift = main_mod.DOMAINS.drift(name)
+    contract = {"ok": None}
+    try:
+        info = validate_package(package_dir)
+        contract = {
+            "ok": True,
+            "name": info.get("name"),
+            "version": info.get("version"),
+            "display_name": info.get("display_name"),
+            "guide_version": info.get("guide_version"),
+            "onto_file": info.get("onto_file"),
+            "capabilities": info.get("capabilities") or [],
+        }
+    except Exception as exc:  # noqa: BLE001
+        contract = {"ok": False, "error": str(exc)}
+    checks = {
+        "install_record": bool(detail.get("installed_at") or detail.get("checksum")),
+        "drift": drift.get("drift") is not True,
+        "contract": bool(contract.get("ok")),
+    }
+    return {
+        "name": name,
+        "installed": True,
+        "ok": all(checks.values()),
+        "checksum": detail.get("checksum") or drift.get("actual_checksum"),
+        "expected_checksum": drift.get("checksum"),
+        "actual_checksum": drift.get("actual_checksum"),
+        "drift": drift.get("drift"),
+        "checks": checks,
+        "contract": contract,
+        "rules": detail.get("rules"),
+        "current": main_mod.DOMAINS.current().name == name,
+    }
+
+
+def _domain_detail(name: str) -> dict:
+    _installed_package_dir(name)
+    main_mod = _main()
+    details = {item["name"]: item for item in main_mod.DOMAINS.installed_details()}
+    detail = details.get(name) or {"name": name, "display_name": name}
+    package_dir = Path(main_mod.DOMAINS.settings.root) / name
+    guide: dict | None = None
+    try:
+        raw = json.loads((package_dir / "guide.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            guide = raw
+    except (OSError, ValueError):
+        guide = None
+    files = sorted(
+        str(path.relative_to(package_dir))
+        for path in package_dir.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and ".git" not in path.parts
+    ) if package_dir.is_dir() else []
+    releases: list[dict] = []
+    owner = store.registry_entry(name)
+    if owner and owner.get("owner_project_id"):
+        try:
+            releases = store.list_releases(str(owner["owner_project_id"]))
+        except store.StoreError:
+            releases = []
+    elif detail.get("owner_project_id"):
+        try:
+            releases = store.list_releases(str(detail["owner_project_id"]))
+        except store.StoreError:
+            releases = []
+    return {
+        "name": name,
+        "display_name": detail.get("display_name") or name,
+        "identity": {
+            "name": name,
+            "display_name": detail.get("display_name") or name,
+            "version": detail.get("version"),
+            "source": detail.get("source"),
+            "checksum": detail.get("checksum"),
+            "owner_project_id": detail.get("owner_project_id"),
+            "current_release": detail.get("current_release"),
+            "updated_at": detail.get("updated_at"),
+            "capabilities_count": detail.get("capabilities_count"),
+            "cq_coverage": detail.get("cq_coverage"),
+            "last_validated_at": detail.get("last_validated_at"),
+        },
+        "health": _domain_health(name),
+        "content": {
+            "files": files,
+            "file_count": len(files),
+            "onto_file": detail.get("onto_file"),
+            "capabilities": detail.get("capabilities") or [],
+            "cq_coverage": detail.get("cq_coverage"),
+        },
+        "releases": releases,
+        "guide": guide,
+        "audit": domain_audit_entries(name),
+    }
+
+
+def domain_audit_entries(name: str) -> list[dict]:
+    entries = store.list_audit(package=name, limit=500)
+    records = [item for item in store.list_install_records() if item.get("name") == name or item.get("package") == name]
+    normalized = list(entries)
+    for record in records:
+        normalized.append({
+            "id": record.get("record_id"),
+            "timestamp": record.get("installed_at"),
+            "action": f"{record.get('action') or 'install'}.{record.get('result') or 'unknown'}",
+            "package": record.get("name") or record.get("package"),
+            "version": record.get("version"),
+            "actor": record.get("installed_by") or record.get("actor"),
+            "role": "admin",
+            "project_id": record.get("project_id"),
+            "checksum": record.get("checksum"),
+            "backup_id": record.get("backup_id"),
+            "result": record.get("result"),
+            "error": record.get("error"),
+            "submitted_by": record.get("submitted_by"),
+            "validated_by": record.get("validated_by"),
+            "approved_by": record.get("approved_by"),
+            "installed_by": record.get("installed_by"),
+            "from_version": record.get("from_version"),
+        })
+    normalized.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+    # 安装记录与全局审计可能存在同一条动作的两份视图；按 id 去重保留先出现者。
+    seen: set[str] = set()
+    out: list[dict] = []
+    for item in normalized:
+        key = str(item.get("id") or f"{item.get('timestamp')}|{item.get('action')}|{item.get('version')}")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+@router.get("/api/domains/{name}", tags=["领域包中心"], summary="已安装领域包详情")
+def get_domain_detail(name: str, request: Request):
+    require_principal(request)
+    return _domain_detail(name)
+
+
+@router.get("/api/domains/{name}/health", tags=["领域包中心"], summary="已安装领域健康检查")
+def get_domain_health(name: str, request: Request):
+    require_principal(request)
+    return _domain_health(name)
+
+
+@router.get("/api/domains/{name}/audit", tags=["领域包中心"], summary="领域包审计记录")
+def get_domain_audit(name: str, request: Request):
+    require_admin(request)
+    _installed_package_dir(name)
+    return {"package": name, "entries": domain_audit_entries(name)}
+
+
+@router.get("/api/domains/{name}/export", tags=["领域包中心"], summary="导出已安装领域包 zip（仅 ADMIN）")
+def export_domain(name: str, request: Request):
+    require_admin(request)
+    package_dir = _installed_package_dir(name)
+    buffer = io.BytesIO()
+    files = sorted(
+        path for path in package_dir.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and ".git" not in path.parts
+        and path.suffix not in {".pyc", ".pyo"}
+    )
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in files:
+            zf.write(path, path.relative_to(package_dir).as_posix())
+    _ok_audit(request, "domain.export", package=name)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{name}.zip"'},
+    )
+
+
+@router.post("/api/domains/install", tags=["领域包中心"], summary="上传 zip 安装领域包（便捷封装，不接受裸装）")
+async def install_domain_package(
+    request: Request,
+    file: UploadFile | None = File(None, description="领域包 zip（不接受无文件的裸装）"),
+    project_id: str = Form("", description="已有项目 id；为空时自动创建 import 项目"),
+    version: str = Form("1.0.0", description="发布版本号（默认 1.0.0）"),
+    name: str = Form("", description="上传项目的名称提示（自动创建项目时使用）"),
+    idempotency_key: str = Form("", description="幂等键：同一键重复提交返回同一 artifact"),
+):
+    principal = require_admin(request)
+    if file is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "BARE_INSTALL_REJECTED", "message": "不接受无项目裸装：必须上传 package.zip（或走项目 release）"},
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="上传的 zip 为空")
+    pid = project_id.strip()
+    if not pid:
+        project_name = name.strip() or Path(file.filename or "upload.zip").stem or "上传领域包"
+        project = store.create_project(
+            {"name": f"{project_name}（上传安装）", "source_ref": {"kind": "upload", "filename": file.filename}},
+            actor=principal.actor,
+        )
+        pid = project["id"]
+    else:
+        store.get_project(pid)
+    artifact = store.submit_artifact(
+        pid, filename=file.filename or "package.zip", data=data,
+        idempotency_key=idempotency_key or None, actor=principal.actor,
+        source="upload",
+    )
+    seq = int(artifact["artifact_seq"])
+    validation = store.validate_artifact(pid, artifact_seq=seq, actor=principal.actor)
+    if not validation.get("ok"):
+        _ok_audit(request, "domain.install.failed", project_id=pid, artifact_seq=seq, result="failed",
+                  error="；".join(validation.get("errors") or []))
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "契约校验未通过（fix）：" + "；".join(validation.get("errors") or []),
+                "validation": validation,
+                "project_id": pid,
+            },
+        )
+    store.submit_review(pid, artifact_seq=seq, decision="approve", comment="便捷安装自动批准（ADMIN）", actor=principal.actor)
+    release = store.create_release(pid, version=version.strip() or "1.0.0", artifact_seq=seq, actor=principal.actor)
+    result = store.install_release(pid, release["version"], actor=principal.actor)
+    return {**result, "project_id": pid, "artifact": artifact, "validation": validation, "release": release}
+
+
+@router.post("/api/domains/{name}/rollback", tags=["领域包中心"], summary="回滚到上一 / 指定 release")
+def rollback_domain(name: str, request: Request, payload: dict | None = Body(None)):
+    principal = require_admin(request)
+    payload = payload or {}
+    target = payload.get("target_version") or payload.get("version")
+    return store.domain_rollback(name, target_version=str(target).strip() if target else None, actor=principal.actor)
+
+
+@router.post("/api/domains/{name}/update", tags=["领域包中心"], summary="更新到已存在的 release 或上传的新 artifact")
+async def update_domain(name: str, request: Request):
+    principal = require_admin(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status_code=400, detail="update 必须引用已存在 release 或上传 artifact，不能只传新版本号")
+        data = await upload.read()
+        try:
+            await upload.close()
+        except Exception:  # noqa: BLE001 —— 关闭失败不影响更新结果
+            pass
+        version = str(form.get("version") or "").strip()
+        if not version:
+            raise HTTPException(status_code=400, detail="上传 artifact 更新时必须提供 version")
+        pid = str(form.get("project_id") or "").strip()
+        if not pid:
+            owner = store.registry_entry(name)
+            if owner and owner.get("owner_project_id"):
+                pid = str(owner["owner_project_id"])
+        if not pid:
+            project = store.create_project(
+                {"name": f"{name} 更新（上传安装）", "package_name": name, "source_ref": {"kind": "upload"}},
+                actor=principal.actor,
+            )
+            pid = project["id"]
+        artifact = store.submit_artifact(
+            pid,
+            filename=getattr(upload, "filename", None) or "package.zip",
+            data=data,
+            idempotency_key=str(form.get("idempotency_key") or "") or None,
+            actor=principal.actor,
+            source="upload",
+        )
+        seq = int(artifact["artifact_seq"])
+        validation = store.validate_artifact(pid, artifact_seq=seq, actor=principal.actor)
+        if not validation.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "VALIDATION_FAILED", "message": "契约校验未通过（fix）", "validation": validation},
+            )
+        store.submit_review(pid, artifact_seq=seq, decision="approve", comment="更新自动批准（ADMIN）", actor=principal.actor)
+        store.create_release(pid, version=version, artifact_seq=seq, actor=principal.actor)
+        return store.domain_update(name, {"project_id": pid, "version": version}, actor=principal.actor)
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"update 请求体不是合法 JSON：{exc}")
+    if not isinstance(payload, dict) or not payload:
+        raise HTTPException(status_code=400, detail="update 必须引用已存在的 release（body: project_id/version）")
+    return store.domain_update(name, payload, actor=principal.actor)
+
+
+@router.delete("/api/domains/{name}", tags=["领域包中心"], summary="卸载领域包（必须 confirm=包名）")
+def uninstall_domain(name: str, request: Request, confirm: str = Query("")):
+    principal = require_admin(request)
+    return store.domain_uninstall(name, confirm=confirm, actor=principal.actor)
+
+
+# ---------------------------------------------------------------- 导入工作区（#679 / #684 复用）
+
+@router.post("/api/ontology/workspaces/{workspace_id}/activate", tags=["领域包中心"], summary="切换到已导入的工作区")
+def activate_workspace(workspace_id: str, request: Request):
+    require_admin(request)
+    main_mod = _main()
+    from api import workspaces
+    from reasoner.engine import OntologyEngine
+
+    ws_id = main_mod._workspace_id_or_404(workspace_id)
+    meta = workspaces.read_meta(ws_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="工作区不存在")
+    source = workspaces.source_path(ws_id)
+    if not source.is_file():
+        raise HTTPException(status_code=400, detail="该工作区已删除本体源文件，无法切换；请用「导入」恢复")
+    try:
+        engine = OntologyEngine(str(source), extensions_dir=None)
+        handle = main_mod.DOMAINS.activate_imported(
+            engine, filename=meta.get("original_filename") or source.name,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"切换到导入工作区失败：{exc}") from exc
+    workspaces.set_current(ws_id, "imported")
+    try:
+        main_mod._seed_cq_prompts(ws_id)
+    except Exception:  # noqa: BLE001
+        pass
+    follow = main_mod._mcp_follow("imported")
+    _ok_audit(request, "workspace.activate", workspace_id=ws_id, package="imported")
+    return {
+        "status": "ok",
+        "workspace_id": ws_id,
+        "domain": handle.name,
+        "display_name": handle.display_name,
+        "loaded_at": handle.loaded_at,
+        "triples": len(handle.engine.g),
+        **follow,
+    }
+
+
+@router.get("/api/ontology/workspaces/{workspace_id}/source", tags=["领域包中心"], summary="导出导入工作区源文件")
+def download_workspace_source(workspace_id: str, request: Request):
+    require_principal(request)
+    main_mod = _main()
+    from api import workspaces
+    from fastapi.responses import FileResponse
+
+    ws_id = main_mod._workspace_id_or_404(workspace_id)
+    meta = workspaces.read_meta(ws_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="工作区不存在")
+    source = workspaces.source_path(ws_id)
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="工作区本体源文件不存在")
+    filename = str(meta.get("original_filename") or "source.owl")
+    return FileResponse(source, filename=filename, media_type="application/octet-stream")
+
+
+__all__ = ["router", "domain_audit_entries"]

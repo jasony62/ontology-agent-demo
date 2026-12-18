@@ -143,6 +143,13 @@ _cards_mod = importlib.util.module_from_spec(_cards_spec)
 _cards_spec.loader.exec_module(_cards_mod)
 capability_cards_tools_mod = _cards_mod
 
+# 建域项目协作四工具（#682）：按项目级 AGENT_TOKEN 绑定项目，随本体走。
+_domain_project_spec = importlib.util.spec_from_file_location(
+    "_mcp_domain_project_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain_project_tools.py"))
+_domain_project_mod = importlib.util.module_from_spec(_domain_project_spec)
+_domain_project_spec.loader.exec_module(_domain_project_mod)
+domain_project_tools_mod = _domain_project_mod
+
 
 class _ToolNameGuard:
     """包装 MCPServer.tool：同一个领域内重复工具名直接失败。
@@ -1304,6 +1311,9 @@ def main() -> int:
             _ToolNameGuard(srv), get_extraction_context,
         ),
         lambda srv: capability_cards_tools_mod.register_tools(
+            _ToolNameGuard(srv),
+        ),
+        lambda srv: domain_project_tools_mod.register_tools(
             _ToolNameGuard(srv),
         ),
     ]

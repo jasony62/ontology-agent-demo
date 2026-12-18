@@ -114,6 +114,11 @@ import mcp_sessions
 from . import session_graph
 from . import judgement
 from . import ontology_audit
+from domain_center import auth as domain_auth
+from domain_center import store as domain_store
+from domain_center.auth import AuthError, ensure_startup_auth
+from domain_center.router import router as domain_center_router
+from domain_center.store import StoreError
 from cq import artifact_repo, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import advice_rounds
 from cq import disposition
@@ -171,6 +176,12 @@ from .response_schemas import (
 )
 
 logger = logging.getLogger(__name__)
+# #681：远程模式缺 ADMIN_TOKEN 直接拒绝启动；本机模式给出明确提示。
+_AUTH_STARTUP = ensure_startup_auth()
+if _AUTH_STARTUP.get("mode") == "local":
+    logger.warning("%s", _AUTH_STARTUP.get("warning"))
+else:
+    logger.info("%s", _AUTH_STARTUP.get("warning"))
 
 # 领域运行态：唯一真相源（名字、引擎、适配器、加载时刻都在里面）。
 DOMAINS = DomainManager(eager=True)
@@ -360,6 +371,7 @@ OPENAPI_TAGS = [
     {"name": "资料管理", "description": "领域资料的台账、原始件、转换产物、检索、标签与删除（#622）；写操作仅接受本地回环来源并校验领域 epoch。"},
     {"name": "语义抽取", "description": "语义抽取提示词（可编辑段 / 只读契约段）、原料评分配置与原料人审流转（#623 / #624）；写操作仅接受本地回环来源并校验领域 epoch。"},
     {"name": "协同入口", "description": "人机协同呈现层（#632）：工作台首页状态聚合、智能体名册只读投影与能力卡静态文档（四面同源）；只读、不管理流程、不落任务资产。"},
+    {"name": "领域包中心", "description": "领域包中心（#679–#685）：已安装 / 导入本体 / 契约模板 / 审计读取面、DomainProject 协作、安装 / 回滚 / 更新 / 卸载、双 token 与外部来源快照。"},
 ]
 
 # 业务错误响应：按「会抛的端点」组合，而不是给 30 个装饰器复制粘贴
@@ -539,8 +551,57 @@ def _describe_request_bodies(spec: dict) -> None:
 _build_openapi = app.openapi
 
 
+_BINARY_DOMAIN_CENTER_PATHS = {
+    "/api/authoring/templates/{template_name}",
+    "/api/domains/{name}/export",
+    "/api/ontology/workspaces/{workspace_id}/source",
+}
+
+
+def _enrich_domain_center_docs(spec: dict) -> None:
+    """#679–#685：领域包中心路由补齐文档契约（说明 / 参数说明 / 成功响应 schema）。"""
+    schemas = spec.setdefault("components", {}).setdefault("schemas", {})
+    if "OpenEnvelope" not in schemas:
+        schemas["OpenEnvelope"] = {
+            "type": "object",
+            "description": "通用 JSON 响应信封（字段由具体端点定义）。",
+            "additionalProperties": True,
+        }
+    for path, item in spec.get("paths", {}).items():
+        for method, op in item.items():
+            if not isinstance(op, dict) or "领域包中心" not in (op.get("tags") or []):
+                continue
+            if not op.get("description"):
+                op["description"] = str(op.get("summary") or f"{method.upper()} {path}")
+            for param in op.get("parameters") or []:
+                if not param.get("description"):
+                    param["description"] = f"参数 {param.get('name')}（{op.get('summary') or path}）"
+            responses = op.setdefault("responses", {})
+            success = responses.get("200")
+            if not isinstance(success, dict):
+                success = {}
+                responses["200"] = success
+            if not success.get("description") or success.get("description") == "Successful Response":
+                success["description"] = f"{op.get('summary') or path}：成功返回。"
+            content = success.setdefault("content", {})
+            if path in _BINARY_DOMAIN_CENTER_PATHS:
+                content.clear()
+                content["application/zip" if "export" in path or "templates" in path else "application/octet-stream"] = {
+                    "schema": {"type": "string", "format": "binary"},
+                }
+            else:
+                if not any(media.get("schema") for media in content.values()):
+                    content["application/json"] = {
+                        "schema": {"$ref": "#/components/schemas/OpenEnvelope"},
+                    }
+            # 请求体 / 参数描述兜底（Form / UploadFile 等）
+            for field in ("400", "401", "403", "404", "409"):
+                responses.setdefault(field, {"description": "鉴权 / 参数 / 状态错误，detail 给出中文原因。"})
+
+
 def _openapi_with_field_docs() -> dict:
     spec = _build_openapi()
+    _enrich_domain_center_docs(spec)
     _describe_request_bodies(spec)
     return spec
 
@@ -562,6 +623,35 @@ async def _domain_sync_middleware(request, call_next):
         return await call_next(request)
     finally:
         _RUNTIME.reset(token)
+
+
+@app.exception_handler(AuthError)
+async def _auth_error_handler(request, exc: AuthError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": {"code": exc.code, "message": exc.detail}},
+    )
+
+
+@app.exception_handler(StoreError)
+async def _domain_center_error_handler(request, exc: StoreError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": {"code": exc.code, "message": exc.detail}},
+    )
+
+
+@app.middleware("http")
+async def _auth_middleware(request, call_next):
+    """#681 双 token 权限矩阵：解析 principal、拦截 401/403 并写审计。"""
+    try:
+        request.state.principal = domain_auth.enforce_request_policy(request)
+    except AuthError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": {"code": exc.code, "message": exc.detail}},
+        )
+    return await call_next(request)
 
 
 CQ_API_PREFIX = "/api/domains/current/cq/"
@@ -3945,7 +4035,7 @@ def cq_decision(req: CqDecisionRequest):
         **ERROR_400,
     },
 )
-async def load_ontology(file: UploadFile = File(..., description="要加载的本体文件：.owl / .rdf / .xml / .ttl / .nt / .n3 / .jsonld（内容可嗅探）；加载后切换为「导入的本体」只读领域。")):
+async def load_ontology(request: Request, file: UploadFile = File(..., description="要加载的本体文件：.owl / .rdf / .xml / .ttl / .nt / .n3 / .jsonld（内容可嗅探）；加载后切换为「导入的本体」只读领域。")):
     """上传本体并加载到推理引擎（切换为「导入的本体」只读领域）。
 
     格式按内容嗅探（#405）：扩展名只作提示，`.ttl` / `.nt` / `.jsonld`
@@ -3993,6 +4083,7 @@ async def load_ontology(file: UploadFile = File(..., description="要加载的�
         if created and meta is not None:
             workspaces.remove(meta["id"])
         raise HTTPException(status_code=400, detail=f"本体加载失败：{exc}")
+    _domain_audit_from_request(request, "ontology.load", package="imported", workspace_id=meta["id"])
     return {
         "status": "ok",
         "path": str(workspaces.source_path(meta["id"])),
@@ -6304,7 +6395,7 @@ def list_domains_endpoint():
         **ERROR_400,
     },
 )
-def reload_domain():
+def reload_domain(request: Request):
     """L2 同包重载：重读领域代码（adapter.py / config.json）+ 重建引擎。
 
     与 `/api/ontology/reload`（L1，只重载本体内容）的区别：
@@ -6325,8 +6416,24 @@ def reload_domain():
         if handle.is_imported
         else _mcp_follow(handle.name, reload=True)
     )
+    _domain_audit_from_request(request, "domain.reload", package=handle.name)
     return {"status": "ok", "domain": handle.name, "loaded_at": handle.loaded_at,
             "triples": len(handle.engine.g), "epoch": handle.epoch, **follow}
+
+
+def _domain_audit_from_request(request: Request, action: str, **fields: Any) -> None:
+    try:
+        principal = getattr(request.state, "principal", None) or domain_auth.require_principal(request)
+        domain_store.record_audit({
+            "action": action,
+            "actor": principal.actor,
+            "role": principal.role,
+            "project_id": principal.project_id,
+            "result": "ok",
+            **fields,
+        })
+    except Exception:  # noqa: BLE001 —— 审计旁路不拖垮主操作
+        pass
 
 
 @app.get(
@@ -6363,7 +6470,7 @@ def mcp_sync_now():
         **ERROR_400,
     },
 )
-def activate_domain(name: str = ApiPath(..., description="已安装领域包名；取值见 GET /api/domains 的 installed 列表。")):
+def activate_domain(request: Request, name: str = ApiPath(..., description="已安装领域包名；取值见 GET /api/domains 的 installed 列表。")):
     """L3 跨包切换：切到 root 下另一个已安装领域。
 
     失败（领域不存在 / 契约不满足 / 本体加载失败）一律 400，
@@ -6377,6 +6484,7 @@ def activate_domain(name: str = ApiPath(..., description="已安装领域包名�
     workspaces.clear_current()
     # #317：安装领域按包内 cq_prompts.json 播种；用户改过的配置不覆盖。
     _seed_cq_prompts(handle.name)
+    _domain_audit_from_request(request, "domain.activate", package=handle.name)
     return {"status": "ok", "domain": handle.name, "loaded_at": handle.loaded_at,
             "capabilities": handle.capabilities, "triples": len(handle.engine.g),
             "epoch": handle.epoch, **_mcp_follow(handle.name)}
@@ -6690,6 +6798,7 @@ def switch_to_default_domain_endpoint():
     },
 )
 def delete_workspace_source_endpoint(
+    request: Request,
     workspace_id: str = ApiPath(..., description="工作区 id；当前导入态会先自动退出导入"),
 ):
     """#276 R4：默认粒度——清本体不清题库。"""
@@ -6708,6 +6817,7 @@ def delete_workspace_source_endpoint(
         },
     )
     workspaces.remove_source(workspace_id)
+    _domain_audit_from_request(request, "workspace.source.delete", workspace_id=workspace_id, package="imported")
     return {
         "status": "ok", **exit_result, "workspace": workspace_id,
         "deleted": ["source.owl", "meta.json"],
@@ -6731,6 +6841,7 @@ def delete_workspace_source_endpoint(
     },
 )
 def delete_workspace_endpoint(
+    request: Request,
     workspace_id: str = ApiPath(..., description="工作区 id；当前导入态会先自动退出导入"),
     cascade_cq: bool = Query(
         False,
@@ -6758,6 +6869,7 @@ def delete_workspace_endpoint(
         after={"scope": "all", "workspace": workspace_id, **summary},
     )
     workspaces.remove(workspace_id)
+    _domain_audit_from_request(request, "workspace.delete", workspace_id=workspace_id, package="imported")
     return {
         "status": "ok", **exit_result, "workspace": workspace_id, "audit": audit_target,
     }
@@ -6802,6 +6914,9 @@ def ontology_status():
         "loaded_at": current_loaded_at(),
     }
 
+
+# #679–#685 领域包中心路由（放在既有路由之后，避免 /api/domains/{name} 抢匹配）。
+app.include_router(domain_center_router)
 
 # 新前端静态资源（frontend/app/dist/assets）——始终挂载，不依赖启动时目录是否存在：
 # API 先于前端构建启动时，LazyStaticFiles 跳过启动期目录检查；构建完成后请求即自动

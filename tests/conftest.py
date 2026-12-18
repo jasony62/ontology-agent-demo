@@ -104,6 +104,18 @@ def pytest_report_header(config):
 # ---------------------------------------------------------------- 隔离夹具
 
 @pytest.fixture(autouse=True)
+def isolate_domain_center_root(tmp_path, monkeypatch):
+    """#679–#685：领域包中心数据与 token 环境默认隔离，测试不写仓库 data/。"""
+    monkeypatch.setenv("ONTOLOGY_DATA_ROOT", str(tmp_path / "domain-center-data"))
+    for key in (
+        "ONTOLOGY_ADMIN_TOKEN", "ADMIN_TOKEN", "ONTOLOGY_REMOTE_MODE",
+        "ONTOLOGY_ADMIN_ACTOR", "ONTOLOGY_ALLOWED_SOURCE_ROOTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolate_artifact_root(tmp_path, monkeypatch):
     """#501：每个测试用独立产物仓，并在结束时等后台导出收尾。
 

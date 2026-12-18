@@ -15,6 +15,7 @@ import CqPage from './components/CqPage';
 import MaterialsPage from './components/MaterialsPage';
 import OverviewPage from './components/OverviewPage';
 import AgentsPage from './components/AgentsPage';
+import DomainsPage from './components/DomainsPage';
 import OverflowMenu from './components/OverflowMenu';
 import NewContentBanner from './components/NewContentBanner';
 import NotFoundPage from './components/NotFoundPage';
@@ -113,6 +114,8 @@ export default function App() {
   const [contentRefreshToken, setContentRefreshToken] = useState(0);
   // 领域包切换器：清单来自 /api/domains（切换不落盘，进程重启回默认领域）
   const [domainInfo, setDomainInfo] = useState<DomainInfo | null>(null);
+  // #679：领域包中心鉴权模式提示（本机可信 / 双 token）
+  const [authWarning, setAuthWarning] = useState<string | null>(null);
   // #665：当前导入工作区 id（手动布局记忆键含它；非导入 / 读取失败为空）
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   // 只有「真的切了领域」才重挂 CQ / 资料 / 接入页；首次从 null 变成已加载不应该重建整页。
@@ -278,6 +281,13 @@ export default function App() {
       setDomainInfo(await api.domains());
     } catch {
       setDomainInfo(null);
+    }
+    // #679 / #681：鉴权模式提示（本机可信模式明确告知；失败静默）
+    try {
+      const auth = await api.authStatus();
+      setAuthWarning(auth.mode === 'local' ? auth.warning || '本机可信模式：仅回环可用' : auth.warning || null);
+    } catch {
+      setAuthWarning(null);
     }
     // #277：MCP 领域同步状态；读不到就当作未运行，不显示「已同步」
     try {
@@ -612,6 +622,18 @@ export default function App() {
     </>
   );
 
+  const renderDomains = () => (
+    <DomainsPage
+      key={`domains-${route.name}-${route.params.get('project') ?? ''}`}
+      active={route.name}
+      domainName={domainDisplay}
+      projectId={route.params.get('project') || ''}
+      authNotice={authWarning}
+      onWorkspaceChanged={() => void loadWorkspace()}
+      onOpenImport={() => setImportOpen(true)}
+    />
+  );
+
   const renderAccess = () => (
     <>
       <PageHeader
@@ -693,6 +715,10 @@ export default function App() {
               disabled={domainBusy || !domainInfo}
               onChange={(e) => {
                 const next = e.target.value;
+                if (next === '__manage_domains__') {
+                  go('#/domains/installed');
+                  return;
+                }
                 if (!next || next === domainInfo?.current) return;
                 void runDomainAction('切换领域', () => api.activateDomain(next));
               }}
@@ -727,6 +753,7 @@ export default function App() {
               ) : (
                 <option value="">—</option>
               )}
+              <option value="__manage_domains__">管理领域包</option>
             </select>
             {(ontologyMode === 'generic' || ontologyMode === 'imported') && (
               <span
@@ -880,6 +907,8 @@ export default function App() {
         {route.object === 'cq' && (
           <CqPage key={`cq-${domainEpoch}`} />
         )}
+
+        {route.object === 'domains' && renderDomains()}
 
         {route.object === 'access' && renderAccess()}
 

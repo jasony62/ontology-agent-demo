@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACCESS_TABS,
+  DOMAINS_TABS,
   CQ_TABS,
   MATERIALS_TABS,
   ONTOLOGY_TABS,
@@ -16,14 +17,18 @@ import {
 } from './routes';
 
 describe('五对象路由解析（#637）', () => {
-  it('一级导航固定为 概览 / 本体 / 资料 / CQ / 接入，每个对象使用同一套 Tab 列表', () => {
-    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '本体', '资料', 'CQ', '接入']);
+  it('一级导航固定为 概览 / 本体 / 资料 / CQ / 领域 / 接入，每个对象使用同一套 Tab 列表', () => {
+    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
     expect(PRIMARY_NAV.map((item) => item.href)).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/access/roster',
+      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
     expect(ONTOLOGY_TABS.map((tab) => tab.label)).toEqual(['图谱', '编辑', '改进建议', '质量', '说明']);
     expect(MATERIALS_TABS.map((tab) => tab.label)).toEqual(['资料', '原料审核']);
     expect(CQ_TABS.map((tab) => tab.label)).toEqual(['概览', '题目', '训练']);
+    expect(DOMAINS_TABS.map((tab) => tab.label)).toEqual(['已安装', '开发中', '导入本体', '契约与模板', '安装记录']);
+    expect(DOMAINS_TABS.map((tab) => tab.href)).toEqual([
+      '#/domains/installed', '#/domains/projects', '#/domains/imported', '#/domains/contracts', '#/domains/audit',
+    ]);
     expect(ACCESS_TABS.map((tab) => tab.label)).toEqual(['名册', '岗位', 'MCP 配置']);
   });
 
@@ -67,6 +72,18 @@ describe('五对象路由解析（#637）', () => {
       name: 'cq-cases', object: 'cq', title: '题目',
     });
     expect(parseRoute('#/cq/training').name).toBe('cq-training');
+
+    expect(parseRoute('#/domains').name).toBe('domains-installed');
+    expect(parseRoute('#/domains').object).toBe('domains');
+    expect(parseRoute('#/domains').hash).toBe('#/domains/installed');
+    expect(parseRoute('#/domains/projects?project=p1')).toMatchObject({
+      name: 'domains-projects', object: 'domains', title: '开发中',
+    });
+    expect(parseRoute('#/domains/projects?project=p1').params.get('project')).toBe('p1');
+    expect(parseRoute('#/domains/imported').name).toBe('domains-imported');
+    expect(parseRoute('#/domains/contracts').name).toBe('domains-contracts');
+    expect(parseRoute('#/domains/audit').name).toBe('domains-audit');
+    expect(parseRoute('#/domains/contracts').breadcrumbs[0]).toMatchObject({ label: '领域', hash: '#/domains/installed' });
 
     expect(parseRoute('#/access/roster').name).toBe('access-roster');
     expect(parseRoute('#/access/roles?role=AU')).toMatchObject({
@@ -118,6 +135,8 @@ describe('旧地址兼容层（至少保留两个发布版本）', () => {
     expect(resolveLegacyRoute('#materials?status=failed')).toBe('#/materials?status=failed');
     expect(resolveLegacyRoute('#materials/extracts?status=raw')).toBe('#/materials/extracts?status=raw');
     expect(resolveLegacyRoute('#materials/mat_0001')).toBe('#/materials/mat_0001');
+    expect(resolveLegacyRoute('#/domains')).toBe('#/domains/installed');
+    expect(resolveLegacyRoute('#/domains?tab=projects')).toBe('#/domains/installed?tab=projects');
   });
 
   it('规范地址不重复映射；canonicalizeHash 未知地址保持原样', () => {

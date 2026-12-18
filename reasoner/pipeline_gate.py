@@ -337,6 +337,124 @@ def gate_asset_status(domain: str) -> dict[str, str | None]:
     return {"G3": g3, "G4": g4}
 
 
+def _shape_targets(shapes: Graph) -> bool:
+    """#643：形状文件里是否存在可执行的目标形状（node shape 或 target 声明）。
+
+    空文件、只有无目标的属性形状时 pyshacl 什么都校验不了，不能当「通过」，
+    G4 应如实 skipped。
+    """
+    from rdflib.namespace import SH
+
+    if any(shapes.triples((None, RDF.type, SH.NodeShape))):
+        return True
+    for pred in (SH.targetClass, SH.targetNode, SH.targetSubjectsOf, SH.targetObjectsOf):
+        if any(shapes.triples((None, pred, None))):
+            return True
+    return False
+
+
+_SH_BUILTIN_PREFIXES = (
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "http://www.w3.org/2000/01/rdf-schema#",
+    "http://www.w3.org/2002/07/owl#",
+    "http://www.w3.org/2001/XMLSchema#",
+    "http://www.w3.org/ns/shacl#",
+)
+
+
+def _shape_reference_issues(shapes: Graph, ontology: Graph) -> list[dict]:
+    """#643：形状引用的类 / 属性必须能在本体里解析到。
+
+    形状里的 `sh:targetClass` / `sh:path` / `sh:class` 指向已改名或删除的
+    类 / 属性时，pyshacl 找不到可校验的节点，G4 会从 fail **静默变 pass**
+    （缺失的类不被任何检查点名）。这里只解析两份图、不导入领域模块，把悬空
+    引用逐条列出，由 G4 判 fail。RDF/RDFS/OWL/XSD/SHACL 内建词表不算缺失。
+    """
+    from rdflib.namespace import SH
+
+    class_types = {OWL.Class, RDFS.Class}
+    property_types = {
+        RDF.Property, OWL.ObjectProperty, OWL.DatatypeProperty, OWL.AnnotationProperty,
+        OWL.FunctionalProperty, OWL.InverseFunctionalProperty, OWL.SymmetricProperty,
+        OWL.TransitiveProperty, OWL.AsymmetricProperty, OWL.ReflexiveProperty,
+        OWL.IrreflexiveProperty,
+    }
+    classes: set[URIRef] = set()
+    properties: set[URIRef] = set()
+    for subject, _, obj in ontology.triples((None, RDF.type, None)):
+        if not isinstance(subject, URIRef):
+            continue
+        if obj in class_types:
+            classes.add(subject)
+        elif obj in property_types:
+            properties.add(subject)
+    # 手写本体常只写类 / 属性公理而不显式标 owl:Class；公理两端也算已声明。
+    for predicate, pool in (
+        (RDFS.subClassOf, classes),
+        (OWL.equivalentClass, classes),
+        (OWL.disjointWith, classes),
+        (RDFS.subPropertyOf, properties),
+        (OWL.equivalentProperty, properties),
+        (OWL.inverseOf, properties),
+    ):
+        for subject, _, obj in ontology.triples((None, predicate, None)):
+            for term in (subject, obj):
+                if isinstance(term, URIRef):
+                    pool.add(term)
+    for predicate in (RDFS.domain, RDFS.range):
+        for subject, _, obj in ontology.triples((None, predicate, None)):
+            if isinstance(subject, URIRef):
+                properties.add(subject)
+            if isinstance(obj, URIRef):
+                classes.add(obj)
+    for _, _, obj in ontology.triples((None, OWL.onProperty, None)):
+        if isinstance(obj, URIRef):
+            properties.add(obj)
+
+    def _owner(node) -> str:
+        if isinstance(node, URIRef):
+            return _short(node)
+        owners = sorted(
+            _short(item) for item in shapes.subjects(SH.property, node)
+            if isinstance(item, URIRef)
+        )
+        return owners[0] if owners else "（匿名属性形状）"
+
+    refs = []
+    for shape, _, term in shapes.triples((None, SH.targetClass, None)):
+        refs.append(("类", shape, "sh:targetClass", term))
+    for shape, _, term in shapes.triples((None, SH["class"], None)):
+        refs.append(("类", shape, "sh:class", term))
+    for shape, _, term in shapes.triples((None, SH.path, None)):
+        refs.append(("属性", shape, "sh:path", term))
+    for shape, _, term in shapes.triples((None, SH.inversePath, None)):
+        refs.append(("属性", shape, "sh:inversePath", term))
+
+    issues: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for kind, shape, predicate, term in refs:
+        if not isinstance(term, URIRef):
+            continue
+        uri = str(term)
+        if any(uri.startswith(prefix) for prefix in _SH_BUILTIN_PREFIXES):
+            continue
+        pool = classes if kind == "类" else properties
+        if term in pool:
+            continue
+        key = (kind, predicate, uri)
+        if key in seen:
+            continue
+        seen.add(key)
+        issues.append({
+            "kind": kind,
+            "shape": _owner(shape),
+            "predicate": predicate,
+            "reference": _short(term),
+            "uri": uri,
+        })
+    return issues
+
+
 def _gate_g4(g: Graph, domain: str, degraded: list) -> dict:
     """G4 SHACL + 测试：数据形状约束（pyshacl + 领域包内 shapes）。
 
@@ -364,6 +482,20 @@ def _gate_g4(g: Graph, domain: str, degraded: list) -> dict:
     try:
         shapes = Graph()
         shapes.parse(shapes_path, format="turtle")
+        # #643：没有可执行目标形状 → 如实 skipped（不是「约束全过」）。
+        if not _shape_targets(shapes):
+            return {
+                "gate": "G4_shacl_tests",
+                "status": "skipped",
+                "evidence": {
+                    "reason": (f"SHACL 形状文件没有可执行的目标形状（空文件或只有属性形状）："
+                               f"{shapes_path}，G4 如实跳过（非假通过）"),
+                    "shapes_file": shapes_file,
+                },
+            }
+        # #643：形状引用悬空时不能静默 pass——继续跑 pyshacl 拿到现有违规，
+        # 再联合判定（悬空约束本身也算 fail，并在 evidence 点名缺失的类 / 属性）。
+        reference_issues = _shape_reference_issues(shapes, g)
         conforms, results_graph, _text = pyshacl.validate(
             g, shacl_graph=shapes, abort_on_first=False)
     except Exception as exc:
@@ -374,16 +506,24 @@ def _gate_g4(g: Graph, domain: str, degraded: list) -> dict:
             "remediation": REMEDIATION["G4_shacl_tests"],
         }
     violations = _shacl_violations(results_graph)
+    failed = (not conforms) or bool(reference_issues)
+    evidence = {
+        "conforms": conforms,
+        "shapes_file": shapes_file,
+        "violations": violations,
+        "tests": "行为基线（cq_regression / pytest）为可选挂钩：落地后自动纳入本闸（方案 008）",
+    }
+    if reference_issues:
+        evidence["missing_shape_references"] = reference_issues
+        evidence["reason"] = (
+            "SHACL 形状引用了本体中未定义的类 / 属性（约束会静默失效，"
+            "G4 拒绝放行）"
+        )
     return {
         "gate": "G4_shacl_tests",
-        "status": "fail" if (not conforms) else "pass",
-        "evidence": {
-            "conforms": conforms,
-            "shapes_file": shapes_file,
-            "violations": violations,
-            "tests": "行为基线（cq_regression / pytest）为可选挂钩：落地后自动纳入本闸（方案 008）",
-        },
-        "remediation": REMEDIATION["G4_shacl_tests"] if not conforms else None,
+        "status": "fail" if failed else "pass",
+        "evidence": evidence,
+        "remediation": REMEDIATION["G4_shacl_tests"] if failed else None,
     }
 
 

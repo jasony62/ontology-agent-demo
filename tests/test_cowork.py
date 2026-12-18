@@ -358,7 +358,9 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatc
     ]
     assert body["badges"][0]["href"] == "#/materials/extracts?status=raw"
     assert body["badges"][1]["href"] == "#/ontology/advice?review=pending"
-    assert body["badges"][2]["href"] == "#/cq/cases?gap=待裁定"
+    # #642：待裁定计数来自 lifecycle.summary.pending_questions，落点必须是
+    # 同源展示该数字的 CQ 概览；旧的 `#/cq/cases?gap=待裁定` 不在 gap 闭集里，点进去恒空。
+    assert body["badges"][2]["href"] == "#/cq/overview"
     assert body["badges"][3]["href"] == "#/materials?status=failed"
     assert body["badges"][4]["href"] == "#/access/mcp"
     raw_text = json.dumps(body, ensure_ascii=False)
@@ -455,7 +457,7 @@ def test_home_status_badges_match_page_filters(cowork_api):
     }
     assert badge_map["extracts_pending"]["href"] == "#/materials/extracts?status=raw"
     assert badge_map["advice_pending"]["href"] == "#/ontology/advice?review=pending"
-    assert badge_map["cq_pending"]["href"] == "#/cq/cases?gap=待裁定"
+    assert badge_map["cq_pending"]["href"] == "#/cq/overview"
     assert badge_map["materials_failed"]["href"] == "#/materials?status=failed"
     assert badge_map["mcp_unsynced"]["href"] == "#/access/mcp"
     assert body["signals"]["materials"] is True
@@ -463,6 +465,25 @@ def test_home_status_badges_match_page_filters(cowork_api):
     assert body["signals"]["advice"] is True
     assert body["signals"]["cq_set"] is True
     assert body["signals"]["cq_events"] is True
+
+
+def test_cq_pending_badge_lands_on_same_source_view(cowork_api):
+    """#642：待裁定 CQ 徽标与 CQ 概览同源同数，落点不再是恒空的 gap 筛选。
+
+    徽标 count 来自 `lifecycle.summary.pending_questions`；CQ 概览的「待裁定」
+    数字取自同一字段。旧落点 `#/cq/cases?gap=待裁定` 的 gap 键不在题集页闭集
+    （MISSING_ORDER）里，点进去恒空。
+    """
+    client = cowork_api.client
+    body = client.get("/api/home/status").json()
+    badge = {item["key"]: item for item in body["badges"]}["cq_pending"]
+    resume = client.get("/api/domains/current/cq/resume").json()
+    pending = resume["lifecycle"]["summary"]["pending_questions"]
+
+    assert badge["count"] == pending
+    assert badge["count"] is not None
+    assert badge["href"] == "#/cq/overview"
+    assert badge["filter"] == {"page": "cq/overview", "param": "", "value": ""}
 
 
 def test_home_activity_normalizes_sorts_filters_and_limits(cowork_api):

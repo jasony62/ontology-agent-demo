@@ -1100,7 +1100,7 @@ def _add_cq_actions(parser, common) -> None:
     export.add_argument("--no-run", action="store_true", help="只导出，不执行")
     wb = csub.add_parser("writeback", help="生成毕业题回写候选（不写种子）", parents=[common])
     wb.add_argument("--domain", default=None, help="领域名（缺省当前默认领域）")
-    wb.add_argument("--source", default=None, help="源码包目录（缺省运行态包目录）")
+    wb.add_argument("--source", default=None, help="源码包目录（缺省取安装记录的来源源码包；不写运行态副本）")
     rep = csub.add_parser(
         "repair-seed", help="迁移存量污染种子：删除派生视图字段（只删已知派生字段）",
         parents=[common],
@@ -1797,7 +1797,28 @@ def _cq_writeback(args) -> dict:
     if not name:
         raise ValueError("未指定领域，且配置里没有默认领域；请传 --domain <name>")
     package = Path(cfg.domain_dir(name))
-    seed_path = package / "cq_tests.json"
+    # #644：回写候选的落点必须是**源码包**（`examples/<name>/cq_tests.json`），
+    # 不是运行态副本 `domains/<name>/`——否则批准后成果落进副本，重装即丢。
+    # 来源优先 `--source`，其次安装记录里的 source；都没有就如实报错，不去猜。
+    source_arg = getattr(args, "source", None)
+    source_dir = Path(source_arg).expanduser() if source_arg else None
+    if source_dir is None:
+        try:
+            from domains.registry import installed_record
+
+            record = installed_record(name, settings=cfg) or {}
+        except Exception:  # noqa: BLE001
+            record = {}
+        if record.get("source"):
+            source_dir = Path(str(record["source"])).expanduser()
+    if source_dir is None or not source_dir.is_dir():
+        raise ValueError(
+            "找不到领域包源码目录"
+            + (f"：{source_dir}" if source_dir is not None else "")
+            + "。请传 --source <源码包目录>，或在安装记录里有来源；"
+            "训练成果只回流源码，不写运行态副本。"
+        )
+    seed_path = source_dir / "cq_tests.json"
     seed = {}
     if seed_path.is_file():
         seed = _json.loads(seed_path.read_text(encoding="utf-8"))
@@ -1822,7 +1843,7 @@ def _cq_writeback(args) -> dict:
         graduated_cases.append(raw)
     candidate = fixation.graduation_candidate(
         domain=name,
-        source_dir=getattr(args, "source", None) or package,
+        source_dir=source_dir,
         seed_path=seed_path,
         seed=seed,
         graduated_cases=graduated_cases,

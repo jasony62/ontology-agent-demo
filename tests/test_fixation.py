@@ -44,6 +44,7 @@ def test_ontology_candidate_is_not_written_until_approved(tmp_path):
     assert target.read_text(encoding="utf-8") == "new-source\n"
     assert result["candidate"]["status"] == "approved"
     assert result["candidate"]["approved_by"] == "human"
+    assert result["warnings"] == []
     # 重复批准不再写盘。
     with pytest.raises(fixation.FixationError):
         fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
@@ -87,6 +88,88 @@ def test_graduation_candidate_only_merges_graduated_cases(tmp_path):
     assert written["content_version"] == 3
     assert [case["id"] for case in written["cases"]] == ["Q1", "Q2"]
     assert "Q3" not in result["seed_case_ids"]
+
+
+# ---------------------------------------------------------------- 落点校验（#644）
+
+
+def test_target_outside_source_dir_is_rejected_on_create(tmp_path):
+    """反例：target_file 指向运行态副本时 create 拒绝，不落候选文件。"""
+    source = tmp_path / "examples" / "agent_task"
+    source.mkdir(parents=True)
+    runtime = tmp_path / "domains" / "agent_task"
+    runtime.mkdir(parents=True)
+    target = runtime / "cq_tests.json"
+    target.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(fixation.FixationError, match="源码包"):
+        fixation.create(
+            "ontology_patch",
+            source_domain="agent_task",
+            source_dir=source,
+            target_file=target,
+            base_content_id=file_content_id(target),
+            summary="把成果落进运行副本",
+            payload={"content": "{}"},
+            directory=tmp_path / "candidates",
+        )
+    assert not list((tmp_path / "candidates").glob("*.json"))
+
+
+def test_target_outside_source_dir_is_rejected_on_approve(tmp_path):
+    """反例：创建后被改道到运行副本的候选，批准时仍被拒绝且不写盘。"""
+    item, target = _candidate(tmp_path)
+    runtime = tmp_path / "domains" / "agent_task"
+    runtime.mkdir(parents=True)
+    runtime_target = runtime / "onto.owl"
+    runtime_target.write_text("old-source\n", encoding="utf-8")
+    record_path = tmp_path / "candidates" / f"{item['id']}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["target_file"] = str(runtime_target)
+    record["base_content_id"] = file_content_id(runtime_target)
+    record_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(fixation.FixationError, match="源码包"):
+        fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
+    assert runtime_target.read_text(encoding="utf-8") == "old-source\n"
+    assert fixation.get(item["id"], directory=tmp_path / "candidates")["status"] == "pending"
+
+
+def test_missing_source_dir_warns_but_does_not_block_approve(tmp_path):
+    """边界：source_dir 缺省（老候选）只给 warning，不阻断批准。"""
+    item, target = _candidate(tmp_path)
+    record_path = tmp_path / "candidates" / f"{item['id']}.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["source_dir"] = ""
+    record_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    result = fixation.approve(item["id"], directory=tmp_path / "candidates", install=False)
+    assert target.read_text(encoding="utf-8") == "new-source\n"
+    assert result["candidate"]["status"] == "approved"
+    assert result["warnings"] and "source_dir" in result["warnings"][0]
+
+
+def test_relative_target_and_source_dir_are_resolved(tmp_path, monkeypatch):
+    """边界：相对路径与绝对路径两种写法都能正确判定。"""
+    source = tmp_path / "src"
+    source.mkdir()
+    target = source / "onto.owl"
+    target.write_text("old-source\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    item = fixation.create(
+        "ontology_patch",
+        source_domain="demo",
+        source_dir="src",
+        target_file="src/onto.owl",
+        base_content_id=file_content_id(target),
+        summary="相对路径",
+        payload={"content": "new-source\n"},
+        directory="candidates",
+    )
+    result = fixation.approve(item["id"], directory="candidates", install=False)
+    assert target.read_text(encoding="utf-8") == "new-source\n"
+    assert result["warnings"] == []
 
 
 def test_candidate_summary_groups_four_kinds(tmp_path):

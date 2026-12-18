@@ -64,6 +64,8 @@ OWL 2 DL 之外的本体（OWL-Full）会被 DL 推理机拒收，最常见的�
 
 - **形状文件定位**：`pipeline/gates.json` 的 `G4_shacl_tests.shapes_file` 推荐配 `"@domain"`——形状随领域包走（包内 `config.json` 的 `shapes_file` 指向包内 `shapes/*.ttl`），换运行态 root 也能解析；绝对 / 相对仓库根的路径保留兼容；
 - 形状文件或 pyshacl 依赖缺失 → `skipped` 如实声明；校验执行失败 → `fail` 带原因；
+- **形状引用校验（#643）**：`sh:targetClass` / `sh:path`（含 `sh:inversePath`）/ `sh:class` 的 URI 必须能在本体（TBox）里解析到（RDF / RDFS / OWL / XSD / SHACL 内建词表除外）。改为 / 删类后形状没跟上会让约束静默失效，G4 判 `fail` 并在 `evidence.missing_shape_references` 逐条点名（`kind` / `shape` / `predicate` / `reference` / `uri`）；
+- **空形状 / 无目标形状**：空形状文件或只有无 `target` 的属性形状时没有可执行约束，G4 如实 `skipped`（不是「约束全部通过」）；
 - 违规清单短名化透传（`focus_node` / `path` / `constraint` / `value`），与领域 `validate_shapes` 工具输出同型；
 - 行为基线（pytest / `cq_regression`）是预留挂钩位：落地后自动并入本闸的测试段。
 

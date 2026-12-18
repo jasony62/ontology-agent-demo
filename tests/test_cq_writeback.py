@@ -126,6 +126,45 @@ def test_repair_seed_refuses_unknown_non_derived_field(tmp_path):
         cq_store.repair_seed_file(seed)
 
 
+def test_cli_writeback_targets_source_package_not_runtime_copy(tmp_path, monkeypatch):
+    """#644：`cq writeback --source` 的候选落点必须是源码包，不是运行态副本。"""
+    import argparse
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("ontologyctl_wb", root / "scripts" / "ontologyctl.py")
+    ctl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ctl)
+    ctl.PROJECT_ROOT = str(tmp_path)
+    monkeypatch.delenv("ONTOLOGY_DOMAINS_ROOT", raising=False)
+    monkeypatch.delenv("ONTOLOGY_DOMAIN", raising=False)
+    monkeypatch.setenv("ONTOLOGY_CANDIDATES_DIR", str(tmp_path / "candidates"))
+
+    import shutil
+
+    runtime = tmp_path / "domains"
+    source = tmp_path / "examples" / "agent_task"
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+    shutil.copytree(root / "examples" / "agent_task", source, ignore=ignore)
+    shutil.copytree(source, runtime / "agent_task", ignore=ignore)
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "domain.json").write_text(
+        json.dumps({"domains": {"root": str(runtime), "default": "agent_task"}}),
+        encoding="utf-8",
+    )
+
+    result = ctl._cq_writeback(
+        argparse.Namespace(to=None, domain="agent_task", source=str(source)),
+    )
+    candidate = result["candidate"]
+    target = Path(candidate["target_file"]).resolve()
+    assert target == (source / "cq_tests.json").resolve()
+    assert target.is_relative_to(source.resolve())
+    assert not target.is_relative_to((runtime / "agent_task").resolve())
+    assert Path(candidate["source_dir"]).resolve() == source.resolve()
+
+
 def test_derived_field_error_points_at_repair_command():
     with pytest.raises(ValueError, match="repair-seed"):
         cq_store.validate_set_payload({

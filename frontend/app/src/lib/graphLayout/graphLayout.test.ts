@@ -1118,7 +1118,7 @@ describe('#661–#666 resolver 优先级与选择器结果名', () => {
       '按角色分层',
       '按层级',
       '聚合总览',
-      '力导向（全量关系，节点多时慎用）',
+      '力导向',
       '聚焦当前节点',
     ]);
     expect(LAYOUT_STRATEGY_LABELS['semantic-layers']).toBe('按角色分层');

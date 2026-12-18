@@ -1,0 +1,1796 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api/client';
+import type {
+  AuthoringCompat,
+  AuthoringContract,
+  DomainArtifact,
+  DomainAuditEntry,
+  DomainDetailResponse,
+  DomainInfo,
+  DomainProjectDetail,
+  DomainProjectSummary,
+  DomainRelease,
+  DomainSourceInfo,
+  DomainValidation,
+  InstalledDomainDetail,
+  OntologyWorkspaceSummary,
+} from '../api/client';
+import PageHeader from './PageHeader';
+import ViewTabs from './ViewTabs';
+import DomainInstallModal from './DomainInstallModal';
+import { DOMAINS_TABS, navigate, routeHash } from '../lib/routes';
+import { formatTime } from '../lib/format';
+import { useDialogA11y } from '../lib/useDialogA11y';
+
+interface Props {
+  active: string;
+  domainName: string;
+  projectId?: string;
+  authNotice?: string | null;
+  onWorkspaceChanged?: () => void | Promise<void>;
+  onOpenImport?: () => void;
+}
+
+const PROJECT_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  brief_ready: 'Brief 就绪',
+  planned: '已规划',
+  building: '开发中',
+  submitted: '已提交产物',
+  validating: '校验中',
+  needs_fix: '待修复',
+  ready_for_review: '待审核',
+  approved: '已批准',
+  installed: '已安装',
+  active: '已激活',
+  rejected: '已拒绝',
+  rolled_back: '已回滚',
+  archived: '已归档',
+};
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  managed: '项目托管',
+  upload: '上传 zip',
+  imported: '导入本体',
+  linked: '外部目录',
+  git: 'Git 快照',
+  unknown: '未记录',
+};
+
+const ACTION_LABELS: Record<string, string> = {
+  'project.created': '创建项目',
+  'project.updated': '更新项目',
+  'project.planned': '生成任务包',
+  'project.archived': '归档项目',
+  'project.deleted': '删除项目',
+  'project.from_imported': '从导入本体创建项目',
+  'artifact.submitted': '提交产物',
+  'artifact.validated': '契约校验',
+  'review.approve': '审核通过',
+  'review.return': '退回修改',
+  'review.reject': '拒绝',
+  'release.created': '创建 release',
+  'release.deprecate': '弃用 release',
+  'release.revoke': '撤回 release',
+  'install.success': '安装成功',
+  'install.failed': '安装失败',
+  'update.success': '更新成功',
+  'update.failed': '更新失败',
+  'rollback.success': '回滚成功',
+  'rollback.failed': '回滚失败',
+  'uninstall.success': '卸载成功',
+  'domain.activate': '切换领域',
+  'domain.reload': '重载领域',
+  'domain.export': '导出领域包',
+  'token.issued': '签发 AGENT_TOKEN',
+  'token.revoked': '吊销 AGENT_TOKEN',
+  'source.set': '登记来源',
+  'source.synced': '同步快照',
+  'source.sync_failed': '同步失败',
+  'source.converted': '转系统托管',
+  'auth.denied': '鉴权拒绝',
+  'ontology.load': '导入本体',
+  'workspace.delete': '删除工作区',
+  'workspace.source.delete': '删除本体源文件',
+  'workspace.activate': '切换导入本体',
+};
+
+function actionLabel(action: string): string {
+  if (ACTION_LABELS[action]) return ACTION_LABELS[action];
+  if (action.startsWith('token.')) return action;
+  return action;
+}
+
+function statusLabel(status: string): string {
+  return PROJECT_STATUS_LABELS[status] ?? status;
+}
+
+function sourceKindLabel(kind?: string): string {
+  if (!kind) return '未记录';
+  return SOURCE_KIND_LABELS[kind] || kind;
+}
+
+function displaySource(source?: string | null): string {
+  if (!source) return '未记录';
+  if (source.startsWith('project:')) return `项目 ${source.slice(8)}`;
+  return source;
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 回落 execCommand */
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand?.('copy');
+    area.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function briefLines(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => String(item)).join('\n');
+  return String(value ?? '');
+}
+
+function splitLines(value: string): string[] {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function formatDate(value?: string | null): string {
+  return value ? formatTime(value) : '—';
+}
+
+function useCopy(label: string): [string, (text: string) => void] {
+  const [copied, setCopied] = useState('');
+  const onCopy = (text: string) => {
+    void copyText(text).then((ok) => {
+      setCopied(ok ? `${label}已复制` : '复制失败，请手动选择文本');
+      window.setTimeout(() => setCopied(''), 2200);
+    });
+  };
+  return [copied, onCopy];
+}
+
+// ============================================================ 已安装
+
+function InstalledTab({
+  onWorkspaceChanged,
+  onOpenInstall,
+}: {
+  onWorkspaceChanged?: () => void | Promise<void>;
+  onOpenInstall: () => void;
+}) {
+  const [info, setInfo] = useState<DomainInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DomainDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
+  const [busy, setBusy] = useState('');
+  const [confirmName, setConfirmName] = useState('');
+  const [rollbackTarget, setRollbackTarget] = useState('');
+  const [updateTarget, setUpdateTarget] = useState('');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setInfo(await api.domains());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const loadDetail = useCallback(async (name: string) => {
+    setSelected(name);
+    setDetailLoading(true);
+    setDetailError('');
+    setDetail(null);
+    setConfirmName('');
+    setRollbackTarget('');
+    setUpdateTarget('');
+    try {
+      const data = await api.domainDetail(name);
+      setDetail(data);
+      const installed = data.releases.find((item) => item.status === 'current');
+      const available = data.releases.find((item) => item.status === 'available');
+      setRollbackTarget(available?.version || '');
+      setUpdateTarget(available?.version || '');
+      // 当前版本可能被 revoke/deprecate 标成其他 status；用 identity.current_release 再定位一次
+      if (!installed && data.identity.current_release) {
+        const currentRelease = data.releases.find((item) => item.version === data.identity.current_release);
+        if (currentRelease) setRollbackTarget(available?.version || '');
+      }
+    } catch (e) {
+      setDetailError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const rows = useMemo(() => {
+    const list = info?.installed_details ?? [];
+    return list.filter((item) => {
+      const text = `${item.name} ${item.display_name ?? ''}`.toLowerCase();
+      if (search.trim() && !text.includes(search.trim().toLowerCase())) return false;
+      if (sourceFilter && (item.source_kind || 'unknown') !== sourceFilter) return false;
+      if (statusFilter === 'ok' && item.health?.ok !== true) return false;
+      if (statusFilter === 'drift' && item.health?.ok === true) return false;
+      return true;
+    });
+  }, [info, search, sourceFilter, statusFilter]);
+
+  const sourceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of info?.installed_details ?? []) set.add(item.source_kind || 'unknown');
+    return Array.from(set);
+  }, [info]);
+
+  const runAction = async (label: string, action: () => Promise<unknown>) => {
+    setBusy(label);
+    setActionMsg('');
+    try {
+      await action();
+      setActionMsg(`${label}完成`);
+      await refresh();
+      if (selected) await loadDetail(selected);
+      await onWorkspaceChanged?.();
+    } catch (e) {
+      setActionMsg(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const detailReleases = detail?.releases ?? [];
+  const installedVersions = detailReleases.filter((item) => item.status !== 'revoked' && item.status !== 'deprecated');
+  const ownerProjectId = detail?.identity.owner_project_id || undefined;
+
+  return (
+    <div className="domains-tab domains-installed">
+      <div className="domains-tab-toolbar">
+        <div className="domains-filters">
+          <label className="field domains-search">
+            <span className="sr-only">搜索已安装领域</span>
+            <input
+              type="search"
+              placeholder="搜索名称 / 显示名"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="搜索已安装领域"
+            />
+          </label>
+          <label className="field">
+            <span>来源</span>
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} aria-label="来源筛选">
+              <option value="">全部来源</option>
+              {sourceOptions.map((kind) => (
+                <option key={kind} value={kind}>{sourceKindLabel(kind)}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>状态</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="状态筛选">
+              <option value="">全部状态</option>
+              <option value="ok">健康</option>
+              <option value="drift">存在漂移</option>
+            </select>
+          </label>
+        </div>
+        <div className="domains-actions">
+          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+          <button type="button" className="btn primary" onClick={onOpenInstall}>安装领域包</button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="domains-state domains-state--error" role="alert">
+          读取已安装领域失败：{error}
+          <button type="button" className="btn link" onClick={() => void refresh()}>重试</button>
+        </div>
+      )}
+      {loading && !info && <div className="domains-state">正在读取已安装领域…</div>}
+      {!loading && !error && rows.length === 0 && (
+        <div className="domains-state domains-empty">
+          {info?.installed_details?.length ? '没有符合筛选条件的领域包。' : '尚未安装任何领域包。'}
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="domains-table-wrap">
+          <table className="domains-table">
+            <thead>
+              <tr>
+                <th>名称 / 显示名</th>
+                <th>版本</th>
+                <th>来源</th>
+                <th>状态</th>
+                <th>能力数</th>
+                <th>CQ 覆盖</th>
+                <th>最近校验</th>
+                <th>更新时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item) => (
+                <InstalledRow
+                  key={item.name}
+                  item={item}
+                  onOpen={() => void loadDetail(item.name)}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {selected && (
+        <div className="domain-drawer-backdrop" onClick={() => setSelected(null)}>
+          <aside
+            className="domain-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`领域包详情 ${selected}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="domain-drawer-head">
+              <h3>{detail?.display_name || selected}</h3>
+              <button type="button" className="btn link" onClick={() => setSelected(null)} aria-label="关闭详情">×</button>
+            </div>
+            {detailLoading && <div className="domains-state">正在读取详情…</div>}
+            {detailError && <div className="domains-state domains-state--error" role="alert">{detailError}</div>}
+            {detail && (
+              <div className="domain-drawer-body">
+                {actionMsg && <div className="domains-banner" role="status">{actionMsg}</div>}
+                <section className="domain-detail-section">
+                  <h4>身份</h4>
+                  <dl className="domain-kv">
+                    <dt>包名</dt><dd><code>{detail.identity.name}</code></dd>
+                    <dt>版本</dt><dd>{detail.identity.version || '未声明版本'}</dd>
+                    <dt>当前 release</dt><dd>{detail.identity.current_release || '—'}</dd>
+                    <dt>来源</dt><dd title={detail.identity.source || undefined}>{displaySource(detail.identity.source)}</dd>
+                    <dt>checksum</dt><dd><code>{detail.identity.checksum || '—'}</code></dd>
+                    <dt>所属项目</dt><dd>{detail.identity.owner_project_id || '—'}</dd>
+                    <dt>更新时间</dt><dd>{formatDate(detail.identity.updated_at)}</dd>
+                  </dl>
+                </section>
+                <section className="domain-detail-section">
+                  <h4>健康</h4>
+                  <dl className="domain-kv">
+                    <dt>总体</dt>
+                    <dd><span className={`badge ${detail.health.ok ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{detail.health.ok ? '健康' : '需关注'}</span></dd>
+                    <dt>漂移</dt><dd>{detail.health.drift === null || detail.health.drift === undefined ? '无安装记录，不判定' : detail.health.drift ? '存在漂移' : '一致'}</dd>
+                    <dt>契约校验</dt><dd>{String((detail.health.checks as Record<string, unknown> | undefined)?.contract ? '通过' : '失败 / 未判定')}</dd>
+                  </dl>
+                  {Boolean(detail.health.contract && (detail.health.contract as Record<string, unknown>).error) && (
+                    <p className="domain-error-text">{String((detail.health.contract as Record<string, unknown>).error)}</p>
+                  )}
+                </section>
+                <section className="domain-detail-section">
+                  <h4>内容（{detail.content.file_count} 个文件）</h4>
+                  <p className="domain-muted">
+                    能力 {detail.content.capabilities?.length ?? 0} 项 · CQ {detail.content.cq_coverage?.cases ?? 0} 题 · 本体 {detail.content.onto_file || '—'}
+                  </p>
+                  <details>
+                    <summary>文件清单</summary>
+                    <ul className="domain-file-list">
+                      {detail.content.files.map((file) => <li key={file}><code>{file}</code></li>)}
+                    </ul>
+                  </details>
+                </section>
+                <section className="domain-detail-section">
+                  <h4>版本历史</h4>
+                  {detail.releases.length === 0 ? (
+                    <p className="domain-muted">该领域包没有项目 release 记录（可能是 CLI / 存量安装）。</p>
+                  ) : (
+                    <ul className="domain-release-list">
+                      {detail.releases.map((rel) => (
+                        <li key={rel.version}>
+                          <b>{rel.version}</b>
+                          <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>
+                          <span className="domain-muted">{formatDate(rel.created_at || rel.generated_at)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+                <section className="domain-detail-section">
+                  <h4>Guide 预览</h4>
+                  {detail.guide ? (
+                    <pre className="domain-code">{JSON.stringify(detail.guide, null, 2)}</pre>
+                  ) : (
+                    <p className="domain-muted">暂无 guide.json 预览</p>
+                  )}
+                </section>
+                <section className="domain-detail-section">
+                  <h4>审计</h4>
+                  {detail.audit.length === 0 ? (
+                    <p className="domain-muted">暂无记录</p>
+                  ) : (
+                    <ul className="domain-audit-mini">
+                      {detail.audit.slice(0, 12).map((entry, index) => (
+                        <li key={entry.id || `${entry.timestamp}-${index}`}>
+                          <span>{formatDate(entry.timestamp)}</span>
+                          <b>{actionLabel(entry.action)}</b>
+                          <span>{entry.actor || '—'}</span>
+                          {entry.result && entry.result !== 'ok' && entry.result !== 'success' && (
+                            <span className="domain-error-text">{entry.result}{entry.error ? `：${entry.error}` : ''}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+                <section className="domain-detail-section domain-p1-actions">
+                  <h4>操作 <span className="badge">P1 生命周期已启用</span></h4>
+                  <div className="domains-actions">
+                    {info?.current !== detail.name && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy !== ''}
+                        onClick={() => void runAction('切换', async () => {
+                          await api.activateDomain(detail.name);
+                          setSelected(null);
+                        })}
+                      >
+                        切换
+                      </button>
+                    )}
+                    <a className="btn secondary" href={api.domainExportUrl(detail.name)} download={`${detail.name}.zip`}>导出</a>
+                  </div>
+                  {detail.name === info?.current && (
+                    <p className="domain-muted">当前生效领域可导出；卸载前请先切换到其他领域。</p>
+                  )}
+                  <div className="domain-lifecycle-grid">
+                    <label className="field">
+                      <span>更新到 release</span>
+                      <select value={updateTarget} onChange={(e) => setUpdateTarget(e.target.value)} aria-label="更新目标版本">
+                        <option value="">选择版本</option>
+                        {installedVersions.map((rel) => (
+                          <option key={rel.version} value={rel.version}>{rel.version}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!updateTarget || busy !== ''}
+                      onClick={() => void runAction('更新', () => api.updateDomainToRelease(detail.name, {
+                        project_id: ownerProjectId,
+                        version: updateTarget,
+                      }))}
+                    >
+                      更新
+                    </button>
+                    <label className="field">
+                      <span>回滚目标</span>
+                      <select value={rollbackTarget} onChange={(e) => setRollbackTarget(e.target.value)} aria-label="回滚目标版本">
+                        <option value="">上一 release</option>
+                        {detail.releases.map((rel) => (
+                          <option key={rel.version} value={rel.version}>{rel.version}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy !== ''}
+                      onClick={() => void runAction('回滚', () => api.rollbackDomain(detail.name, rollbackTarget || undefined))}
+                    >
+                      回滚
+                    </button>
+                  </div>
+                  <div className="domain-uninstall">
+                    <label className="field">
+                      <span>卸载确认：输入包名 <code>{detail.name}</code></span>
+                      <input
+                        type="text"
+                        value={confirmName}
+                        onChange={(e) => setConfirmName(e.target.value)}
+                        placeholder={detail.name}
+                        aria-label="卸载确认包名"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={confirmName !== detail.name || busy !== '' || detail.name === info?.current}
+                      title={detail.name === info?.current ? '当前生效领域需先切换' : '卸载前会先整体备份'}
+                      onClick={() => void runAction('卸载', async () => {
+                        await api.uninstallDomain(detail.name);
+                        setSelected(null);
+                      })}
+                    >
+                      卸载
+                    </button>
+                  </div>
+                  <p className="domain-warning-inline">全局动作，会影响所有使用者；失败时旧领域继续服务。</p>
+                </section>
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InstalledRow({ item, onOpen }: { item: InstalledDomainDetail; onOpen: () => void }) {
+  const healthy = item.health?.ok === true;
+  return (
+    <tr
+      onClick={onOpen}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); }
+      }}
+      aria-label={`查看领域包 ${item.name}`}
+    >
+      <td>
+        <div className="domain-name-cell">
+          <b>{item.display_name || item.name}</b>
+          <code>{item.name}</code>
+        </div>
+      </td>
+      <td>{item.version || item.current_release || '未声明版本'}</td>
+      <td title={item.source || undefined}>{sourceKindLabel(item.source_kind)}</td>
+      <td>
+        <span className={`badge ${healthy ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
+          {healthy ? '健康' : item.health?.drift ? '漂移' : '需关注'}
+        </span>
+      </td>
+      <td>{item.capabilities_count ?? item.capabilities?.length ?? 0}</td>
+      <td>{item.cq_coverage?.cases ?? 0} 题</td>
+      <td>{formatDate(item.last_validated_at)}</td>
+      <td>{formatDate(item.updated_at)}</td>
+      <td>
+        <button type="button" className="btn link" onClick={(e) => { e.stopPropagation(); onOpen(); }}>
+          详情
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+// ============================================================ 开发中项目
+
+function ProjectsTab({
+  initialProjectId,
+  onOpenInstall,
+  onOpenImport,
+  onWorkspaceChanged,
+}: {
+  initialProjectId?: string;
+  onOpenInstall: () => void;
+  onOpenImport?: () => void;
+  onWorkspaceChanged?: () => void | Promise<void>;
+}) {
+  const [projects, setProjects] = useState<DomainProjectSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDefaults, setCreateDefaults] = useState({ name: '', packageName: '', goal: '' });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await api.domainProjects(true);
+      setProjects(data.projects);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (initialProjectId) setSelectedId(initialProjectId);
+  }, [initialProjectId]);
+
+  const openProject = (id: string) => {
+    setSelectedId(id);
+    navigate(routeHash('/domains/projects', { project: id }));
+  };
+
+  const closeProject = () => {
+    setSelectedId('');
+    navigate('/domains/projects');
+    void refresh();
+  };
+
+  const createProject = async () => {
+    const name = createDefaults.name.trim();
+    if (!name) {
+      setCreateError('项目名不能为空');
+      return;
+    }
+    setCreating(true);
+    setCreateError('');
+    try {
+      const created = await api.createDomainProject({
+        name,
+        package_name: createDefaults.packageName.trim() || undefined,
+        brief: { goal: createDefaults.goal.trim() },
+      });
+      setCreateOpen(false);
+      await refresh();
+      openProject(created.id);
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const empty = !loading && !error && projects.length === 0;
+
+  return (
+    <div className="domains-tab domains-projects">
+      <div className="domains-tab-toolbar">
+        <div>
+          <b>建域项目协作</b>
+          <p className="domain-muted">Web 不做 IDE：这里给外部智能体项目上下文、任务包与项目级 AGENT_TOKEN，人工审核后进入安装闭环。</p>
+        </div>
+        <div className="domains-actions">
+          <button type="button" className="btn secondary" onClick={() => { setCreateDefaults({ name: '', packageName: '', goal: '' }); setCreateOpen(true); }}>
+            新建项目
+          </button>
+          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+          <button type="button" className="btn primary" onClick={onOpenInstall}>安装已有包</button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="domains-state domains-state--error" role="alert">
+          读取项目失败：{error}
+          <button type="button" className="btn link" onClick={() => void refresh()}>重试</button>
+        </div>
+      )}
+      {loading && projects.length === 0 && <div className="domains-state">正在读取项目…</div>}
+
+      {empty && (
+        <div className="domains-empty domains-project-empty">
+          <h4>还没有领域包项目</h4>
+          <p className="domain-muted">从下面四个入口开始（P0 只做契约校验；T1–T6 gate 为 P1）：</p>
+          <div className="domains-empty-actions">
+            <button type="button" className="btn" onClick={() => {
+              setCreateDefaults({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写 brief 并生成任务包' });
+              setCreateOpen(true);
+            }}>交给开发智能体</button>
+            <button type="button" className="btn" onClick={() => {
+              setCreateDefaults({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' });
+              setCreateOpen(true);
+            }}>从模板新建</button>
+            <button type="button" className="btn" onClick={onOpenInstall}>安装已有包</button>
+            <button type="button" className="btn" onClick={() => (onOpenImport ? onOpenImport() : navigate('/domains/imported'))}>导入 OWL</button>
+          </div>
+        </div>
+      )}
+
+      {projects.length > 0 && (
+        <div className="domain-project-grid">
+          {projects.map((project) => (
+            <article key={project.id} className={`domain-project-card${project.archived ? ' is-archived' : ''}`}>
+              <div className="domain-project-card-head">
+                <h4>{project.name}</h4>
+                <span className={`badge domain-status-${project.status}`}>{statusLabel(project.status)}</span>
+              </div>
+              <p className="domain-muted">
+                包名 {project.package_name || '—'} · 来源 {sourceKindLabel(project.source_kind)}
+              </p>
+              <dl className="domain-kv domain-kv--compact">
+                <dt>开发智能体</dt><dd>{project.dev_agent || '—'}</dd>
+                <dt>最近活动</dt><dd>{formatDate(project.last_activity || project.updated_at)}</dd>
+                <dt>待人工处理</dt><dd>{project.pending_human ? '是' : '否'}</dd>
+                <dt>已装版本</dt><dd>{project.installed_version || '—'}</dd>
+              </dl>
+              <div className="domains-actions">
+                <button type="button" className="btn" onClick={() => openProject(project.id)}>进入项目</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {createOpen && (
+        <div className="modal-backdrop" onClick={() => setCreateOpen(false)}>
+          <div className="modal domain-create-modal" role="dialog" aria-modal="true" aria-label="新建领域包项目" onClick={(e) => e.stopPropagation()}>
+            <h3>新建领域包项目</h3>
+            {createError && <div className="domain-install-error" role="alert">{createError}</div>}
+            <div className="domain-form-grid">
+              <label className="field">
+                <span>项目名</span>
+                <input value={createDefaults.name} onChange={(e) => setCreateDefaults((p) => ({ ...p, name: e.target.value }))} autoFocus />
+              </label>
+              <label className="field">
+                <span>包名（可选，合法标识符）</span>
+                <input value={createDefaults.packageName} onChange={(e) => setCreateDefaults((p) => ({ ...p, packageName: e.target.value }))} placeholder="如 customer_ops" />
+              </label>
+              <label className="field">
+                <span>Brief 目标</span>
+                <textarea rows={3} value={createDefaults.goal} onChange={(e) => setCreateDefaults((p) => ({ ...p, goal: e.target.value }))} />
+              </label>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn primary" onClick={() => void createProject()} disabled={creating}>{creating ? '创建中…' : '创建项目'}</button>
+              <button type="button" className="btn secondary" onClick={() => setCreateOpen(false)}>取消</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedId && (
+        <ProjectDrawer
+          projectId={selectedId}
+          onClose={closeProject}
+          onChanged={async () => {
+            await refresh();
+            await onWorkspaceChanged?.();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ProjectDrawer({
+  projectId,
+  onClose,
+  onChanged,
+}: {
+  projectId: string;
+  onClose: () => void;
+  onChanged?: () => void | Promise<void>;
+}) {
+  const dialogRef = useDialogA11y(onClose);
+  const [detail, setDetail] = useState<DomainProjectDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const [copied, onCopy] = useCopy('内容');
+
+  const [name, setName] = useState('');
+  const [devAgent, setDevAgent] = useState('');
+  const [packageName, setPackageName] = useState('');
+  const [goal, setGoal] = useState('');
+  const [scope, setScope] = useState('');
+  const [nonGoals, setNonGoals] = useState('');
+  const [cqs, setCqs] = useState('');
+  const [terms, setTerms] = useState('');
+  const [examples, setExamples] = useState('');
+  const [rulesSource, setRulesSource] = useState('');
+  const [acceptance, setAcceptance] = useState('');
+
+  const [artifactFile, setArtifactFile] = useState<File | null>(null);
+  const [artifactKey, setArtifactKey] = useState('');
+  const [version, setVersion] = useState('1.0.0');
+  const [comment, setComment] = useState('');
+  const [issuedToken, setIssuedToken] = useState('');
+  const [tokenTtl, setTokenTtl] = useState('86400');
+  const [diffOld, setDiffOld] = useState('');
+  const [diffNew, setDiffNew] = useState('');
+  const [diffResult, setDiffResult] = useState<{
+    any_change: boolean;
+    changes: Record<string, { before?: string | null; after?: string | null; changed: boolean }>;
+  } | null>(null);
+  const [sourceKind, setSourceKind] = useState('linked');
+  const [sourcePath, setSourcePath] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [sourceCommit, setSourceCommit] = useState('');
+  const [releaseReason, setReleaseReason] = useState('');
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
+  const initialisedRef = useRef('');
+
+  const refresh = useCallback(async () => {
+    setError('');
+    try {
+      const data = await api.domainProject(projectId);
+      setDetail(data);
+      if (initialisedRef.current !== `${data.id}:${data.updated_at}`) {
+        initialisedRef.current = `${data.id}:${data.updated_at}`;
+        setName(data.name || '');
+        setDevAgent(data.dev_agent || '');
+        setPackageName(data.package_name || '');
+        const brief = (data.brief || {}) as Record<string, unknown>;
+        setGoal(String(brief.goal || ''));
+        setScope(briefLines(brief.scope));
+        setNonGoals(briefLines(brief.non_goals));
+        setCqs(briefLines(brief.cqs));
+        setTerms(briefLines(brief.terms));
+        setExamples(briefLines(brief.examples));
+        setRulesSource(String(brief.rules_source || ''));
+        setAcceptance(briefLines(brief.acceptance));
+        setSourceKind(data.source?.kind === 'git' ? 'git' : 'linked');
+        setSourcePath(String(data.source?.path || ''));
+        setSourceUrl(String(data.source?.url || ''));
+        setSourceCommit(String(data.source?.commit || ''));
+        const versions = data.releases?.map((item) => item.version) || [];
+        if (versions.length >= 2) {
+          setDiffOld(versions[versions.length - 2]);
+          setDiffNew(versions[versions.length - 1]);
+        }
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const run = async (label: string, action: () => Promise<unknown>) => {
+    setBusy(label);
+    setNotice('');
+    setError('');
+    try {
+      await action();
+      setNotice(`${label}完成`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const saveBrief = async () => {
+    await run('保存 Brief', () => api.updateDomainProject(projectId, {
+      name: name.trim(),
+      dev_agent: devAgent.trim(),
+      package_name: packageName.trim() || undefined,
+      brief: {
+        goal: goal.trim(),
+        scope: splitLines(scope),
+        non_goals: splitLines(nonGoals),
+        cqs: splitLines(cqs),
+        terms: splitLines(terms),
+        examples: splitLines(examples),
+        rules_source: rulesSource.trim(),
+        acceptance: splitLines(acceptance),
+      },
+    }));
+  };
+
+  const currentSeq = detail?.current_artifact_seq;
+  const validation: DomainValidation | null = detail?.validation || null;
+  const artifactReady = Boolean(currentSeq && validation?.artifact_seq === currentSeq && validation.ok);
+  const approved = Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq);
+  const releases = detail?.releases || [];
+  const source: DomainSourceInfo | undefined = detail?.source;
+  const taskPacket = detail?.task_packet as Record<string, unknown> | null | undefined;
+  const taskMarkdown = String(taskPacket?.markdown || '');
+
+  return (
+    <div className="domain-drawer-backdrop" onClick={onClose}>
+      <aside
+        className="domain-drawer domain-project-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`项目详情 ${detail?.name || projectId}`}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="domain-drawer-head">
+          <div>
+            <h3>{detail?.name || '项目详情'}</h3>
+            {detail && (
+              <p className="domain-muted">
+                <span className={`badge domain-status-${detail.status}`}>{statusLabel(detail.status)}</span>
+                {' '}· 包名 {detail.package_name || '—'} · 来源 {sourceKindLabel(detail.source_ref?.kind as string || detail.source?.kind)}
+              </p>
+            )}
+          </div>
+          <button type="button" className="btn link" onClick={onClose} aria-label="关闭项目详情">×</button>
+        </div>
+        {loading && <div className="domains-state">正在读取项目…</div>}
+        {error && <div className="domains-state domains-state--error" role="alert">{error}</div>}
+        {notice && <div className="domains-banner" role="status">{notice}</div>}
+        {copied && <div className="domains-banner" role="status">{copied}</div>}
+        {detail && (
+          <div className="domain-drawer-body">
+            <section className="domain-detail-section">
+              <h4>Brief</h4>
+              <div className="domain-form-grid">
+                <label className="field"><span>项目名</span><input value={name} onChange={(e) => setName(e.target.value)} /></label>
+                <label className="field"><span>包名</span><input value={packageName} onChange={(e) => setPackageName(e.target.value)} /></label>
+                <label className="field"><span>开发智能体</span><input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} /></label>
+                <label className="field domain-field-wide"><span>目标 goal</span><textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} /></label>
+                <label className="field"><span>范围 scope（逐行）</span><textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} /></label>
+                <label className="field"><span>不做 non_goals（逐行）</span><textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} /></label>
+                <label className="field"><span>CQ（逐行）</span><textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} /></label>
+                <label className="field"><span>术语 terms（逐行）</span><textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} /></label>
+                <label className="field"><span>示例 examples（逐行）</span><textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} /></label>
+                <label className="field"><span>规则来源 rules_source</span><input value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} /></label>
+                <label className="field domain-field-wide"><span>验收 acceptance（逐行）</span><textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} /></label>
+              </div>
+              <div className="domains-actions">
+                <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存 Brief</button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={() => void run('生成任务包', () => api.planDomainProject(projectId, {
+                    dev_agent: devAgent.trim(),
+                    package_name: packageName.trim() || undefined,
+                  }))}
+                  disabled={busy !== ''}
+                >
+                  生成任务包
+                </button>
+              </div>
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>任务包与开发提示</h4>
+              <p className="domain-muted">P0 只做契约校验；T1–T6 gate 是 P1。模板 <code>_minimal</code>。</p>
+              {taskPacket ? (
+                <>
+                  <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
+                  <div className="domains-actions">
+                    <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
+                    <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
+                    <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制开发提示</button>
+                  </div>
+                </>
+              ) : (
+                <p className="domain-empty-inline">尚未生成任务包：填写 Brief 后点「生成任务包」。</p>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>AGENT_TOKEN</h4>
+              <p className="domain-muted">项目级 token 绑定 project_id 与有效期，明文只显示一次；不能 install / activate / reload / review / release。</p>
+              <div className="domains-actions">
+                <label className="field">
+                  <span>有效期（秒）</span>
+                  <input type="number" min={60} value={tokenTtl} onChange={(e) => setTokenTtl(e.target.value)} aria-label="AGENT_TOKEN 有效期" />
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy !== ''}
+                  onClick={() => {
+                    const seconds = Number(tokenTtl) || 86400;
+                    void run('签发 AGENT_TOKEN', async () => {
+                      const issued = await api.issueAgentToken(projectId, seconds);
+                      setIssuedToken(issued.token);
+                    });
+                  }}
+                >
+                  签发 AGENT_TOKEN
+                </button>
+              </div>
+              {issuedToken && (
+                <div className="domain-token-once" role="status">
+                  <b>明文只显示一次，请立即保存：</b>
+                  <code>{issuedToken}</code>
+                  <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
+                </div>
+              )}
+              {detail.tokens.length === 0 ? (
+                <p className="domain-muted">尚未签发 token。</p>
+              ) : (
+                <ul className="domain-token-list">
+                  {detail.tokens.map((token) => (
+                    <li key={token.token_id}>
+                      <code>{token.token_id}</code>
+                      <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
+                      <span className="domain-muted">到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}</span>
+                      {token.active && (
+                        <button
+                          type="button"
+                          className="btn link"
+                          disabled={busy !== ''}
+                          onClick={() => void run('吊销 token', () => api.revokeAgentToken(token.token_id))}
+                        >
+                          吊销
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>版本 / 产物</h4>
+              <div className="domains-actions">
+                <label className="field">
+                  <span>提交 package.zip（幂等键 {artifactKey || '自动生成'}）</span>
+                  <input type="file" accept=".zip,application/zip" onChange={(e) => {
+                    setArtifactFile(e.target.files?.[0] ?? null);
+                    setArtifactKey(`ui-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+                  }} />
+                </label>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!artifactFile || busy !== ''}
+                  onClick={() => artifactFile && void run('提交产物', () => api.submitDomainArtifact(projectId, artifactFile, artifactKey))}
+                >
+                  提交产物
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  disabled={!currentSeq || busy !== ''}
+                  onClick={() => void run('契约校验', () => api.validateDomainArtifact(projectId, currentSeq))}
+                >
+                  契约校验（P0）
+                </button>
+              </div>
+              {detail.artifacts.length === 0 ? (
+                <p className="domain-muted">暂无产物。</p>
+              ) : (
+                <ul className="domain-artifact-list">
+                  {detail.artifacts.map((art: DomainArtifact) => (
+                    <li key={art.artifact_seq}>
+                      <b>#{art.artifact_seq}</b>
+                      <span>{art.filename}</span>
+                      <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>
+                      <span className="domain-muted">{art.submitted_by} · {formatDate(art.submitted_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {validation && (
+                <div className="domain-validation-card" aria-label="校验报告">
+                  <p>
+                    <b>校验报告 #{validation.artifact_seq}</b>{' '}
+                    <span className={`badge ${validation.ok ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{validation.status}</span>
+                    <span className="domain-muted"> · {validation.validated_by} · {formatDate(validation.validated_at)}</span>
+                  </p>
+                  <ul className="domain-check-list">
+                    {validation.checks.map((check) => (
+                      <li key={check.name} className={check.ok ? 'is-ok' : 'is-bad'}>
+                        <b>{check.ok ? '✓' : '✗'} {check.name}</b>
+                        {check.detail ? <span>：{check.detail}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                  {validation.errors.length > 0 && (
+                    <div className="domain-fix-box">
+                      <b>需要修复：</b>
+                      <ul>
+                        {validation.errors.map((item) => <li key={item}>{item}</li>)}
+                        {validation.fixes.map((item) => <li key={`fix-${item}`}>fix：{item}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>人工审核</h4>
+              <p className="domain-muted">只能审当前 artifact_seq；approve 要求校验 status=installable。</p>
+              <label className="field">
+                <span>审核意见</span>
+                <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见会进入下一轮要求" />
+              </label>
+              <div className="domains-actions">
+                {(['approve', 'return', 'reject'] as const).map((decision) => (
+                  <button
+                    key={decision}
+                    type="button"
+                    className={`btn${decision === 'approve' ? ' primary' : ''}`}
+                    disabled={!currentSeq || busy !== '' || (decision === 'approve' && !artifactReady)}
+                    title={decision === 'approve' && !artifactReady ? '需先通过契约校验（installable）' : undefined}
+                    onClick={() => void run(decision === 'approve' ? '审核通过' : decision === 'return' ? '退回修改' : '拒绝', () => api.reviewDomainProject(projectId, {
+                      artifact_seq: Number(currentSeq),
+                      decision,
+                      comment,
+                    }))}
+                  >
+                    {decision === 'approve' ? '批准 approve' : decision === 'return' ? '退回 return' : '拒绝 reject'}
+                  </button>
+                ))}
+              </div>
+              {detail.reviews.length === 0 ? (
+                <p className="domain-muted">暂无审核记录。</p>
+              ) : (
+                <ul className="domain-review-list">
+                  {detail.reviews.map((review) => (
+                    <li key={review.review_id}>
+                      <b>#{review.artifact_seq} {review.decision}</b>
+                      <span className="domain-muted">{review.reviewed_by} · {formatDate(review.created_at)}</span>
+                      {review.comment && <span>{review.comment}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>Release 与安装 / 版本生命周期</h4>
+              <div className="domains-actions">
+                <label className="field">
+                  <span>release 版本号</span>
+                  <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
+                </label>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!approved || busy !== ''}
+                  title={!approved ? '需先 approve 当前 artifact' : undefined}
+                  onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
+                >
+                  生成 release
+                </button>
+              </div>
+              {releases.length === 0 ? (
+                <p className="domain-muted">暂无 release。</p>
+              ) : (
+                <ul className="domain-release-list domain-release-list--actions">
+                  {releases.map((rel: DomainRelease) => (
+                    <li key={rel.version}>
+                      <div>
+                        <b>{rel.version}</b>{' '}
+                        <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>
+                        <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
+                      </div>
+                      <div className="domains-actions domains-actions--compact">
+                        <button
+                          type="button"
+                          className="btn link"
+                          disabled={busy !== ''}
+                          onClick={() => void run('安装 release', () => api.installDomainRelease(projectId, rel.version))}
+                        >
+                          安装
+                        </button>
+                        {detail.package_name && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn link"
+                              disabled={busy !== ''}
+                              onClick={() => void run('更新到该版本', () => api.updateDomainToRelease(String(detail.package_name), { project_id: projectId, version: rel.version }))}
+                            >
+                              更新到该版本
+                            </button>
+                            <button
+                              type="button"
+                              className="btn link"
+                              disabled={busy !== ''}
+                              onClick={() => void run('回滚到该版本', () => api.rollbackDomain(String(detail.package_name), rel.version))}
+                            >
+                              回滚到该版本
+                            </button>
+                          </>
+                        )}
+                        {rel.status !== 'revoked' && rel.status !== 'deprecated' && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn link"
+                              disabled={busy !== ''}
+                              onClick={() => void run('弃用 release', () => api.deprecateDomainRelease(projectId, rel.version, releaseReason || '手动弃用'))}
+                            >
+                              弃用
+                            </button>
+                            <button
+                              type="button"
+                              className="btn link"
+                              disabled={busy !== ''}
+                              onClick={() => void run('撤回 release', () => api.revokeDomainRelease(projectId, rel.version, releaseReason || '手动撤回'))}
+                            >
+                              撤回
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {releases.length > 0 && (
+                <>
+                  <div className="domains-actions">
+                    <label className="field">
+                      <span>弃用 / 撤回原因</span>
+                      <input value={releaseReason} onChange={(e) => setReleaseReason(e.target.value)} placeholder="可留空" />
+                    </label>
+                  </div>
+                  <div className="domain-diff-row">
+                    <label className="field">
+                      <span>对比旧版本</span>
+                      <select value={diffOld} onChange={(e) => setDiffOld(e.target.value)} aria-label="对比旧版本">
+                        <option value="">选择</option>
+                        {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>对比新版本</span>
+                      <select value={diffNew} onChange={(e) => setDiffNew(e.target.value)} aria-label="对比新版本">
+                        <option value="">选择</option>
+                        {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={!diffOld || !diffNew || diffOld === diffNew || busy !== ''}
+                      onClick={() => void run('版本对比', async () => {
+                        setDiffResult(await api.diffDomainReleases(projectId, diffOld, diffNew));
+                      })}
+                    >
+                      对比
+                    </button>
+                  </div>
+                  {diffResult && (
+                    <div className="domain-diff-result">
+                      <b>{diffResult.any_change ? '内容身份有差异' : '内容身份一致'}</b>
+                      <ul>
+                        {Object.entries(diffResult.changes).map(([kind, item]) => (
+                          <li key={kind}>
+                            <code>{kind}</code>：{item.changed ? '变化' : '一致'}{' '}
+                            <span className="domain-muted">{item.before || '—'} → {item.after || '—'}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <p className="domain-warning-inline">全局动作，会影响所有使用者；失败时旧版本保留。</p>
+                </>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>项目来源</h4>
+              <p className="domain-muted">安装使用只读快照，不使用外部活目录；外部目录 / Git 仅 ADMIN 可登记与同步。</p>
+              {source && (
+                <dl className="domain-kv">
+                  <dt>类型</dt><dd>{sourceKindLabel(source.kind)}</dd>
+                  <dt>位置 / Commit</dt><dd>{source.kind === 'git' ? `${source.url || '—'} @ ${source.commit || source.checkout_commit || '—'}` : source.path || '—'}</dd>
+                  <dt>最后同步</dt><dd>{formatDate(source.last_sync_at)}</dd>
+                  <dt>checksum</dt><dd><code>{source.checksum || '—'}</code></dd>
+                  <dt>同步状态</dt>
+                  <dd>
+                    {source.has_unsynced_changes ? '有未同步改动（安装仍用旧快照）' : source.has_snapshot ? '快照可用' : '尚无快照'}
+                  </dd>
+                  {source.last_error && <><dt>最近错误</dt><dd className="domain-error-text">{source.last_error}</dd></>}
+                </dl>
+              )}
+              {(source?.kind === 'linked' || source?.kind === 'git') && (
+                <div className="domains-actions">
+                  <button type="button" className="btn" disabled={busy !== ''} onClick={() => void run('同步快照', () => api.syncDomainProjectSource(projectId))}>同步快照</button>
+                  <button type="button" className="btn secondary" disabled={busy !== '' || !source?.has_snapshot} onClick={() => void run('转系统托管', () => api.convertDomainProjectSource(projectId))}>转为系统托管</button>
+                  <button
+                    type="button"
+                    className="btn secondary"
+                    onClick={() => {
+                      setSnapshotOpen((open) => !open);
+                      onCopy(JSON.stringify({
+                        snapshot_dir: source?.snapshot_dir,
+                        checksum: source?.checksum,
+                        last_sync_at: source?.last_sync_at,
+                        files: source?.snapshot_files || [],
+                      }, null, 2));
+                    }}
+                  >
+                    {snapshotOpen ? '收起快照' : '查看快照'}
+                  </button>
+                </div>
+              )}
+              {snapshotOpen && source?.has_snapshot && (
+                <div className="domain-snapshot-box">
+                  <b>只读快照（{source.snapshot_files?.length || 0} 个文件，安装只用它，不读外部活目录）</b>
+                  <ul className="domain-file-list">
+                    {(source.snapshot_files || []).map((file) => <li key={file}><code>{file}</code></li>)}
+                  </ul>
+                </div>
+              )}
+              <details className="domain-source-form">
+                <summary>登记外部目录 / Git 来源</summary>
+                <div className="domains-actions">
+                  <label className="field">
+                    <span>来源类型</span>
+                    <select value={sourceKind} onChange={(e) => setSourceKind(e.target.value)} aria-label="来源类型">
+                      <option value="linked">外部目录 linked</option>
+                      <option value="git">Git git</option>
+                    </select>
+                  </label>
+                  {sourceKind === 'linked' ? (
+                    <label className="field">
+                      <span>目录路径（需在授权根内）</span>
+                      <input value={sourcePath} onChange={(e) => setSourcePath(e.target.value)} placeholder="/allowed/root/pkg" />
+                    </label>
+                  ) : (
+                    <>
+                      <label className="field">
+                        <span>Git URL（只读远程）</span>
+                        <input value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://example.com/pkg.git" />
+                      </label>
+                      <label className="field">
+                        <span>Commit（可选）</span>
+                        <input value={sourceCommit} onChange={(e) => setSourceCommit(e.target.value)} />
+                      </label>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy !== ''}
+                    onClick={() => void run('登记来源', () => api.setDomainProjectSource(projectId, sourceKind === 'linked'
+                      ? { kind: 'linked', path: sourcePath.trim() }
+                      : { kind: 'git', url: sourceUrl.trim(), commit: sourceCommit.trim() || undefined }))}
+                  >
+                    保存来源
+                  </button>
+                </div>
+              </details>
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>时间线</h4>
+              {detail.timeline.length === 0 ? (
+                <p className="domain-muted">暂无记录</p>
+              ) : (
+                <ul className="domain-timeline">
+                  {detail.timeline.map((item, index) => (
+                    <li key={`${item.ts}-${index}`}>
+                      <span>{formatDate(item.ts)}</span>
+                      <b>{actionLabel(item.action)}</b>
+                      <span>{item.actor}</span>
+                      {item.result && item.result !== 'ok' && item.result !== 'success' && (
+                        <span className="domain-error-text">{item.result}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="domain-detail-section domain-danger-zone">
+              <h4>项目操作</h4>
+              <div className="domains-actions">
+                <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void run('归档项目', () => api.archiveDomainProject(projectId))}>归档项目</button>
+                <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void run('删除项目', () => api.deleteDomainProject(projectId))}>删除未安装项目</button>
+              </div>
+            </section>
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+// ============================================================ 导入本体
+
+function ImportedTab({
+  onOpenImport,
+  onWorkspaceChanged,
+}: {
+  onOpenImport?: () => void;
+  onWorkspaceChanged?: () => void | Promise<void>;
+}) {
+  const [workspaces, setWorkspaces] = useState<OntologyWorkspaceSummary[]>([]);
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [message, setMessage] = useState('');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await api.listOntologyWorkspaces();
+      setWorkspaces(data.workspaces || []);
+      setCurrentId(data.current ?? null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const run = async (label: string, action: () => Promise<unknown>) => {
+    setBusy(label);
+    setMessage('');
+    try {
+      await action();
+      setMessage(`${label}完成`);
+      await refresh();
+      await onWorkspaceChanged?.();
+    } catch (e) {
+      setMessage(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="domains-tab domains-imported">
+      <div className="domains-tab-toolbar">
+        <div>
+          <b>导入本体（只读副本，独立分组）</b>
+          <p className="domain-muted">导入的 OWL 不混入「已安装领域包」；可查看 / 切换、导出源文件，或以此为起点创建领域包项目（CQ 迁移属 P1）。</p>
+        </div>
+        <div className="domains-actions">
+          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+          {onOpenImport && <button type="button" className="btn primary" onClick={onOpenImport}>导入 OWL</button>}
+        </div>
+      </div>
+      {message && <div className="domains-banner" role="status">{message}</div>}
+      {error && <div className="domains-state domains-state--error" role="alert">读取导入本体失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
+      {loading && workspaces.length === 0 && <div className="domains-state">正在读取导入本体…</div>}
+      {!loading && !error && workspaces.length === 0 && (
+        <div className="domains-state domains-empty">还没有导入本体。可从页头「导入」上传 OWL，或点右上角「导入 OWL」。</div>
+      )}
+      {workspaces.length > 0 && (
+        <div className="domains-table-wrap">
+          <table className="domains-table">
+            <thead>
+              <tr>
+                <th>名称 / 原始文件名</th>
+                <th>只读标识</th>
+                <th>导入时间</th>
+                <th>当前</th>
+                <th>CQ 题数 / 跑分次数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {workspaces.map((ws) => (
+                <tr key={ws.id}>
+                  <td>
+                    <div className="domain-name-cell">
+                      <b>{ws.display_name}</b>
+                      <code>{ws.original_filename || ws.id}</code>
+                    </div>
+                  </td>
+                  <td><span className="badge">只读副本</span></td>
+                  <td>{formatDate(ws.imported_at)}</td>
+                  <td>{currentId === ws.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
+                  <td>{ws.cq_cases} 题 / {ws.runs} 次</td>
+                  <td>
+                    <div className="domains-actions domains-actions--compact">
+                      <button
+                        type="button"
+                        className="btn link"
+                        disabled={busy !== '' || currentId === ws.id}
+                        onClick={() => void run('切换导入本体', () => api.activateWorkspace(ws.id))}
+                      >
+                        查看 / 切换
+                      </button>
+                      <a className="btn link" href={api.workspaceSourceUrl(ws.id)} download>导出源文件</a>
+                      <button
+                        type="button"
+                        className="btn link"
+                        disabled={busy !== ''}
+                        onClick={() => void (async () => {
+                          setBusy('创建项目');
+                          setMessage('');
+                          try {
+                            const project = await api.fromImportedWorkspace(ws.id);
+                            navigate(routeHash('/domains/projects', { project: project.id }));
+                          } catch (e) {
+                            setMessage(`创建项目失败：${e instanceof Error ? e.message : String(e)}`);
+                          } finally {
+                            setBusy('');
+                          }
+                        })()}
+                      >
+                        以此为起点创建领域包项目
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================ 契约与模板
+
+function ContractsTab() {
+  const [contract, setContract] = useState<AuthoringContract | null>(null);
+  const [templates, setTemplates] = useState<Record<string, string>>({});
+  const [compat, setCompat] = useState<AuthoringCompat | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [copied, onCopy] = useCopy('内容');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [c, t, m] = await Promise.all([
+        api.authoringContract(),
+        api.authoringTemplates(),
+        api.authoringCompat(),
+      ]);
+      setContract(c);
+      setTemplates(t._minimal?.files || {});
+      setCompat(m);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  return (
+    <div className="domains-tab domains-contracts">
+      <div className="domains-tab-toolbar">
+        <div>
+          <b>契约与模板</b>
+          <p className="domain-muted">P0 只做契约校验（installable / fix）；页面不展示 T1–T6 gate 命令，也不给 ready 结论。</p>
+        </div>
+        <div className="domains-actions">
+          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+        </div>
+      </div>
+      {copied && <div className="domains-banner" role="status">{copied}</div>}
+      {error && <div className="domains-state domains-state--error" role="alert">读取契约失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
+      {loading && !contract && <div className="domains-state">正在读取契约矩阵…</div>}
+      {contract && (
+        <>
+          <section className="domain-detail-section">
+            <h4>开发提示与契约</h4>
+            <p className="domain-muted">{String(contract.validation_scope || 'P0 只做契约校验')}</p>
+            <div className="domains-actions">
+              <button type="button" className="btn primary" onClick={() => onCopy(String(contract.dev_prompt || ''))}>复制开发提示</button>
+              <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(contract, null, 2))}>复制契约 JSON</button>
+              <a className="btn secondary" href={api.authoringTemplateDownloadUrl('_minimal')} download="_minimal.zip">下载 _minimal 模板</a>
+            </div>
+            <pre className="domain-code">{String(contract.dev_prompt || '')}</pre>
+            <details>
+              <summary>完整契约 JSON</summary>
+              <pre className="domain-code">{JSON.stringify(contract, null, 2)}</pre>
+            </details>
+          </section>
+          <section className="domain-detail-section">
+            <h4>模板 <code>_minimal</code></h4>
+            <p className="domain-muted">最小可安装包（{Object.keys(templates).length} 个文件）：{Object.keys(templates).join(' / ')}</p>
+            {Object.keys(templates).length === 0 ? (
+              <p className="domain-muted">模板内容为空。</p>
+            ) : (
+              <details>
+                <summary>查看模板文件内容</summary>
+                {Object.entries(templates).map(([file, content]) => (
+                  <div key={file} className="domain-template-file">
+                    <b>{file}</b>
+                    <pre className="domain-code">{content}</pre>
+                  </div>
+                ))}
+              </details>
+            )}
+          </section>
+          {compat && (
+            <section className="domain-detail-section">
+              <h4>最小兼容矩阵</h4>
+              <p className="domain-muted">
+                PLUGIN_API {compat.plugin_api || '2'} · guide { (compat.guide_versions || ['1']).join(' / ') } · Python {compat.python || '>=3.10'}
+              </p>
+              <div className="domains-table-wrap">
+                <table className="domains-table domains-compat-table">
+                  <thead>
+                    <tr><th>组件</th><th>支持</th><th>必需</th><th>说明</th></tr>
+                  </thead>
+                  <tbody>
+                    {compat.matrix.map((row) => (
+                      <tr key={row.component}>
+                        <td><b>{row.component}</b></td>
+                        <td>{row.supported || '—'}</td>
+                        <td>{row.required || '—'}</td>
+                        <td>{row.notes || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ============================================================ 安装记录 / 审计
+
+function AuditTab({ refreshKey }: { refreshKey: number }) {
+  const [entries, setEntries] = useState<DomainAuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const domains = await api.domains();
+      const [global, ...perDomain] = await Promise.all([
+        api.globalAudit(500).catch(() => ({ entries: [], install_records: [], count: 0 })),
+        ...domains.installed.map((name) => api.domainAudit(name).catch(() => ({ package: name, entries: [] }))),
+      ]);
+      const combined: DomainAuditEntry[] = [...(global.entries || [])];
+      for (const record of global.install_records || []) {
+        combined.push({
+          ...record,
+          timestamp: record.timestamp || record.installed_at as string | undefined,
+          action: record.action && !String(record.action).includes('.') ? `${record.action}.${record.result || 'success'}` : record.action,
+          actor: record.actor || record.installed_by,
+        });
+      }
+      for (const result of perDomain) {
+        for (const entry of result.entries || []) combined.push(entry);
+      }
+      const seen = new Set<string>();
+      const unique = combined.filter((entry) => {
+        const key = String(entry.id || `${entry.timestamp}|${entry.action}|${entry.package}|${entry.version}`);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      unique.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+      setEntries(unique);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh, refreshKey]);
+
+  return (
+    <div className="domains-tab domains-audit">
+      <div className="domains-tab-toolbar">
+        <div>
+          <b>安装记录 / 审计</b>
+          <p className="domain-muted">只读聚合：全局审计 + 各领域 <code>/api/domains/&#123;name&#125;/audit</code> + 项目安装记录；身份来自 token，失败也记录。</p>
+        </div>
+        <div className="domains-actions">
+          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+        </div>
+      </div>
+      {error && <div className="domains-state domains-state--error" role="alert">读取审计失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
+      {loading && entries.length === 0 && <div className="domains-state">正在读取审计记录…</div>}
+      {!loading && !error && entries.length === 0 && (
+        <div className="domains-state domains-empty">暂无记录</div>
+      )}
+      {entries.length > 0 && (
+        <div className="domains-table-wrap">
+          <table className="domains-table domains-audit-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>动作</th>
+                <th>包</th>
+                <th>版本</th>
+                <th>操作者</th>
+                <th>checksum</th>
+                <th>备份</th>
+                <th>结果</th>
+                <th>失败原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.slice(0, 400).map((entry, index) => (
+                <tr key={entry.id || `${entry.timestamp}-${index}`}>
+                  <td>{formatDate(entry.timestamp)}</td>
+                  <td>{actionLabel(entry.action)}</td>
+                  <td>{entry.package || '—'}</td>
+                  <td>{entry.version || '—'}</td>
+                  <td>{entry.installed_by || entry.actor || '—'}</td>
+                  <td>{entry.checksum ? <code title={entry.checksum}>{String(entry.checksum).slice(0, 16)}…</code> : '—'}</td>
+                  <td>{entry.backup_id || '—'}</td>
+                  <td>
+                    <span className={`badge ${entry.result === 'failed' || entry.result === 'denied' ? 'domain-badge-fix' : 'domain-badge-ok'}`}>
+                      {entry.result || 'ok'}
+                    </span>
+                  </td>
+                  <td className="domain-error-text">{entry.error || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================ 页面壳
+
+export default function DomainsPage({
+  active,
+  domainName,
+  projectId,
+  authNotice,
+  onWorkspaceChanged,
+  onOpenImport,
+}: Props) {
+  const [installOpen, setInstallOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const activeTab = DOMAINS_TABS.some((tab) => tab.key === active) ? active : 'domains-installed';
+
+  return (
+    <>
+      <PageHeader
+        title="领域"
+        domainName={domainName}
+        subtitle="领域包中心：已安装 / 开发中 / 导入本体 / 契约与模板 / 安装记录"
+        actions={<button type="button" className="btn primary" onClick={() => setInstallOpen(true)}>安装领域包</button>}
+      />
+      <ViewTabs
+        className="domains-tabs"
+        idPrefix="domains-view"
+        ariaLabel="领域包中心视图切换"
+        active={activeTab}
+        items={DOMAINS_TABS}
+      />
+      {authNotice && <div className="domains-auth-note" role="status">{authNotice}</div>}
+      <div className="domains-page" id="domains-view-panel" role="tabpanel">
+        {activeTab === 'domains-installed' && (
+          <InstalledTab
+            onWorkspaceChanged={onWorkspaceChanged}
+            onOpenInstall={() => setInstallOpen(true)}
+          />
+        )}
+        {activeTab === 'domains-projects' && (
+          <ProjectsTab
+            initialProjectId={projectId}
+            onOpenInstall={() => setInstallOpen(true)}
+            onOpenImport={onOpenImport}
+            onWorkspaceChanged={onWorkspaceChanged}
+          />
+        )}
+        {activeTab === 'domains-imported' && (
+          <ImportedTab onOpenImport={onOpenImport} onWorkspaceChanged={onWorkspaceChanged} />
+        )}
+        {activeTab === 'domains-contracts' && <ContractsTab />}
+        {activeTab === 'domains-audit' && <AuditTab refreshKey={refreshKey} />}
+      </div>
+      {installOpen && (
+        <DomainInstallModal
+          onClose={() => setInstallOpen(false)}
+          onInstalled={async () => {
+            setRefreshKey((value) => value + 1);
+            await onWorkspaceChanged?.();
+          }}
+        />
+      )}
+    </>
+  );
+}

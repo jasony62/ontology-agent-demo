@@ -261,22 +261,100 @@ class DomainManager:
         return list(self.settings.installed())
 
     def installed_details(self) -> list[dict]:
-        """已安装领域的展示名（#640 P1-1）：读 guide.json 顶层 display_name，失败回落包名。"""
+        """已安装领域详情（#640 / #679）：展示名 + 版本 / 来源 / 健康 / 能力数 / CQ 覆盖。
+
+        只读轻量元数据：读 guide.json、cq_tests.json 与 `.installed/<name>.json`，
+        不加载模块 / 引擎；健康判据与 /api/domains 的 drift 同源。
+        """
         import json
+        from datetime import datetime, timezone
+
+        from domains.registry import domain_drift, installed_record
 
         out: list[dict] = []
         for name in self.installed():
             display = name
+            guide: dict = {}
+            guide_version = None
             try:
                 pkg_dir = _package_dir(name, self.settings, self._root)
-                raw = json.loads((Path(pkg_dir) / "guide.json").read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    declared = str(raw.get("display_name") or "").strip()
-                    if declared:
-                        display = declared
-            except Exception:  # noqa: BLE001 —— 枚举展示名不应拖垮领域列表
+            except Exception:  # noqa: BLE001
+                pkg_dir = None
+            if pkg_dir is not None:
+                try:
+                    raw = json.loads((Path(pkg_dir) / "guide.json").read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        guide = raw
+                        declared = str(raw.get("display_name") or "").strip()
+                        if declared:
+                            display = declared
+                        guide_version = raw.get("guide_version")
+                except Exception:  # noqa: BLE001 —— 枚举展示名不应拖垮领域列表
+                    pass
+            record = installed_record(name, settings=self.settings, root=self._root) or {}
+            drift = domain_drift(name, settings=self.settings, root=self._root)
+            cq_cases = 0
+            cq_suite = ""
+            if pkg_dir is not None:
+                try:
+                    cq_raw = json.loads((Path(pkg_dir) / "cq_tests.json").read_text(encoding="utf-8"))
+                    if isinstance(cq_raw, dict):
+                        cases = cq_raw.get("cases")
+                        cq_cases = len(cases) if isinstance(cases, list) else 0
+                        cq_suite = str(cq_raw.get("suite") or "")
+                except Exception:  # noqa: BLE001
+                    pass
+            capabilities = record.get("capabilities")
+            if not isinstance(capabilities, list):
+                notes = guide.get("capability_notes")
+                capabilities = list(notes.keys()) if isinstance(notes, dict) else []
+            owner = None
+            current_release = record.get("release_version")
+            try:
+                from domain_center import store as domain_center_store
+
+                entry = domain_center_store.registry_entry(name)
+                if entry:
+                    owner = entry.get("owner_project_id")
+                    current_release = entry.get("installed_release") or entry.get("current_release") or current_release
+            except Exception:  # noqa: BLE001
                 pass
-            out.append({"name": name, "display_name": display})
+            installed_at = record.get("installed_at")
+            updated_at = record.get("updated_at") or installed_at
+            if not updated_at and pkg_dir is not None and Path(pkg_dir).is_dir():
+                try:
+                    updated_at = datetime.fromtimestamp(
+                        Path(pkg_dir).stat().st_mtime, tz=timezone.utc,
+                    ).isoformat(timespec="seconds")
+                except OSError:
+                    updated_at = None
+            last_validated_at = record.get("last_validated_at") or installed_at
+            out.append({
+                "name": name,
+                "display_name": display,
+                "version": record.get("version"),
+                "guide_version": guide_version,
+                "source": record.get("source"),
+                "source_kind": record.get("source_kind") or ("managed" if record.get("source") else "unknown"),
+                "status": "ok" if drift.get("drift") is not True else "drift",
+                "health": {
+                    "ok": drift.get("drift") is not True,
+                    "drift": drift.get("drift"),
+                    "checksum": drift.get("checksum"),
+                    "actual_checksum": drift.get("actual_checksum"),
+                    "rules": record.get("rules"),
+                },
+                "capabilities": capabilities,
+                "capabilities_count": len(capabilities),
+                "cq_coverage": {"cases": cq_cases, "suite": cq_suite},
+                "last_validated_at": last_validated_at,
+                "updated_at": updated_at,
+                "checksum": record.get("checksum"),
+                "owner_project_id": owner,
+                "current_release": current_release,
+                "onto_file": record.get("onto_file"),
+                "installed_at": installed_at,
+            })
         return out
 
     # ------------------------------------------------------------ 当前状态

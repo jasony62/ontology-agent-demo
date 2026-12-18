@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
  *    一次性映射到新地址并保留 query，兼容层至少保留两个发布版本。
  */
 
-export type PrimaryObject = 'overview' | 'ontology' | 'materials' | 'cq' | 'access';
+export type PrimaryObject = 'overview' | 'ontology' | 'materials' | 'cq' | 'domains' | 'access';
 
 export type RouteName =
   | 'overview'
@@ -25,6 +25,11 @@ export type RouteName =
   | 'cq-overview'
   | 'cq-cases'
   | 'cq-training'
+  | 'domains-installed'
+  | 'domains-projects'
+  | 'domains-imported'
+  | 'domains-contracts'
+  | 'domains-audit'
   | 'access-roster'
   | 'access-roles'
   | 'access-mcp'
@@ -86,6 +91,12 @@ export const PRIMARY_NAV: PrimaryNavItem[] = [
     match: ['cq-overview', 'cq-cases', 'cq-training'],
   },
   {
+    object: 'domains',
+    label: '领域',
+    href: '#/domains/installed',
+    match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-contracts', 'domains-audit'],
+  },
+  {
     object: 'access',
     label: '接入',
     href: '#/access/roster',
@@ -110,6 +121,14 @@ export const CQ_TABS = [
   { key: 'cq-overview', label: '概览', href: '#/cq' },
   { key: 'cq-cases', label: '题目', href: '#/cq/cases' },
   { key: 'cq-training', label: '训练', href: '#/cq/training' },
+];
+
+export const DOMAINS_TABS = [
+  { key: 'domains-installed', label: '已安装', href: '#/domains/installed' },
+  { key: 'domains-projects', label: '开发中', href: '#/domains/projects' },
+  { key: 'domains-imported', label: '导入本体', href: '#/domains/imported' },
+  { key: 'domains-contracts', label: '契约与模板', href: '#/domains/contracts' },
+  { key: 'domains-audit', label: '安装记录', href: '#/domains/audit' },
 ];
 
 export const ACCESS_TABS = [
@@ -168,6 +187,10 @@ export function resolveLegacyRoute(hash: string): string | null {
   if (path === 'materials' || path.startsWith('materials/')) {
     return composeHash(`/${path}`, query);
   }
+  // #679：领域包中心默认落「已安装」
+  if (path === '/domains' || path === '/domains/') {
+    return composeHash('/domains/installed', query);
+  }
   return null;
 }
 
@@ -198,6 +221,11 @@ function makeRoute(
     'cq-overview': '概览',
     'cq-cases': '题目',
     'cq-training': '训练',
+    'domains-installed': '已安装',
+    'domains-projects': '开发中',
+    'domains-imported': '导入本体',
+    'domains-contracts': '契约与模板',
+    'domains-audit': '安装记录',
     'access-roster': '名册',
     'access-roles': '岗位',
     'access-mcp': 'MCP 配置',
@@ -223,6 +251,11 @@ function makeRoute(
   } else if (name.startsWith('ontology-')) {
     breadcrumbs = [
       { label: '本体', hash: '#/ontology/graph' },
+      { label: title },
+    ];
+  } else if (name.startsWith('domains-')) {
+    breadcrumbs = [
+      { label: '领域', hash: '#/domains/installed' },
       { label: title },
     ];
   } else if (name.startsWith('access-')) {
@@ -298,6 +331,16 @@ export function parseRoute(inputHash: string): AppRoute {
     if (sub === 'overview') return makeRoute('cq-overview', 'cq', '/cq', query);
     if (sub === 'cases') return makeRoute('cq-cases', 'cq', '/cq/cases', query);
     if (sub === 'training') return makeRoute('cq-training', 'cq', '/cq/training', query);
+  }
+  if (segments[0] === 'domains') {
+    const sub = segments[1] || 'installed';
+    if (segments.length <= 2) {
+      if (sub === 'installed') return makeRoute('domains-installed', 'domains', '/domains/installed', query);
+      if (sub === 'projects') return makeRoute('domains-projects', 'domains', '/domains/projects', query);
+      if (sub === 'imported') return makeRoute('domains-imported', 'domains', '/domains/imported', query);
+      if (sub === 'contracts') return makeRoute('domains-contracts', 'domains', '/domains/contracts', query);
+      if (sub === 'audit') return makeRoute('domains-audit', 'domains', '/domains/audit', query);
+    }
   }
   if (segments[0] === 'access' && segments.length === 2) {
     const sub = segments[1];

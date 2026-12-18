@@ -471,11 +471,10 @@ def _domain_list(args) -> dict:
 
 
 def _domain_uninstall(args) -> dict:
-    """卸载：先整体移到 backups/ 再删记录——装错了还能拿回来。"""
-    import shutil
+    """卸载：委托安装器（先整体移到 backups/ 再删记录）——HTTP/CLI 共用同一实现。"""
     from pathlib import Path
 
-    from domains.installer import unique_backup_path
+    from domains.installer import InstallError, uninstall
 
     cfg = _load_cfg(args)
     name = args.name
@@ -493,37 +492,43 @@ def _domain_uninstall(args) -> dict:
             fix="python scripts/ontologyctl.py domain use <其他领域>",
             hint="确实要卸载默认领域时加 --force",
         )
-
-    # #622：卸载前记录资料数量；资料随整个包目录移到备份，不静默丢弃。
-    materials_kept = 0
-    if (pkg / "materials").is_dir():
-        try:
-            from materials import store as materials_store
-
-            materials_kept = int(materials_store.list_materials(pkg).get("count") or 0)
-        except Exception:  # noqa: BLE001 —— 台账损坏也仍算保留了资料目录
-            materials_kept = 1
-    # #579：与 install 共用唯一化命名——同一秒内 install + uninstall 不会撞目录。
-    backup = unique_backup_path(Path(PROJECT_ROOT) / "backups" / "domains", name)
-    shutil.move(str(pkg), str(backup))
-    meta = Path(cfg.root) / ".installed" / f"{name}.json"
-    if meta.is_file():
-        meta.unlink()
-    result = {
+    try:
+        result = uninstall(
+            name,
+            root=cfg.root,
+            backup_dir=Path(PROJECT_ROOT) / "backups" / "domains",
+        )
+    except InstallError as exc:
+        return cli_contract.fail("NOT_FOUND", str(exc))
+    materials_kept = int(result.get("materials_kept") or 0)
+    backup = result.get("backup")
+    out = {
         "ok": True,
         "uninstalled": name,
-        "backup": str(backup),
+        "backup": backup,
         "materials_kept": materials_kept,
         "default": cfg.effective_default(),
-        "installed_domains": cfg.installed(),
+        "installed_domains": result.get("installed_domains") or cfg.installed(),
     }
     if materials_kept:
-        result["materials_location"] = str(backup / "materials")
-        result["note"] = (
-            f"领域资料 {materials_kept} 份已随备份保留在 {backup / 'materials'}；"
+        out["materials_location"] = result.get("materials_location") or str(Path(str(backup)) / "materials")
+        out["note"] = (
+            f"领域资料 {materials_kept} 份已随备份保留在 {out['materials_location']}；"
             "重新安装该领域包后可在原位置继续使用，不会被静默丢弃。"
         )
-    return result
+    try:
+        from domain_center import store as _dc_store
+        _dc_store.record_audit({
+            "action": "uninstall.success",
+            "package": name,
+            "actor": "cli",
+            "role": "admin",
+            "backup_id": Path(str(backup)).name if backup else None,
+            "result": "success",
+        })
+    except Exception:  # noqa: BLE001 —— 审计旁路不影响 CLI 结果
+        pass
+    return out
 
 
 def _write_default(name: str) -> dict:
@@ -649,6 +654,21 @@ def _domain_install(args) -> dict:
 
     result["root"] = str(cfg.root)
     result["installed_domains"] = cfg.installed()
+    try:
+        from pathlib import Path as _Path
+        from domain_center import store as _dc_store
+        _dc_store.record_audit({
+            "action": "domain.install",
+            "package": result.get("name"),
+            "version": result.get("version"),
+            "actor": "cli",
+            "role": "admin",
+            "checksum": result.get("checksum"),
+            "backup_id": _Path(str(result.get("backup"))).name if result.get("backup") else None,
+            "result": "success",
+        })
+    except Exception:  # noqa: BLE001 —— 审计旁路不影响 CLI 结果
+        pass
     return result
 
 

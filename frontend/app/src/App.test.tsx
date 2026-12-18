@@ -279,15 +279,15 @@ describe('版本信息（#401）', () => {
   });
 });
 
-describe('五对象信息架构（#637）', () => {
-  it('一级导航固定五项，当前对象高亮并带 aria-current，标题同步为「视图 · 领域 · 本体图谱工作台」', async () => {
+describe('六对象信息架构（#637 + #679 领域）', () => {
+  it('一级导航固定六项，当前对象高亮并带 aria-current，标题同步为「视图 · 领域 · 本体图谱工作台」', async () => {
     await renderAt('#/overview');
 
     const nav = container!.querySelector('.app-nav')!;
     const links = [...nav.querySelectorAll('a')];
-    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '接入']);
+    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/access/roster',
+      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
     expect(nav.querySelector('a.active')?.textContent).toBe('概览');
     expect(nav.querySelector('a.active')?.getAttribute('aria-current')).toBe('page');
@@ -317,6 +317,11 @@ describe('五对象信息架构（#637）', () => {
     ['#/ontology/guide', '本体', '说明', '.ontology-guide-view', '说明 · — · 本体图谱工作台'],
     ['#/materials/extracts?status=raw', '资料', '原料审核', '.materials-page', '原料审核 · — · 本体图谱工作台'],
     ['#/cq/cases', 'CQ', '题目', '.cq-page', '题目 · — · 本体图谱工作台'],
+    ['#/domains/installed', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
+    ['#/domains/projects', '领域', '开发中', '.domains-page', '开发中 · — · 本体图谱工作台'],
+    ['#/domains/imported', '领域', '导入本体', '.domains-page', '导入本体 · — · 本体图谱工作台'],
+    ['#/domains/contracts', '领域', '契约与模板', '.domains-page', '契约与模板 · — · 本体图谱工作台'],
+    ['#/domains/audit', '领域', '安装记录', '.domains-page', '安装记录 · — · 本体图谱工作台'],
     ['#/access/roles', '接入', '岗位', '.agents-page', '岗位 · — · 本体图谱工作台'],
     ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体图谱工作台'],
   ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
@@ -326,6 +331,15 @@ describe('五对象信息架构（#637）', () => {
     expect(container!.querySelector(`${selector}`)).toBeTruthy();
     expect(container!.querySelector('.view-tab.active')?.textContent).toBe(tabLabel);
     expect(document.title).toBe(title);
+  });
+
+  it('#/domains 入口规范化到默认 #/domains/installed（刷新不 404）', async () => {
+    await renderAt('#/domains');
+
+    expect(window.location.hash).toBe('#/domains/installed');
+    expect(container!.querySelector('.domains-page')).toBeTruthy();
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域');
+    expect(container!.querySelector('.view-tab.active')?.textContent).toBe('已安装');
   });
 
   it('#/cq/overview 作为别名打开 CQ 概览', async () => {
@@ -439,11 +453,11 @@ describe('页头分层（#640 P1-1）', () => {
       expect(labels).toContain(label);
     }
 
-    // #653 A-1：窄屏「更多」内补五对象导航入口，复用 PRIMARY_NAV 并标记当前页
+    // #653 A-1：窄屏「更多」内补六对象导航入口，复用 PRIMARY_NAV 并标记当前页
     const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
-    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '接入']);
+    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
     expect(navItems.map((node) => node.getAttribute('href'))).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/access/roster',
+      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
     expect(navItems.filter((node) => node.getAttribute('aria-current') === 'page')
       .map((node) => node.textContent)).toEqual(['概览']);
@@ -503,11 +517,26 @@ describe('页头分层（#640 P1-1）', () => {
     await renderAt('/');
 
     const options = [...container!.querySelectorAll<HTMLOptionElement>('.domain-switch select option')];
-    expect(options.map((option) => option.value)).toEqual(['agent_task', 'ontology_playground']);
-    expect(options.map((option) => option.textContent)).toEqual(['智能体任务编排', '本体试炼场']);
+    expect(options.map((option) => option.value)).toEqual(['agent_task', 'ontology_playground', '__manage_domains__']);
+    expect(options.map((option) => option.textContent)).toEqual(['智能体任务编排', '本体试炼场', '管理领域包']);
     expect(options.map((option) => option.getAttribute('title'))).toEqual([
       '智能体任务编排（agent_task）',
       '本体试炼场（ontology_playground）',
+      null,
     ]);
+  });
+
+  it('顶栏领域下拉底部「管理领域包」跳到 #/domains/installed', async () => {
+    stubHeaderCalls();
+    await renderAt('/');
+    const select = container!.querySelector<HTMLSelectElement>('.domain-switch select')!;
+    act(() => {
+      select.value = '__manage_domains__';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(window.location.hash).toBe('#/domains/installed');
+    expect(container!.querySelector('.domains-page')).toBeTruthy();
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域');
   });
 });

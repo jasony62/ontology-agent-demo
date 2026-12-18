@@ -46,8 +46,11 @@ __all__ = [
     "export_package",
     "install",
     "package_content_hash",
+    "prune_backup",
+    "rollback",
     "tree_hash",
     "unique_backup_path",
+    "uninstall",
     "validate_package",
 ]
 
@@ -499,6 +502,11 @@ def install(
         "onto_file": info["onto_file"],
         "declared_name": info["declared_name"],
         "description": info["description"],
+        # #679：列表 / 详情读取面需要的声明元数据（老记录缺失时读侧回落）。
+        "capabilities": info.get("capabilities") or [],
+        "display_name": info.get("display_name"),
+        "guide_version": info.get("guide_version"),
+        "last_validated_at": _utc_now(),
     }
     record_dir = root_path / ".installed"
     record_dir.mkdir(parents=True, exist_ok=True)
@@ -610,3 +618,82 @@ def export_package(
         "target": str(target),
         "replaced": replaced,
     }
+
+# ---------------------------------------------------------------- 回滚 / 卸载 / 备份清理（#680 / #683）
+
+
+def rollback(
+    release_package: str | os.PathLike,
+    *,
+    root: str | os.PathLike,
+    name: str,
+    backup_dir: str | os.PathLike | None = None,
+) -> dict:
+    """按 release 包体重装（先校验、后落盘；失败旧版保留）。
+
+    薄封装 `install(..., force=True)`：回滚优先使用 release 引用的 package.zip，
+    不依赖 backup 目录；release 不可用时由调用方决定是否退回 backup。
+    """
+    src = Path(release_package).expanduser().resolve()
+    if not src.is_dir():
+        raise InstallError(f"回滚源不存在或不是目录：{src}")
+    return install(src, root=root, name=name, force=True, backup_dir=backup_dir)
+
+
+def uninstall(
+    name: str,
+    *,
+    root: str | os.PathLike,
+    backup_dir: str | os.PathLike | None = None,
+) -> dict:
+    """卸载领域包：整体移到备份目录（保留 materials），再删安装记录。"""
+    from config import check_domain_name
+
+    pkg_name = check_domain_name(name)
+    root_path = Path(root).expanduser().resolve()
+    pkg = root_path / pkg_name
+    if not pkg.is_dir():
+        raise InstallError(f"未安装：{pkg_name}")
+    materials_kept = 0
+    if (pkg / "materials").is_dir():
+        try:
+            from materials import store as materials_store
+
+            materials_kept = int(materials_store.list_materials(pkg).get("count") or 0)
+        except Exception:  # noqa: BLE001 —— 台账损坏也仍算保留了资料目录
+            materials_kept = 1
+    backup_root = Path(backup_dir) if backup_dir else (root_path.parent / "backups" / "domains")
+    backup = unique_backup_path(backup_root, pkg_name)
+    shutil.move(str(pkg), str(backup))
+    meta = root_path / ".installed" / f"{pkg_name}.json"
+    if meta.is_file():
+        meta.unlink()
+    result = {
+        "uninstalled": pkg_name,
+        "backup": str(backup),
+        "backup_id": backup.name,
+        "materials_kept": materials_kept,
+        "installed_domains": [
+            entry.name
+            for entry in sorted(root_path.iterdir())
+            if entry.is_dir() and not entry.name.startswith(".") and (entry / "__init__.py").is_file()
+        ] if root_path.is_dir() else [],
+    }
+    if materials_kept:
+        result["materials_location"] = str(backup / "materials")
+    return result
+
+
+def prune_backup(backup_dir: str | os.PathLike, *, keep: int = 5) -> dict:
+    """按保留策略清理旧备份目录；不动 release 引用的包体（它们不在 backups/ 下）。"""
+    root = Path(backup_dir)
+    if not root.is_dir():
+        return {"removed": [], "kept": 0}
+    entries = [item for item in root.iterdir() if item.is_dir()]
+    entries.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    keep = max(0, int(keep))
+    removed: list[str] = []
+    for item in entries[keep:]:
+        shutil.rmtree(item, ignore_errors=True)
+        removed.append(item.name)
+    return {"removed": removed, "kept": min(len(entries), keep)}

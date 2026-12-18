@@ -5209,10 +5209,12 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .ef-nav-item { width: auto; flex: 0 0 auto; white-space: nowrap; padding: 7px 10px; }
   .ef-workspace {
     flex: 0 0 auto; width: 100%; max-width: none; min-width: 0;
-    overflow-y: visible;
+    /* 必须同时放开 overflow-x：只覆盖 overflow-y 时另一轴 hidden 会把 visible 计算回 auto，
+       再叠加 overscroll-behavior: contain 就会吞掉滚轮事件，页面主区无法纵向滚动。 */
+    overflow: visible; overscroll-behavior: auto;
   }
   .editor-props-panel {
     flex: 0 0 auto; width: 100%; flex-basis: auto; min-width: 0;
-    overflow-y: visible;
+    overflow: visible; overscroll-behavior: auto;
   }
 }

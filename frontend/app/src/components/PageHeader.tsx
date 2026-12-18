@@ -22,29 +22,12 @@ export default function PageHeader({
   badge,
   actions,
   overflow,
-  breadcrumbs,
-  domainName,
   className,
 }: PageHeaderProps) {
+  // 面包屑导航与页头标题 / 当前激活的对象 Tab / 页头领域选择器重复，不再渲染；
+  // props 暂时保留以兼容各对象的调用点（routes.ts 的 breadcrumbs 仍供导航元数据使用）。
   return (
     <header className={`page-header${className ? ` ${className}` : ''}`}>
-      {breadcrumbs && breadcrumbs.length > 0 && (
-        <nav className="breadcrumbs" aria-label="面包屑">
-          {domainName && <span className="breadcrumb-domain">{domainName}</span>}
-          {breadcrumbs.map((crumb, index) => (
-            <span key={`${crumb.label}-${index}`} className="breadcrumb-item">
-              <span className="breadcrumb-sep" aria-hidden="true">›</span>
-              {crumb.hash && index < breadcrumbs.length - 1 ? (
-                <a href={crumb.hash}>{crumb.label}</a>
-              ) : (
-                <span aria-current={index === breadcrumbs.length - 1 ? 'page' : undefined}>
-                  {crumb.label}
-                </span>
-              )}
-            </span>
-          ))}
-        </nav>
-      )}
       <div className="page-header-main">
         <div className="page-header-title">
           <h2>{title}</h2>

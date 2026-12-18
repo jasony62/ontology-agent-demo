@@ -25,6 +25,7 @@
 
 ### Changed
 
+- **本体 › 编辑页 768 宽可滚动与页头去重**：≤900px 时 `.ef-workspace` / `.editor-props-panel` 同时放开 `overflow: visible` 与 `overscroll-behavior: auto`（此前只覆盖 `overflow-y`，另一轴 `hidden` 把 `visible` 计算回 `auto`，加上 `overscroll-behavior: contain` 吞掉滚轮事件，导致编辑页无法纵向滚动）；页头统一移除面包屑导航（与页头领域选择器、标题、当前激活的对象 Tab 重复），`PageHeader` 保留 props 兼容调用点。
 - **图谱布局下拉文案收敛**：布局选择器中的「力导向（全量关系，节点多时慎用）」简化为「力导向」，不再带括号说明；同步更新 `docs/GRAPH_LAYOUT.md` 与测试断言。
 - **图谱页复评修复（critique 26/40，main@eb7a15e）**：① 标签可读性——Cytoscape 节点字号在 fit 缩小时按 `1/zoom` 补偿出 11px 屏幕下限，默认标签在语义分层下按每层至少 2 个关键节点分配（剩余按度数补齐），`showAllLabels` 与 TopN 规则不变；② 390 移动端——图谱面板窄屏纵向滚动（`overflow-y: auto`），右栏从 17px 可达（选中项 / 元素清单 / 概览），画廊工具条折行高度 198→148px；③ 图例与配色——页脚新增常驻图例速览（类 / 个体按分组着色 / 断言 / 结构 / 推理新增），推理新增视图节点保留分组色（推理由绿色虚线描边与虚线边表达），图例补「未分组（n）」并把未分组个体回落色改中性灰蓝 `#6b7785`，推理新增三栏在页脚标出 Agent / Task / Capability；④ 口径——横幅把 137→103 写成可见算式「全量 137（声明 93 + 推理 44）· 当前视图 103，折叠 34 条骨架边」，页脚无聚合簇时不再显示「聚合簇 0」；⑤ 检测器/文案——右栏空态与横幅帮助字号提升（`tiny-text` 清零）、`graph-inference-guide` 去嵌套卡、推理横幅改中性信息底、页头副标题 `text-wrap: balance` 消除 390 孤行（`nested-cards` / `straggler` 清零）。
 - **图谱默认视图恢复推理全貌与布局 profile 收敛（#659 P1）**：画布默认视图恢复为「推理全貌」（`materialized`，回到 #640 裁定；三档切换与 `setViewMode` 全部保留，清理默认「推理新增」残留文案与测试）；`agent_task` 的「推理新增」三栏讲解布局抽为声明式布局 profile（`frontend/app/src/lib/graphLayout/{types,profiles,resolver,semanticLayers}`，内置 `agent_task/diff`：Agent 左 / Task 中 / Capability 右、任务按 `depends_on` 自上而下、全标签、跨栏推理边 0.55、带标签 fit 28 / maxZoom 1.1），`GraphView` 改由 profile 驱动分栏、标签朝向、样式、图例与重排/fit，异构领域与未命中视图仍走原 fcose 力导向；P1 为纯重构，除默认视图外用户可见行为不变（设计契约见 `docs/GRAPH_LAYOUT.md`）。

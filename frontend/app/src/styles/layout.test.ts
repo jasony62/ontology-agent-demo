@@ -153,8 +153,8 @@ describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
     const narrow = mediaBlocks(indexCss, 900);
     expect(narrow).toContain('.editor-panel { overflow: visible;');
     expect(narrow).toMatch(/\.editor-body \{[^}]*flex-direction: column;[^}]*flex-wrap: nowrap;/);
-    expect(narrow).toMatch(/\.ef-workspace \{[^}]*overflow-y: visible;/);
-    expect(narrow).toMatch(/\.editor-props-panel \{[^}]*flex-basis: auto;[^}]*overflow-y: visible;/);
+    expect(narrow).toMatch(/\.ef-workspace \{[^}]*overflow: visible;[^}]*overscroll-behavior: auto;/);
+    expect(narrow).toMatch(/\.editor-props-panel \{[^}]*flex-basis: auto;[^}]*overflow: visible;[^}]*overscroll-behavior: auto;/);
     expect(layoutCss).toContain('@media (max-width: 900px)');
     expect(mediaBlocks(layoutCss, 900)).toContain('.editor-panel { overflow: visible; }');
   });

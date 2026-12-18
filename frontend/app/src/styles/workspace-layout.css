@@ -150,6 +150,8 @@
 }
 .workspace-graph .graph-side::-webkit-scrollbar-track { background: transparent; }
 .workspace-graph .graph-shell { flex: 1 1 auto; min-height: 0; }
+/* #676：高度链迁到画布舞台，画布 .graph-wrap 在舞台内撑满 */
+.workspace-graph .graph-canvas-stage { flex: 1 1 auto; min-height: 0; }
 .workspace-graph .graph-wrap { flex: 1 1 auto; height: auto; min-height: 0; }
 .workspace-graph .graph-fallback { height: 100%; min-height: 180px; }
 
@@ -214,6 +216,7 @@
 @container graph-pane (max-width: 900px) {
   .workspace-graph .graph-col { min-height: 560px; }
   .workspace-graph .graph-shell { min-height: 460px; }
+  .workspace-graph .graph-canvas-stage { min-height: 360px; }
   .workspace-graph .graph-wrap { min-height: 360px; }
 }
 

@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import GraphOverview from './GraphOverview';
 import { useAppStore } from '../store/appStore';
 
@@ -56,7 +56,7 @@ afterEach(() => {
 });
 
 function render() {
-  act(() => root!.render(<GraphOverview focus={null} onToggleFocus={() => {}} />));
+  act(() => root!.render(<GraphOverview />));
 }
 
 describe('图谱概览四组信息（#134 R5）', () => {
@@ -84,7 +84,6 @@ describe('图谱概览四组信息（#134 R5）', () => {
     expect(text).toContain('导入的本体为只读副本');
     expect(text).toContain('领域专属推理');
     expect(container!.querySelector('a[href="#/ontology/guide"]')).not.toBeNull();
-    expect(text).toContain('兜底类');
   });
 
   it('概览不再重复画布工具栏的视图切换（避免同屏两套控件）', () => {
@@ -92,50 +91,22 @@ describe('图谱概览四组信息（#134 R5）', () => {
     expect(container!.querySelectorAll('.overview-view-btn')).toHaveLength(0);
   });
 
-  it('图例仍可点击聚焦', () => {
-    const onToggleFocus = vi.fn();
-    act(() => root!.render(<GraphOverview focus={null} onToggleFocus={onToggleFocus} />));
-    const agentLegend = [...container!.querySelectorAll<HTMLButtonElement>('.overview-legend button')]
-      .find((b) => b.textContent?.includes('智能体'))!;
-    act(() => agentLegend.click());
-    expect(onToggleFocus).toHaveBeenCalledWith({ kind: 'group', name: 'Agent' });
+  it('#676 图例已移入画布左下浮层：右栏概览不再渲染图例块或指引句', () => {
+    render();
+    expect(container!.querySelector('.overview-legend')).toBeNull();
+    expect(container!.querySelector('.overview-section--legend')).toBeNull();
+    expect(container!.querySelector('.graph-layer-legend')).toBeNull();
+    expect(container!.querySelector('.graph-overview details')).toBeNull();
+    const text = container!.textContent ?? '';
+    expect(text).not.toContain('图例');
+    expect(text).not.toContain('点击图例项聚焦');
+    expect(text).not.toContain('兜底类');
   });
 
-  it('统计写出口径算式，图例排在推理统计之前（首页复评）', () => {
+  it('统计写出口径算式', () => {
     render();
     const text = container!.textContent ?? '';
     expect(text).toContain('1268 + 1326 = 2594');
     expect(text).toContain('推理新增边');
-    const html = container!.innerHTML;
-    expect(html.indexOf('图例')).toBeLessThan(html.indexOf('推理结果'));
   });
-
-  it('#670 分层视图的层名图例展示在「图例」折叠区内，无分层时不渲染', () => {
-    render();
-    expect(container!.querySelector('.overview-legend-layers')).toBeNull();
-
-    act(() => root!.render(
-      <GraphOverview
-        focus={null}
-        onToggleFocus={() => {}}
-        layerLegend={[
-          { key: 'agent', label: 'Agent 执行者' },
-          { key: 'task', label: 'Task 任务' },
-          { key: 'capability', label: 'Capability 能力' },
-        ]}
-      />,
-    ));
-    const legend = container!.querySelector('.overview-legend-layers .graph-layer-legend')!;
-    expect(legend).toBeTruthy();
-    expect(legend.querySelectorAll('span')).toHaveLength(3);
-    expect(legend.textContent).toContain('Agent');
-    expect(legend.textContent).toContain('Task');
-    expect(legend.textContent).toContain('Capability');
-    expect(legend.querySelector('b')?.textContent).toBe('Agent');
-  });
-  it('图例补未分组项，个体图例合计等于个体总数（图谱页复评）', () => {
-    render();
-    expect(container!.textContent).toContain('未分组（2）');
-  });
-
 });

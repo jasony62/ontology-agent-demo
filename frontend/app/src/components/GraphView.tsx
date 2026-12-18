@@ -32,6 +32,7 @@ import type {
 } from '../lib/graphLayout/types';
 import { useAppStore } from '../store/appStore';
 import GraphTableOverview from './GraphTableOverview';
+import GraphCanvasLegend from './GraphCanvasLegend';
 import OverflowMenu from './OverflowMenu';
 
 cytoscape.use(fcose);
@@ -70,8 +71,8 @@ interface Props {
   overlayOpen?: boolean;
   /** 「元素」清单开合通知：打开时调用方应关闭自己的浮层 */
   onNodeIndexOpen?: (open: boolean) => void;
-  /** #670：把当前布局 profile 的分层图例上报给右栏概览（图例移入 GraphOverview 后不在工具条下占行） */
-  onLayerLegendChange?: (layers: Array<{ key: string; label: string }>) => void;
+  /** #676：画布左下图例点击聚焦 / 再次点击恢复（由上层维护 focus 状态） */
+  onToggleLegendFocus?: (next: LegendFocus) => void;
   onSelect?: (id: string | null) => void;
 }
 
@@ -594,7 +595,7 @@ function layoutSignatureOf(
 export default function GraphView({
   viewMode, domain, workspaceId, graphLayout, asserted, inferred, groups, focus, selectedId, issueLevels,
   queryHighlight, toolbarLeading, toolbarActions, toolbarOverflow, belowToolbar,
-  overlayOpen, onNodeIndexOpen, onLayerLegendChange, onSelect,
+  overlayOpen, onNodeIndexOpen, onToggleLegendFocus, onSelect,
 }: Props) {
   const groupView = useMemo(() => buildGroupView(groups ?? []), [groups]);
   // #635：画布偏好直接从 store 读，不新增 props（App 调用点保持不变）
@@ -638,10 +639,6 @@ export default function GraphView({
     () => (styleProfile?.layers ?? []).map((layer) => ({ key: layer.key, label: layer.label })),
     [styleProfile],
   );
-  // #670 D2=A：分层图例移入右栏概览的「图例」折叠区，由调用方转交给 GraphOverview。
-  useEffect(() => {
-    onLayerLegendChange?.(layerLegend);
-  }, [layerLegend, onLayerLegendChange]);
   // #665：聚焦时邻域标签全开；手动 profile 的 labels.mode=all 同样全开。
   const labelsAllByProfile = styleProfile?.labels?.mode === 'all' || resolved.presentation === 'ego-focus';
   const layoutKey = `${domain ?? ''}|${viewMode}|${workspaceId ?? ''}`;
@@ -728,6 +725,33 @@ export default function GraphView({
     }
     return Array.from(map.values());
   }, [asserted, inferred]);
+  // #676：图例节点组数量沿用图谱概览口径（类 / 个体节点数）；有分组时补未分组个体数（#673）
+  const { classCount, individualCount, ungroupedCount } = useMemo(() => {
+    const groupedMembers = new Set((groups ?? []).flatMap((g) => g.members ?? []));
+    let classes = 0;
+    let individuals = 0;
+    let ungrouped = 0;
+    for (const n of nodeIndex) {
+      if (n.kind === 'class') {
+        classes += 1;
+      } else {
+        individuals += 1;
+        if (!groupedMembers.has(n.id)) ungrouped += 1;
+      }
+    }
+    return { classCount: classes, individualCount: individuals, ungroupedCount: ungrouped };
+  }, [nodeIndex, groups]);
+  // #676：卡级折叠状态持久化到 graphPrefs（仅折叠写入 true，展开清键回默认）
+  const legendCollapsed = prefs.legendCollapsed === true;
+  const toggleLegendCollapsed = () => {
+    if (legendCollapsed) {
+      const rest = { ...prefs };
+      delete rest.legendCollapsed;
+      setGraphPrefs(rest);
+    } else {
+      setGraphPrefs({ ...prefs, legendCollapsed: true });
+    }
+  };
 
   const guideConclusions = useMemo(() => {
     const labelOf = new Map<string, string>();
@@ -1716,21 +1740,13 @@ export default function GraphView({
             {settingsOpen ? '✓ ' : ''}画布设置
           </button>
         </OverflowMenu>
-        <span className="graph-tool-group graph-tool-group-actions graph-tool-group-zoom">
-          <span className="graph-zoom-btns">
-            <button className="secondary" onClick={() => zoomBy(1.25)} title="放大" aria-label="放大"><IconZoomIn /></button>
-            <button className="secondary" onClick={() => zoomBy(0.8)} title="缩小" aria-label="缩小"><IconZoomOut /></button>
-            <button className="secondary" onClick={() => cyRef.current?.fit(undefined, 28)} title="适应画布" aria-label="适应画布"><IconFit /></button>
-            <button className="secondary" onClick={relayout} title="重新计算节点位置并适应画布" aria-label="重新布局"><IconRelayout /></button>
-          </span>
-        </span>
         {toolbarActions && (
           <span className="graph-tool-group graph-tool-group-actions graph-tool-group-page-actions">
             {toolbarActions}
           </span>
         )}
-        {/* #134 R3/R6 + #670：页面动作 / 缩放 / 元素清单在窄画布列收进「更多」，每个功能仍可达 */}
-        <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的页面动作、缩放与元素清单">
+        {/* #134 R3/R6 + #670 + #676：页面动作 / 元素清单在窄画布列收进「更多」，缩放常驻画布右上 */}
+        <OverflowMenu id="graph-toolbar" className="graph-more" label="更多" title="收起的页面动作与元素清单">
           {toolbarOverflow && <div className="graph-more-create">{toolbarOverflow}</div>}
           <button
             type="button"
@@ -1741,12 +1757,6 @@ export default function GraphView({
           >
             {nodeIndexOpen ? '✓ 元素清单' : '元素清单'}
           </button>
-          <div className="graph-more-zoom">
-            <button type="button" onClick={() => zoomBy(1.25)}>放大</button>
-            <button type="button" onClick={() => zoomBy(0.8)}>缩小</button>
-            <button type="button" onClick={() => cyRef.current?.fit(undefined, 28)}>适应画布</button>
-            <button type="button" onClick={relayout}>重新布局</button>
-          </div>
         </OverflowMenu>
       </div>
       {belowToolbar}
@@ -2002,12 +2012,68 @@ export default function GraphView({
           onTryDraw={() => setTableForceDraw(true)}
         />
       )}
-      <div
-        ref={containerRef}
-        id="graph"
-        className={`graph-wrap${isTableOverview ? ' graph-wrap--hidden' : ''}`}
-        aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素清单」逐一浏览`}
-      />
+      {/* #676：画布舞台——Cytoscape 仍挂 .graph-wrap，缩放 / 图例浮层作为兄弟叠在画布上 */}
+      <div className={`graph-canvas-stage${isTableOverview ? ' graph-canvas-stage--hidden' : ''}`}>
+        <div
+          ref={containerRef}
+          id="graph"
+          className={`graph-wrap${isTableOverview ? ' graph-wrap--hidden' : ''}`}
+          aria-label={`知识图谱画布，共 ${nodeIndex.length} 个节点；可用「元素清单」逐一浏览`}
+        />
+        {!isTableOverview && (
+          <>
+            <div className="graph-canvas-zoom" role="region" aria-label="画布缩放">
+              <button
+                type="button"
+                className="graph-zoom-btn"
+                onClick={() => zoomBy(1.25)}
+                title="放大"
+                aria-label="放大"
+              >
+                <IconZoomIn />
+              </button>
+              <button
+                type="button"
+                className="graph-zoom-btn"
+                onClick={() => zoomBy(0.8)}
+                title="缩小"
+                aria-label="缩小"
+              >
+                <IconZoomOut />
+              </button>
+              <button
+                type="button"
+                className="graph-zoom-btn"
+                onClick={() => cyRef.current?.fit(undefined, 28)}
+                title="适应画布"
+                aria-label="适应画布"
+              >
+                <IconFit />
+              </button>
+              <button
+                type="button"
+                className="graph-zoom-btn"
+                onClick={relayout}
+                title="重新计算节点位置并适应画布"
+                aria-label="重新布局"
+              >
+                <IconRelayout />
+              </button>
+            </div>
+            <GraphCanvasLegend
+              groups={groups ?? []}
+              focus={focus ?? null}
+              onToggleFocus={(next) => onToggleLegendFocus?.(next)}
+              layerLegend={layerLegend}
+              classCount={classCount}
+              individualCount={individualCount}
+              ungroupedCount={ungroupedCount}
+              collapsed={legendCollapsed}
+              onToggleCollapsed={toggleLegendCollapsed}
+            />
+          </>
+        )}
+      </div>
       {/* #670：去重口径并入页脚，只保留这一处 role="status" 播报可见边计数 */}
       <div className="graph-layout-footer-row">
         <span className="graph-layout-legend" aria-label="图例速览">

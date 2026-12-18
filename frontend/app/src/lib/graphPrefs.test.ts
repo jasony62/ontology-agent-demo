@@ -109,6 +109,67 @@ describe('#635 / #656 图谱画布偏好读写', () => {
   });
 });
 
+describe('#676 图例卡折叠偏好 legendCollapsed', () => {
+  it('默认无该键（展开）；仅折叠时写入 true，展开 / 缺省不写', () => {
+    expect(loadGraphPrefs()).not.toHaveProperty('legendCollapsed');
+    expect(DEFAULT_GRAPH_PREFS).not.toHaveProperty('legendCollapsed');
+
+    saveGraphPrefs({ nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: true });
+    expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBe(
+      JSON.stringify({ nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: true }),
+    );
+    expect(loadGraphPrefs()).toEqual({
+      nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: true,
+    });
+
+    saveGraphPrefs({ nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: false });
+    expect(JSON.parse(window.localStorage.getItem(GRAPH_PREFS_KEY)!)).not.toHaveProperty('legendCollapsed');
+    expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBe(
+      JSON.stringify({ nodeSeparation: 60, fontSize: 11, labelDensity: 12 }),
+    );
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 60, fontSize: 11, labelDensity: 12 });
+  });
+
+  it('旧偏好缺 legendCollapsed：字段级兼容展开，保留合法基础偏好与手动布局映射', () => {
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
+      JSON.stringify({
+        nodeSeparation: 90,
+        fontSize: 13,
+        labelDensity: 24,
+        manualStrategies: { 'agent_task::diff': 'hierarchy' },
+      }),
+    );
+    expect(loadGraphPrefs()).toEqual({
+      nodeSeparation: 90,
+      fontSize: 13,
+      labelDensity: 24,
+      manualStrategies: { 'agent_task::diff': 'hierarchy' },
+    });
+  });
+
+  it('legendCollapsed 非法值忽略不整体回落（仅显式 true 生效）', () => {
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
+      JSON.stringify({ nodeSeparation: 90, fontSize: 13, labelDensity: 24, legendCollapsed: 'yes' }),
+    );
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13, labelDensity: 24 });
+
+    window.localStorage.setItem(
+      GRAPH_PREFS_KEY,
+      JSON.stringify({ nodeSeparation: 90, fontSize: 13, labelDensity: 24, legendCollapsed: false }),
+    );
+    expect(loadGraphPrefs()).toEqual({ nodeSeparation: 90, fontSize: 13, labelDensity: 24 });
+  });
+
+  it('恢复默认移除存储键，折叠状态回到展开', () => {
+    saveGraphPrefs({ nodeSeparation: 60, fontSize: 11, labelDensity: 12, legendCollapsed: true });
+    resetGraphPrefs();
+    expect(window.localStorage.getItem(GRAPH_PREFS_KEY)).toBeNull();
+    expect(loadGraphPrefs()).not.toHaveProperty('legendCollapsed');
+  });
+});
+
 describe('#635 / #656 图谱画布偏好坏值回落', () => {
   it.each([
     ['坏 JSON', '{ not json'],

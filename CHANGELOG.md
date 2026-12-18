@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-18
+
 ### Added
 
 - **图谱画布缩放控件与图例浮层化（#676）**：画布外包一层 `.graph-canvas-stage` 舞台，缩放 4 按钮（放大 / 缩小 / 适应画布 / 重新布局）从工具条与「更多」移出，常驻画布右上竖排浮层（`role="region" aria-label="画布缩放"`，32px，窄容器 44px 触控），「更多」只保留页面动作与元素清单，原工具条断点与 DOM 顺序不变；新增 `GraphCanvasLegend.tsx`，将图例从右栏概览移到画布左下可折叠卡片：节点组（类 / 分组 / 无分组回落个体，带数量、可点击聚焦与 `aria-pressed`；#673 的「未分组（n）」项一并迁入）、关系组（结构 / 断言 / 推理线型）、分层组（`layerLegend` 非空才出现）；支持卡级折叠与三组各自折叠，卡级折叠持久化到 `graphPrefs.legendCollapsed`（仅 true 写入、展开 / 恢复默认清键、旧偏好字段级兼容展开），浮层浅色、宽 196–220px、`max-height: min(60%, 380px)` 内部滚动、拦截指针事件；`GraphOverview` 删除图例块与 `focus` / `onToggleFocus` / `layerLegend` props，页脚去掉图例聚焦指引，`GraphView` 以 `onToggleLegendFocus` 回调替代 `onLayerLegendChange` 上报，`OntologyGraphView` 删除 `layerLegend` state；表格总览 / 空图隐藏整个舞台与两个浮层；高度链迁到舞台（保留画布 520px 无 flex 兜底，≤900 容器舞台 / 画布均保底 360px）；浮层层级 5–10 低于左上既有浮层 29/30 与 overflow 菜单 60；不新增后端请求，不改 #668 几何 / 计数与图例聚焦淡化规则；同步 `GraphView.test.tsx` / `GraphOverview.test.tsx` / 新增 `GraphCanvasLegend.test.tsx` / `graphPrefs.test.ts` / `styles/layout.test.ts`。

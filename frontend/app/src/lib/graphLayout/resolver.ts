@@ -68,7 +68,7 @@ export const LAYOUT_STRATEGY_LABELS: Record<LayoutStrategy, string> = {
   'semantic-layers': '按角色分层',
   hierarchy: '按层级',
   'cluster-overview': '聚合总览',
-  'force-fallback': '力导向（全量关系，节点多时慎用）',
+  'force-fallback': '力导向',
   'ego-focus': '聚焦当前节点',
 };
 

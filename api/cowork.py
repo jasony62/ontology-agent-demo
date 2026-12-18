@@ -731,8 +731,12 @@ def home_status(
             "key": "cq_pending",
             "label": "待裁定 CQ",
             "count": cq_pending,
-            "href": "#/cq/cases?gap=待裁定",
-            "filter": {"page": "cq/cases", "param": "gap", "value": "待裁定"},
+            # #642：计数是 `lifecycle.summary.pending_questions`（题级待裁定），
+            # 落点必须与它同源——CQ 概览的「待裁定」数字取自同一字段，再点进
+            # 训练现场逐题处理。旧落点 `#/cq/cases?gap=待裁定` 的 gap 闭集里
+            # 没有「待裁定」键，点进去恒空。
+            "href": "#/cq/overview",
+            "filter": {"page": "cq/overview", "param": "", "value": ""},
         },
         {
             "key": "materials_failed",

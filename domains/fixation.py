@@ -156,6 +156,8 @@ def create(
         raise ValueError(f"未知候选类型：{kind!r}；允许：{' / '.join(KINDS)}")
     if not isinstance(payload, dict):
         raise ValueError("候选项 payload 必须是对象")
+    # #644：落点必须在源码包内（source_dir 缺省时不阻断）。
+    _check_target_location(source_dir, Path(target_file))
     candidate_id = f"c-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
     item = {
         "id": candidate_id,
@@ -245,6 +247,36 @@ def _check_anchor(item: dict, target: Path) -> None:
         )
     if expected and not actual:
         raise FixationError(f"目标源码不存在：{target}；请先恢复源码再批准")
+
+
+def _check_target_location(source_dir, target: Path) -> str:
+    """#644：固化落点必须在源码包内，不能写运行态副本。
+
+    模块声明的硬边界是「回流落源码，不写运行态副本」，但此前 `create` /
+    `approve` 都只校验内容锚点，`target_file` 可以指向 `domains/<name>/…`，
+    批准后成果落进运行副本、不进源码种子（重装即丢，`domain doctor` 报
+    `drift=true`）。这里在生成与批准两处都执行同一条边界：
+
+    - `source_dir` 非空且存在时，`target` 必须在它之下，否则抛
+      `FixationError`（相对路径与绝对路径都按 `resolve()` 后判定）；
+    - `source_dir` 缺省或已不存在（老候选 / 安装记录丢失）时返回 warning
+      文案、不阻断——历史候选仍可批准，但结果里要如实带上这条提醒。
+    """
+    source_text = str(source_dir or "").strip()
+    if not source_text:
+        return "候选未记录 source_dir（老候选），无法校验落点是否在源码包内"
+    source = Path(source_text)
+    if not source.is_dir():
+        return f"候选记录的 source_dir 不存在（{source}），无法校验落点是否在源码包内"
+    try:
+        target.resolve().relative_to(source.resolve())
+    except (OSError, ValueError):
+        raise FixationError(
+            f"固化落点越界：{target} 不在源码包 {source} 之内。"
+            "训练成果必须回流源码（examples/<name>/…），不能写运行态副本"
+            "（domains/<name>/…）；请把 target_file 指向源码包后重建候选再批准。"
+        ) from None
+    return ""
 
 
 def _apply_ontology(item: dict, target: Path) -> dict:
@@ -384,6 +416,8 @@ def approve(
     if not target_text:
         raise FixationError("候选缺少目标文件")
     target = Path(target_text)
+    # #644：批准前再次校验落点（创建后 item 可能被手工改道）；老候选只 warning。
+    location_warning = _check_target_location(item.get("source_dir"), target)
     _check_anchor(item, target)
 
     kind = str(item.get("kind") or "")
@@ -414,7 +448,13 @@ def approve(
             verified = [str(case.get("id") or "") for case in data.get("cases") or []]
         except (OSError, ValueError):
             verified = None
-    return {"candidate": item, "applied": applied, "installed": installed, "seed_case_ids": verified}
+    return {
+        "candidate": item,
+        "applied": applied,
+        "installed": installed,
+        "seed_case_ids": verified,
+        "warnings": [location_warning] if location_warning else [],
+    }
 
 
 def graduation_candidate(

@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **待裁定 CQ 徽标深链落空（#642）**：概览待办徽标「待裁定 CQ」计数来自 `lifecycle.summary.pending_questions`（题级待裁定），落点却是 `#/cq/cases?gap=待裁定`——题集页 gap 筛选键闭集 `MISSING_ORDER` 里没有「待裁定」，点进去恒空。现在徽标落 `#/cq/overview`（CQ 概览「待裁定」数字取自同一字段，再点进训练现场逐题处理），`filter` 元数据同步；`tests/test_cowork.py` 补同源同数回归。
+- **训练成果固化落点不校验（#644）**：`domains/fixation.py` 的 `create` / `approve` 此前只校验内容锚点，不校验 `target_file` 位置，候选可指向运行副本 `domains/<name>/…`（批准后成果落进副本、不进源码种子，重装即丢）。现在 `source_dir` 存在时要求 `target_file` 必须在其内（越界抛 `FixationError` 并指明边界，相对 / 绝对路径按 `resolve()` 判定）；`source_dir` 缺省或不存在（老候选）只在 `approve` 结果里带 `warnings`、不阻断。`ontologyctl cq writeback` 同步改为从 `--source` 或安装记录解析源码包，候选落点为源码 `cq_tests.json`；找不到源码目录如实报错不猜。
+- **G4 形状引用无校验静默假通过（#643）**：`reasoner/pipeline_gate.py` 的 `_gate_g4` 现在校验形状的 `sh:targetClass` / `sh:path` / `sh:inversePath` / `sh:class` 能否在本体里解析到（RDF / RDFS / OWL / XSD / SHACL 内建词表除外），悬空引用（类 / 属性改名或删除后形状没跟上）判 `fail` 并在 `missing_shape_references` 逐条点名；空形状文件或只有无目标属性形状时如实 `skipped`；同步 `docs/MODELING_GATES.md`。
+
 ## [0.15.0] - 2026-12-18
 
 ### Added

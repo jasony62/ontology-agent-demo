@@ -228,6 +228,82 @@ def test_g4_shacl_violation_passthrough():
     focus = {v["focus_node"] for v in g4["evidence"]["violations"]}
     assert "t_bad_task" in focus  # 违规个体被定位
     assert any(v["path"] == "requires_capability" for v in g4["evidence"]["violations"])
+    assert "missing_shape_references" not in g4["evidence"]
+
+
+# ---------------- #643：SHACL 形状引用校验 ----------------
+
+SHAPES_MISSING_CLASS = """@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix demo: <http://ontology.localhost/agent-task#> .
+demo:RiskLevelShape a sh:NodeShape ;
+  sh:targetClass demo:TaskX ;
+  sh:property [ sh:path demo:has_risk_level ; sh:maxInclusive 5 ] .
+"""
+
+SHAPES_MISSING_PROP_AND_CLASS = """@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix demo: <http://ontology.localhost/agent-task#> .
+demo:TaskShape a sh:NodeShape ;
+  sh:targetClass demo:Task ;
+  sh:property [
+    sh:path demo:no_such_prop ;
+    sh:minCount 1 ;
+    sh:class demo:NoSuchClass ;
+  ] .
+"""
+
+
+def _g4_with_shapes(tmp_path, monkeypatch, shapes_text: str) -> dict:
+    shapes = tmp_path / "shapes.ttl"
+    shapes.write_text(shapes_text, encoding="utf-8")
+    monkeypatch.setattr(
+        pipeline_gate, "_resolve_shapes", lambda shapes_file, domain: str(shapes),
+    )
+    r = pipeline_gate.run_gates(_current_ttl(), gates=["G4"], domain="agent_task")
+    return next(t for t in r["gate_trace"] if t["gate"] == "G4_shacl_tests")
+
+
+def test_g4_fails_and_names_missing_target_class(tmp_path, monkeypatch):
+    """反例：targetClass 指向未定义类 → G4 fail 并点名缺失的类（不再静默通过）。"""
+    g4 = _g4_with_shapes(tmp_path, monkeypatch, SHAPES_MISSING_CLASS)
+    assert g4["status"] == "fail"
+    refs = g4["evidence"]["missing_shape_references"]
+    assert [(x["kind"], x["predicate"], x["reference"]) for x in refs] == [
+        ("类", "sh:targetClass", "TaskX"),
+    ]
+    assert refs[0]["shape"] == "RiskLevelShape"
+    assert "未定义" in g4["evidence"]["reason"]
+
+
+def test_g4_names_missing_shape_path_and_class(tmp_path, monkeypatch):
+    """反例：sh:path / sh:class 指向未定义属性 / 类同样被点名。"""
+    g4 = _g4_with_shapes(tmp_path, monkeypatch, SHAPES_MISSING_PROP_AND_CLASS)
+    assert g4["status"] == "fail"
+    refs = g4["evidence"]["missing_shape_references"]
+    found = {(x["kind"], x["predicate"], x["reference"]) for x in refs}
+    assert ("属性", "sh:path", "no_such_prop") in found
+    assert ("类", "sh:class", "NoSuchClass") in found
+    # 匿名属性形状的归属回指到 NodeShape 名
+    assert all(x["shape"] == "TaskShape" for x in refs)
+
+
+def test_g4_skips_honestly_for_empty_shapes_file(tmp_path, monkeypatch):
+    """边界：空形状文件没有可执行目标形状 → skipped（不是「全部通过」）。"""
+    g4 = _g4_with_shapes(tmp_path, monkeypatch, "")
+    assert g4["status"] == "skipped"
+    assert "如实跳过" in g4["evidence"]["reason"]
+
+
+def test_g4_skips_honestly_for_property_shapes_without_node_shape(tmp_path, monkeypatch):
+    """边界：只有 property shape、无 node shape / target → skipped。"""
+    text = """@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix demo: <http://ontology.localhost/agent-task#> .
+demo:SomeProp a sh:PropertyShape ;
+  sh:path demo:has_risk_level ;
+  sh:minCount 1 .
+"""
+    g4 = _g4_with_shapes(tmp_path, monkeypatch, text)
+    assert g4["status"] == "skipped"
+    assert "如实跳过" in g4["evidence"]["reason"]
 
 
 # ---------------- 反例（全绿对照：真模型过闸） ----------------

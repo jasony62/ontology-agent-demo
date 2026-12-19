@@ -71,6 +71,8 @@ def _project_view(project_id: str, principal: auth.Principal) -> dict:
         "current_artifact_seq": detail.get("current_artifact_seq"),
         "approved_artifact_seq": detail.get("approved_artifact_seq"),
         "installed_version": detail.get("installed_version"),
+        "materials": (detail.get("materials") or {}).get("materials") or [],
+        "materials_id": (detail.get("materials") or {}).get("materials_id"),
         "timeline": (detail.get("timeline") or [])[:20],
     }
 
@@ -92,6 +94,15 @@ def domain_project_context(token: str | None = None) -> dict:
         },
         "brief": detail["brief"],
         "task_packet": detail["task_packet"],
+        "materials": detail["materials"],
+        "materials_id": detail["materials_id"],
+        "evidence_schema": {
+            "kind": "material",
+            "material_id": "mat_0001",
+            "sha256": "<hex>",
+            "locator": "第 3 节 / 表 2 / 第 12 段",
+            "quote": "原文摘录",
+        },
         "contract": {
             "plugin_api": "2",
             "validation_scope": "P0 只做契约校验；T1–T6 gate 是 P1",
@@ -108,6 +119,7 @@ def domain_project_artifact_submit(
     idempotency_key: str,
     filename: str = "package.zip",
     token: str | None = None,
+    evidence: list | None = None,
 ) -> dict:
     """提交领域包 zip 产物（必须带 idempotency_key；重复键返回同一 artifact）。"""
     principal = _resolve_token(token)
@@ -130,6 +142,7 @@ def domain_project_artifact_submit(
         idempotency_key=key,
         actor=principal.actor,
         source="mcp",
+        evidence=evidence,
     )
     return _sanitize({
         "ok": True,
@@ -170,6 +183,8 @@ def domain_project_status(token: str | None = None) -> dict:
         "validation": detail.get("validation"),
         "reviews": detail.get("reviews") or [],
         "releases": detail.get("releases") or [],
+        "materials": (detail.get("materials") or {}).get("materials") or [],
+        "materials_id": (detail.get("materials") or {}).get("materials_id"),
         "timeline": (detail.get("timeline") or [])[:20],
     })
 
@@ -204,13 +219,18 @@ def register_tools(server) -> None:
         idempotency_key: str,
         filename: str = "package.zip",
         token: str = "",
+        evidence_json: str = "",
     ) -> dict:
         try:
+            import json as _json
+
+            evidence = _json.loads(evidence_json) if evidence_json.strip() else None
             return domain_project_artifact_submit(
                 package_base64=package_base64,
                 idempotency_key=idempotency_key,
                 filename=filename,
                 token=token or None,
+                evidence=evidence,
             )
         except (ValueError, auth.AuthError, store.StoreError) as exc:
             return {"ok": False, "error": {"code": getattr(exc, "code", "ERROR"), "message": str(exc)}}

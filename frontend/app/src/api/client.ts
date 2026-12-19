@@ -271,6 +271,29 @@ export interface DomainAuditEntry {
   [key: string]: unknown;
 }
 
+export interface DomainMaterialFile {
+  material_id: string;
+  filename: string;
+  format?: string;
+  sha256?: string;
+  tags?: string[];
+  convert_status?: string;
+}
+
+export interface DomainMaterialsSection {
+  materials_id: string | null;
+  runtime_materials_id?: string | null;
+  release_materials_id?: string | null;
+  release_version?: string | null;
+  count: number;
+  files: DomainMaterialFile[];
+  source_project_id?: string | null;
+  solidified: boolean;
+  runtime_only: boolean;
+  error?: string | null;
+  note?: string;
+}
+
 export interface DomainDetailResponse {
   name: string;
   display_name: string;
@@ -296,6 +319,7 @@ export interface DomainDetailResponse {
     cq_coverage?: { cases?: number; suite?: string };
   };
   releases: DomainRelease[];
+  materials?: DomainMaterialsSection;
   guide: Record<string, unknown> | null;
   audit: DomainAuditEntry[];
 }
@@ -330,10 +354,41 @@ export interface DomainArtifact {
   checksum: string;
   content_id: string;
   idempotency_key?: string | null;
+  materials_id?: string | null;
+  evidence?: ReviewEvidence[];
   submitted_by: string;
   submitted_at: string;
   source?: string;
   idempotent_replay?: boolean;
+}
+
+/** #686：kind=material 证据（固定格式；审核跳转项目资料正文） */
+export interface ReviewEvidence {
+  kind: 'material' | string;
+  material_id: string;
+  sha256: string;
+  locator: string;
+  quote: string;
+}
+
+/** #686：项目资料快照条目（复用 materials 台账 + project_id / origin / snapshot_path） */
+export interface ProjectMaterial extends MaterialItem {
+  material_id: string;
+  origin?: { kind?: string; domain?: string; source_material_id?: string; [key: string]: unknown };
+  snapshot_path?: string | null;
+}
+
+export interface ProjectMaterialsResponse {
+  project_id: string;
+  count: number;
+  total?: number;
+  materials_id: string | null;
+  materials: ProjectMaterial[];
+}
+
+export interface ProjectMaterialContentResponse extends MaterialReadResponse {
+  project_id?: string;
+  material_id?: string;
 }
 
 export interface DomainValidationCheck {
@@ -351,6 +406,8 @@ export interface DomainValidation {
   artifact_seq: number;
   checksum?: string | null;
   content_id?: string;
+  materials_id?: string | null;
+  materials_count?: number;
   package_name?: string | null;
   declared_version?: string | null;
   checks: DomainValidationCheck[];
@@ -367,6 +424,7 @@ export interface DomainReview {
   artifact_seq: number;
   decision: 'approve' | 'return' | 'reject' | string;
   comment: string;
+  evidence?: ReviewEvidence[];
   reviewed_by: string;
   created_at: string;
 }
@@ -437,6 +495,7 @@ export interface DomainProjectDetail extends DomainProjectSummary {
   install_records: DomainAuditEntry[];
   tokens: DomainToken[];
   source: DomainSourceInfo;
+  materials?: ProjectMaterialsResponse & { manifest?: Record<string, unknown> };
 }
 
 export interface AuthoringContract {
@@ -3126,10 +3185,11 @@ export const api = {
     request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/archive`, { method: 'POST' }),
   deleteDomainProject: (id: string) =>
     request<{ ok: boolean; deleted: string }>(`/api/domain-projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  submitDomainArtifact: (id: string, file: File, idempotencyKey: string) => {
+  submitDomainArtifact: (id: string, file: File, idempotencyKey: string, evidence?: ReviewEvidence[]) => {
     const form = new FormData();
     form.append('file', file);
     form.append('idempotency_key', idempotencyKey);
+    if (evidence && evidence.length > 0) form.append('evidence', JSON.stringify(evidence));
     return request<DomainArtifact>(`/api/domain-projects/${encodeURIComponent(id)}/artifacts`, {
       method: 'POST',
       body: form,
@@ -3143,7 +3203,7 @@ export const api = {
     }),
   reviewDomainProject: (
     id: string,
-    payload: { artifact_seq: number; decision: 'approve' | 'return' | 'reject'; comment?: string },
+    payload: { artifact_seq: number; decision: 'approve' | 'return' | 'reject'; comment?: string; evidence?: ReviewEvidence[] },
   ) =>
     request<DomainReview>(`/api/domain-projects/${encodeURIComponent(id)}/reviews`, {
       method: 'POST',
@@ -3156,6 +3216,17 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ version, artifact_seq: artifactSeq }),
     }),
+  /** #685：P1 六任务 gate（T1–T6 输出 pass/fail/manual）与 ready 条件证据 */
+  projectGates: (id: string) =>
+    request<{
+      project_id: string;
+      artifact_seq: number;
+      tasks: Array<{ task: string; gate?: string; result: string; evidence?: unknown; fix?: string }>;
+      summary: { ok: boolean; pass: number; fail: number; manual: number; exit_code: number };
+      ready: boolean;
+      ready_conditions: Array<{ key: string; label: string; ok: boolean; evidence: unknown }>;
+      note?: string;
+    }>(`/api/domain-projects/${encodeURIComponent(id)}/gates`),
   listDomainReleases: (id: string) =>
     request<{ releases: DomainRelease[] }>(`/api/domain-projects/${encodeURIComponent(id)}/releases`),
   diffDomainReleases: (id: string, oldVersion: string, newVersion: string) =>
@@ -3195,6 +3266,43 @@ export const api = {
     ),
   convertDomainProjectSource: (id: string) =>
     request<DomainProjectDetail>(`/api/domain-projects/${encodeURIComponent(id)}/source/convert`, { method: 'POST' }),
+  /** #686：项目资料快照 API（上传 / 删除仅 ADMIN；智能体只读） */
+  projectMaterials: (id: string) =>
+    request<ProjectMaterialsResponse>(`/api/domain-projects/${encodeURIComponent(id)}/materials`),
+  projectMaterial: (id: string, materialId: string) =>
+    request<{ project_id: string; material: ProjectMaterial }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/materials/${encodeURIComponent(materialId)}`,
+    ),
+  projectMaterialContent: (id: string, materialId: string, format = '') => {
+    const suffix = format ? `?format=${encodeURIComponent(format)}` : '';
+    return request<ProjectMaterialContentResponse>(
+      `/api/domain-projects/${encodeURIComponent(id)}/materials/${encodeURIComponent(materialId)}/content${suffix}`,
+    );
+  },
+  uploadProjectMaterial: (id: string, file: File, tags = '') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('tags', tags);
+    return request<{ project_id: string; material: ProjectMaterial; duplicate?: boolean; materials_id?: string | null }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/materials`,
+      { method: 'POST', body: form },
+    );
+  },
+  deleteProjectMaterial: (id: string, materialId: string) =>
+    request<{ project_id: string; removed: boolean; material: ProjectMaterial; materials_id?: string | null }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/materials/${encodeURIComponent(materialId)}`,
+      { method: 'DELETE' },
+    ),
+  copyProjectMaterialsFromDomain: (id: string, domain: string, materialIds: string[]) =>
+    request<{ project_id: string; domain: string; copied: ProjectMaterial[]; count: number; materials_id?: string | null }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/materials/from-domain`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, material_ids: materialIds }),
+      },
+    ),
+
   fromImportedWorkspace: (workspaceId: string) =>
     request<DomainProjectDetail>(`/api/domain-projects/from-imported/${encodeURIComponent(workspaceId)}`, { method: 'POST' }),
 

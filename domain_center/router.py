@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -255,18 +256,30 @@ async def submit_project_artifact(
     request: Request,
     file: UploadFile | None = File(None, description="领域包 zip 产物（顶层直接是包根）"),
     idempotency_key: str = Form("", description="幂等键：同一键重复提交返回同一 artifact"),
+    evidence: str = Form("", description="可选：kind=material 证据数组 JSON 字符串"),
 ):
     principal = require_principal(request)
     require_project_scope(principal, project_id)
     if file is None:
         raise HTTPException(status_code=400, detail="必须上传 package.zip")
     data = await file.read()
+    try:
+        await file.close()
+    except Exception:  # noqa: BLE001
+        pass
+    evidence_value = None
+    if evidence.strip():
+        try:
+            evidence_value = json.loads(evidence)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"evidence 不是合法 JSON：{exc}")
     artifact = store.submit_artifact(
         project_id,
         filename=file.filename or "package.zip",
         data=data,
         idempotency_key=idempotency_key or None,
         actor=principal.actor,
+        evidence=evidence_value,
     )
     return artifact
 
@@ -284,6 +297,124 @@ def validate_project_artifact(project_id: str, request: Request, payload: dict |
     return store.validate_artifact(project_id, artifact_seq=seq, actor=principal.actor)
 
 
+# ---------------------------------------------------------------- 项目资料快照（#686）
+
+@router.get("/api/domain-projects/{project_id}/materials", tags=["领域包中心"], summary="项目资料快照清单")
+def list_project_materials(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    data = project_materials.list_project_materials(directory)
+    return {**data, "project_id": project_id}
+
+
+@router.post("/api/domain-projects/{project_id}/materials", tags=["领域包中心"], summary="上传项目资料（仅 ADMIN / 人工）")
+async def upload_project_material(
+    project_id: str,
+    request: Request,
+    file: UploadFile = File(..., description="待上传资料（txt / md / sql / json / docx / html / xlsx / csv / pdf）"),
+    tags: str = Form("", description="可选标签，逗号分隔"),
+):
+    principal = require_admin(request)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    payload = await file.read()
+    try:
+        await file.close()
+    except Exception:  # noqa: BLE001
+        pass
+    result = project_materials.add_project_material(
+        directory,
+        file.filename or "",
+        payload,
+        tags=tags,
+        actor=principal.actor,
+    )
+    store._timeline_append(directory, "material.uploaded", actor=principal.actor, detail={
+        "material_id": (result.get("material") or {}).get("material_id"),
+        "filename": (result.get("material") or {}).get("filename"),
+        "duplicate": result.get("duplicate"),
+    })
+    _ok_audit(request, "project.material.uploaded", project_id=project_id,
+              materials_id=result.get("materials_id"))
+    return {**result, "project_id": project_id}
+
+
+@router.post("/api/domain-projects/{project_id}/materials/from-domain", tags=["领域包中心"], summary="从当前领域复制资料只读快照")
+def copy_project_materials_from_domain(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    main_mod = _main()
+    current = main_mod.DOMAINS.current()
+    requested_domain = str((payload or {}).get("domain") or "").strip() or current.name
+    if current.is_imported or not main_mod.DOMAINS.snapshot().package_dir:
+        raise HTTPException(status_code=400, detail="当前领域没有可复制的资料区（导入本体 / 通用模式不可用）")
+    if requested_domain != current.name:
+        raise HTTPException(status_code=400, detail=f"只能从当前领域复制资料快照；当前领域是 {current.name}，请求是 {requested_domain}")
+    material_ids = (payload or {}).get("material_ids")
+    if not isinstance(material_ids, list):
+        raise HTTPException(status_code=400, detail="material_ids 必须是数组")
+    source_dir = Path(main_mod.DOMAINS.package_dir())
+    try:
+        result = project_materials.copy_materials_from_domain(
+            directory, source_dir, domain=current.name, material_ids=material_ids, actor=principal.actor,
+        )
+    except project_materials.MaterialError:
+        raise
+    store._timeline_append(directory, "materials.copied_from_domain", actor=principal.actor, detail={
+        "domain": current.name, "material_ids": material_ids, "count": result.get("count"),
+        "materials_id": result.get("materials_id"),
+    })
+    _ok_audit(request, "project.materials.from_domain", project_id=project_id,
+              source_domain=current.name, count=result.get("count"))
+    return {**result, "project_id": project_id}
+
+
+@router.get("/api/domain-projects/{project_id}/materials/{material_id}", tags=["领域包中心"], summary="项目资料详情")
+def get_project_material_detail(project_id: str, material_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    return {"project_id": project_id, "material": project_materials.get_project_material(directory, material_id)}
+
+
+@router.get("/api/domain-projects/{project_id}/materials/{material_id}/content", tags=["领域包中心"], summary="读取项目资料正文（智能体只读）")
+def get_project_material_content(
+    project_id: str,
+    material_id: str,
+    request: Request,
+    format: str = Query("", description="读取形态：空 / md = 转换产物，raw = 原始件"),
+):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    result = project_materials.read_project_material(directory, material_id, format=format)
+    return {**result, "project_id": project_id, "material_id": material_id}
+
+
+@router.delete("/api/domain-projects/{project_id}/materials/{material_id}", tags=["领域包中心"], summary="删除项目资料（仅 ADMIN / 人工）")
+def delete_project_material(project_id: str, material_id: str, request: Request):
+    principal = require_admin(request)
+    directory, _ = store._load_project(project_id)
+    from domain_center import materials as project_materials
+
+    result = project_materials.delete_project_material(directory, material_id, actor=principal.actor)
+    store._timeline_append(directory, "material.deleted", actor=principal.actor, detail={
+        "material_id": material_id, "materials_id": result.get("materials_id"),
+    })
+    _ok_audit(request, "project.material.deleted", project_id=project_id, material_id=material_id)
+    return {**result, "project_id": project_id}
+
+
 @router.get("/api/domain-projects/{project_id}/validation", tags=["领域包中心"], summary="当前/最近校验报告")
 def get_project_validation(project_id: str, request: Request, artifact_seq: int | None = Query(None)):
     principal = require_principal(request)
@@ -291,6 +422,84 @@ def get_project_validation(project_id: str, request: Request, artifact_seq: int 
     directory, project = store._load_project(project_id)
     seq = artifact_seq or project.get("current_artifact_seq")
     return {"validation": store._read_validation(directory, seq)}
+
+
+@router.get("/api/domain-projects/{project_id}/gates", tags=["领域包中心"], summary="P1 六任务 Gate 与 Ready 证据（只读）")
+def project_gates(project_id: str, request: Request):
+    """P1：T1–T6 gate 输出 pass/fail/manual；ready 每个条件都带证据。"""
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    from domains import diagnostics
+
+    directory, project = store._load_project(project_id)
+    seq = project.get("current_artifact_seq")
+    if not seq:
+        raise HTTPException(status_code=400, detail="尚无 artifact，无法运行六任务 gate；请先提交并校验产物")
+    manifest, zip_path = store._read_artifact(directory, int(seq))
+    validation = store._read_validation(directory, int(seq)) or {}
+    with tempfile.TemporaryDirectory(prefix="oa-gates-") as tmp:
+        extracted = store._safe_extract_zip(zip_path, Path(tmp) / "extract")
+        tasks = diagnostics.check_tasks(
+            extracted,
+            name=str(validation.get("package_name") or project.get("package_name") or "") or None,
+        )
+    summary = diagnostics.summarize(tasks)
+    releases = store.list_releases(project_id)
+    matching_release = next((rel for rel in releases if str(rel.get("artifact_seq")) == str(seq)), None)
+    from domain_center import materials as project_materials
+
+    materials_view = project_materials.list_project_materials(directory)
+    brief_refs = [ref for ref in ((project.get("brief") or {}).get("materials") or []) if ref]
+    conditions = [
+        {
+            "key": "contract_validation", "label": "契约校验 installable",
+            "ok": bool(validation.get("ok")),
+            "evidence": {
+                "artifact_seq": seq, "status": validation.get("status"),
+                "checks": validation.get("checks") or [],
+                "validated_by": validation.get("validated_by"),
+                "validated_at": validation.get("validated_at"),
+            },
+        },
+        {
+            "key": "materials_snapshot", "label": "资料快照与 brief 一致",
+            "ok": bool(validation.get("materials_id")) if brief_refs else True,
+            "evidence": {
+                "materials_id": validation.get("materials_id"),
+                "materials_count": validation.get("materials_count"),
+                "project_materials_id": materials_view.get("materials_id"),
+                "brief_materials": brief_refs,
+            },
+        },
+        {
+            "key": "artifact_approved", "label": "当前 artifact 已人工批准",
+            "ok": int(project.get("approved_artifact_seq") or 0) == int(seq),
+            "evidence": {"artifact_seq": seq, "approved_artifact_seq": project.get("approved_artifact_seq")},
+        },
+        {
+            "key": "release_created", "label": "已由已批准 artifact 创建 release",
+            "ok": matching_release is not None,
+            "evidence": {
+                "version": matching_release.get("version") if matching_release else None,
+                "materials_id": matching_release.get("materials_id") if matching_release else None,
+                "checksum": matching_release.get("checksum") if matching_release else None,
+            },
+        },
+        {
+            "key": "gates", "label": "T1–T6 六任务 gate 无 fail",
+            "ok": summary.get("fail", 0) == 0,
+            "evidence": {"summary": summary, "tasks": tasks},
+        },
+    ]
+    return {
+        "project_id": project_id,
+        "artifact_seq": int(seq),
+        "tasks": tasks,
+        "summary": summary,
+        "ready": all(item["ok"] for item in conditions),
+        "ready_conditions": conditions,
+        "note": "P1 gate：T1/T4/T6 需人判断，输出 manual；ready 每个条件均带证据，不折算总分。",
+    }
 
 
 @router.post("/api/domain-projects/{project_id}/reviews", tags=["领域包中心"], summary="人工审核 approve / return / reject")
@@ -307,6 +516,7 @@ def review_project_artifact(project_id: str, request: Request, payload: dict = B
         decision=str(payload.get("decision") or ""),
         comment=str(payload.get("comment") or payload.get("note") or ""),
         actor=principal.actor,
+        evidence=payload.get("evidence"),
     )
 
 
@@ -481,6 +691,66 @@ def _domain_detail(name: str) -> dict:
             releases = store.list_releases(str(detail["owner_project_id"]))
         except store.StoreError:
             releases = []
+    # #686：领域包详情「资料」区：materials_id / 文件数 / 来源项目 / 是否随 release 固化
+    from materials import store as material_store
+    from domain_center import materials as project_materials
+
+    runtime_materials_id = None
+    material_files: list[dict] = []
+    material_error = None
+    try:
+        if (package_dir / "materials").is_dir():
+            runtime_materials_id = material_store.materials_fingerprint(package_dir)
+            registry = material_store.load_registry(package_dir)
+            material_files = [
+                {
+                    "material_id": item.get("file_id"),
+                    "filename": item.get("filename"),
+                    "format": item.get("format"),
+                    "sha256": item.get("sha256"),
+                    "tags": item.get("tags") or [],
+                    "convert_status": item.get("convert_status"),
+                }
+                for item in registry.get("materials") or []
+            ]
+    except Exception as exc:  # noqa: BLE001
+        material_error = str(exc)
+    release_materials_id = None
+    release_version = None
+    current_release = None
+    if releases:
+        current_release = next((rel for rel in releases if rel.get("status") == "current"), None)
+        if current_release is None:
+            installed_version = detail.get("current_release")
+            current_release = next((rel for rel in releases if rel.get("version") == installed_version), None)
+        if current_release is not None:
+            release_materials_id = current_release.get("materials_id")
+            release_version = current_release.get("version")
+    if release_materials_id is None:
+        try:
+            rec = json.loads((Path(main_mod.DOMAINS.settings.root) / ".installed" / f"{name}.json").read_text(encoding="utf-8"))
+            release_materials_id = rec.get("release_materials_id") or rec.get("materials_id")
+        except Exception:  # noqa: BLE001
+            pass
+    materials_info = {
+        "materials_id": runtime_materials_id,
+        "runtime_materials_id": runtime_materials_id,
+        "release_materials_id": release_materials_id,
+        "release_version": release_version,
+        "count": len(material_files),
+        "files": material_files,
+        "source_project_id": detail.get("owner_project_id") or (current_release or {}).get("project_id"),
+        "solidified": bool(runtime_materials_id and release_materials_id and runtime_materials_id == release_materials_id),
+        "runtime_only": bool(runtime_materials_id and runtime_materials_id != release_materials_id),
+        "error": material_error,
+        "note": (
+            "运行态后续新增资料不会自动改变已发布 release 的 materials_id；需重新生成 release 才能固化。"
+            if runtime_materials_id and runtime_materials_id != release_materials_id
+            else "资料随当前 release 固化（运行态副本与 release 指纹一致）。"
+            if runtime_materials_id and runtime_materials_id == release_materials_id
+            else "当前没有资料快照。"
+        ),
+    }
     return {
         "name": name,
         "display_name": detail.get("display_name") or name,
@@ -506,6 +776,7 @@ def _domain_detail(name: str) -> dict:
             "cq_coverage": detail.get("cq_coverage"),
         },
         "releases": releases,
+        "materials": materials_info,
         "guide": guide,
         "audit": domain_audit_entries(name),
     }

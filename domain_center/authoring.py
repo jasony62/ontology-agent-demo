@@ -130,13 +130,51 @@ def template_zip(name: str = "_minimal") -> bytes:
     return buffer.getvalue()
 
 
-def build_task_packet(project: dict, brief: dict) -> dict:
+EVIDENCE_SCHEMA = {
+    "kind": "material",
+    "material_id": "mat_0001",
+    "sha256": "<hex>",
+    "locator": "第 3 节 / 表 2 / 第 12 段",
+    "quote": "原文摘录",
+}
+
+
+def build_task_packet(project: dict, brief: dict, materials: list[dict] | None = None) -> dict:
+    brief_refs: list[str] = []
+    for ref in brief.get("materials") or []:
+        if isinstance(ref, dict):
+            mid = str(ref.get("material_id") or "").strip()
+        else:
+            mid = str(ref).strip()
+        if mid:
+            brief_refs.append(mid)
+    material_items: list[dict] = []
+    for index, raw in enumerate(materials or []):
+        if not isinstance(raw, dict):
+            continue
+        mid = str(raw.get("material_id") or raw.get("file_id") or "").strip()
+        if not mid:
+            continue
+        material_items.append({
+            "order": index + 1,
+            "material_id": mid,
+            "filename": raw.get("filename") or mid,
+            "sha256": raw.get("sha256"),
+            "format": raw.get("format"),
+            "tags": list(raw.get("tags") or []),
+            "snapshot_path": raw.get("snapshot_path"),
+            "origin": raw.get("origin") or {"kind": "upload"},
+            "referenced_in_brief": (not brief_refs) or (mid in brief_refs),
+        })
     packet = {
         "project_id": project.get("id"),
         "name": project.get("name"),
         "package_name": project.get("package_name") or "",
         "dev_agent": project.get("dev_agent") or "",
         "brief": brief,
+        "materials": material_items,
+        "materials_policy": brief.get("materials_policy") or {"require_citations": False, "allow_supplement": True},
+        "evidence_schema": EVIDENCE_SCHEMA,
         "source_kind": (project.get("source_ref") or {}).get("kind") or "managed",
         "template": "_minimal",
         "contract": {
@@ -151,6 +189,7 @@ def build_task_packet(project: dict, brief: dict) -> dict:
             "format": "zip",
             "submission": "domain_project_artifact_submit（带 idempotency_key）",
             "validation": "domain_project_validate（P0 只做契约校验）",
+            "materials": "系统提交 artifact 时会把项目 input/materials/ 快照打入 package.zip（materials/ + materials_manifest.json）；不要手工改资料指纹。",
         },
         "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(timespec="seconds"),
     }
@@ -170,18 +209,40 @@ def build_task_packet(project: dict, brief: dict) -> dict:
         f"- 规则来源：{brief.get('rules_source') or '—'}",
         f"- 验收：{'；'.join(brief.get('acceptance') or []) or '—'}",
         "",
+        "## 资料清单（建模结论必须能追溯到资料）",
+    ]
+    if material_items:
+        for item in material_items:
+            ref_mark = "（brief 引用）" if item["referenced_in_brief"] else "（补充资料）"
+            lines.append(
+                f"{item['order']}. `{item['material_id']}` {item['filename']} · {item['format']} · "
+                f"sha256 `{str(item['sha256'] or '—')[:16]}…` · 路径 `{item['snapshot_path']}` {ref_mark}"
+            )
+    else:
+        lines.append("- 暂无项目资料；上传或从当前领域引用资料后会出现在这里与 artifact 快照中。")
+    lines.extend([
+        "",
+        "## 资料策略与证据",
+        f"- 策略：require_citations={str(bool((packet['materials_policy'] or {}).get('require_citations'))).lower()}，"
+        f"allow_supplement={str(bool((packet['materials_policy'] or {}).get('allow_supplement', True))).lower()}",
+        "- 证据必须使用固定格式（kind=material，含 material_id / sha256 / locator / quote）：",
+        "```json",
+        __import__("json").dumps(EVIDENCE_SCHEMA, ensure_ascii=False, indent=2),
+        "```",
+        "- 建模结论必须能追溯到资料；运行态后续上传只标记 runtime-only，不会自动进入已发布 release。",
+        "",
         "## 契约与交付",
         f"- PLUGIN_API：`{CONTRACT['plugin_api']}`；模板：`_minimal`",
         f"- {CONTRACT['validation_scope']}",
         "- 交付 zip 顶层直接是包根，不含 `__pycache__/`、`.git/`、符号链接。",
         "- 用 MCP `domain_project_artifact_submit` 提交（必须带 `idempotency_key`），"
-        "`domain_project_validate` 查看契约校验与 `fixes`。",
+        "`domain_project_validate` 查看契约校验与 `fixes`；系统会附带项目资料快照。",
         "",
         "## 开发提示",
         CONTRACT["dev_prompt"],
-    ]
+    ])
     packet["markdown"] = "\n".join(lines)
     return packet
 
 
-__all__ = ["COMPAT", "CONTRACT", "build_task_packet", "template_zip", "templates_payload"]
+__all__ = ["COMPAT", "CONTRACT", "EVIDENCE_SCHEMA", "build_task_packet", "template_zip", "templates_payload"]

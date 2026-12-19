@@ -248,6 +248,7 @@ interface StubOptions {
   search?: MaterialSearchResponse;
   extracts?: ExtractionItem[];
   extractDetails?: Record<string, ExtractDetailResponse>;
+  projects?: Array<{ id: string; name: string; package_name?: string | null; status: string; archived?: boolean }>;
 }
 
 interface StubState {
@@ -502,6 +503,19 @@ function stubMaterials(options: StubOptions = {}): StubState {
         }, 404);
       }
       return jsonRes(data);
+    }
+    if (path.endsWith('/api/domain-projects') && method === 'GET') {
+      const projects = options.projects ?? [];
+      return jsonRes({ projects, count: projects.length });
+    }
+    if (path.endsWith('/materials/from-domain') && method === 'POST') {
+      return jsonRes({
+        project_id: 'proj_ref',
+        domain: state.domain,
+        copied: [{ ...MAT_CONVERT, material_id: 'mat_0001', origin: { kind: 'domain', domain: state.domain, source_material_id: 'mat_0001' } }],
+        count: 1,
+        materials_id: 'sha256:copied',
+      });
     }
     const deleteMatch = path.match(/\/materials\/([^/]+)$/);
     if (deleteMatch && method === 'DELETE') {
@@ -1267,4 +1281,46 @@ describe('资料页（#622）', () => {
     expect(rawBtn.classList.contains('active')).toBe(true);
     expect(container!.querySelector('[data-extract-id="ext_0002"]')).toBeNull();
   });
-});
+
+  it('#686 资料页「引用到建域项目」：选择项目后复制只读快照并反馈', async () => {
+    const state = stubMaterials({
+      projects: [
+        { id: 'proj_ref', name: '资料引用项目', package_name: 'ref_pkg', status: 'brief_ready', archived: false },
+        { id: 'proj_arch', name: '已归档项目', package_name: 'arch', status: 'archived', archived: true },
+      ],
+    });
+    await renderPage('#materials/mat_0001');
+    const btn = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '引用到建域项目')!;
+    expect(btn).toBeTruthy();
+    await act(async () => { btn.click(); });
+    await flush();
+    const modal = container!.querySelector<HTMLElement>('[aria-label="引用到建域项目"]')!;
+    expect(modal).toBeTruthy();
+    const select = modal.querySelector<HTMLSelectElement>('select[aria-label="目标建域项目"]')!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['资料引用项目（ref_pkg）']);
+    const confirm = [...modal.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.includes('确认引用'))!;
+    await act(async () => { confirm.click(); });
+    await flush();
+    const call = state.calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/domain-projects/proj_ref/materials/from-domain'))!;
+    expect(call).toBeTruthy();
+    const body = JSON.parse(String(call.init?.body || '{}'));
+    expect(body).toEqual({ domain: 'agent_task', material_ids: ['mat_0001'] });
+    expect(container!.querySelector('.materials-feedback')?.textContent).toContain('已引用到建域项目「资料引用项目」');
+    expect(container!.querySelector('[aria-label="引用到建域项目"]')).toBeNull();
+  });
+
+  it('#686 没有建域项目时引用弹窗给出新建入口', async () => {
+    stubMaterials({ projects: [] });
+    await renderPage('#materials/mat_0001');
+    const btn = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '引用到建域项目')!;
+    await act(async () => { btn.click(); });
+    await flush();
+    const modal = container!.querySelector<HTMLElement>('[aria-label="引用到建域项目"]')!;
+    expect(modal.textContent).toContain('还没有可用的建域项目');
+    expect(modal.querySelector('a[href="#/domains/projects"]')).toBeTruthy();
+  });
+})
+

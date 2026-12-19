@@ -78,11 +78,14 @@ def issue_token(request: Request, payload: dict = Body(...)):
             actor=str(payload.get("actor") or "").strip() or None,
             ttl_seconds=ttl,
             expires_at=str(payload.get("expires_at") or "").strip() or None,
+            agent_id=str(payload.get("agent_id") or "").strip() or None,
+            role_group=str(payload.get("role_group") or "").strip() or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _ok_audit(request, "token.issued", project_id=project_id, token_id=issued.get("token_id"),
-              expires_at=issued.get("expires_at"), actor=principal.actor)
+              expires_at=issued.get("expires_at"), actor=principal.actor,
+              agent_id=issued.get("agent_id"), role_group=issued.get("role_group"))
     return {**issued, "warning": "明文只显示一次，请妥善保存；服务端只存哈希"}
 
 
@@ -606,7 +609,35 @@ def revoke_project_release(project_id: str, version: str, request: Request, payl
     return store.set_release_blocked(project_id, version, action="revoke", reason=reason, actor=principal.actor)
 
 
-# ---------------------------------------------------------------- 团队设置（#691）
+# ---------------------------------------------------------------- 团队设置（#691 / #694）
+
+def _require_team_p1(request: Request, principal: Principal) -> None:
+    """#694：P1 团队变更默认关闭；关闭时 403 + feature.denied 审计。"""
+    from domain_center import team as team_mod
+
+    if team_mod.team_p1_enabled():
+        return
+    detail = {
+        "code": "FEATURE_DISABLED",
+        "message": "P1 团队设置未开启；设置 ONTOLOGY_ENABLE_TEAM_P1=1 后可用",
+    }
+    try:
+        store.record_audit({
+            "action": "feature.denied",
+            "feature": "team_p1",
+            "actor": principal.actor,
+            "role": principal.role,
+            "project_id": principal.project_id,
+            "path": request.url.path,
+            "method": request.method,
+            "result": "denied",
+            "error": detail["message"],
+            "status_code": 403,
+        })
+    except Exception:  # noqa: BLE001 —— 审计失败不掩盖 403
+        pass
+    raise HTTPException(status_code=403, detail=detail)
+
 
 @router.get("/api/domain-projects/{project_id}/team", tags=["领域包中心"], summary="项目团队视图（P0 只读）")
 def get_project_team(project_id: str, request: Request):
@@ -621,6 +652,7 @@ def get_project_team(project_id: str, request: Request):
 @router.patch("/api/domain-projects/{project_id}/team", tags=["领域包中心"], summary="P1 首个 RoleRun 前修改团队模板（仅 ADMIN）")
 def patch_project_team(project_id: str, request: Request, payload: dict = Body(...)):
     principal = require_admin(request)
+    _require_team_p1(request, principal)
     from domain_center import team as team_mod
 
     return team_mod.update_team_template(project_id, payload, actor=principal.actor)
@@ -629,6 +661,7 @@ def patch_project_team(project_id: str, request: Request, payload: dict = Body(.
 @router.post("/api/domain-projects/{project_id}/teams", tags=["领域包中心"], summary="P1 新建团队记录（保留旧记录）")
 def create_project_team(project_id: str, request: Request, payload: dict = Body(...)):
     principal = require_admin(request)
+    _require_team_p1(request, principal)
     from domain_center import team as team_mod
 
     return team_mod.create_team(project_id, payload, actor=principal.actor)
@@ -637,6 +670,7 @@ def create_project_team(project_id: str, request: Request, payload: dict = Body(
 @router.post("/api/domain-projects/{project_id}/team/role-runs", tags=["领域包中心"], summary="记录 RoleRun（首次后锁定团队模板）")
 def record_project_role_run(project_id: str, request: Request, payload: dict = Body(...)):
     principal = require_admin(request)
+    _require_team_p1(request, principal)
     from domain_center import team as team_mod
 
     return team_mod.record_role_run(project_id, payload, actor=principal.actor)

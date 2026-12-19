@@ -5558,3 +5558,20 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .domain-record-grid { grid-template-columns: minmax(0, 1fr); }
   .domain-team-drawer { width: 100vw; }
 }
+
+/* #695：领域页 4 Tab + 开发规范弹窗 */
+.domains-header-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.domain-spec-modal {
+  width: min(860px, calc(100vw - 24px)); max-height: 88vh; overflow-y: auto;
+}
+.domain-spec-panel {
+  display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0;
+}
+.domain-spec-panel .domains-tab-toolbar { min-width: 0; }
+.domain-spec-panel .domain-code { max-width: 100%; overflow-wrap: anywhere; }
+.domain-spec-panel .domains-table { min-width: 560px; }
+@media (max-width: 880px) {
+  .domains-header-actions { width: 100%; }
+  .domain-spec-modal { width: calc(100vw - 16px); padding: 14px; }
+  .domain-spec-panel .domains-tab-toolbar { flex-direction: column; align-items: stretch; }
+}

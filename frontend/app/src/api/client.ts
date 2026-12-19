@@ -445,6 +445,9 @@ export interface DomainToken {
   token_id: string;
   project_id: string;
   actor: string;
+  /** #696：按智能体粒度记录的 token 归属；旧 token 为 null */
+  agent_id?: string | null;
+  role_group?: string | null;
   created_at: string;
   expires_at: string;
   last_used_at?: string | null;
@@ -546,7 +549,7 @@ export interface TeamView {
   roles: TeamRoleView[];
   role_assignments?: TeamRoleView[];
   sessions?: Array<{ session_id: string; session: string; agent_id: string; agent: string; roles: string[] }>;
-  tokens?: Array<{ role_group?: string; token_id: string; masked: string; actor?: string; expires_at?: string }>;
+  tokens?: Array<{ agent_id?: string | null; role_group?: string; token_id: string; masked: string; actor?: string; expires_at?: string }>;
   tokens_masked?: string[];
   agent_count: number;
   session_count: number;
@@ -565,6 +568,7 @@ export interface TeamView {
   can_edit_reason?: string;
   p1_can_edit?: boolean;
   p1_locked_reason?: string | null;
+  p1_enabled?: boolean;
   can_manage_p1?: boolean;
   can_manage_reason?: string | null;
   generated_at?: string;
@@ -3476,13 +3480,13 @@ export const api = {
     }),
 
   /** #681：项目级 AGENT_TOKEN 管理 */
-  issueAgentToken: (projectId: string, expiresInSeconds = 86400) =>
-    request<{ token: string; token_id: string; project_id: string; expires_at: string; actor: string; warning?: string }>(
+  issueAgentToken: (projectId: string, expiresInSeconds = 86400, extra?: { actor?: string; agent_id?: string; role_group?: string }) =>
+    request<{ token: string; token_id: string; project_id: string; expires_at: string; actor: string; agent_id?: string | null; role_group?: string | null; warning?: string }>(
       '/api/admin/agent-tokens',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, expires_in_seconds: expiresInSeconds }),
+        body: JSON.stringify({ project_id: projectId, expires_in_seconds: expiresInSeconds, ...(extra || {}) }),
       },
     ),
   listAgentTokens: (projectId?: string) =>

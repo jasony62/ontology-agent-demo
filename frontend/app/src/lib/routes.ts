@@ -28,7 +28,6 @@ export type RouteName =
   | 'domains-installed'
   | 'domains-projects'
   | 'domains-imported'
-  | 'domains-contracts'
   | 'domains-audit'
   | 'access-roster'
   | 'access-roles'
@@ -94,7 +93,7 @@ export const PRIMARY_NAV: PrimaryNavItem[] = [
     object: 'domains',
     label: '领域',
     href: '#/domains/installed',
-    match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-contracts', 'domains-audit'],
+    match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-audit'],
   },
   {
     object: 'access',
@@ -127,8 +126,7 @@ export const DOMAINS_TABS = [
   { key: 'domains-installed', label: '已安装', href: '#/domains/installed' },
   { key: 'domains-projects', label: '开发中', href: '#/domains/projects' },
   { key: 'domains-imported', label: '导入本体', href: '#/domains/imported' },
-  { key: 'domains-contracts', label: '契约与模板', href: '#/domains/contracts' },
-  { key: 'domains-audit', label: '安装记录', href: '#/domains/audit' },
+  { key: 'domains-audit', label: '安装记录 / 审计', href: '#/domains/audit' },
 ];
 
 export const ACCESS_TABS = [
@@ -191,6 +189,11 @@ export function resolveLegacyRoute(hash: string): string | null {
   if (path === '/domains' || path === '/domains/') {
     return composeHash('/domains/installed', query);
   }
+  // #695：「契约与模板」不再占 Tab，旧深链落到已安装并自动打开「开发规范」
+  if (path === '/domains/contracts' || path === '/domains/contracts/') {
+    params.set('devdocs', '1');
+    return composeHash('/domains/installed', params.toString());
+  }
   return null;
 }
 
@@ -224,8 +227,7 @@ function makeRoute(
     'domains-installed': '已安装',
     'domains-projects': '开发中',
     'domains-imported': '导入本体',
-    'domains-contracts': '契约与模板',
-    'domains-audit': '安装记录',
+    'domains-audit': '安装记录 / 审计',
     'access-roster': '名册',
     'access-roles': '岗位',
     'access-mcp': 'MCP 配置',
@@ -338,7 +340,6 @@ export function parseRoute(inputHash: string): AppRoute {
       if (sub === 'installed') return makeRoute('domains-installed', 'domains', '/domains/installed', query);
       if (sub === 'projects') return makeRoute('domains-projects', 'domains', '/domains/projects', query);
       if (sub === 'imported') return makeRoute('domains-imported', 'domains', '/domains/imported', query);
-      if (sub === 'contracts') return makeRoute('domains-contracts', 'domains', '/domains/contracts', query);
       if (sub === 'audit') return makeRoute('domains-audit', 'domains', '/domains/audit', query);
     }
   }

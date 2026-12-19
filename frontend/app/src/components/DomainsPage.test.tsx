@@ -421,7 +421,11 @@ describe('领域包中心页面（#679–#685）', () => {
       },
       {
         match: (url) => url.endsWith('/api/domain-projects/proj_inst/releases/1.0.0/install'),
-        reply: () => ({ installed: true, ok: true, name: 'demo', release_version: '1.0.0', checksum: 'cs', backup_id: 'bk-1', mcp_sync: { synced: false, error: 'MCP 未运行' } }),
+        reply: () => ({
+          ok: true, recorded: true, activated: false, idempotent: false,
+          name: 'demo', release_version: '1.0.0', checksum: 'cs',
+          install_record_id: 'inst_1', content_id: 'sha256:cs',
+        }),
       },
     ]);
     const onInstalled = vi.fn();
@@ -445,12 +449,15 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(container!.textContent).toContain('下载报告');
     expect([...container!.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.trim() === '批准并安装')).toBe(false);
 
-    // 重新校验返回 installable → 可批准并安装
+    // 重新校验返回 installable → 可批准并创建安装记录（不替换运行态）
     await clickButton('重新校验');
     expect(container!.querySelector('.domain-install-report')?.textContent).toContain('installable');
-    await clickButton('批准并安装');
-    expect(container!.textContent).toContain('安装成功：1.0.0');
-    expect(container!.textContent).toContain('bk-1');
+    await clickButton('批准并创建安装记录');
+    expect(container!.textContent).toContain('安装记录已创建：1.0.0');
+    expect(container!.textContent).toContain('inst_1');
+    expect(container!.textContent).toContain('待激活');
+    expect(container!.textContent).toContain('尚未替换运行态 domains/');
+    expect(container!.textContent).not.toContain('安装成功');
     expect(container!.textContent).toContain('checksum');
     expect(onInstalled).toHaveBeenCalled();
     const urls = fetchMock.mock.calls.map((call) => `${String(call[0])} ${(call[1] as RequestInit | undefined)?.method || 'GET'}`);
@@ -623,3 +630,391 @@ describe('领域包中心页面（#679–#685）', () => {
   });
 });
 
+describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
+  const baseProject = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_v09',
+    name: 'v0.9 项目',
+    status: 'approved',
+    archived: false,
+    dev_agent: 'coder',
+    package_name: 'v09_pkg',
+    source_kind: 'managed',
+    updated_at: '2026-12-19T02:00:00+00:00',
+    pending_human: false,
+    artifact_seq: 1,
+    current_artifact_seq: 1,
+    approved_artifact_seq: 1,
+    installed_version: null,
+    brief: { goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+    task_packet: null,
+    artifacts: [],
+    validation: null,
+    reviews: [],
+    releases: [],
+    timeline: [],
+    install_records: [],
+    activate_records: [],
+    tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    ...overrides,
+  });
+
+  const buildTeam = (overrides: Record<string, unknown> = {}) => ({
+    project_id: 'proj_v09',
+    team_id: 'team_1',
+    team_template: 'light',
+    team_template_label: '轻量',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    compliance_required: false,
+    template_options: [
+      { key: 'light', label: '轻量', p1_only: false, active: true },
+      { key: 'standard', label: '标准', p1_only: true, active: false },
+      { key: 'strict', label: '严格', p1_only: true, active: false },
+    ],
+    roles: [
+      { key: 'knowledge', label: '知识获取', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: false, last_role_run: null },
+      { key: 'modeling', label: '本体建模', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: false, last_role_run: null },
+      { key: 'evidence', label: '证据整理', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: false, last_role_run: null },
+      { key: 'quality', label: '质检/复核', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: true, last_role_run: { status: 'completed', recorded_at: '2026-12-19T01:00:00+00:00' } },
+      { key: 'question', label: '出题官', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: true, last_role_run: null },
+      { key: 'training', label: '训练管家', agent: '通用开发智能体', agent_id: 'team_1-agent-1', session: 'session-1', session_id: 's1', token_id: null, token_mask: null, merged: true, self_review: false, last_role_run: null },
+    ],
+    sessions: [{ session_id: 's1', session: 'session-1', agent_id: 'team_1-agent-1', agent: '通用开发智能体', roles: ['knowledge'] }],
+    tokens: [],
+    tokens_masked: [],
+    agent_count: 1,
+    session_count: 1,
+    token_count: 0,
+    has_self_review: true,
+    isolation: { agent_count: 1, session_count: 1, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [],
+    can_edit: false,
+    can_edit_reason: 'P0 只读：标准 / 严格切换属 P1',
+    p1_can_edit: true,
+    p1_locked_reason: null,
+    can_manage_p1: false,
+    can_manage_reason: '仅 ADMIN 可发起 P1 团队变更',
+    ...overrides,
+  });
+
+  it('#689 项目页安装只生成记录，激活二次确认后才调用 activate', async () => {
+    let detail: Record<string, unknown> = baseProject({
+      releases: [{
+        version: '1.0.0', domain: 'v09_pkg', status: 'available', installed: false,
+        activated: false, install_recorded: false, pending_activation: false,
+        package_zip_exists: true, created_at: '2026-12-19T01:00:00+00:00',
+      }],
+    });
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam() },
+      { match: (url, init) => url.endsWith('/api/domain-projects/proj_v09') && (!init?.method || init.method === 'GET'), reply: () => detail },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_v09/releases/1.0.0/install') && init?.method === 'POST',
+        reply: () => {
+          detail = {
+            ...detail,
+            status: 'installed',
+            installed_version: '1.0.0',
+            install_records: [{ id: 'inst_1', timestamp: '2026-12-19T01:10:00+00:00', action: 'install', actor: 'local-admin', version: '1.0.0', checksum: 'abc', result: 'success' }],
+            releases: [{
+              ...(detail.releases as Array<Record<string, unknown>>)[0],
+              status: 'available', installed: false, activated: false,
+              install_recorded: true, pending_activation: true,
+            }],
+          };
+          return { ok: true, recorded: true, activated: false, idempotent: false, install_record_id: 'inst_1', release_version: '1.0.0', checksum: 'abc', content_id: 'sha256:abc' };
+        },
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_v09/releases/1.0.0/activate') && init?.method === 'POST',
+        reply: () => {
+          detail = {
+            ...detail,
+            status: 'active',
+            activated_version: '1.0.0',
+            activate_records: [{ id: 'act_1', timestamp: '2026-12-19T01:20:00+00:00', action: 'activate', actor: 'local-admin', version: '1.0.0', backup_id: 'v09_pkg-bak', result: 'success' }],
+            releases: [{
+              ...(detail.releases as Array<Record<string, unknown>>)[0],
+              status: 'current', installed: true, activated: true,
+              install_recorded: true, pending_activation: false,
+            }],
+          };
+          return { ok: true, activated: true, activate_record_id: 'act_1', release_version: '1.0.0', backup_id: 'v09_pkg-bak', health: { ok: true }, mcp_sync: { synced: true } };
+        },
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(drawer).toBeTruthy();
+    const installBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '安装')!;
+    expect(installBtn).toBeTruthy();
+    const activateBefore = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '激活')!;
+    expect(activateBefore.disabled).toBe(true);
+
+    await act(async () => { installBtn.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).endsWith('/releases/1.0.0/install') && (call[1] as RequestInit | undefined)?.method === 'POST')).toBe(true);
+    expect(drawer.textContent).toContain('尚未替换运行态');
+    expect(drawer.textContent).toContain('已安装待激活');
+    // install 响应未包含 backup_id，激活前不能出现已激活提示
+    expect(container!.textContent).not.toContain('已激活 release');
+
+    const activateBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '激活')!;
+    expect(activateBtn.disabled).toBe(false);
+    await act(async () => { activateBtn.click(); });
+    const modal = container!.querySelector<HTMLElement>('[aria-label="确认激活 release"]')!;
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).toContain('备份当前运行的旧版本');
+    expect(modal.textContent).toContain('替换运行态');
+    expect(modal.textContent).toContain('可能短暂中断');
+    expect(modal.textContent).toContain('失败会恢复旧领域并保留安装记录');
+    // 二次确认前没有调用 activate
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).endsWith('/releases/1.0.0/activate'))).toBe(false);
+    const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '确认激活')!;
+    await act(async () => { confirmBtn.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).endsWith('/releases/1.0.0/activate') && (call[1] as RequestInit | undefined)?.method === 'POST')).toBe(true);
+    expect(container!.querySelector('[aria-label="确认激活 release"]')).toBeFalsy();
+    expect(container!.textContent).toContain('已激活 release 1.0.0');
+    expect(container!.textContent).toContain('backup_id');
+  });
+
+  it('#689 包详情分别展示安装态 / 激活态：安装记录不显示 backup，激活记录显示 backup_id', async () => {
+    const detail = {
+      ...DOMAIN_DETAIL,
+      current_release: '1.0.0',
+      installed_version: '1.1.0',
+      install_records: [
+        { id: 'inst_2', timestamp: '2026-12-19T01:00:00+00:00', action: 'install', actor: 'local-admin', version: '1.1.0', checksum: 'def', result: 'success' },
+      ],
+      activate_records: [
+        { id: 'act_1', timestamp: '2026-12-18T01:00:00+00:00', action: 'activate', actor: 'local-admin', version: '1.0.0', backup_id: 'agent_task-bak-1', result: 'success' },
+        { id: 'act_2', timestamp: '2026-12-19T00:30:00+00:00', action: 'activate', actor: 'local-admin', version: '1.1.0', backup_id: null, result: 'failed', error: 'reload 失败' },
+      ],
+    };
+    stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      { match: (url) => url.endsWith('/api/domains/agent_task'), reply: () => detail },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: 'local', token_required: false, admin_token_configured: false, remote_mode: false }) },
+    ]);
+    await render();
+    const row = container!.querySelector<HTMLTableRowElement>('tbody tr')!;
+    await act(async () => { row.click(); });
+    await flush();
+    const drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
+    expect(drawer.textContent).toContain('安装态 / 激活态');
+    expect(drawer.textContent).toContain('已安装待激活');
+    expect(drawer.textContent).toContain('不显示 backup（install 只记账）');
+    expect(drawer.textContent).toContain('backup_id：agent_task-bak-1');
+    expect(drawer.textContent).toContain('backup_id：（首次无旧版）');
+    expect(drawer.textContent).toContain('reload 失败');
+  });
+
+  it('#690 包详情显示历史包名待认领与可认领项目，确认后调用 claim 并刷新', async () => {
+    let claimed = false;
+    const detail = () => ({
+      ...DOMAIN_DETAIL,
+      legacyClaim: !claimed,
+      legacy_claim: !claimed,
+      legacy_project_id: claimed ? null : 'dp_legacy_agent_task',
+      claimable_projects: claimed ? [] : [{ id: 'proj_real', name: '真实开发项目', package_name: 'agent_task', status: 'approved' }],
+    });
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      { match: (url) => url.endsWith('/api/domains/agent_task'), reply: () => detail() },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: 'local', token_required: false, admin_token_configured: false, remote_mode: false }) },
+      {
+        match: (url, init) => url.endsWith('/api/packages/agent_task/claim') && init?.method === 'POST',
+        reply: () => {
+          claimed = true;
+          return { ok: true, package: 'agent_task', from_project_id: 'dp_legacy_agent_task', to_project_id: 'proj_real', owner_project_id: 'proj_real', legacy_claim: false };
+        },
+      },
+    ]);
+    await render();
+    const row = container!.querySelector<HTMLTableRowElement>('tbody tr')!;
+    await act(async () => { row.click(); });
+    await flush();
+    let drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
+    expect(drawer.textContent).toContain('历史包名待认领');
+    expect(drawer.textContent).toContain('dp_legacy_agent_task');
+    const claimBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '认领历史包名')!;
+    expect(claimBtn.disabled).toBe(false);
+    await act(async () => { claimBtn.click(); });
+    drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
+    expect(drawer.textContent).toContain('真实开发项目');
+    expect(drawer.textContent).toContain('合成项目留史但不再占用 owner，P0 不可撤销');
+    const select = drawer.querySelector<HTMLSelectElement>('select[aria-label="认领目标项目"]')!;
+    expect(select.value).toBe('proj_real');
+    // 用原生 setter 触发一次变更，确保目标项目由选择框提供
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+      setter.call(select, 'proj_real');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const confirm = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '确认认领')!;
+    await act(async () => { confirm.click(); });
+    await flush();
+    const claimCall = fetchMock.mock.calls.find((call) => String(call[0]).endsWith('/api/packages/agent_task/claim'))!;
+    expect(JSON.parse(String((claimCall[1] as RequestInit).body))).toEqual({ target_project_id: 'proj_real' });
+    expect(container!.textContent).toContain('已认领历史包名');
+    drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
+    expect(drawer.textContent).not.toContain('历史包名待认领');
+  });
+
+  it('#690 非 ADMIN / 远程只读模式禁用认领按钮并说明原因', async () => {
+    const detail = {
+      ...DOMAIN_DETAIL,
+      legacyClaim: true,
+      legacy_claim: true,
+      legacy_project_id: 'dp_legacy_agent_task',
+      claimable_projects: [{ id: 'proj_real', name: '真实开发项目', package_name: 'agent_task', status: 'approved' }],
+    };
+    stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      { match: (url) => url.endsWith('/api/domains/agent_task'), reply: () => detail },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: 'token', token_required: true, admin_token_configured: true, remote_mode: true }) },
+    ]);
+    await render();
+    const row = container!.querySelector<HTMLTableRowElement>('tbody tr')!;
+    await act(async () => { row.click(); });
+    await flush();
+    const drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
+    const claimBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '认领历史包名')!;
+    expect(claimBtn.disabled).toBe(true);
+    expect(drawer.textContent).toContain('认领仅本机 ADMIN / ADMIN_TOKEN 可用');
+  });
+
+  it('#691 项目页团队卡打开团队设置抽屉：P0 只读展示模板 / 角色自审 / 隔离方式，无可点击模板切换', async () => {
+    const detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09') , reply: () => detail },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam() },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(drawer.textContent).toContain('团队模式');
+    expect(drawer.textContent).toContain('当前模板');
+    expect(drawer.textContent).toContain('轻量');
+    const openBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!;
+    expect(openBtn).toBeTruthy();
+    await act(async () => { openBtn.click(); });
+    await flush();
+    const teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    expect(teamDrawer).toBeTruthy();
+    for (const text of ['团队模板', '角色与 Agent', '隔离方式', '生效与切换', '知识获取', '本体建模', '证据整理', '质检/复核', '出题官', '训练管家', '共享项目工作区', 'session 数', 'token 粒度']) {
+      expect(teamDrawer.textContent).toContain(text);
+    }
+    // 标准 / 严格在 P0 只读口径里不是可点击按钮
+    const allButtons = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')];
+    expect(allButtons.some((b) => b.textContent?.trim() === '标准' || b.textContent?.trim() === '严格')).toBe(false);
+    expect(allButtons.some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
+    expect(teamDrawer.textContent).toContain('仅 ADMIN 可发起 P1 团队变更');
+    // 合并 / 自审 / RoleRun 状态可读
+    expect(teamDrawer.textContent).toContain('合并');
+    expect(teamDrawer.textContent).toContain('自审');
+    expect(teamDrawer.textContent).toContain('completed');
+  });
+
+  it('#691 P1 发起团队变更需二次确认并调用 PATCH；锁定后只能新建 team 记录（POST /teams）', async () => {
+    let detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
+    let team = buildTeam({ can_manage_p1: true, can_manage_reason: null });
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09'), reply: () => detail },
+      { match: (url, init) => url.endsWith('/api/domain-projects/proj_v09/team') && (!init?.method || init.method === 'GET'), reply: () => team },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_v09/team') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}'));
+          expect(body).toMatchObject({ team_template: 'standard', expected_locked_at: null });
+          detail = { ...detail, team_template: 'standard', team_template_source: 'user_selected' };
+          team = buildTeam({
+            team_template: 'standard', team_template_label: '标准', team_template_source: 'user_selected',
+            can_manage_p1: true, can_manage_reason: null,
+            agent_count: 3, session_count: 3, token_count: 3, has_self_review: true,
+            tokens: [{ role_group: 'knowledge', token_id: 'tok_1', masked: 'oa_agent_…aaaa', expires_at: '2027-01-01T00:00:00+00:00' }],
+            isolation: { agent_count: 3, session_count: 3, token_count: 3, token_granularity: '按 Agent 分组（3 组 token）', workspace: '按 Agent 分组隔离（3 个工作区）', concurrency: 3 },
+          });
+          return team;
+        },
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_v09/teams') && init?.method === 'POST',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}'));
+          expect(body).toMatchObject({ team_template: 'standard', reason: 'P1 新建团队记录' });
+          team = buildTeam({
+            team_id: 'team_2', team_template: 'standard', team_template_source: 'user_selected',
+            team_template_locked_at: null, can_manage_p1: true, can_manage_reason: null,
+            agent_count: 3, session_count: 3, token_count: 3,
+            isolation: { agent_count: 3, session_count: 3, token_count: 3, token_granularity: '按 Agent 分组（3 组 token）', workspace: '按 Agent 分组隔离（3 个工作区）', concurrency: 3 },
+          });
+          return team;
+        },
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await act(async () => {
+      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
+    });
+    await flush();
+    let teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    const changeBtn = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '发起团队变更')!;
+    expect(changeBtn).toBeTruthy();
+    await act(async () => { changeBtn.click(); });
+    const confirmPanel = teamDrawer.querySelector<HTMLElement>('[aria-label="确认团队变更"]')!;
+    expect(confirmPanel).toBeTruthy();
+    expect(confirmPanel.textContent).toContain('不会重跑已完成角色');
+    expect(confirmPanel.textContent).toContain('切换前请再次确认');
+    // 选择标准并确认
+    const pickStandard = [...confirmPanel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('标准'))!;
+    await act(async () => { pickStandard.click(); });
+    const confirm = [...confirmPanel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '确认执行')!;
+    await act(async () => { confirm.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH' && String(call[0]).endsWith('/api/domain-projects/proj_v09/team'))).toBe(true);
+    teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    expect(teamDrawer.textContent).toContain('已切换团队模板：标准');
+    expect(teamDrawer.textContent).toContain('3 组 token');
+
+    // 锁定后：PATCH 入口消失，只能新建 team 记录
+    team = buildTeam({
+      team_template: 'standard', team_template_source: 'user_selected',
+      team_template_locked_at: '2026-12-19T03:00:00+00:00',
+      p1_can_edit: false, p1_locked_reason: '已产生 RoleRun 锁定团队模板；必须 POST /teams 新建团队记录，不重跑已完成角色。',
+      can_manage_p1: true, can_manage_reason: null,
+      agent_count: 3, session_count: 3, token_count: 3,
+    });
+    const refreshBtn = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!.querySelector<HTMLButtonElement>('button[aria-label="关闭团队设置"]')!;
+    // 重新打开抽屉以读取锁定状态
+    await act(async () => { refreshBtn.click(); });
+    drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await act(async () => {
+      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
+    });
+    await flush();
+    teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    expect(teamDrawer.textContent).toContain('已产生 RoleRun · 团队模板锁定');
+    expect(teamDrawer.textContent).toContain('必须 POST /teams 新建团队记录');
+    expect([...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
+    const newBtn = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '新建团队记录')!;
+    expect(newBtn).toBeTruthy();
+    await act(async () => { newBtn.click(); });
+    const newConfirm = teamDrawer.querySelector<HTMLElement>('[aria-label="确认团队变更"]')!;
+    expect(newConfirm.textContent).toContain('保留旧记录');
+    expect(newConfirm.textContent).toContain('不迁移');
+    const newConfirmBtn = [...newConfirm.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '确认执行')!;
+    await act(async () => { newConfirmBtn.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).endsWith('/api/domain-projects/proj_v09/teams'))).toBe(true);
+    expect(container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!.textContent).toContain('已新建团队记录：标准');
+  });
+});

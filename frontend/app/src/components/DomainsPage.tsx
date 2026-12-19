@@ -18,6 +18,7 @@ import type {
   ProjectMaterial,
   ProjectMaterialContentResponse,
   ReviewEvidence,
+  TeamView,
 } from '../api/client';
 import PageHeader from './PageHeader';
 import ViewTabs from './ViewTabs';
@@ -77,7 +78,15 @@ const ACTION_LABELS: Record<string, string> = {
   'release.deprecate': '弃用 release',
   'release.revoke': '撤回 release',
   'install.success': '安装成功',
+  'install.recorded': '创建安装记录',
   'install.failed': '安装失败',
+  'activate.success': '激活成功',
+  'activate.failed': '激活失败',
+  'claim': '认领历史包名',
+  'package.claimed': '认领历史包名',
+  'team_template.changed': '切换团队模板',
+  'team.created': '新建团队记录',
+  'role_run.recorded': '记录 RoleRun',
   'update.success': '更新成功',
   'update.failed': '更新失败',
   'rollback.success': '回滚成功',
@@ -112,6 +121,29 @@ function statusLabel(status: string): string {
 function sourceKindLabel(kind?: string): string {
   if (!kind) return '未记录';
   return SOURCE_KIND_LABELS[kind] || kind;
+}
+
+const TEAM_TEMPLATE_LABELS: Record<string, string> = {
+  light: '轻量',
+  standard: '标准',
+  strict: '严格',
+};
+
+const TEAM_TEMPLATE_DESCRIPTIONS: Record<string, string> = {
+  light: '1 个通用开发智能体承担 6 个角色，共享项目工作区；质检 / 出题标自审。',
+  standard: '3 个智能体分组（知识 / 建模 / 质检训练），3 个 session 与 3 组 token；出题标自审。',
+  strict: '6 个角色各自独立智能体、session 与角色级 token，无自审；每 session 独立工作区。',
+};
+
+function teamTemplateLabel(template?: string | null): string {
+  if (!template) return '轻量';
+  return TEAM_TEMPLATE_LABELS[template] || template;
+}
+
+function teamSourceLabel(source?: string | null): string {
+  if (source === 'user_selected') return '用户选择';
+  if (source === 'recommended') return '系统推荐';
+  return source || '系统推荐';
 }
 
 function displaySource(source?: string | null): string {
@@ -190,6 +222,12 @@ function InstalledTab({
   const [confirmName, setConfirmName] = useState('');
   const [rollbackTarget, setRollbackTarget] = useState('');
   const [updateTarget, setUpdateTarget] = useState('');
+  // #690 / #689：legacy 认领与安装/激活态
+  const [authMode, setAuthMode] = useState<string>('');
+  const [claimOpen, setClaimOpen] = useState(false);
+  const [claimTarget, setClaimTarget] = useState('');
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimError, setClaimError] = useState('');
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -204,6 +242,9 @@ function InstalledTab({
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    api.authStatus().then((data) => setAuthMode(data.mode || '')).catch(() => setAuthMode(''));
+  }, []);
 
   const loadDetail = useCallback(async (name: string) => {
     setSelected(name);
@@ -213,6 +254,9 @@ function InstalledTab({
     setConfirmName('');
     setRollbackTarget('');
     setUpdateTarget('');
+    setClaimOpen(false);
+    setClaimTarget('');
+    setClaimError('');
     try {
       const data = await api.domainDetail(name);
       setDetail(data);
@@ -263,6 +307,34 @@ function InstalledTab({
       setActionMsg(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
+    }
+  };
+
+  const canClaimLegacy = authMode === 'local';
+  const openClaim = () => {
+    const projects = detail?.claimable_projects || [];
+    setClaimTarget(projects[0]?.id || '');
+    setClaimError(projects.length === 0 ? '当前没有可认领的真实开发项目（项目包名需与包名一致）。' : '');
+    setClaimOpen(true);
+  };
+  const submitClaim = async () => {
+    if (!detail || !claimTarget) {
+      setClaimError('请选择目标真实开发项目');
+      return;
+    }
+    setClaimBusy(true);
+    setClaimError('');
+    try {
+      const res = await api.claimPackage(detail.name, claimTarget);
+      setClaimOpen(false);
+      setActionMsg(`已认领历史包名：owner 从 ${res.from_project_id} 转为 ${res.to_project_id}（P0 不可撤销）`);
+      await refresh();
+      await loadDetail(detail.name);
+      await onWorkspaceChanged?.();
+    } catch (e) {
+      setClaimError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setClaimBusy(false);
     }
   };
 
@@ -380,6 +452,69 @@ function InstalledTab({
                     <dt>更新时间</dt><dd>{formatDate(detail.identity.updated_at)}</dd>
                   </dl>
                 </section>
+                {(detail.legacyClaim || detail.legacy_claim) && (
+                  <section className="domain-detail-section domain-legacy-claim">
+                    <h4>历史包名待认领 <span className="badge domain-badge-fix">legacy</span></h4>
+                    <p className="domain-muted">
+                      当前 owner 是历史合成项目 <code>{detail.legacy_project_id || 'dp_legacy_' + detail.name}</code>；
+                      认领后合成项目留史但不再占用 owner，P0 不可撤销。
+                    </p>
+                    {claimOpen ? (
+                      <div className="domain-claim-panel">
+                        {claimError && <div className="domain-error-text" role="alert">{claimError}</div>}
+                        {(detail.claimable_projects?.length ?? 0) > 0 ? (
+                          <label className="field">
+                            <span>目标真实开发项目（仅列可认领）</span>
+                            <select
+                              aria-label="认领目标项目"
+                              value={claimTarget}
+                              onChange={(e) => setClaimTarget(e.target.value)}
+                            >
+                              {detail.claimable_projects!.map((project) => (
+                                <option key={project.id} value={project.id}>
+                                  {project.name}（{project.package_name || project.id}）
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : (
+                          <p className="domain-muted">没有可认领的真实开发项目；请先创建包名与 <code>{detail.name}</code> 一致的项目。</p>
+                        )}
+                        <p className="domain-warning-inline">确认后：合成项目留史但不再占用 owner，P0 不可撤销，不提供转交。</p>
+                        <div className="domains-actions">
+                          <button
+                            type="button"
+                            className="btn primary"
+                            disabled={!canClaimLegacy || claimBusy || !claimTarget}
+                            onClick={() => void submitClaim()}
+                          >
+                            {claimBusy ? '认领中…' : '确认认领'}
+                          </button>
+                          <button type="button" className="btn secondary" onClick={() => setClaimOpen(false)} disabled={claimBusy}>取消</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="domains-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!canClaimLegacy || busy !== ''}
+                            title={!canClaimLegacy ? '非 ADMIN 或远程只读模式：认领需本机 ADMIN / ADMIN_TOKEN' : undefined}
+                            onClick={openClaim}
+                          >
+                            认领历史包名
+                          </button>
+                        </div>
+                        {!canClaimLegacy && (
+                          <p className="domain-warning-inline">
+                            非 ADMIN 或远程只读模式：认领仅本机 ADMIN / ADMIN_TOKEN 可用，当前按钮已禁用。
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
                 <section className="domain-detail-section">
                   <h4>健康</h4>
                   <dl className="domain-kv">
@@ -419,6 +554,61 @@ function InstalledTab({
                       ))}
                     </ul>
                   )}
+                </section>
+                <section className="domain-detail-section domain-install-state">
+                  <h4>安装态 / 激活态</h4>
+                  <dl className="domain-kv">
+                    <dt>安装记录版本</dt>
+                    <dd>{(detail.install_records && detail.install_records.length > 0 && detail.install_records[0].version) || detail.installed_version || '—'}</dd>
+                    <dt>激活版本</dt>
+                    <dd>{detail.current_release || detail.identity.current_release || '—'}</dd>
+                    <dt>当前状态</dt>
+                    <dd>
+                      {detail.install_records && detail.install_records.length > 0
+                        && String(detail.install_records[0].version || '') !== String(detail.current_release || detail.identity.current_release || '')
+                        ? <span className="badge domain-badge-fix">已安装待激活</span>
+                        : <span className="badge domain-badge-ok">已激活</span>}
+                    </dd>
+                  </dl>
+                  <div className="domain-record-grid">
+                    <div>
+                      <h5>安装记录（{(detail.install_records || []).length}）</h5>
+                      {(detail.install_records || []).length === 0 ? (
+                        <p className="domain-muted">暂无安装记录</p>
+                      ) : (
+                        <ul className="domain-record-list">
+                          {(detail.install_records || []).slice(0, 8).map((record, index) => (
+                            <li key={record.id || index}>
+                              <b>{record.version || '—'}</b>
+                              <span>{formatDate(record.timestamp || record.installed_at as string | undefined)}</span>
+                              <span>{record.actor || record.installed_by || '—'}</span>
+                              <code title={record.checksum || undefined}>{record.checksum ? String(record.checksum).slice(0, 12) + '…' : '—'}</code>
+                              <span className="domain-muted">不显示 backup（install 只记账）</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                    <div>
+                      <h5>激活记录（{(detail.activate_records || []).length}）</h5>
+                      {(detail.activate_records || []).length === 0 ? (
+                        <p className="domain-muted">暂无激活记录</p>
+                      ) : (
+                        <ul className="domain-record-list">
+                          {(detail.activate_records || []).slice(0, 8).map((record, index) => (
+                            <li key={record.id || index}>
+                              <b>{record.version || '—'}</b>
+                              <span>{formatDate(record.timestamp || record.activated_at as string | undefined)}</span>
+                              <span>{record.actor || '—'}</span>
+                              <span>backup_id：{record.backup_id || '（首次无旧版）'}</span>
+                              <span className={`badge ${record.result === 'failed' ? 'domain-badge-fix' : 'domain-badge-ok'}`}>{record.result || 'success'}</span>
+                              {record.error && <span className="domain-error-text">{record.error}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
                 </section>
                 <section className="domain-detail-section">
                   <h4>资料</h4>
@@ -972,6 +1162,10 @@ function ProjectDrawer({
   const [evLocator, setEvLocator] = useState('');
   const [evQuote, setEvQuote] = useState('');
   const [gatesResult, setGatesResult] = useState<Awaited<ReturnType<typeof api.projectGates>> | null>(null);
+  // #689 / #691：安装激活拆分与团队设置抽屉
+  const [activateTarget, setActivateTarget] = useState<DomainRelease | null>(null);
+  const [team, setTeam] = useState<TeamView | null>(null);
+  const [teamOpen, setTeamOpen] = useState(false);
   const initialisedRef = useRef('');
 
   const refresh = useCallback(async () => {
@@ -1013,6 +1207,14 @@ function ProjectDrawer({
   useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
+    let alive = true;
+    api.projectTeam(projectId)
+      .then((data) => { if (alive) setTeam(data); })
+      .catch(() => { if (alive) setTeam(null); });
+    return () => { alive = false; };
+  }, [projectId]);
+
+  useEffect(() => {
     if (!selectedMaterialId) {
       setMaterialContent(null);
       setMaterialContentError('');
@@ -1043,6 +1245,44 @@ function ProjectDrawer({
       await onChanged?.();
     } catch (e) {
       setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const installRelease = async (rel: DomainRelease) => {
+    setBusy('安装 release');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.installDomainRelease(projectId, rel.version);
+      const replay = res.idempotent ? '（幂等返回原安装记录）' : '';
+      setNotice(`安装记录已创建：${rel.version}${replay}；尚未替换运行态 domains/，请点「激活」才会备份并落盘。`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`安装 release 失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const activateRelease = async () => {
+    const target = activateTarget;
+    if (!target) return;
+    setBusy('激活 release');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.activateDomainRelease(projectId, target.version);
+      setActivateTarget(null);
+      setNotice(`已激活 release ${target.version}；backup_id：${String(res.backup_id || '（首次安装无旧版备份）')}；已备份旧版、替换 domains/ 并全局切换。`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`激活 release 失败（旧领域继续服务，安装记录保留）：${e instanceof Error ? e.message : String(e)}`);
+      setActivateTarget(null);
+      await refresh();
     } finally {
       setBusy('');
     }
@@ -1398,6 +1638,29 @@ function ProjectDrawer({
               )}
             </section>
 
+            <section className="domain-detail-section domain-team-card">
+              <div className="domain-team-card-head">
+                <h4>团队模式</h4>
+                <button type="button" className="btn link" onClick={() => setTeamOpen(true)}>团队设置 →</button>
+              </div>
+              <dl className="domain-kv domain-kv--compact">
+                <dt>当前模板</dt>
+                <dd>
+                  {teamTemplateLabel(team?.team_template || detail.team_template)}
+                  <span className="domain-muted">（{teamSourceLabel(team?.team_template_source || detail.team_template_source)}）</span>
+                </dd>
+                <dt>Agent 数</dt><dd>{team ? team.agent_count : '—'}</dd>
+                <dt>session 数</dt><dd>{team ? team.session_count : '—'}</dd>
+                <dt>自审</dt><dd>{team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</dd>
+                <dt>生效状态</dt>
+                <dd>
+                  {team?.team_template_locked_at || detail.team_template_locked_at
+                    ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
+                    : '未锁定：首个 RoleRun 前可受控变更'}
+                </dd>
+              </dl>
+            </section>
+
             <section className="domain-detail-section">
               <h4>版本 / 产物</h4>
               <div className="domains-actions">
@@ -1600,65 +1863,85 @@ function ProjectDrawer({
                 <p className="domain-muted">暂无 release。</p>
               ) : (
                 <ul className="domain-release-list domain-release-list--actions">
-                  {releases.map((rel: DomainRelease) => (
-                    <li key={rel.version}>
-                      <div>
-                        <b>{rel.version}</b>{' '}
-                        <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>
-                        <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
-                      </div>
-                      <div className="domains-actions domains-actions--compact">
-                        <button
-                          type="button"
-                          className="btn link"
-                          disabled={busy !== ''}
-                          onClick={() => void run('安装 release', () => api.installDomainRelease(projectId, rel.version))}
-                        >
-                          安装
-                        </button>
-                        {detail.package_name && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn link"
-                              disabled={busy !== ''}
-                              onClick={() => void run('更新到该版本', () => api.updateDomainToRelease(String(detail.package_name), { project_id: projectId, version: rel.version }))}
-                            >
-                              更新到该版本
-                            </button>
-                            <button
-                              type="button"
-                              className="btn link"
-                              disabled={busy !== ''}
-                              onClick={() => void run('回滚到该版本', () => api.rollbackDomain(String(detail.package_name), rel.version))}
-                            >
-                              回滚到该版本
-                            </button>
-                          </>
-                        )}
-                        {rel.status !== 'revoked' && rel.status !== 'deprecated' && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn link"
-                              disabled={busy !== ''}
-                              onClick={() => void run('弃用 release', () => api.deprecateDomainRelease(projectId, rel.version, releaseReason || '手动弃用'))}
-                            >
-                              弃用
-                            </button>
-                            <button
-                              type="button"
-                              className="btn link"
-                              disabled={busy !== ''}
-                              onClick={() => void run('撤回 release', () => api.revokeDomainRelease(projectId, rel.version, releaseReason || '手动撤回'))}
-                            >
-                              撤回
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </li>
-                  ))}
+                  {releases.map((rel: DomainRelease) => {
+                    const recorded = Boolean(rel.install_recorded || rel.pending_activation);
+                    const isActivated = Boolean(rel.activated || rel.status === 'current');
+                    const pending = Boolean(rel.pending_activation || (recorded && !isActivated));
+                    return (
+                      <li key={rel.version}>
+                        <div>
+                          <b>{rel.version}</b>{' '}
+                          <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>{' '}
+                          {pending && <span className="badge domain-badge-fix">已安装待激活</span>}{' '}
+                          {isActivated && <span className="badge domain-badge-ok">已激活</span>}
+                          <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
+                        </div>
+                        <p className="domain-muted domain-release-hint">
+                          安装只创建安装记录（不改 domains/）；激活才会备份旧版、替换 domains/ 并全局切换。
+                        </p>
+                        <div className="domains-actions domains-actions--compact">
+                          <button
+                            type="button"
+                            className="btn link"
+                            disabled={busy !== ''}
+                            title="只创建安装记录，不替换运行态 domains/"
+                            onClick={() => void installRelease(rel)}
+                          >
+                            安装
+                          </button>
+                          <button
+                            type="button"
+                            className="btn link"
+                            disabled={busy !== '' || isActivated || !recorded}
+                            title={isActivated ? '该版本已激活' : !recorded ? '请先安装生成安装记录' : '备份旧版、替换 domains/ 并全局切换'}
+                            onClick={() => setActivateTarget(rel)}
+                          >
+                            激活
+                          </button>
+                          {detail.package_name && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn link"
+                                disabled={busy !== ''}
+                                onClick={() => void run('更新到该版本', () => api.updateDomainToRelease(String(detail.package_name), { project_id: projectId, version: rel.version }))}
+                              >
+                                更新到该版本
+                              </button>
+                              <button
+                                type="button"
+                                className="btn link"
+                                disabled={busy !== ''}
+                                onClick={() => void run('回滚到该版本', () => api.rollbackDomain(String(detail.package_name), rel.version))}
+                              >
+                                回滚到该版本
+                              </button>
+                            </>
+                          )}
+                          {rel.status !== 'revoked' && rel.status !== 'deprecated' && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn link"
+                                disabled={busy !== ''}
+                                onClick={() => void run('弃用 release', () => api.deprecateDomainRelease(projectId, rel.version, releaseReason || '手动弃用'))}
+                              >
+                                弃用
+                              </button>
+                              <button
+                                type="button"
+                                className="btn link"
+                                disabled={busy !== ''}
+                                onClick={() => void run('撤回 release', () => api.revokeDomainRelease(projectId, rel.version, releaseReason || '手动撤回'))}
+                              >
+                                撤回
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {releases.length > 0 && (
@@ -2000,6 +2283,322 @@ function ProjectDrawer({
                 </pre>
               )}
             </section>
+          </div>
+        )}
+        {activateTarget && (
+          <div className="modal-backdrop" onClick={() => (busy === '' ? setActivateTarget(null) : undefined)}>
+            <div
+              className="modal domain-activate-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="确认激活 release"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3>确认激活 release {activateTarget.version}</h3>
+              <p>激活将执行以下动作，请确认：</p>
+              <ul className="domain-activate-points">
+                <li>备份当前运行的旧版本（首次安装没有旧版备份）；</li>
+                <li>替换运行态 <code>domains/{detail?.package_name || '（包名）'}</code>；</li>
+                <li>跑 L3 / reload 并全局切换，可能短暂中断；</li>
+                <li>失败会恢复旧领域并保留安装记录，旧领域继续服务。</li>
+              </ul>
+              <div className="modal-actions">
+                <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void activateRelease()}>
+                  {busy === '激活 release' ? '激活中…' : '确认激活'}
+                </button>
+                <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => setActivateTarget(null)}>取消</button>
+              </div>
+            </div>
+          </div>
+        )}
+        {teamOpen && (
+          <TeamDrawer
+            projectId={projectId}
+            initialTeam={team}
+            onClose={() => setTeamOpen(false)}
+            onChanged={(next) => {
+              if (next) setTeam(next);
+              void onChanged?.();
+            }}
+          />
+        )}
+      </aside>
+    </div>
+  );
+}
+
+// ============================================================ 团队设置抽屉（#691）
+
+function TeamDrawer({
+  projectId,
+  initialTeam,
+  onClose,
+  onChanged,
+}: {
+  projectId: string;
+  initialTeam?: TeamView | null;
+  onClose: () => void;
+  onChanged?: (team: TeamView) => void | Promise<void>;
+}) {
+  const dialogRef = useDialogA11y(onClose);
+  const [team, setTeam] = useState<TeamView | null>(initialTeam ?? null);
+  const [loading, setLoading] = useState(!initialTeam);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const [confirmMode, setConfirmMode] = useState<'change' | 'new' | null>(null);
+  const [selectedTemplate, setSelectedTemplate] = useState('light');
+
+  const refresh = useCallback(async () => {
+    setError('');
+    try {
+      const data = await api.projectTeam(projectId);
+      setTeam(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const openChange = () => {
+    setSelectedTemplate(team?.team_template || 'light');
+    setConfirmMode('change');
+    setNotice('');
+  };
+
+  const openNew = () => {
+    setSelectedTemplate(team?.team_template === 'light' ? 'standard' : team?.team_template || 'light');
+    setConfirmMode('new');
+    setNotice('');
+  };
+
+  const submitChange = async () => {
+    if (!confirmMode) return;
+    setBusy(confirmMode === 'new' ? '新建团队记录' : '切换团队模板');
+    setError('');
+    try {
+      const res = confirmMode === 'new'
+        ? await api.createProjectTeam(projectId, { team_template: selectedTemplate, reason: 'P1 新建团队记录' })
+        : await api.updateProjectTeam(projectId, {
+          team_template: selectedTemplate,
+          expected_locked_at: team?.team_template_locked_at ?? null,
+          reason: 'P1 团队变更',
+        });
+      setTeam(res);
+      setConfirmMode(null);
+      setNotice(confirmMode === 'new'
+        ? `已新建团队记录：${teamTemplateLabel(selectedTemplate)}（旧记录保留，不会重跑已完成角色）`
+        : `已切换团队模板：${teamTemplateLabel(selectedTemplate)}（不会重跑已完成角色）`);
+      await onChanged?.(res);
+    } catch (e) {
+      setError(`${confirmMode === 'new' ? '新建团队记录' : '切换团队模板'}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const templateOptions = team?.template_options?.length
+    ? team.template_options
+    : [
+      { key: 'light', label: '轻量', p1_only: false, active: (team?.team_template || 'light') === 'light' },
+      { key: 'standard', label: '标准', p1_only: true, active: team?.team_template === 'standard' },
+      { key: 'strict', label: '严格', p1_only: true, active: team?.team_template === 'strict' },
+    ];
+  const lockedAt = team?.team_template_locked_at ?? null;
+  const roles = team?.roles || [];
+
+  return (
+    <div className="domain-drawer-backdrop domain-team-backdrop" onClick={onClose}>
+      <aside
+        className="domain-drawer domain-team-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="团队设置"
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="domain-drawer-head">
+          <div>
+            <h3>团队设置</h3>
+            <p className="domain-muted">谁来开发、是否自审、几个 session、token 如何隔离；团队模板与领域包模板分开。</p>
+          </div>
+          <button type="button" className="btn link" onClick={onClose} aria-label="关闭团队设置">×</button>
+        </div>
+        {loading && <div className="domains-state">正在读取团队设置…</div>}
+        {error && <div className="domains-state domains-state--error" role="alert">{error}</div>}
+        {notice && <div className="domains-banner" role="status">{notice}</div>}
+        {team && (
+          <div className="domain-drawer-body">
+            <section className="domain-detail-section">
+              <h4>团队模板</h4>
+              <div className="domain-team-templates" role="list" aria-label="团队模板（只读展示）">
+                {templateOptions.map((opt) => {
+                  const key = String(opt.key);
+                  const active = key === (team.team_template || 'light');
+                  return (
+                    <div
+                      key={key}
+                      role="listitem"
+                      className={`domain-team-template${active ? ' is-active' : ''}`}
+                      aria-current={active ? 'true' : undefined}
+                    >
+                      <div className="domain-team-template-head">
+                        <b>{teamTemplateLabel(key)}</b>
+                        {active && <span className="badge domain-badge-ok">当前</span>}
+                        {opt.p1_only && <span className="badge domain-release-available">P1</span>}
+                      </div>
+                      <p className="domain-muted">{TEAM_TEMPLATE_DESCRIPTIONS[key] || ''}</p>
+                    </div>
+                  );
+                })}
+              </div>
+              <dl className="domain-kv domain-kv--compact">
+                <dt>模板来源</dt><dd>{teamSourceLabel(team.team_template_source)}</dd>
+                <dt>锁定时间</dt><dd>{lockedAt || '尚未锁定'}</dd>
+                <dt>合规要求</dt><dd>{team.compliance_required ? '是' : '否'}</dd>
+              </dl>
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>角色与 Agent</h4>
+              <div className="domain-team-table-wrap">
+                <table className="domain-team-roles">
+                  <thead>
+                    <tr>
+                      <th>角色</th>
+                      <th>承担 Agent</th>
+                      <th>session</th>
+                      <th>token</th>
+                      <th>自审</th>
+                      <th>最近 RoleRun</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {roles.map((role) => {
+                      const last = role.last_role_run as Record<string, unknown> | null | undefined;
+                      return (
+                        <tr key={role.key}>
+                          <td>
+                            <b>{role.label}</b>{' '}
+                            {role.merged && <span className="badge domain-release-available">合并</span>}
+                          </td>
+                          <td>{role.agent}</td>
+                          <td><code>{role.session}</code></td>
+                          <td>
+                            {role.token_mask
+                              ? <code title={role.token_id || undefined}>{role.token_mask}</code>
+                              : <span className="domain-muted">项目级 / 无独立 token</span>}
+                          </td>
+                          <td>{role.self_review ? <span className="badge domain-badge-fix">自审</span> : '否'}</td>
+                          <td>
+                            {last
+                              ? <span>{String(last.status || 'completed')} · {formatDate(String(last.recorded_at || ''))}</span>
+                              : <span className="domain-muted">暂无</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <p className="domain-muted">
+                自审表示该角色在当前模板下由同一 Agent 承担质检 / 出题，不提供独立复核。
+              </p>
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>隔离方式</h4>
+              <dl className="domain-kv domain-kv--compact">
+                <dt>Agent 数</dt><dd>{team.agent_count}</dd>
+                <dt>session 数</dt><dd>{team.session_count}</dd>
+                <dt>token 数</dt><dd>{team.token_count}</dd>
+                <dt>token 粒度</dt><dd>{team.isolation?.token_granularity || '项目级'}</dd>
+                <dt>工作区</dt><dd>{team.isolation?.workspace || '共享项目工作区'}</dd>
+                <dt>并发</dt><dd>{team.isolation?.concurrency ?? team.agent_count}</dd>
+              </dl>
+              {team.tokens && team.tokens.length > 0 && (
+                <ul className="domain-token-list">
+                  {team.tokens.map((token) => (
+                    <li key={token.token_id}>
+                      <code>{token.masked}</code>
+                      <span className="domain-muted">{token.role_group || '角色组'} · 到期 {formatDate(token.expires_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>生效与切换</h4>
+              <dl className="domain-kv domain-kv--compact">
+                <dt>当前阶段</dt><dd>{lockedAt ? '已产生 RoleRun · 团队模板锁定' : '首个 RoleRun 前 · 可受控变更'}</dd>
+                <dt>team_template_locked_at</dt><dd>{lockedAt || 'null'}</dd>
+                <dt>P0 只读</dt><dd>{team.can_edit ? '否' : '是'}（{team.can_edit_reason || 'P0 只读' }）</dd>
+              </dl>
+              {lockedAt && (
+                <p className="domain-warning-inline">
+                  已锁定：{team.p1_locked_reason || '必须新建 team 记录，不迁移已完成 RoleRun。'}
+                </p>
+              )}
+              {team.can_manage_p1 ? (
+                <div className="domains-actions">
+                  {lockedAt ? (
+                    <button type="button" className="btn secondary" onClick={openNew} disabled={busy !== ''}>
+                      新建团队记录
+                    </button>
+                  ) : (
+                    <button type="button" className="btn secondary" onClick={openChange} disabled={busy !== ''}>
+                      发起团队变更
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <p className="domain-muted">{team.can_manage_reason || '当前为只读身份，不能发起团队变更。'}</p>
+              )}
+            </section>
+
+            {confirmMode && (
+              <section className="domain-detail-section domain-team-confirm" role="dialog" aria-label="确认团队变更">
+                <h4>{confirmMode === 'new' ? '确认新建团队记录' : '确认切换团队模板'}</h4>
+                <p>
+                  {confirmMode === 'new'
+                    ? '将新建一份 DeliveryTeam 记录并保留旧记录；不会重跑已完成角色，旧记录中的 RoleRun 不迁移。'
+                    : `将把当前团队模板从「${teamTemplateLabel(team.team_template)}」切到所选模板；不会重跑已完成角色。`}
+                </p>
+                <p className="domain-warning-inline">
+                  切换前请再次确认：此动作只影响后续角色协作，不重跑已完成角色；锁定后必须新建 team 记录。
+                </p>
+                <div className="domain-team-template-picks" role="radiogroup" aria-label="选择团队模板">
+                  {templateOptions.map((opt) => {
+                    const key = String(opt.key);
+                    const picked = selectedTemplate === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={picked}
+                        className={`btn secondary${picked ? ' active' : ''}`}
+                        onClick={() => setSelectedTemplate(key)}
+                      >
+                        {teamTemplateLabel(key)}{opt.p1_only ? '（P1）' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="domains-actions">
+                  <button type="button" className="btn primary" disabled={busy !== ''} onClick={() => void submitChange()}>
+                    {busy || '确认执行'}
+                  </button>
+                  <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => setConfirmMode(null)}>
+                    取消
+                  </button>
+                </div>
+              </section>
+            )}
           </div>
         )}
       </aside>

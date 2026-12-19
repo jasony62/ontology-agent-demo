@@ -354,7 +354,7 @@ def _record_denied(request: Request, exc: AuthError, principal: Principal | None
 
 
 _AGENT_ALLOWED_GET = re.compile(
-    r"^/api/(?:authoring/.+|domain-projects/[^/]+(?:/(?:artifacts|releases|validation|reviews|timeline|materials(?:/[^/]+(?:/content)?)?))?)$"
+    r"^/api/(?:authoring/.+|domain-projects/[^/]+(?:/(?:artifacts|releases|validation|reviews|timeline|team|materials(?:/[^/]+(?:/content)?)?))?)$"
 )
 _AGENT_ALLOWED_WRITE = re.compile(
     r"^/api/domain-projects/[^/]+(?:/(?:artifacts|validate))?$"

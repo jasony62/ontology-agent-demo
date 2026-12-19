@@ -322,6 +322,14 @@ export interface DomainDetailResponse {
   materials?: DomainMaterialsSection;
   guide: Record<string, unknown> | null;
   audit: DomainAuditEntry[];
+  install_records?: DomainAuditEntry[];
+  activate_records?: DomainAuditEntry[];
+  installed_version?: string | null;
+  current_release?: string | null;
+  legacyClaim?: boolean;
+  legacy_claim?: boolean;
+  legacy_project_id?: string | null;
+  claimable_projects?: Array<{ id: string; name: string; package_name?: string | null; status?: string }>;
 }
 
 export interface DomainRelease {
@@ -338,6 +346,10 @@ export interface DomainRelease {
   created_by?: string;
   status?: 'current' | 'available' | 'deprecated' | 'revoked' | 'active' | string;
   installed?: boolean;
+  activated?: boolean;
+  install_recorded?: boolean;
+  pending_activation?: boolean;
+  legacy?: boolean;
   deprecated?: boolean;
   revoked?: boolean;
   deprecated_reason?: string | null;
@@ -496,6 +508,66 @@ export interface DomainProjectDetail extends DomainProjectSummary {
   tokens: DomainToken[];
   source: DomainSourceInfo;
   materials?: ProjectMaterialsResponse & { manifest?: Record<string, unknown> };
+  activated_version?: string | null;
+  activate_records?: DomainAuditEntry[];
+  team_template?: string;
+  team_template_source?: string;
+  team_template_locked_at?: string | null;
+  active_team_id?: string | null;
+  claimed_from_project_id?: string | null;
+}
+
+// #691：团队设置（GET/PATCH /team、POST /teams）
+export interface TeamRoleView {
+  key: string;
+  role?: string;
+  label: string;
+  agent: string;
+  agent_id: string;
+  agent_key?: string;
+  session: string;
+  session_id: string;
+  token_id?: string | null;
+  token_mask?: string | null;
+  merged: boolean;
+  self_review: boolean;
+  last_role_run?: Record<string, unknown> | null;
+}
+
+export interface TeamView {
+  project_id: string;
+  team_id: string;
+  team_template: 'light' | 'standard' | 'strict' | string;
+  team_template_label?: string;
+  team_template_source: 'recommended' | 'user_selected' | string;
+  team_template_locked_at?: string | null;
+  compliance_required?: boolean;
+  template_options?: Array<{ key: string; label: string; p1_only?: boolean; active?: boolean }>;
+  roles: TeamRoleView[];
+  role_assignments?: TeamRoleView[];
+  sessions?: Array<{ session_id: string; session: string; agent_id: string; agent: string; roles: string[] }>;
+  tokens?: Array<{ role_group?: string; token_id: string; masked: string; actor?: string; expires_at?: string }>;
+  tokens_masked?: string[];
+  agent_count: number;
+  session_count: number;
+  token_count: number;
+  has_self_review: boolean;
+  isolation?: {
+    agent_count?: number;
+    session_count?: number;
+    token_count?: number;
+    token_granularity?: string;
+    workspace?: string;
+    concurrency?: number;
+  };
+  role_runs?: Array<Record<string, unknown>>;
+  can_edit: boolean;
+  can_edit_reason?: string;
+  p1_can_edit?: boolean;
+  p1_locked_reason?: string | null;
+  can_manage_p1?: boolean;
+  can_manage_reason?: string | null;
+  generated_at?: string;
 }
 
 export interface AuthoringContract {
@@ -3141,9 +3213,32 @@ export const api = {
   packages: () =>
     request<{ packages: Array<Record<string, unknown>>; count: number }>('/api/packages'),
   packageDetail: (name: string) =>
-    request<{ package: Record<string, unknown>; project: DomainProjectDetail | null }>(
+    request<{
+      package: Record<string, unknown>;
+      project: DomainProjectDetail | null;
+      legacyClaim?: boolean;
+      legacy_claim?: boolean;
+      legacy_project_id?: string | null;
+      claimable_projects?: Array<{ id: string; name: string; package_name?: string | null; status?: string }>;
+    }>(
       `/api/packages/${encodeURIComponent(name)}`,
     ),
+  /** #690：ADMIN 一次性认领 legacy 合成项目占用的包名 */
+  claimPackage: (name: string, targetProjectId: string) =>
+    request<{
+      ok: boolean;
+      package: string;
+      from_project_id: string;
+      to_project_id: string;
+      owner_project_id: string;
+      legacy_project_id?: string | null;
+      legacy_claim: boolean;
+      claimed_at?: string;
+    }>(`/api/packages/${encodeURIComponent(name)}/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_project_id: targetProjectId }),
+    }),
 
   /** #679：authoring 契约 / 模板 / 兼容矩阵 */
   authoringContract: () => request<AuthoringContract>('/api/authoring/contract'),
@@ -3227,6 +3322,31 @@ export const api = {
       ready_conditions: Array<{ key: string; label: string; ok: boolean; evidence: unknown }>;
       note?: string;
     }>(`/api/domain-projects/${encodeURIComponent(id)}/gates`),
+  /** #691：团队设置（GET 只读；PATCH/POST 受控变更，仅 ADMIN_TOKEN） */
+  projectTeam: (id: string) =>
+    request<TeamView>(`/api/domain-projects/${encodeURIComponent(id)}/team`),
+  updateProjectTeam: (id: string, payload: { team_template: string; expected_locked_at?: string | null; reason?: string }) =>
+    request<TeamView>(`/api/domain-projects/${encodeURIComponent(id)}/team`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  createProjectTeam: (id: string, payload: { team_template: string; reason?: string }) =>
+    request<TeamView>(`/api/domain-projects/${encodeURIComponent(id)}/teams`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  recordProjectRoleRun: (id: string, payload: { role: string; status?: string; summary?: string }) =>
+    request<TeamView & { ok: boolean; role_run: Record<string, unknown> }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/team/role-runs`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
   listDomainReleases: (id: string) =>
     request<{ releases: DomainRelease[] }>(`/api/domain-projects/${encodeURIComponent(id)}/releases`),
   diffDomainReleases: (id: string, oldVersion: string, newVersion: string) =>
@@ -3236,9 +3356,32 @@ export const api = {
       from?: Record<string, unknown>;
       to?: Record<string, unknown>;
     }>(`/api/domain-projects/${encodeURIComponent(id)}/releases/diff?old=${encodeURIComponent(oldVersion)}&new=${encodeURIComponent(newVersion)}`),
+  /** #689：install 只记账（不替换 domains/，响应无 backup_id） */
   installDomainRelease: (id: string, version: string) =>
-    request<Record<string, unknown> & { installed: boolean; release_version: string; checksum?: string; backup_id?: string | null; mcp_sync?: Record<string, unknown> }>(
+    request<Record<string, unknown> & {
+      recorded: boolean;
+      activated: boolean;
+      install_record_id: string;
+      release_version: string;
+      checksum?: string;
+      idempotent?: boolean;
+    }>(
       `/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/install`,
+      { method: 'POST' },
+    ),
+  /** #689：activate 才备份旧版、替换 domains/、L3 全局切换 */
+  activateDomainRelease: (id: string, version: string) =>
+    request<Record<string, unknown> & {
+      activated: boolean;
+      activated_at?: string;
+      activate_record_id?: string;
+      release_version: string;
+      checksum?: string;
+      backup_id?: string | null;
+      health?: Record<string, unknown>;
+      mcp_sync?: Record<string, unknown>;
+    }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/activate`,
       { method: 'POST' },
     ),
   deprecateDomainRelease: (id: string, version: string, reason: string) =>

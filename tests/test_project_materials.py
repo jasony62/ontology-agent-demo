@@ -327,7 +327,11 @@ def test_artifact_materials_release_install_rollback_and_runtime_only(isolated_a
 
     installed = client.post(f"/api/domain-projects/{pid}/releases/1.0.0/install")
     assert installed.status_code == 200, installed.text
-    info1 = installed.json()
+    assert installed.json()["recorded"] is True and "backup_id" not in installed.json()
+    assert not (isolated_api.root / "materials_pkg").exists()
+    activated = client.post(f"/api/domain-projects/{pid}/releases/1.0.0/activate")
+    assert activated.status_code == 200, activated.text
+    info1 = activated.json()
     assert info1["materials_count"] == 1
     assert info1["materials_id"] == materials_id_1
     pkg_dir = isolated_api.root / "materials_pkg"
@@ -373,7 +377,8 @@ def test_artifact_materials_release_install_rollback_and_runtime_only(isolated_a
     release_2 = client.post(f"/api/domain-projects/{pid}/releases", json={"version": "1.1.0", "artifact_seq": seq2})
     assert release_2.status_code == 200, release_2.text
     assert release_2.json()["materials_id"] == materials_id_2
-    installed2 = client.post(f"/api/domain-projects/{pid}/releases/1.1.0/install")
+    assert client.post(f"/api/domain-projects/{pid}/releases/1.1.0/install").status_code == 200
+    installed2 = client.post(f"/api/domain-projects/{pid}/releases/1.1.0/activate")
     assert installed2.status_code == 200, installed2.text
     assert installed2.json()["materials_count"] == 2
     assert installed2.json()["materials_id"] == materials_id_2
@@ -408,6 +413,7 @@ def test_tampered_materials_and_missing_manifest_fail_validation_old_domain_aliv
     }).status_code == 200
     assert client.post(f"/api/domain-projects/{pid}/releases", json={"version": "1.0.0"}).status_code == 200
     assert client.post(f"/api/domain-projects/{pid}/releases/1.0.0/install").status_code == 200
+    assert client.post(f"/api/domain-projects/{pid}/releases/1.0.0/activate").status_code == 200
 
     # 篡改包内资料：替换 raw 文件内容（校验 sha256 / materials_id）
     with zipfile.ZipFile(zip_path) as zf:

@@ -495,7 +495,17 @@ def install(
             if content_downgrade is not None:
                 content_downgrade["backup"] = str(backup_path)
 
-        os.replace(staging, target)
+        try:
+            os.replace(staging, target)
+        except Exception:
+            # #689：替换失败时把已移走的旧版本放回 target，旧领域继续可用。
+            if backup_path is not None and backup_path.is_dir() and not target.exists():
+                try:
+                    os.replace(backup_path, target)
+                    backup_path = None
+                except OSError:
+                    pass
+            raise
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

@@ -5494,3 +5494,67 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domain-review-evidence { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); width: 100%; }
 .domain-material-content { max-height: 360px; }
 .materials-reference-modal { width: min(560px, calc(100vw - 24px)); }
+
+/* #689 / #690 / #691：install/activate 记录、legacy 认领、团队设置抽屉 */
+.domain-record-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3);
+}
+.domain-record-grid > div { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.domain-record-grid h5 { margin: 0; font-size: var(--fs-sm); color: var(--heading); }
+.domain-record-list {
+  list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-sm); min-width: 0;
+}
+.domain-record-list li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2);
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); min-width: 0; overflow-wrap: anywhere;
+}
+.domain-claim-panel {
+  display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.domain-warning-inline {
+  margin: 0; font-size: var(--fs-sm); color: var(--warning); line-height: 1.6; overflow-wrap: anywhere;
+}
+.domain-release-hint { margin: 0; font-size: var(--fs-xs); }
+.domain-activate-modal { width: min(520px, calc(100vw - 24px)); max-height: 88vh; overflow-y: auto; }
+.domain-activate-points {
+  list-style: disc; padding-left: 1.4em; display: flex; flex-direction: column; gap: 4px;
+  font-size: var(--fs-sm); line-height: 1.6; overflow-wrap: anywhere;
+}
+.domain-team-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap;
+}
+.domain-team-backdrop { z-index: 90; }
+.domain-team-drawer { width: min(860px, 100vw); }
+.domain-team-templates {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2);
+}
+.domain-team-template {
+  display: flex; flex-direction: column; gap: 5px; padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); min-width: 0;
+}
+.domain-team-template.is-active { border-color: var(--primary); background: var(--primary-soft); }
+.domain-team-template-head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.domain-team-template p { margin: 0; font-size: var(--fs-xs); line-height: 1.55; }
+.domain-team-table-wrap { max-width: 100%; overflow-x: auto; }
+.domain-team-roles {
+  width: 100%; min-width: 620px; border-collapse: collapse; font-size: var(--fs-sm);
+}
+.domain-team-roles th, .domain-team-roles td {
+  padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.domain-team-roles th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.domain-team-roles code { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.domain-team-confirm { background: var(--panel-2); }
+.domain-team-template-picks { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.domain-team-template-picks .btn.active { background: var(--primary-soft); border-color: var(--primary); color: var(--link); }
+
+@media (max-width: 1024px) {
+  .domain-team-templates { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 880px) {
+  .domain-record-grid { grid-template-columns: minmax(0, 1fr); }
+  .domain-team-drawer { width: 100vw; }
+}

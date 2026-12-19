@@ -140,6 +140,7 @@ def _enrich_package(entry: dict) -> dict:
     detail = details.get(name) or {}
     return {
         **entry,
+        **store.legacy_claim_state(name),
         "installed": name in installed_list,
         "installed_version": detail.get("version"),
         "health": detail.get("health"),
@@ -168,7 +169,22 @@ def package_detail(name: str, request: Request):
             project = store.get_project(str(owner_id))
         except store.StoreError:
             project = None
-    return {"package": enriched, "project": project}
+    return {
+        "package": enriched,
+        "project": project,
+        "legacyClaim": enriched.get("legacyClaim", False),
+        "legacy_claim": enriched.get("legacy_claim", False),
+        "legacy_project_id": enriched.get("legacy_project_id"),
+        "claimable_projects": enriched.get("claimable_projects", []),
+    }
+
+
+@router.post("/api/packages/{name}/claim", tags=["领域包中心"], summary="ADMIN 一次性认领 legacy 包名")
+def claim_legacy_package(name: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    target = str((payload or {}).get("target_project_id") or "").strip()
+    result = store.claim_package(name, target_project_id=target, actor=principal.actor)
+    return result
 
 
 # ---------------------------------------------------------------- DomainProject
@@ -564,10 +580,16 @@ def diff_project_releases(
     return store.diff_release_versions(project_id, old, new)
 
 
-@router.post("/api/domain-projects/{project_id}/releases/{version}/install", tags=["领域包中心"], summary="安装指定 release")
+@router.post("/api/domain-projects/{project_id}/releases/{version}/install", tags=["领域包中心"], summary="记录安装指定 release（只记账，不替换运行态）")
 def install_project_release(project_id: str, version: str, request: Request):
     principal = require_admin(request)
     return store.install_release(project_id, version, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/releases/{version}/activate", tags=["领域包中心"], summary="激活指定 release（备份旧版、替换 domains/、全局切换）")
+def activate_project_release(project_id: str, version: str, request: Request):
+    principal = require_admin(request)
+    return store.activate_release(project_id, version, actor=principal.actor)
 
 
 @router.post("/api/domain-projects/{project_id}/releases/{version}/deprecate", tags=["领域包中心"], summary="弃用 release")
@@ -582,6 +604,42 @@ def revoke_project_release(project_id: str, version: str, request: Request, payl
     principal = require_admin(request)
     reason = str((payload or {}).get("reason") or (payload or {}).get("note") or "")
     return store.set_release_blocked(project_id, version, action="revoke", reason=reason, actor=principal.actor)
+
+
+# ---------------------------------------------------------------- 团队设置（#691）
+
+@router.get("/api/domain-projects/{project_id}/team", tags=["领域包中心"], summary="项目团队视图（P0 只读）")
+def get_project_team(project_id: str, request: Request):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    from domain_center import team as team_mod
+
+    directory, project = store._load_project(project_id)
+    return team_mod.team_view(directory, project, actor=principal.actor, can_manage=principal.role == "admin")
+
+
+@router.patch("/api/domain-projects/{project_id}/team", tags=["领域包中心"], summary="P1 首个 RoleRun 前修改团队模板（仅 ADMIN）")
+def patch_project_team(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    from domain_center import team as team_mod
+
+    return team_mod.update_team_template(project_id, payload, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/teams", tags=["领域包中心"], summary="P1 新建团队记录（保留旧记录）")
+def create_project_team(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    from domain_center import team as team_mod
+
+    return team_mod.create_team(project_id, payload, actor=principal.actor)
+
+
+@router.post("/api/domain-projects/{project_id}/team/role-runs", tags=["领域包中心"], summary="记录 RoleRun（首次后锁定团队模板）")
+def record_project_role_run(project_id: str, request: Request, payload: dict = Body(...)):
+    principal = require_admin(request)
+    from domain_center import team as team_mod
+
+    return team_mod.record_role_run(project_id, payload, actor=principal.actor)
 
 
 @router.get("/api/domain-projects/{project_id}/timeline", tags=["领域包中心"], summary="项目时间线")
@@ -739,7 +797,7 @@ def _domain_detail(name: str) -> dict:
         "release_version": release_version,
         "count": len(material_files),
         "files": material_files,
-        "source_project_id": detail.get("owner_project_id") or (current_release or {}).get("project_id"),
+        "source_project_id": (store.registry_entry(name) or {}).get("owner_project_id") or detail.get("owner_project_id") or (current_release or {}).get("project_id"),
         "solidified": bool(runtime_materials_id and release_materials_id and runtime_materials_id == release_materials_id),
         "runtime_only": bool(runtime_materials_id and runtime_materials_id != release_materials_id),
         "error": material_error,
@@ -751,7 +809,22 @@ def _domain_detail(name: str) -> dict:
             else "当前没有资料快照。"
         ),
     }
+    owner_entry = store.registry_entry(name) or {}
+    owner_pid = owner_entry.get("owner_project_id") or detail.get("owner_project_id")
+    install_records: list[dict] = []
+    activate_records: list[dict] = []
+    if owner_pid:
+        try:
+            install_records = store.list_install_records(str(owner_pid))
+            activate_records = store.list_activate_records(str(owner_pid))
+        except store.StoreError:
+            install_records, activate_records = [], []
     return {
+        **store.legacy_claim_state(name),
+        "install_records": install_records,
+        "activate_records": activate_records,
+        "installed_version": detail.get("version"),
+        "current_release": detail.get("current_release"),
         "name": name,
         "display_name": detail.get("display_name") or name,
         "identity": {
@@ -760,7 +833,7 @@ def _domain_detail(name: str) -> dict:
             "version": detail.get("version"),
             "source": detail.get("source"),
             "checksum": detail.get("checksum"),
-            "owner_project_id": detail.get("owner_project_id"),
+            "owner_project_id": owner_pid,
             "current_release": detail.get("current_release"),
             "updated_at": detail.get("updated_at"),
             "capabilities_count": detail.get("capabilities_count"),
@@ -784,12 +857,15 @@ def _domain_detail(name: str) -> dict:
 
 def domain_audit_entries(name: str) -> list[dict]:
     entries = store.list_audit(package=name, limit=500)
-    records = [item for item in store.list_install_records() if item.get("name") == name or item.get("package") == name]
+    records = [
+        item for item in (*store.list_install_records(), *store.list_activate_records())
+        if item.get("name") == name or item.get("package") == name
+    ]
     normalized = list(entries)
     for record in records:
         normalized.append({
             "id": record.get("record_id"),
-            "timestamp": record.get("installed_at"),
+            "timestamp": record.get("activated_at") or record.get("installed_at"),
             "action": f"{record.get('action') or 'install'}.{record.get('result') or 'unknown'}",
             "package": record.get("name") or record.get("package"),
             "version": record.get("version"),

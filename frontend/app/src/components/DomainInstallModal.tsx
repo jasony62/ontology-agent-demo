@@ -18,8 +18,8 @@ function newKey(): string {
 }
 
 /**
- * 最小安装向导（#680）：上传 zip → 自动 import 项目 → 校验报告（installable / fix）
- * → 批准并生成 release → 安装 → 结果（版本 / checksum / backup_id / MCP 同步）。
+ * 最小安装向导（#680 / #689）：上传 zip → 自动 import 项目 → 校验报告（installable / fix）
+ * → 批准并生成 release → 创建安装记录（不替换运行态 domains/）。
  * 允许「只校验不安装」；失败可下载 JSON 报告。
  */
 export default function DomainInstallModal({ onClose, onInstalled }: Props) {
@@ -128,7 +128,7 @@ export default function DomainInstallModal({ onClose, onInstalled }: Props) {
     URL.revokeObjectURL(url);
   };
 
-  const mcpSync = result?.mcp_sync as Record<string, unknown> | undefined;
+
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -186,7 +186,7 @@ export default function DomainInstallModal({ onClose, onInstalled }: Props) {
                 onClick={() => void approveAndInstall()}
                 disabled={busy !== 'idle'}
               >
-                {busy === 'installing' ? '安装中…' : '批准并安装'}
+                {busy === 'installing' ? '记录中…' : '批准并创建安装记录'}
               </button>
             )}
           </div>
@@ -233,17 +233,18 @@ export default function DomainInstallModal({ onClose, onInstalled }: Props) {
         )}
 
         {phase === 'installed' && result && (
-          <section className="domain-install-success" aria-label="安装结果">
-            <h4>安装成功：{String(result.release_version || result.version || version)}</h4>
+          <section className="domain-install-success" aria-label="安装记录结果">
+            <h4>安装记录已创建：{String(result.release_version || result.version || version)}</h4>
             <dl className="domain-kv">
-              <dt>包名</dt><dd>{String(result.name || '—')}</dd>
+              <dt>包名</dt><dd>{String(result.name || result.package || '—')}</dd>
               <dt>版本</dt><dd>{String(result.release_version || version)}</dd>
               <dt>checksum</dt><dd><code>{String(result.checksum || '—')}</code></dd>
-              <dt>backup_id</dt><dd>{String(result.backup_id || '（首次安装无备份）')}</dd>
-              <dt>MCP 同步</dt>
-              <dd>{mcpSync?.synced ? '已同步' : `未同步${mcpSync?.error ? `：${String(mcpSync.error)}` : ''}`}</dd>
+              <dt>安装记录</dt><dd><code>{String(result.install_record_id || result.record_id || '—')}</code></dd>
+              <dt>激活状态</dt><dd><span className="badge domain-badge-fix">待激活</span></dd>
             </dl>
-            <p className="domain-muted">已写入安装记录与审计；P1 的更新 / 任意版本回滚 / 卸载 / 版本对比可在「领域」中操作。</p>
+            <p className="domain-muted">
+              尚未替换运行态 domains/，也没有生成 backup。请到项目详情或包详情点击「激活」才会备份旧版、替换运行态并全局切换；失败时旧领域继续服务。
+            </p>
           </section>
         )}
 

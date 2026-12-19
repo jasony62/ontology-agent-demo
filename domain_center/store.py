@@ -36,10 +36,12 @@ DEFAULT_BRIEF = {
     # #686：资料引用与策略（#682 预留 materials / materials_policy 的正式落点）
     "materials": [],
     "materials_policy": {"require_citations": False, "allow_supplement": True},
+    # #691：合规模块要求（团队模板的 brief 输入位）
+    "compliance_required": False,
 }
 _LIST_BRIEF_KEYS = ("scope", "non_goals", "cqs", "terms", "examples", "acceptance")
 _TRIMMED_KEYS = ("goal", "rules_source")
-_BRIEF_EXTRA_KEYS = ("materials", "materials_policy")
+_BRIEF_EXTRA_KEYS = ("materials", "materials_policy", "compliance_required")
 
 
 def _default_brief() -> dict:
@@ -141,6 +143,11 @@ def _load_project(project_id: str) -> tuple[Path, dict]:
     data.setdefault("id", project_id)
     data.setdefault("brief", _default_brief())
     data.setdefault("archived", False)
+    data.setdefault("activated_version", None)
+    data.setdefault("team_template", "light")
+    data.setdefault("team_template_source", "recommended")
+    data.setdefault("team_template_locked_at", None)
+    data.setdefault("active_team_id", None)
     return directory, data
 
 
@@ -301,6 +308,31 @@ def _registry_register_release(package: str, project_id: str, version: str, chec
     return entry
 
 
+def _registry_set_pending_install(package: str, version: str, project_id: str) -> None:
+    """#689：install 只记账 —— 记录待激活 release，不改变运行态 installed_release。"""
+    data = _load_registry()
+    packages = data["packages"]
+    entry = packages.get(package)
+    if entry is None:
+        entry = {
+            "name": package,
+            "owner_project_id": project_id,
+            "current_release": version,
+            "latest_release": version,
+            "installed_release": None,
+            "pending_install_release": version,
+            "checksum": None,
+            "releases": [version] if version else [],
+            "created_at": _now(),
+        }
+        packages[package] = entry
+    entry["pending_install_release"] = version
+    if not entry.get("owner_project_id"):
+        entry["owner_project_id"] = project_id
+    entry["updated_at"] = _now()
+    _save_registry(data)
+
+
 def _registry_set_installed(package: str, version: str | None, project_id: str | None = None) -> None:
     data = _load_registry()
     packages = data["packages"]
@@ -321,14 +353,189 @@ def _registry_set_installed(package: str, version: str | None, project_id: str |
     if version:
         entry["current_release"] = version
         entry["latest_release"] = entry.get("latest_release") or version
+        if entry.get("pending_install_release") == version:
+            entry["pending_install_release"] = None
         releases = list(entry.get("releases") or [])
         if version not in releases:
             releases.append(version)
         entry["releases"] = releases
-    elif project_id:
-        entry["owner_project_id"] = entry.get("owner_project_id") or project_id
+    else:
+        entry["pending_install_release"] = None
+        if project_id:
+            entry["owner_project_id"] = entry.get("owner_project_id") or project_id
     entry["updated_at"] = _now()
     _save_registry(data)
+
+
+# ---------------------------------------------------------------- legacy 包名认领（#690）
+
+def _legacy_owner_id(name: str) -> str:
+    return f"dp_legacy_{name}"
+
+
+def is_legacy_owner(name: str, entry: dict | None = None) -> bool:
+    entry = entry if entry is not None else registry_entry(name)
+    if not entry:
+        return False
+    owner = str(entry.get("owner_project_id") or "")
+    if owner == _legacy_owner_id(name):
+        return True
+    legacy_owner = str(entry.get("legacy_owner_project_id") or "")
+    return bool(legacy_owner and owner == legacy_owner and entry.get("legacy"))
+
+
+def claimable_projects(name: str, *, owner_project_id: str | None = None) -> list[dict]:
+    owner = owner_project_id if owner_project_id is not None else str((registry_entry(name) or {}).get("owner_project_id") or "")
+    out: list[dict] = []
+    for item in list_projects(include_archived=False):
+        if item.get("archived"):
+            continue
+        pid = str(item.get("id") or "")
+        if not pid or pid == owner or pid == _legacy_owner_id(name):
+            continue
+        if str(item.get("package_name") or "") != name:
+            continue
+        out.append({
+            "id": pid,
+            "name": item.get("name") or pid,
+            "package_name": item.get("package_name"),
+            "status": item.get("status"),
+        })
+    return out
+
+
+def legacy_claim_state(name: str) -> dict:
+    entry = registry_entry(name) or {}
+    owner = str(entry.get("owner_project_id") or "")
+    legacy = is_legacy_owner(name, entry)
+    legacy_project_id = owner if legacy else (entry.get("legacy_owner_project_id") or None)
+    return {
+        "legacy_claim": legacy,
+        "legacyClaim": legacy,
+        "legacy_project_id": legacy_project_id,
+        "owner_project_id": owner or None,
+        "claimable_projects": claimable_projects(name, owner_project_id=owner) if legacy else [],
+    }
+
+
+def claim_package(name: str, *, target_project_id: str, actor: str) -> dict:
+    """#690：ADMIN 一次性认领 legacy 合成项目占用的包名。"""
+    entry = registry_entry(name)
+    if entry is None:
+        raise StoreError(404, f"包不存在：{name}", code="PACKAGE_NOT_FOUND")
+    owner = str(entry.get("owner_project_id") or "")
+    legacy_expected = _legacy_owner_id(name)
+    if owner != legacy_expected:
+        if owner == str(target_project_id or "").strip():
+            raise StoreError(409, f"包名 {name} 已由项目 {owner} 拥有，不能重复认领（P0 不支持撤销或转交）", code="ALREADY_CLAIMED")
+        raise StoreError(
+            409,
+            f"包名 {name} 当前 owner 是 {owner or '（空）'}，仅 legacy 合成项目（{legacy_expected}）可认领；P0 不提供转交",
+            code="NOT_LEGACY_OWNER",
+        )
+    target = str(target_project_id or "").strip()
+    if not target:
+        raise StoreError(400, "target_project_id 必填", code="TARGET_REQUIRED")
+    if target == legacy_expected:
+        raise StoreError(400, "target_project_id 不能是 legacy 合成项目自身", code="INVALID_TARGET")
+    try:
+        target_dir, target_project = _load_project(target)
+    except StoreError as exc:
+        raise StoreError(400, f"目标项目不存在：{target}", code="TARGET_NOT_FOUND") from exc
+    if target_project.get("archived"):
+        raise StoreError(409, f"目标项目已归档：{target}", code="TARGET_ARCHIVED")
+    if str(target_project.get("package_name") or "").strip() != name:
+        raise StoreError(
+            409,
+            f"目标项目包名不一致：项目 {target_project.get('package_name')!r}，包名 {name!r}",
+            code="PACKAGE_NAME_MISMATCH",
+        )
+    now = _now()
+    data = _load_registry()
+    stored_entry = data["packages"][name]
+    stored_entry["legacy_owner_project_id"] = owner
+    stored_entry["legacy_claim"] = False
+    stored_entry["legacy_claimed_at"] = now
+    stored_entry["legacy_claimed_by"] = actor
+    stored_entry["owner_project_id"] = target
+    # 旧合成项目的 legacy release 保留在合成项目历史中，不参与最新版本排序
+    target_releases = []
+    try:
+        target_releases = list_releases(target)
+    except StoreError:
+        target_releases = []
+    non_legacy = [
+        str(rel.get("version")) for rel in target_releases
+        if not str(rel.get("version") or "").startswith("legacy-") and not rel.get("legacy")
+    ]
+    legacy_versions: list[str] = []
+    try:
+        owner_releases = list_releases(owner)
+    except StoreError:
+        owner_releases = []
+    for rel in owner_releases:
+        version = str(rel.get("version") or "")
+        if version and (version.startswith("legacy-") or rel.get("legacy")):
+            legacy_versions.append(version)
+    existing_releases = [str(v) for v in (stored_entry.get("releases") or [])]
+    for version in existing_releases:
+        if version.startswith("legacy-") and version not in legacy_versions:
+            legacy_versions.append(version)
+    if legacy_versions:
+        stored_entry["legacy_releases"] = sorted(set((stored_entry.get("legacy_releases") or []) + legacy_versions))
+    stored_entry["releases"] = [
+        v for v in existing_releases if v not in legacy_versions
+    ] + [v for v in non_legacy if v not in existing_releases]
+    if str(stored_entry.get("latest_release") or "").startswith("legacy-"):
+        stored_entry["latest_release"] = non_legacy[-1] if non_legacy else None
+    if str(stored_entry.get("current_release") or "").startswith("legacy-"):
+        stored_entry["current_release"] = non_legacy[-1] if non_legacy else None
+    stored_entry["updated_at"] = now
+    _save_registry(data)
+    # 同步运行态 .installed 元数据里的 owner，包列表 / 详情刷新后立即指向真实项目。
+    try:
+        import importlib
+
+        main_mod = importlib.import_module("api.main")
+        meta_path = Path(main_mod.DOMAINS.settings.root) / ".installed" / f"{name}.json"
+        installed_record = _read_json(meta_path, None)
+        if isinstance(installed_record, dict):
+            installed_record.update({
+                "owner_project_id": target,
+                "source": f"project:{target}",
+                "source_kind": "managed",
+                "updated_at": now,
+            })
+            _write_json(meta_path, installed_record)
+    except Exception:  # noqa: BLE001 —— 运行态元数据同步失败不阻断认领结果
+        pass
+    target_project["claimed_from_project_id"] = owner
+    target_project["legacy_claimed_at"] = now
+    _save_project(target_dir, target_project)
+    _timeline_append(target_dir, "package.claimed", actor=actor, detail={
+        "package": name, "from_project_id": owner, "to_project_id": target,
+    })
+    record_audit({
+        "action": "claim",
+        "package": name,
+        "name": name,
+        "from_project_id": owner,
+        "to_project_id": target,
+        "actor": actor,
+        "role": "admin",
+        "result": "ok",
+        "version": stored_entry.get("latest_release"),
+    })
+    return {
+        "ok": True,
+        "package": name,
+        "from_project_id": owner,
+        "to_project_id": target,
+        "owner_project_id": target,
+        "legacy_project_id": owner,
+        "legacy_claim": False,
+        "claimed_at": now,
+    }
 
 
 # ---------------------------------------------------------------- 项目 CRUD
@@ -358,13 +565,16 @@ def _normalize_brief(raw: dict | None) -> dict:
         from domain_center import materials as project_materials
 
         out["materials_policy"] = project_materials.normalize_policy(incoming.get("materials_policy"))
+    if "compliance_required" in incoming:
+        value = incoming.get("compliance_required")
+        out["compliance_required"] = value if isinstance(value, bool) else str(value).strip().lower() in {"1", "true", "yes", "on"}
     return out
 
 
 def _project_dirs(directory: Path) -> None:
     for rel in (
         "input", "artifacts", "staging", "validation", "reviews",
-        "releases", "install/records",
+        "releases", "install/records", "activate/records", "teams",
     ):
         (directory / rel).mkdir(parents=True, exist_ok=True)
 
@@ -425,6 +635,11 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
         "current_artifact_seq": None,
         "approved_artifact_seq": None,
         "installed_version": None,
+        "activated_version": None,
+        "team_template": "light",
+        "team_template_source": "recommended",
+        "team_template_locked_at": None,
+        "active_team_id": None,
         "created_at": now,
         "updated_at": now,
         "created_by": actor,
@@ -439,6 +654,13 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
             "has_unsynced_changes": kind in {"linked", "git"},
         },
     }
+    # #691：初始轻量 DeliveryTeam 记录（DomainProject 只存 active_team_id 指针与模板元数据）
+    try:
+        from domain_center import team as team_mod
+
+        team_mod.ensure_team(directory, project, actor=actor, save=False)
+    except Exception:  # noqa: BLE001 —— 团队初始化失败不阻断项目创建（GET /team 会补建）
+        pass
     _write_json(directory / "project.json", project)
     _write_json(directory / "brief.json", brief)
     _write_json(directory / "task_packet.json", project["task_packet"])
@@ -502,6 +724,8 @@ def _project_summary(directory: Path, project: dict) -> dict:
         "current_artifact_seq": project.get("current_artifact_seq"),
         "approved_artifact_seq": project.get("approved_artifact_seq"),
         "installed_version": project.get("installed_version"),
+        "activated_version": project.get("activated_version"),
+        "team_template": project.get("team_template") or "light",
         "goal": (project.get("brief") or {}).get("goal") or project.get("goal") or "",
         "last_activity": (_read_timeline(directory, limit=1) or [{}])[0].get("ts") if (directory / "timeline.jsonl").is_file() else project.get("updated_at"),
     }
@@ -527,6 +751,7 @@ def _project_detail(directory: Path, project: dict) -> dict:
     validation = _read_validation(directory, project.get("current_artifact_seq"))
     release_entries = list_releases(pid)
     records = list_install_records(pid)
+    activate_records = list_activate_records(pid)
     tokens = auth.list_agent_tokens(project_id=pid)
     source_view = _source_view(directory, project)
     try:
@@ -547,6 +772,7 @@ def _project_detail(directory: Path, project: dict) -> dict:
         "releases": release_entries,
         "timeline": _read_timeline(directory),
         "install_records": records,
+        "activate_records": activate_records,
         "tokens": tokens,
         "source": source_view,
         "materials": materials_view,
@@ -1285,7 +1511,12 @@ def list_releases(project_id: str) -> list[dict]:
     manifest = _load_releases_manifest(directory, str(project.get("package_name") or ""))
     package = str(manifest.get("domain") or project.get("package_name") or "")
     entry = registry_entry(package) if package else None
-    installed = str(entry.get("installed_release") or "") if entry else ""
+    installed = str(entry.get("installed_release") or project.get("activated_version") or "") if entry else str(project.get("activated_version") or "")
+    installed_recorded = {
+        str(rec.get("version") or rec.get("release_version") or "")
+        for rec in list_install_records(project_id)
+        if str(rec.get("action") or "") == "install" and str(rec.get("result") or "") == "success"
+    }
     out: list[dict] = []
     for item in manifest.get("releases") or []:
         version = str(item.get("version") or "")
@@ -1303,10 +1534,15 @@ def list_releases(project_id: str) -> list[dict]:
             status = "current"
         else:
             status = "available"
+        recorded = version in installed_recorded
+        active = bool(installed and version == installed)
         out.append({
             **release,
             "status": status,
-            "installed": bool(installed and version == installed),
+            "installed": active,
+            "activated": active,
+            "install_recorded": recorded,
+            "pending_activation": bool(recorded and not active),
             "package_zip_exists": (directory / "artifacts" / str(release.get("artifact_seq") or 0) / "package.zip").is_file(),
         })
     return out
@@ -1372,32 +1608,55 @@ def _artifact_actors(directory: Path, seq: int | None) -> dict:
     }
 
 
-def _write_install_record(directory: Path, record: dict) -> dict:
-    records_dir = directory / "install" / "records"
+def _write_record(directory: Path, subdir: str, record: dict, id_prefix: str) -> dict:
+    records_dir = directory / subdir / "records"
     records_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     filename = f"{stamp}-{record.get('version') or 'unknown'}-{uuid.uuid4().hex[:6]}.json"
-    stored = {**record, "record_id": f"inst_{uuid.uuid4().hex[:10]}"}
+    record_id = f"{id_prefix}_{uuid.uuid4().hex[:10]}"
+    stored = {**record, "record_id": record_id}
+    if id_prefix == "inst":
+        stored.setdefault("install_record_id", record_id)
+    elif id_prefix == "act":
+        stored.setdefault("activate_record_id", record_id)
     _write_json(records_dir / filename, stored)
     return stored
 
 
-def list_install_records(project_id: str | None = None) -> list[dict]:
+def _write_install_record(directory: Path, record: dict) -> dict:
+    return _write_record(directory, "install", record, "inst")
+
+
+def _write_activate_record(directory: Path, record: dict) -> dict:
+    return _write_record(directory, "activate", record, "act")
+
+
+def _list_records(project_id: str | None, subdir: str, time_key: str = "installed_at") -> list[dict]:
     out: list[dict] = []
     if project_id:
         dirs = [_project_dir(project_id)]
     else:
         dirs = [path for path in projects_root().iterdir() if path.is_dir() and (path / "project.json").is_file()]
     for directory in dirs:
-        records_dir = directory / "install" / "records"
+        records_dir = directory / subdir / "records"
         if not records_dir.is_dir():
             continue
         for path in records_dir.glob("*.json"):
             item = _read_json(path, None)
             if isinstance(item, dict):
                 out.append(item)
-    out.sort(key=lambda item: str(item.get("installed_at") or item.get("created_at") or ""), reverse=True)
+    out.sort(key=lambda item: str(item.get(time_key) or item.get("created_at") or ""), reverse=True)
     return out
+
+
+def list_install_records(project_id: str | None = None) -> list[dict]:
+    """安装记录（#689：只记录 release 安装态，不含 backup/health/mcp_sync）。"""
+    return _list_records(project_id, "install", "installed_at")
+
+
+def list_activate_records(project_id: str | None = None) -> list[dict]:
+    """激活记录（#689：真正替换运行态；backup_id / health / mcp_sync 只挂在这里）。"""
+    return _list_records(project_id, "activate", "activated_at")
 
 
 def _domain_registry_entry(name: str) -> dict | None:
@@ -1443,7 +1702,206 @@ def _health_for(name: str, checksum: str | None = None) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
-def _install_release_internal(
+def _find_successful_install_record(directory: Path, version: str) -> dict | None:
+    records_dir = directory / "install" / "records"
+    if not records_dir.is_dir():
+        return None
+    found: list[dict] = []
+    for path in records_dir.glob("*.json"):
+        item = _read_json(path, None)
+        if not isinstance(item, dict):
+            continue
+        if (
+            str(item.get("action") or "") == "install"
+            and str(item.get("version") or item.get("release_version") or "") == str(version)
+            and str(item.get("result") or "") == "success"
+        ):
+            found.append(item)
+    found.sort(key=lambda item: str(item.get("installed_at") or "") or "", reverse=True)
+    return found[0] if found else None
+
+
+def _release_artifact_check(directory: Path, project: dict, release: dict, *, allow_blocked: bool = False) -> dict:
+    """校验 release 可安装/可激活：存在、未撤回/弃用、package.zip 存在、checksum 一致。"""
+    package = str(release.get("domain") or project.get("package_name") or "").strip()
+    version = str(release.get("version") or "").strip()
+    seq = int(release.get("artifact_seq") or 0)
+    checksum = str(release.get("checksum") or "")
+    if not allow_blocked and (release.get("revoked") or release.get("deprecated")):
+        reason = release.get("revoked_reason") if release.get("revoked") else release.get("deprecated_reason")
+        detail = f"release {version} 已{'撤回' if release.get('revoked') else '弃用'}，不能新安装" + (f"（{reason}）" if reason else "")
+        raise StoreError(409, detail, code="RELEASE_BLOCKED")
+    zip_path = directory / "artifacts" / str(seq) / "package.zip"
+    if not zip_path.is_file():
+        raise StoreError(400, f"release {version} 引用的 package.zip 不存在（artifact_seq={seq}）", code="ARTIFACT_MISSING")
+    try:
+        with tempfile.TemporaryDirectory(prefix="oa-release-check-") as tmp:
+            extracted = _safe_extract_zip(zip_path, Path(tmp) / "extract")
+            actual_checksum = _checksum_tree(extracted)
+    except StoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise StoreError(400, f"release 包体读取失败：{exc}", code="ARTIFACT_INVALID") from exc
+    if checksum and actual_checksum != checksum:
+        raise StoreError(
+            400,
+            f"content_id 重算不一致：release 声明 {checksum}，实际 {actual_checksum}，拒绝处理",
+            code="CHECKSUM_MISMATCH",
+        )
+    return {
+        "package": package,
+        "version": version,
+        "seq": seq,
+        "checksum": checksum,
+        "actual_checksum": actual_checksum,
+        "zip_path": zip_path,
+    }
+
+
+def _record_install_internal(
+    directory: Path,
+    project: dict,
+    release: dict,
+    *,
+    actor: str,
+) -> dict:
+    """#689 install：只校验并写 install record，不碰 domains/、不产生 backup。"""
+    project_id = project["id"]
+    actors = _artifact_actors(directory, int(release.get("artifact_seq") or 0))
+    package = str(release.get("domain") or project.get("package_name") or "").strip()
+    version = str(release.get("version") or "").strip()
+    seq = int(release.get("artifact_seq") or 0)
+    checksum = str(release.get("checksum") or "")
+    validation = _read_validation(directory, seq) or {}
+    base = {
+        "record_type": "install",
+        "action": "install",
+        "project_id": project_id,
+        "name": package,
+        "package": package,
+        "version": version,
+        "release_version": version,
+        "target_version": version,
+        "artifact_seq": seq,
+        "checksum": checksum,
+        "content_id": release.get("content_id") or (f"sha256:{checksum}" if checksum else None),
+        "materials_id": release.get("materials_id") or validation.get("materials_id"),
+        "materials_count": int(validation.get("materials_count") or 0),
+        "submitted_by": actors.get("submitted_by"),
+        "validated_by": actors.get("validated_by"),
+        "approved_by": actors.get("approved_by"),
+        "installed_by": actor,
+        "actor": actor,
+        "installed_at": _now(),
+    }
+    try:
+        checked = _release_artifact_check(directory, project, release)
+    except StoreError as exc:
+        failed = {**base, "result": "failed", "error": exc.detail}
+        _write_install_record(directory, failed)
+        _timeline_append(directory, "install.failed", actor=actor, detail={"version": version, "error": exc.detail}, result="failed")
+        record_audit({**failed, "error": exc.detail})
+        raise
+    checksum = str(checked.get("actual_checksum") or checksum)
+    existing = _find_successful_install_record(directory, version)
+    if existing is not None:
+        return {
+            "ok": True,
+            "recorded": True,
+            "activated": False,
+            "idempotent": True,
+            "install_record_id": existing.get("install_record_id") or existing.get("record_id"),
+            "record_id": existing.get("record_id"),
+            "project_id": project_id,
+            "name": package,
+            "package": package,
+            "version": version,
+            "release_version": version,
+            "target_version": version,
+            "artifact_seq": seq,
+            "checksum": existing.get("checksum") or checksum,
+            "content_id": existing.get("content_id") or f"sha256:{checksum}",
+            "materials_id": existing.get("materials_id") or base.get("materials_id"),
+            "materials_count": existing.get("materials_count", base.get("materials_count")),
+            "action": "install",
+            "result": "success",
+            "installed_by": existing.get("installed_by") or actor,
+            "submitted_by": existing.get("submitted_by"),
+            "validated_by": existing.get("validated_by"),
+            "approved_by": existing.get("approved_by"),
+            "installed_at": existing.get("installed_at"),
+            "note": "同一 release 的 install 已记录，幂等返回原安装记录；尚未替换运行态。",
+        }
+    stored = _write_install_record(directory, {
+        **base,
+        "checksum": checksum,
+        "content_id": f"sha256:{checksum}",
+        "result": "success",
+    })
+    _registry_set_pending_install(package, version, project_id)
+    project["package_name"] = package
+    project["installed_version"] = version
+    if project.get("status") != "archived":
+        project["status"] = "active" if project.get("activated_version") == version else "installed"
+    _save_project(directory, project)
+    _timeline_append(directory, "install.recorded", actor=actor, detail={
+        "version": version, "install_record_id": stored.get("install_record_id"),
+        "checksum": checksum, "materials_id": base.get("materials_id"),
+    })
+    record_audit({
+        "action": "install.recorded",
+        "project_id": project_id, "actor": actor, "package": package,
+        "version": version, "artifact_seq": seq, "checksum": checksum,
+        "materials_id": base.get("materials_id"),
+        "result": "success", "submitted_by": base.get("submitted_by"),
+        "validated_by": base.get("validated_by"), "approved_by": base.get("approved_by"),
+        "installed_by": actor,
+    })
+    return {
+        "ok": True,
+        "recorded": True,
+        "activated": False,
+        "idempotent": False,
+        "install_record_id": stored.get("install_record_id"),
+        "record_id": stored.get("record_id"),
+        "project_id": project_id,
+        "name": package,
+        "package": package,
+        "version": version,
+        "release_version": version,
+        "target_version": version,
+        "artifact_seq": seq,
+        "checksum": checksum,
+        "content_id": f"sha256:{checksum}",
+        "materials_id": base.get("materials_id"),
+        "materials_count": base.get("materials_count"),
+        "action": "install",
+        "result": "success",
+        "installed_by": actor,
+        "submitted_by": base.get("submitted_by"),
+        "validated_by": base.get("validated_by"),
+        "approved_by": base.get("approved_by"),
+        "installed_at": stored.get("installed_at"),
+        "note": "安装记录已创建，尚未替换运行态 domains/；请调用 activate 才会备份并落盘。",
+    }
+
+
+def _restore_backup_dir(domains_root: Path, package: str, backup_path: str | None) -> None:
+    if not backup_path:
+        return
+    backup = Path(str(backup_path))
+    if not backup.is_dir():
+        return
+    target = domains_root / package
+    try:
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(backup, target, symlinks=False)
+    except OSError:
+        pass
+
+
+def _activate_release_internal(
     directory: Path,
     project: dict,
     release: dict,
@@ -1452,19 +1910,25 @@ def _install_release_internal(
     action: str,
     from_version: str | None = None,
     allow_blocked: bool = False,
+    switch_global: bool = False,
+    require_install_record: bool = False,
+    source_directory: Path | None = None,
 ) -> dict:
+    """#689 activate：真正备份旧版 → installer.install 替换运行态 → L3/reload。"""
     from domains.installer import install
 
+    source_dir = Path(source_directory) if source_directory is not None else directory
     project_id = project["id"]
     package = str(release.get("domain") or project.get("package_name") or "").strip()
     version = str(release.get("version") or "").strip()
     seq = int(release.get("artifact_seq") or 0)
     checksum = str(release.get("checksum") or "")
-    actors = _artifact_actors(directory, seq)
-    # 先读当前安装版本（用于审计 / 回滚）
+    actors = _artifact_actors(source_dir, seq)
+    install_record = _find_successful_install_record(directory, version)
     entry = _domain_registry_entry(package) if package else None
     previous_installed = str((entry or {}).get("installed_release") or "") or None
     base_record = {
+        "record_type": "activate",
         "action": action,
         "project_id": project_id,
         "name": package,
@@ -1477,60 +1941,67 @@ def _install_release_internal(
         "checksum": checksum,
         "content_id": release.get("content_id") or (f"sha256:{checksum}" if checksum else None),
         "materials_id": release.get("materials_id"),
+        "install_record_id": (install_record or {}).get("install_record_id") or (install_record or {}).get("record_id"),
         "submitted_by": actors.get("submitted_by"),
         "validated_by": actors.get("validated_by"),
         "approved_by": actors.get("approved_by"),
         "installed_by": actor,
+        "activated_by": actor,
         "actor": actor,
-        "installed_at": _now(),
+        "activated_at": _now(),
         "backup_id": None,
     }
-    if not allow_blocked and (release.get("revoked") or release.get("deprecated")):
-        reason = release.get("revoked_reason") if release.get("revoked") else release.get("deprecated_reason")
-        detail = f"release {version} 已{'撤回' if release.get('revoked') else '弃用'}，不能新安装" + (f"（{reason}）" if reason else "")
-        failed = {**base_record, "result": "failed", "error": detail}
-        _write_install_record(directory, failed)
-        _timeline_append(directory, f"{action}.failed", actor=actor, detail={"version": version, "error": detail}, result="failed")
-        record_audit({**failed, "error": detail})
-        raise StoreError(409, detail, code="RELEASE_BLOCKED")
-    zip_path = directory / "artifacts" / str(seq) / "package.zip"
-    if not zip_path.is_file():
-        detail = f"release {version} 引用的 package.zip 不存在（artifact_seq={seq}），无法按 release 安装"
-        failed = {**base_record, "result": "failed", "error": detail}
-        _write_install_record(directory, failed)
-        _timeline_append(directory, f"{action}.failed", actor=actor, detail={"version": version, "error": detail}, result="failed")
-        record_audit({**failed, "error": detail})
-        raise StoreError(400, detail, code="ARTIFACT_MISSING")
+    if require_install_record and install_record is None:
+        raise StoreError(
+            409,
+            f"release {version} 尚未安装（缺少 install record）；请先 POST /api/domain-projects/{project_id}/releases/{version}/install",
+            code="INSTALL_REQUIRED",
+        )
     try:
-        import importlib
+        checked = _release_artifact_check(source_dir, project, release, allow_blocked=allow_blocked)
+    except StoreError as exc:
+        failed = {**base_record, "result": "failed", "error": exc.detail, "activated": False}
+        _write_activate_record(directory, failed)
+        _timeline_append(directory, f"{action}.failed", actor=actor, detail={"version": version, "error": exc.detail}, result="failed")
+        record_audit({**failed, "error": exc.detail})
+        raise
+    checksum = str(checked.get("actual_checksum") or checksum)
+    import importlib
 
-        main_mod = importlib.import_module("api.main")
-        domains_root = Path(main_mod.DOMAINS.settings.root).expanduser().resolve()
-        with tempfile.TemporaryDirectory(prefix="oa-install-") as tmp:
-            extracted = _safe_extract_zip(zip_path, Path(tmp) / "extract")
-            actual_checksum = _checksum_tree(extracted)
-            if checksum and actual_checksum != checksum:
-                raise StoreError(
-                    400,
-                    f"content_id 重算不一致：release 声明 {checksum}，实际 {actual_checksum}，拒绝安装",
-                    code="CHECKSUM_MISMATCH",
-                )
+    main_mod = importlib.import_module("api.main")
+    domains_root = Path(main_mod.DOMAINS.settings.root).expanduser().resolve()
+    backup_id = None
+    backup = None
+    installed_meta = domains_root / ".installed" / f"{package}.json"
+    previous_installed_meta = installed_meta.read_bytes() if installed_meta.is_file() else None
+
+    def _restore_installed_meta() -> None:
+        try:
+            if previous_installed_meta is None:
+                if installed_meta.exists():
+                    installed_meta.unlink()
+            else:
+                installed_meta.parent.mkdir(parents=True, exist_ok=True)
+                installed_meta.write_bytes(previous_installed_meta)
+        except OSError:
+            pass
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="oa-activate-") as tmp:
+            extracted = _safe_extract_zip(Path(checked["zip_path"]), Path(tmp) / "extract")
             result = install(
                 extracted,
                 root=domains_root,
                 name=package,
                 force=True,
-                # #686：回滚/更新按 release 恢复资料快照，不把当前运行态资料迁移进新版本
                 migrate_materials=False,
             )
-        checksum_after = str(result.get("checksum") or actual_checksum)
+        checksum_after = str(result.get("checksum") or checksum)
         backup = result.get("backup")
         backup_id = Path(str(backup)).name if backup else None
         installed_materials_id = result.get("materials_id") or release.get("materials_id")
         installed_materials_count = int(result.get("materials_count") or 0)
-        # 把项目归属 / 来源 / release 版本写进安装记录（#679 读取面用）。
         try:
-            installed_meta = domains_root / ".installed" / f"{package}.json"
             installed_record = _read_json(installed_meta, {})
             if isinstance(installed_record, dict):
                 installed_record.update({
@@ -1547,19 +2018,51 @@ def _install_release_internal(
                 _write_json(installed_meta, installed_record)
         except OSError:
             pass
-        # 若当前正在跑同名领域，安装后重载运行态（先构建后提交；失败旧领域仍可用）。
-        reload_error = None
+        current_name = main_mod.DOMAINS.current().name
         activated = False
-        if main_mod.DOMAINS.current().name == package:
-            try:
+        reload_error = None
+        try:
+            if switch_global:
+                if current_name == package:
+                    main_mod.DOMAINS.reload()
+                else:
+                    main_mod.DOMAINS.activate(package)
+                activated = True
+            elif current_name == package:
                 main_mod.DOMAINS.reload()
                 activated = True
-            except Exception as exc:  # noqa: BLE001
-                reload_error = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:  # noqa: BLE001
+            reload_error = f"{type(exc).__name__}: {exc}"
+        if reload_error:
+            # 恢复旧运行副本并尽量重新加载旧版；旧领域继续服务。
+            _restore_backup_dir(domains_root, package, str(backup) if backup else None)
+            _restore_installed_meta()
+            try:
+                if main_mod.DOMAINS.current().name == package:
+                    main_mod.DOMAINS.reload()
+            except Exception:  # noqa: BLE001
+                pass
+            failed = {
+                **base_record,
+                "checksum": checksum_after,
+                "backup_id": backup_id,
+                "backup_path": backup,
+                "result": "failed",
+                "error": reload_error,
+                "activated": False,
+            }
+            _write_activate_record(directory, failed)
+            _timeline_append(directory, f"{action}.failed", actor=actor, detail={
+                "version": version, "error": reload_error, "backup_id": backup_id,
+            }, result="failed")
+            record_audit({
+                **failed,
+                "action": f"{action}.failed",
+                "result": "failed",
+            })
+            raise StoreError(400, f"激活失败（旧领域继续服务）：{reload_error}", code="ACTIVATE_FAILED") from None
         mcp_sync = _mcp_sync_for(package)
         health = _health_for(package, checksum_after)
-        if reload_error:
-            health["reload_error"] = reload_error
         record = {
             **base_record,
             "checksum": checksum_after,
@@ -1568,42 +2071,44 @@ def _install_release_internal(
             "backup_path": backup,
             "materials_id": installed_materials_id,
             "materials_count": installed_materials_count,
-            "result": "success" if not reload_error else "success",
+            "result": "success",
             "activated": activated,
-            "reload_error": reload_error,
             "health": health,
             "mcp_sync": mcp_sync,
             "installed_version": version,
         }
-        stored = _write_install_record(directory, record)
+        stored = _write_activate_record(directory, record)
         _registry_set_installed(package, version, project_id)
         project["package_name"] = package
         project["installed_version"] = version
-        # installed 与 active 分开：仅在当前全局激活的是该领域时标 active。
-        current_name = main_mod.DOMAINS.current().name
-        if action == "rollback":
-            project["status"] = "active" if current_name == package else "rolled_back"
+        project["activated_version"] = version
+        current_after = main_mod.DOMAINS.current().name
+        if action == "rollback" and current_after != package:
+            project["status"] = "rolled_back"
         else:
-            project["status"] = "active" if current_name == package else "installed"
+            project["status"] = "active" if current_after == package else "installed"
         _save_project(directory, project)
         _timeline_append(directory, f"{action}.succeeded", actor=actor, detail={
             "version": version, "checksum": checksum_after, "backup_id": backup_id,
             "materials_id": installed_materials_id, "materials_count": installed_materials_count,
+            "activated": activated,
         })
         record_audit({
-            "action": f"{action}.{record['result']}",
+            "action": f"activate.success" if action == "activate" else f"{action}.succeeded",
             "project_id": project_id, "actor": actor, "package": package,
             "version": version, "artifact_seq": seq, "checksum": checksum_after,
             "backup_id": backup_id, "from_version": record.get("from_version"),
+            "materials_id": installed_materials_id,
             "result": "success", "submitted_by": actors.get("submitted_by"),
             "validated_by": actors.get("validated_by"), "approved_by": actors.get("approved_by"),
             "installed_by": actor,
         })
         return {
             **stored,
-            **result,
             "ok": True,
             "installed": True,
+            "activated": activated,
+            "action": action,
             "release_version": version,
             "version": version,
             "target_version": version,
@@ -1611,37 +2116,169 @@ def _install_release_internal(
             "checksum": checksum_after,
             "content_id": f"sha256:{checksum_after}",
             "backup_id": backup_id,
+            "backup_path": backup,
             "materials_id": installed_materials_id,
             "materials_count": installed_materials_count,
             "health": health,
             "mcp_sync": mcp_sync,
             "mcp_synced": bool(mcp_sync.get("synced")),
             "mcp_error": mcp_sync.get("error"),
-            "activated": activated,
             "project_id": project_id,
             "record_id": stored.get("record_id"),
+            "activate_record_id": stored.get("activate_record_id"),
+            "install_record_id": (install_record or {}).get("install_record_id") or (install_record or {}).get("record_id"),
         }
-    except StoreError as exc:
-        failed = {**base_record, "result": "failed", "error": exc.detail}
-        _write_install_record(directory, failed)
-        _timeline_append(directory, f"{action}.failed", actor=actor, detail={"version": version, "error": exc.detail}, result="failed")
-        record_audit({**failed, "error": exc.detail})
+    except StoreError:
         raise
     except Exception as exc:  # noqa: BLE001
-        detail = f"安装失败（旧领域继续服务）：{type(exc).__name__}: {exc}"
-        failed = {**base_record, "result": "failed", "error": detail}
-        _write_install_record(directory, failed)
+        _restore_backup_dir(domains_root, package, str(backup) if backup else None)
+        _restore_installed_meta()
+        detail = f"激活失败（旧领域继续服务）：{type(exc).__name__}: {exc}"
+        failed = {**base_record, "result": "failed", "error": detail, "activated": False}
+        _write_activate_record(directory, failed)
         _timeline_append(directory, f"{action}.failed", actor=actor, detail={"version": version, "error": detail}, result="failed")
-        record_audit({**failed, "error": detail})
-        raise StoreError(400, detail, code="INSTALL_FAILED") from exc
+        record_audit({**failed, "action": f"{action}.failed", "error": detail})
+        raise StoreError(400, detail, code="ACTIVATE_FAILED") from exc
 
 
 def install_release(project_id: str, version: str, *, actor: str) -> dict:
     directory, project = _load_project(project_id)
     _, release = _get_release_file(directory, version)
-    return _install_release_internal(
-        directory, project, release, actor=actor, action="install",
+    return _record_install_internal(directory, project, release, actor=actor)
+
+
+def activate_release(project_id: str, version: str, *, actor: str) -> dict:
+    directory, project = _load_project(project_id)
+    _, release = _get_release_file(directory, version)
+    return _activate_release_internal(
+        directory, project, release, actor=actor, action="activate",
+        switch_global=True, require_install_record=True, allow_blocked=False,
     )
+
+
+def _backup_rollback(
+    name: str,
+    directory: Path,
+    project: dict,
+    version: str,
+    *,
+    actor: str,
+) -> dict:
+    """release 包体不可用时的兜底回滚：从 activate 记录的 backup 恢复。"""
+    records = list_activate_records(project["id"])
+    candidate = None
+    for item in records:
+        backup = item.get("backup_path")
+        if not backup or not Path(str(backup)).is_dir():
+            continue
+        if str(item.get("from_version") or "") == version:
+            candidate = item
+            break
+    if candidate is None:
+        for item in records:
+            backup = item.get("backup_path")
+            if backup and Path(str(backup)).is_dir():
+                candidate = item
+                break
+    if candidate is None:
+        raise StoreError(400, f"release {version} 的 package.zip 不可用，且没有可用 backup 可回滚", code="ARTIFACT_MISSING")
+    from domains.installer import unique_backup_path
+    import importlib
+
+    main_mod = importlib.import_module("api.main")
+    domains_root = Path(main_mod.DOMAINS.settings.root).expanduser().resolve()
+    target = domains_root / name
+    backup_root = domains_root.parent / "backups" / "domains"
+    new_backup = None
+    try:
+        if target.exists():
+            new_backup = unique_backup_path(backup_root, name)
+            os.replace(target, new_backup)
+        shutil.copytree(Path(str(candidate["backup_path"])), target, symlinks=False)
+    except OSError as exc:
+        # 恢复失败则尽量把当前目录放回
+        if new_backup and Path(new_backup).is_dir() and not target.exists():
+            try:
+                os.replace(new_backup, target)
+            except OSError:
+                pass
+        raise StoreError(400, f"使用 backup 回滚失败：{exc}", code="ROLLBACK_FAILED") from exc
+    current_name = main_mod.DOMAINS.current().name
+    activated = False
+    reload_error = None
+    try:
+        if current_name == name:
+            main_mod.DOMAINS.reload()
+            activated = True
+    except Exception as exc:  # noqa: BLE001
+        reload_error = f"{type(exc).__name__}: {exc}"
+    if reload_error:
+        raise StoreError(400, f"backup 回滚后重载失败（旧领域继续服务）：{reload_error}", code="ACTIVATE_FAILED")
+    backup_id = Path(str(new_backup)).name if new_backup else None
+    record = {
+        "record_type": "activate",
+        "action": "rollback",
+        "project_id": project["id"],
+        "name": name,
+        "package": name,
+        "version": version,
+        "release_version": version,
+        "target_version": version,
+        "from_version": candidate.get("version"),
+        "backup_id": backup_id,
+        "backup_path": str(new_backup) if new_backup else None,
+        "restored_from_backup": candidate.get("backup_path"),
+        "restored_from_backup_id": candidate.get("backup_id"),
+        "activated": activated,
+        "activated_by": actor,
+        "actor": actor,
+        "activated_at": _now(),
+        "result": "success",
+        "health": _health_for(name),
+        "mcp_sync": _mcp_sync_for(name),
+    }
+    stored = _write_activate_record(directory, record)
+    _registry_set_installed(name, version, project["id"])
+    project["installed_version"] = version
+    project["activated_version"] = version
+    project["status"] = "active" if current_name == name else "rolled_back"
+    _save_project(directory, project)
+    _timeline_append(directory, "rollback.succeeded", actor=actor, detail={
+        "version": version, "backup_id": backup_id, "restored_from_backup_id": candidate.get("backup_id"),
+    })
+    record_audit({
+        "action": "rollback.succeeded", "project_id": project["id"], "actor": actor,
+        "package": name, "version": version, "backup_id": backup_id,
+        "restored_from_backup_id": candidate.get("backup_id"), "result": "success",
+    })
+    return {
+        **stored,
+        "ok": True,
+        "installed": True,
+        "activated": activated,
+        "release_version": version,
+        "version": version,
+        "backup_id": backup_id,
+        "restored_from_backup_id": candidate.get("backup_id"),
+        "health": record["health"],
+        "mcp_sync": record["mcp_sync"],
+        "mcp_synced": bool((record["mcp_sync"] or {}).get("synced")),
+        "mcp_error": (record["mcp_sync"] or {}).get("error"),
+        "project_id": project["id"],
+        "activate_record_id": stored.get("activate_record_id"),
+    }
+
+
+def _legacy_project_for(name: str) -> tuple[Path, dict] | None:
+    """#690：认领后旧合成项目仍保留 legacy release，可继续读取 / 回滚。"""
+    entry = registry_entry(name) or {}
+    legacy_id = str(entry.get("legacy_owner_project_id") or _legacy_owner_id(name))
+    if legacy_id == str(entry.get("owner_project_id") or ""):
+        return None
+    try:
+        return _load_project(legacy_id)
+    except StoreError:
+        return None
 
 
 def domain_rollback(name: str, *, target_version: str | None, actor: str) -> dict:
@@ -1650,32 +2287,61 @@ def domain_rollback(name: str, *, target_version: str | None, actor: str) -> dic
         raise StoreError(404, f"没有找到领域包 {name!r} 对应的项目/release，无法回滚", code="PROJECT_NOT_FOUND")
     directory, project = found
     manifest = _load_releases_manifest(directory, name)
-    releases = manifest.get("releases") or []
-    if not releases:
+    releases = list(manifest.get("releases") or [])
+    legacy_releases: list[dict] = []
+    legacy = _legacy_project_for(name)
+    if legacy is not None:
+        legacy_manifest = _load_releases_manifest(legacy[0], name)
+        legacy_releases = [
+            item for item in (legacy_manifest.get("releases") or [])
+            if item.get("legacy") or str(item.get("version") or "").startswith("legacy-")
+        ]
+    if not releases and not legacy_releases:
         raise StoreError(400, f"领域包 {name!r} 没有可回滚的 release", code="NO_RELEASE")
+    ordered_releases = list(legacy_releases) + [
+        item for item in releases
+        if not any(str(item.get("version")) == str(old.get("version")) for old in legacy_releases)
+    ]
     entry = registry_entry(name) or {}
-    current = str(entry.get("installed_release") or entry.get("current_release") or "")
+    current = str(entry.get("installed_release") or project.get("activated_version") or entry.get("current_release") or "")
     if target_version:
         version = str(target_version).strip()
     else:
-        # P0：上一 release（按发布顺序中当前版本的前一项）
         version = ""
-        for idx, item in enumerate(releases):
+        for idx, item in enumerate(ordered_releases):
             if str(item.get("version")) == current:
                 if idx > 0:
-                    version = str(releases[idx - 1].get("version"))
+                    version = str(ordered_releases[idx - 1].get("version"))
                 break
-        if not version and len(releases) >= 2:
-            version = str(releases[-2].get("version"))
+        if not version and len(ordered_releases) >= 2:
+            version = str(ordered_releases[-2].get("version"))
     if not version:
         raise StoreError(400, "没有上一版本可回滚（当前已是首个 release）", code="NO_PREVIOUS_RELEASE")
     if version == current:
         raise StoreError(400, f"当前已安装 release {version}，无需回滚", code="SAME_VERSION")
-    _, release = _get_release_file(directory, version)
-    # 回滚允许目标版本即使已被 deprecate/revoke（已安装版本可回滚）
-    return _install_release_internal(
-        directory, project, release, actor=actor, action="rollback",
-        from_version=current or None, allow_blocked=True,
+    release_dir = directory
+    release_file: dict | None = None
+    try:
+        _, release_file = _get_release_file(directory, version)
+    except StoreError:
+        legacy = _legacy_project_for(name)
+        if legacy is not None:
+            legacy_dir, _ = legacy
+            try:
+                _, release_file = _get_release_file(legacy_dir, version)
+                release_dir = legacy_dir
+            except StoreError:
+                release_file = None
+        if release_file is None:
+            raise
+    zip_path = release_dir / "artifacts" / str(release_file.get("artifact_seq") or 0) / "package.zip"
+    if not zip_path.is_file():
+        return _backup_rollback(name, directory, project, version, actor=actor)
+    # 回滚优先按 release 重新 activate；允许目标版本即使已被 deprecate/revoke
+    return _activate_release_internal(
+        directory, project, release_file, actor=actor, action="rollback",
+        from_version=current or None, allow_blocked=True, switch_global=False,
+        require_install_record=False, source_directory=release_dir if release_dir != directory else None,
     )
 
 
@@ -1700,10 +2366,10 @@ def domain_update(name: str, payload: dict, *, actor: str) -> dict:
     release_package = str(release.get("domain") or project.get("package_name") or "")
     if release_package and release_package != name:
         raise StoreError(400, f"release {version} 属于领域包 {release_package!r}，与目标 {name!r} 不一致")
-    return _install_release_internal(
+    return _activate_release_internal(
         directory, project, release, actor=actor, action="update",
+        allow_blocked=False, switch_global=False, require_install_record=False,
     )
-
 
 def domain_uninstall(name: str, *, confirm: str, actor: str) -> dict:
     from domains.installer import uninstall
@@ -1741,14 +2407,17 @@ def domain_uninstall(name: str, *, confirm: str, actor: str) -> dict:
     }
     if found:
         directory, project = found
-        _write_install_record(directory, record)
+        record["record_type"] = "activate"
+        record["activated_at"] = record.get("installed_at")
+        _write_activate_record(directory, record)
         if project.get("status") != "archived":
             project["status"] = "approved" if project.get("approved_artifact_seq") else project.get("status")
         project["installed_version"] = None
+        project["activated_version"] = None
         _save_project(directory, project)
         _timeline_append(directory, "uninstall.succeeded", actor=actor, detail={"backup_id": backup_id})
     else:
-        record["record_id"] = f"inst_{uuid.uuid4().hex[:10]}"
+        record["record_id"] = f"act_{uuid.uuid4().hex[:10]}"
     _registry_set_installed(name, None)
     record_audit({**record, "action": "uninstall.success"})
     return {
@@ -2086,7 +2755,10 @@ def convert_source(project_id: str, *, actor: str) -> dict:
 
 __all__ = [
     "StoreError",
+    "activate_release",
     "archive_project",
+    "claim_package",
+    "claimable_projects",
     "convert_source",
     "create_project",
     "create_release",
@@ -2098,6 +2770,9 @@ __all__ = [
     "from_imported",
     "get_project",
     "install_release",
+    "is_legacy_owner",
+    "legacy_claim_state",
+    "list_activate_records",
     "list_artifacts",
     "list_audit",
     "list_install_records",

@@ -155,14 +155,30 @@ def test_project_install_release_rollback_update_lifecycle(isolated_api):
     conflict = client.post(f"/api/domain-projects/{pid}/releases", json={"version": "1.0.0", "artifact_seq": seq})
     assert conflict.status_code == 409
 
+    # #689：install 只记账，不动 domains/ 与 backup/health/mcp_sync
     installed = client.post(f"/api/domain-projects/{pid}/releases/1.0.0/install")
     assert installed.status_code == 200, installed.text
     result = installed.json()
-    assert result["installed"] is True and result["release_version"] == "1.0.0"
+    assert result["recorded"] is True and result["activated"] is False
+    assert result["release_version"] == "1.0.0" and result["install_record_id"]
+    assert "backup_id" not in result and "health" not in result and "mcp_sync" not in result
     assert result["checksum"] and result["content_id"].startswith("sha256:")
-    assert "health" in result and "mcp_sync" in result
     assert result["submitted_by"] == "local-admin" and result["installed_by"] == "local-admin"
     assert result["validated_by"] == "local-admin" and result["approved_by"] == "local-admin"
+    assert "demo_center" not in client.get("/api/domains").json()["installed"]
+    assert not (isolated_api.root / "demo_center").exists()
+    # 同 release 重复 install 幂等返回同一 install_record_id
+    again = client.post(f"/api/domain-projects/{pid}/releases/1.0.0/install")
+    assert again.status_code == 200
+    assert again.json()["idempotent"] is True
+    assert again.json()["install_record_id"] == result["install_record_id"]
+
+    activated = client.post(f"/api/domain-projects/{pid}/releases/1.0.0/activate")
+    assert activated.status_code == 200, activated.text
+    act = activated.json()
+    assert act["release_version"] == "1.0.0" and "backup_id" in act
+    assert "health" in act and "mcp_sync" in act
+    assert act["activate_record_id"]
     assert "demo_center" in client.get("/api/domains").json()["installed"]
     assert client.get("/api/domains/demo_center").json()["identity"]["owner_project_id"] == pid
     packages = client.get("/api/packages").json()["packages"]
@@ -171,9 +187,13 @@ def test_project_install_release_rollback_update_lifecycle(isolated_api):
 
     # 1.1.0 上传 → 安装 → 回滚上一 release 1.0.0（不依赖 backup，package.zip 仍在）
     _release_pipeline(client, pid, _zip_package("demo_center", "1.1.0", marker="v2"), "1.1.0")
-    upd = client.post("/api/domain-projects/{}/releases/1.1.0/install".format(pid))
+    rec11 = client.post("/api/domain-projects/{}/releases/1.1.0/install".format(pid))
+    assert rec11.status_code == 200, rec11.text
+    assert "backup_id" not in rec11.json()
+    upd = client.post("/api/domain-projects/{}/releases/1.1.0/activate".format(pid))
     assert upd.status_code == 200, upd.text
     assert upd.json()["release_version"] == "1.1.0"
+    assert upd.json()["backup_id"]
     rolled = client.post("/api/domains/demo_center/rollback", json={})
     assert rolled.status_code == 200, rolled.text
     assert rolled.json()["release_version"] == "1.0.0"
@@ -214,7 +234,8 @@ def test_project_install_release_rollback_update_lifecycle(isolated_api):
     for field in ("submitted_by", "validated_by", "approved_by", "installed_by", "version", "checksum"):
         assert field in records[0]
 
-    # 当前生效领域禁止直接卸载；切走后可卸载且先备份
+    # 当前生效领域禁止直接卸载；先切回 agent_task 再验证
+    assert client.post("/api/domains/agent_task/activate").status_code == 200
     active_uninstall = client.delete("/api/domains/agent_task", params={"confirm": "agent_task"})
     assert active_uninstall.status_code == 409
     uninstalled = client.delete("/api/domains/demo_center", params={"confirm": "demo_center"})
@@ -278,6 +299,8 @@ def test_validation_fix_conflicts_and_failure_keeps_old_domain(isolated_api):
     _release_pipeline(client, good["id"], _zip_package("safe_pkg", "0.1.0"), "1.0.0")
     ok = client.post(f"/api/domain-projects/{good['id']}/releases/1.0.0/install")
     assert ok.status_code == 200
+    ok_act = client.post(f"/api/domain-projects/{good['id']}/releases/1.0.0/activate")
+    assert ok_act.status_code == 200, ok_act.text
     release_file = isolated_api.root.parent  # placeholder
     proj_dir = Path(store.projects_root()) / good["id"]
     rel_path = proj_dir / "releases" / "1.0.0.json"
@@ -532,6 +555,7 @@ def test_update_accepts_uploaded_artifact_and_rejects_version_only(isolated_api)
     pid = project["id"]
     _release_pipeline(client, pid, _zip_package("upd_pkg", "0.1.0"), "1.0.0")
     assert client.post(f"/api/domain-projects/{pid}/releases/1.0.0/install").status_code == 200
+    assert client.post(f"/api/domain-projects/{pid}/releases/1.0.0/activate").status_code == 200
 
     # 只传新版本号（无 release / 无 artifact）拒绝
     only_version = client.post("/api/domains/upd_pkg/update", json={"version": "9.0.0"})

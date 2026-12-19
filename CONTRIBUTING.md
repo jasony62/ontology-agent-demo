@@ -18,7 +18,7 @@
 ├── advice/              # 本体改进建议（框架级：store / diff / preflight / context）
 ├── cq/                  # CQ 子系统（框架级：题集 / 训练 / 回归 / 审计）
 ├── materials/           # 资料管理（框架级：store / transfer 双轨转换与台账）
-├── api/                 # FastAPI REST 服务（api/main.py，179 个端点）
+├── api/                 # FastAPI REST 服务（api/main.py，185 个端点）
 ├── mcp/                 # MCP Server（/mcp/ontology：领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；/mcp/cq：CQ 18；合计 58）
 │   ├── mcp_server.py    #   通用出口 + 领域工具
 │   ├── advice_tools.py  #   建议工具（框架级）

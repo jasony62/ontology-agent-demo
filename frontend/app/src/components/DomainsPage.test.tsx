@@ -122,6 +122,13 @@ const DOMAIN_DETAIL = {
     checksum: 'abc', artifact_seq: 1, package_zip_exists: true,
   }],
   guide: { display_name: '智能体任务编排' },
+  materials: {
+    materials_id: 'sha256:m1', runtime_materials_id: 'sha256:m1', release_materials_id: 'sha256:m1',
+    release_version: '1.0.0', count: 1,
+    files: [{ material_id: 'mat_0001', filename: '制度.docx', format: 'docx', sha256: 'a'.repeat(64), tags: ['制度'], convert_status: 'converted' }],
+    source_project_id: 'proj_1', solidified: false, runtime_only: true,
+    note: '运行态后续新增资料不会自动改变已发布 release 的 materials_id；需重新生成 release 才能固化。',
+  },
   audit: [{ id: 'aud_1', timestamp: '2026-12-17T00:00:00+00:00', action: 'install.success', actor: 'local-admin', result: 'success' }],
 };
 
@@ -161,9 +168,13 @@ describe('领域包中心页面（#679–#685）', () => {
     await flush();
     expect(fetchMock.mock.calls.some((call) => String(call[0]).endsWith('/api/domains/agent_task'))).toBe(true);
     const drawer = container!.querySelector<HTMLElement>('.domain-drawer')!;
-    for (const title of ['身份', '健康', '内容', '版本历史', 'Guide 预览', '审计', '操作']) {
+    for (const title of ['身份', '健康', '内容', '版本历史', '资料', 'Guide 预览', '审计', '操作']) {
       expect(drawer.textContent).toContain(title);
     }
+    // #686：领域包详情资料区展示 materials_id / 文件数 / 来源项目 / 固化状态（runtime-only 标记）
+    expect(drawer.textContent).toContain('sha256:m1');
+    expect(drawer.textContent).toContain('runtime-only');
+    expect(drawer.textContent).toContain('mat_0001');
     expect(drawer.textContent).toContain('P1 生命周期已启用');
     const exportLink = drawer.querySelector<HTMLAnchorElement>('a[download]')!;
     expect(exportLink.getAttribute('href')).toBe('/api/domains/agent_task/export');
@@ -288,6 +299,14 @@ describe('领域包中心页面（#679–#685）', () => {
     const create = [...table.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.includes('以此为起点创建领域包项目'))!;
     await act(async () => { create.click(); });
+    await flush();
+    // #686：先打开可选资料快照弹窗，再确认创建项目
+    const modal = container!.querySelector<HTMLElement>('[aria-label="从导入本体创建领域包项目"]')!;
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).toContain('资料快照文件（可选');
+    const confirm = [...modal.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '创建项目')!;
+    await act(async () => { confirm.click(); });
     await flush();
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/domain-projects/from-imported/ws_1'))).toBe(true);
     expect(window.location.hash).toContain('#/domains/projects?project=proj_new');
@@ -438,4 +457,169 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(urls.some((u) => u.includes('/api/domain-projects proj') || (u.includes('/api/domain-projects') && u.endsWith('POST')))).toBe(true);
     expect(urls.some((u) => u.includes('/releases/1.0.0/install') && u.endsWith('POST'))).toBe(true);
   });
+
+  it('#686 新建项目向导可选择上传资料 / 从当前领域引用，项目详情「资料」Tab 支持正文 / 上传 / 引用 / Brief 引用 / 证据跳转', async () => {
+    const material = {
+      material_id: 'mat_0001', file_id: 'mat_0001', filename: '制度.docx', format: 'docx', ext: 'docx',
+      track: 'convert', sha256: 'a'.repeat(64), size: 100, convert_status: 'converted', chars: 20,
+      tags: ['制度'], referenced_by: [], origin: { kind: 'domain', domain: 'agent_task', source_material_id: 'mat_0001' },
+      snapshot_path: 'input/materials/raw/mat_0001.docx',
+    };
+    const projectSummary = {
+      id: 'proj_mat', name: '资料项目', status: 'approved', archived: false, dev_agent: '',
+      package_name: 'mat_pkg', source_kind: 'managed', updated_at: '2026-12-18T02:00:00+00:00',
+      pending_human: false, artifact_seq: 1, current_artifact_seq: 1, approved_artifact_seq: 1,
+      installed_version: null,
+    };
+    const evidence = [{
+      kind: 'material', material_id: 'mat_0001', sha256: 'a'.repeat(64),
+      locator: '第 1 段', quote: '原文摘录',
+    }];
+    const projectDetail = {
+      ...projectSummary,
+      brief: {
+        goal: '资料驱动', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '',
+        acceptance: [], materials: ['mat_0001'], materials_policy: { require_citations: true, allow_supplement: false },
+      },
+      task_packet: null,
+      artifacts: [],
+      validation: null,
+      reviews: [{
+        review_id: 'rev_1', artifact_seq: 1, decision: 'approve', comment: '证据齐全',
+        evidence, reviewed_by: 'local-admin', created_at: '2026-12-18T02:00:00+00:00',
+      }],
+      releases: [],
+      timeline: [],
+      install_records: [],
+      tokens: [],
+      source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+      materials: {
+        project_id: 'proj_mat', count: 1, total: 1, materials_id: 'sha256:m1', materials: [material],
+      },
+    };
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [projectSummary], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_mat'), reply: () => projectDetail },
+      {
+        match: (url) => url.includes('/api/domain-projects/proj_mat/materials/mat_0001/content'),
+        reply: () => ({
+          project_id: 'proj_mat', material_id: 'mat_0001', file_id: 'mat_0001', format: 'docx',
+          track: 'convert', convert_status: 'converted', chars: 6, source: 'md',
+          content: '制度正文内容', material,
+        }),
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_mat') && init?.method === 'PATCH',
+        reply: () => projectDetail,
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_mat/materials') && init?.method === 'POST',
+        reply: () => ({ project_id: 'proj_mat', material, duplicate: false, materials_id: 'sha256:m1' }),
+      },
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      {
+        match: (url) => url.endsWith('/api/domains/current/materials'),
+        reply: () => ({
+          domain: 'agent_task', epoch: 'e1', count: 2, total: 2,
+          materials: [
+            { ...material, file_id: 'mat_0001', filename: '制度.docx' },
+            { ...material, file_id: 'mat_0002', filename: '术语.txt', format: 'txt', tags: [] },
+          ],
+        }),
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_mat/materials/from-domain') && init?.method === 'POST',
+        reply: () => ({
+          project_id: 'proj_mat', domain: 'agent_task', count: 1,
+          copied: [{ ...material, material_id: 'mat_0002', file_id: 'mat_0002', filename: '术语.txt' }],
+          materials_id: 'sha256:m2',
+        }),
+      },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_mat/reviews') && init?.method === 'POST',
+        reply: () => ({
+          review_id: 'rev_2', artifact_seq: 1, decision: 'approve', comment: '',
+          evidence, reviewed_by: 'local-admin', created_at: '2026-12-18T02:00:00+00:00',
+        }),
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_mat' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(drawer).toBeTruthy();
+    // 人工审核区显示证据并可跳到项目资料正文
+    const jump = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '查看资料正文')!;
+    expect(jump).toBeTruthy();
+    await act(async () => { jump.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
+    expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
+
+    // 资料 Tab：清单 / 来源 / Brief 引用 / 正文
+    const materialsTab = [...drawer.querySelectorAll<HTMLButtonElement>('.domain-drawer-tabs button')]
+      .find((b) => b.textContent?.includes('资料（1）'))!;
+    expect(materialsTab.getAttribute('aria-selected')).toBe('true');
+    expect(drawer.textContent).toContain('sha256:m1');
+    expect(drawer.textContent).toContain('当前领域 agent_task / mat_0001');
+    expect(drawer.textContent).toContain('Brief 引用：mat_0001');
+
+    // 移出 / 加入 Brief 引用 → PATCH brief.materials
+    const toggleRef = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '移出 Brief 引用')!;
+    await act(async () => { toggleRef.click(); });
+    await flush();
+    const patchCall = fetchMock.mock.calls.find((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH')!;
+    expect(JSON.parse(String((patchCall[1] as RequestInit).body))).toMatchObject({ brief: { materials: [] } });
+
+    // 上传资料
+    const fileInput = drawer.querySelector<HTMLInputElement>('.domain-project-materials input[type="file"]')!;
+    const file = new File(['hello'], '新资料.txt', { type: 'text/plain' });
+    await act(async () => {
+      Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const uploadBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '上传资料')!;
+    await act(async () => { uploadBtn.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST'
+      && String(call[0]).endsWith('/api/domain-projects/proj_mat/materials'))).toBe(true);
+
+    // 从当前领域引用
+    const fromDomainBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '从当前领域引用')!;
+    await act(async () => { fromDomainBtn.click(); });
+    await flush();
+    const checkbox = drawer.querySelector<HTMLInputElement>('.domain-domain-materials input[type="checkbox"]')!;
+    await act(async () => { checkbox.click(); });
+    const copyBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.includes('引用所选资料（1）'))!;
+    await act(async () => { copyBtn.click(); });
+    await flush();
+    expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST'
+      && String(call[0]).endsWith('/api/domain-projects/proj_mat/materials/from-domain'))).toBe(true);
+  });
+
+  it('#686 新建项目向导提供「暂不添加 / 上传资料 / 从当前领域引用」三种资料方式', async () => {
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [], count: 0 }) },
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      { match: (url) => url.endsWith('/api/domains/current/materials'), reply: () => ({ domain: 'agent_task', epoch: 'e', count: 0, total: 0, materials: [] }) },
+    ]);
+    await render({ active: 'domains-projects' });
+    const newBtn = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '新建项目')!;
+    await act(async () => { newBtn.click(); });
+    const modal = container!.querySelector<HTMLElement>('[aria-label="新建领域包项目"]')!;
+    const mode = modal.querySelector<HTMLSelectElement>('select[aria-label="项目资料方式"]')!;
+    expect([...mode.options].map((o) => o.textContent)).toEqual(['暂不添加资料', '上传资料（可多选）', '从当前领域引用只读快照']);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+      setter.call(mode, 'upload');
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(modal.querySelector<HTMLInputElement>('input[type="file"][multiple]')).toBeTruthy();
+  });
 });
+

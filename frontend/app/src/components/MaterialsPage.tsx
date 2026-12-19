@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import { api, ApiError } from '../api/client';
 import { formatLocalTime, formatRelativeTime } from '../lib/time';
 import type {
+  DomainProjectSummary,
   MaterialItem,
   MaterialReadResponse,
   MaterialSearchResponse,
@@ -173,6 +174,14 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
   const [uploadOpen, setUploadOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadDialogRef = useDialogA11y(() => setUploadOpen(false), uploadOpen);
+  // #686：引用到建域项目（复制只读快照到 DomainProject.input/materials）
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [referenceProjects, setReferenceProjects] = useState<DomainProjectSummary[]>([]);
+  const [referenceLoading, setReferenceLoading] = useState(false);
+  const [referenceError, setReferenceError] = useState('');
+  const [referenceProjectId, setReferenceProjectId] = useState('');
+  const [referencing, setReferencing] = useState(false);
+  const referenceDialogRef = useDialogA11y(() => setReferenceOpen(false), referenceOpen);
 
   const [busyAction, setBusyAction] = useState<'' | 'delete' | 'tags' | 'convert'>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -525,6 +534,49 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
     }
   };
 
+  const openReferenceModal = async () => {
+    if (!selectedId) return;
+    setReferenceOpen(true);
+    setReferenceLoading(true);
+    setReferenceError('');
+    try {
+      const data = await api.domainProjects(true);
+      const projects = (data.projects || []).filter((item) => !item.archived);
+      setReferenceProjects(projects);
+      setReferenceProjectId((current) => current || projects[0]?.id || '');
+    } catch (err) {
+      setReferenceProjects([]);
+      setReferenceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReferenceLoading(false);
+    }
+  };
+
+  const handleReferenceToProject = async () => {
+    const sourceDomain = domain || domainId || '';
+    if (!selectedId || !referenceProjectId) return;
+    if (!sourceDomain) {
+      setReferenceError('当前资料没有可识别的来源领域，无法复制快照。');
+      return;
+    }
+    setReferencing(true);
+    setReferenceError('');
+    try {
+      const res = await api.copyProjectMaterialsFromDomain(referenceProjectId, sourceDomain, [selectedId]);
+      const copiedId = res.copied[0]?.material_id || '';
+      const projectName = referenceProjects.find((item) => item.id === referenceProjectId)?.name || referenceProjectId;
+      setFeedback({
+        kind: 'ok',
+        text: `已引用到建域项目「${projectName}」：${selectedId}${copiedId ? ` → ${copiedId}（只读快照）` : ''}`,
+      });
+      setReferenceOpen(false);
+    } catch (err) {
+      setReferenceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReferencing(false);
+    }
+  };
+
   const track = active?.track || content?.track || '';
   const isMarkdown = track === 'convert'
     || active?.format === 'md'
@@ -862,6 +914,16 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
                   )}
                 </div>
                 <div className="materials-detail-actions">
+                  {selectedId && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() => void openReferenceModal()}
+                    >
+                      引用到建域项目
+                    </button>
+                  )}
                   {active?.track === 'convert' && (
                     <button
                       type="button"
@@ -1049,6 +1111,79 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
           )}
         </section>
       </div>
+      )}
+
+      {referenceOpen && (
+        <div className="modal-backdrop" onClick={() => setReferenceOpen(false)}>
+          <div
+            className="modal materials-upload-modal materials-reference-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="引用到建域项目"
+            tabIndex={-1}
+            ref={referenceDialogRef}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="modal-head">
+              <h3>引用到建域项目</h3>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="关闭引用弹窗"
+                onClick={() => setReferenceOpen(false)}
+              >
+                ×
+              </button>
+            </header>
+            <div className="materials-upload">
+              <p className="materials-muted">
+                将 <code>{selectedId}</code> 复制为项目 <code>input/materials/</code> 的只读快照（源资料后续删除不影响项目）；
+                智能体只能只读项目资料，上传 / 删除仅人工。
+              </p>
+              {referenceLoading && <p className="materials-muted">正在读取建域项目…</p>}
+              {referenceError && <div className="materials-error" role="alert">{referenceError}</div>}
+              {!referenceLoading && referenceProjects.length === 0 && !referenceError && (
+                <p className="materials-empty">
+                  还没有可用的建域项目；请先到 <a href="#/domains/projects">领域 › 开发中</a> 新建项目。
+                </p>
+              )}
+              {referenceProjects.length > 0 && (
+                <label className="field">
+                  <span className="field-label">目标建域项目</span>
+                  <select
+                    aria-label="目标建域项目"
+                    value={referenceProjectId}
+                    onChange={(event) => setReferenceProjectId(event.target.value)}
+                  >
+                    {referenceProjects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}（{project.package_name || project.id}）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="materials-upload-actions">
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={referencing || !referenceProjectId || referenceLoading}
+                  onClick={() => void handleReferenceToProject()}
+                >
+                  {referencing ? '引用中…' : '确认引用（复制快照）'}
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  disabled={referencing}
+                  onClick={() => setReferenceOpen(false)}
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {uploadOpen && (

@@ -398,6 +398,7 @@ def install(
     name: str | None = None,
     force: bool = False,
     backup_dir: str | os.PathLike | None = None,
+    migrate_materials: bool = True,
 ) -> dict:
     """把 src 安装到 root/<name>，返回安装结果（可直接 JSON 序列化）。"""
     src_path = Path(src).expanduser().resolve()
@@ -440,6 +441,16 @@ def install(
                 for d in rules_manifest["diffs"]
             ) or rules_manifest.get("error") or "未知差异"
             raise InstallError(f"规则清单与规则文件不一致，拒绝安装：{detail}")
+        # 2.6) #686：首装 / 覆盖都校验包内 materials/ 台账完整性，并返回真实资料数
+        #      （不能只在「旧资料迁移」分支校验，首装 materials_count 必须 > 0）。
+        if (staging / "materials").is_dir():
+            from materials import store as materials_store
+
+            try:
+                info_materials = materials_store.validate_integrity(staging)
+                materials_count = int(info_materials.get("materials") or 0)
+            except materials_store.MaterialError as exc:
+                raise InstallError(f"资料台账完整性校验失败，拒绝安装：{exc}") from exc
         # 3) 兜底清一遍字节码：_probe_import 已禁用写 pyc，但"安装产物里没有
         #    __pycache__"是安装器的对外承诺，不该只靠上游一处小心翼翼来维持
         for cache in staging.rglob("__pycache__"):
@@ -451,7 +462,8 @@ def install(
             # 迁移后校验 registry 完整性，失败中止安装且旧 target 一字不动。
             target_materials = target / "materials"
             staging_materials = staging / "materials"
-            if target_materials.is_dir() and not staging_materials.exists():
+            if (migrate_materials and target_materials.is_dir()
+                    and not staging_materials.exists()):
                 from materials import store as materials_store
 
                 try:
@@ -490,6 +502,14 @@ def install(
 
     # 3) 安装记录（#575：内容哈希排除 releases/、cq_ci/ 等运行期派生物）
     checksum = package_content_hash(target)
+    materials_id = None
+    if (target / "materials").is_dir():
+        try:
+            from materials import store as materials_store
+
+            materials_id = materials_store.materials_fingerprint(target)
+        except Exception:  # noqa: BLE001 —— 指纹是旁路，不阻断装机
+            materials_id = None
     record = {
         "name": pkg_name,
         "source": str(src_path),
@@ -506,6 +526,8 @@ def install(
         "capabilities": info.get("capabilities") or [],
         "display_name": info.get("display_name"),
         "guide_version": info.get("guide_version"),
+        "materials_id": materials_id,
+        "materials_count": materials_count,
         "last_validated_at": _utc_now(),
     }
     record_dir = root_path / ".installed"
@@ -533,9 +555,10 @@ def install(
         "rules_manifest": rules_manifest,
         # #619：G3/G4 素材状态与非阻断提示（缺素材只提示，不影响安装成功）。
         "gate_assets": gate_assets,
-        # #622：资料迁移回执（源包自带或首次安装时为 false / 0）。
+        # #622：资料迁移回执；#686：首装也校验台账并返回真实数量与指纹。
         "materials_migrated": materials_migrated,
         "materials_count": materials_count,
+        "materials_id": materials_id,
     }
 
 

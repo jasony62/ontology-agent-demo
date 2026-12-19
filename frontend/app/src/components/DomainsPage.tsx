@@ -13,7 +13,11 @@ import type {
   DomainSourceInfo,
   DomainValidation,
   InstalledDomainDetail,
+  MaterialItem,
   OntologyWorkspaceSummary,
+  ProjectMaterial,
+  ProjectMaterialContentResponse,
+  ReviewEvidence,
 } from '../api/client';
 import PageHeader from './PageHeader';
 import ViewTabs from './ViewTabs';
@@ -417,6 +421,43 @@ function InstalledTab({
                   )}
                 </section>
                 <section className="domain-detail-section">
+                  <h4>资料</h4>
+                  {detail.materials ? (
+                    <>
+                      <dl className="domain-kv">
+                        <dt>materials_id</dt><dd><code>{detail.materials.materials_id || '—'}</code></dd>
+                        <dt>release 固化</dt>
+                        <dd>
+                          <span className={`badge ${detail.materials.solidified ? 'domain-badge-ok' : detail.materials.runtime_only ? 'domain-badge-fix' : ''}`}>
+                            {detail.materials.solidified ? '已随 release 固化' : detail.materials.runtime_only ? 'runtime-only' : '无资料快照'}
+                          </span>
+                          {detail.materials.release_version ? ` · release ${detail.materials.release_version}` : ''}
+                        </dd>
+                        <dt>release materials_id</dt><dd><code>{detail.materials.release_materials_id || '—'}</code></dd>
+                        <dt>文件数</dt><dd>{detail.materials.count}</dd>
+                        <dt>来源项目</dt><dd>{detail.materials.source_project_id || '—'}</dd>
+                      </dl>
+                      {detail.materials.note && <p className="domain-muted">{detail.materials.note}</p>}
+                      {detail.materials.files.length > 0 && (
+                        <details>
+                          <summary>资料文件清单</summary>
+                          <ul className="domain-file-list">
+                            {detail.materials.files.map((file) => (
+                              <li key={file.material_id}>
+                                <code>{file.material_id}</code> {file.filename} · {file.format} · {file.convert_status}
+                                {file.sha256 ? ` · sha256 ${file.sha256.slice(0, 12)}…` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </>
+                  ) : (
+                    <p className="domain-muted">资料区未接入。</p>
+                  )}
+                </section>
+
+                <section className="domain-detail-section">
                   <h4>Guide 预览</h4>
                   {detail.guide ? (
                     <pre className="domain-code">{JSON.stringify(detail.guide, null, 2)}</pre>
@@ -596,6 +637,15 @@ function ProjectsTab({
   const [createDefaults, setCreateDefaults] = useState({ name: '', packageName: '', goal: '' });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
+  // #686：新建项目向导允许选择「不上传 / 上传资料 / 从当前领域引用」
+  const [materialMode, setMaterialMode] = useState<'none' | 'upload' | 'domain'>('none');
+  const [createFiles, setCreateFiles] = useState<File[]>([]);
+  const [createTags, setCreateTags] = useState('');
+  const [createDomainName, setCreateDomainName] = useState('');
+  const [createDomainMaterials, setCreateDomainMaterials] = useState<MaterialItem[]>([]);
+  const [createDomainIds, setCreateDomainIds] = useState<string[]>([]);
+  const [createMaterialsError, setCreateMaterialsError] = useState('');
+  const [loadingCreateMaterials, setLoadingCreateMaterials] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -626,6 +676,36 @@ function ProjectsTab({
     void refresh();
   };
 
+  const openCreate = (defaults: { name: string; packageName: string; goal: string }) => {
+    setCreateDefaults(defaults);
+    setMaterialMode('none');
+    setCreateFiles([]);
+    setCreateTags('');
+    setCreateDomainIds([]);
+    setCreateDomainMaterials([]);
+    setCreateDomainName('');
+    setCreateMaterialsError('');
+    setCreateError('');
+    setCreateOpen(true);
+  };
+
+  const chooseCreateMaterialMode = async (mode: 'none' | 'upload' | 'domain') => {
+    setMaterialMode(mode);
+    setCreateMaterialsError('');
+    if (mode !== 'domain') return;
+    setLoadingCreateMaterials(true);
+    try {
+      const [domains, list] = await Promise.all([api.domains(), api.materialsList()]);
+      setCreateDomainName(domains.current || '');
+      setCreateDomainMaterials(list.materials || []);
+    } catch (e) {
+      setCreateDomainMaterials([]);
+      setCreateMaterialsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingCreateMaterials(false);
+    }
+  };
+
   const createProject = async () => {
     const name = createDefaults.name.trim();
     if (!name) {
@@ -640,6 +720,19 @@ function ProjectsTab({
         package_name: createDefaults.packageName.trim() || undefined,
         brief: { goal: createDefaults.goal.trim() },
       });
+      try {
+        if (materialMode === 'upload') {
+          for (const file of createFiles) {
+            await api.uploadProjectMaterial(created.id, file, createTags);
+          }
+        } else if (materialMode === 'domain' && createDomainIds.length > 0) {
+          if (!createDomainName) throw new Error('无法确定当前领域，未复制资料快照');
+          await api.copyProjectMaterialsFromDomain(created.id, createDomainName, createDomainIds);
+        }
+      } catch (materialErr) {
+        // 项目已创建；资料附带失败不应丢失项目，打开项目让用户重试资料。
+        setCreateError(`项目已创建，但资料添加失败：${materialErr instanceof Error ? materialErr.message : String(materialErr)}`);
+      }
       setCreateOpen(false);
       await refresh();
       openProject(created.id);
@@ -660,7 +753,7 @@ function ProjectsTab({
           <p className="domain-muted">Web 不做 IDE：这里给外部智能体项目上下文、任务包与项目级 AGENT_TOKEN，人工审核后进入安装闭环。</p>
         </div>
         <div className="domains-actions">
-          <button type="button" className="btn secondary" onClick={() => { setCreateDefaults({ name: '', packageName: '', goal: '' }); setCreateOpen(true); }}>
+          <button type="button" className="btn secondary" onClick={() => openCreate({ name: '', packageName: '', goal: '' })}>
             新建项目
           </button>
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
@@ -681,14 +774,8 @@ function ProjectsTab({
           <h4>还没有领域包项目</h4>
           <p className="domain-muted">从下面四个入口开始（P0 只做契约校验；T1–T6 gate 为 P1）：</p>
           <div className="domains-empty-actions">
-            <button type="button" className="btn" onClick={() => {
-              setCreateDefaults({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写 brief 并生成任务包' });
-              setCreateOpen(true);
-            }}>交给开发智能体</button>
-            <button type="button" className="btn" onClick={() => {
-              setCreateDefaults({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' });
-              setCreateOpen(true);
-            }}>从模板新建</button>
+            <button type="button" className="btn" onClick={() => openCreate({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写 brief 并生成任务包' })}>交给开发智能体</button>
+            <button type="button" className="btn" onClick={() => openCreate({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' })}>从模板新建</button>
             <button type="button" className="btn" onClick={onOpenInstall}>安装已有包</button>
             <button type="button" className="btn" onClick={() => (onOpenImport ? onOpenImport() : navigate('/domains/imported'))}>导入 OWL</button>
           </div>
@@ -738,6 +825,64 @@ function ProjectsTab({
                 <span>Brief 目标</span>
                 <textarea rows={3} value={createDefaults.goal} onChange={(e) => setCreateDefaults((p) => ({ ...p, goal: e.target.value }))} />
               </label>
+              <label className="field domain-field-wide">
+                <span>资料快照（可选）</span>
+                <select
+                  aria-label="项目资料方式"
+                  value={materialMode}
+                  onChange={(e) => void chooseCreateMaterialMode(e.target.value as 'none' | 'upload' | 'domain')}
+                >
+                  <option value="none">暂不添加资料</option>
+                  <option value="upload">上传资料（可多选）</option>
+                  <option value="domain">从当前领域引用只读快照</option>
+                </select>
+              </label>
+              {materialMode === 'upload' && (
+                <>
+                  <label className="field">
+                    <span>选择资料文件（可多选）</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                      onChange={(e) => setCreateFiles(Array.from(e.target.files || []))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>资料标签（逗号分隔）</span>
+                    <input value={createTags} onChange={(e) => setCreateTags(e.target.value)} placeholder="制度,术语" />
+                  </label>
+                </>
+              )}
+              {materialMode === 'domain' && (
+                <div className="domain-field-wide domain-copy-domain">
+                  <b>当前领域：{createDomainName || '—'}</b>
+                  {loadingCreateMaterials && <p className="domain-muted">正在读取当前领域资料…</p>}
+                  {createMaterialsError && <div className="domain-error-text" role="alert">{createMaterialsError}</div>}
+                  {!loadingCreateMaterials && createDomainMaterials.length === 0 && !createMaterialsError && (
+                    <p className="domain-muted">当前领域没有资料（导入本体 / 通用模式没有资料区）。</p>
+                  )}
+                  {createDomainMaterials.length > 0 && (
+                    <ul className="domain-domain-materials">
+                      {createDomainMaterials.map((item) => (
+                        <li key={item.file_id}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={createDomainIds.includes(item.file_id)}
+                              onChange={(e) => setCreateDomainIds((ids) => (
+                                e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
+                              ))}
+                            />
+                            {' '}
+                            <code>{item.file_id}</code> {item.filename} · {item.format}
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
             <div className="modal-actions">
               <button type="button" className="btn primary" onClick={() => void createProject()} disabled={creating}>{creating ? '创建中…' : '创建项目'}</button>
@@ -808,6 +953,25 @@ function ProjectDrawer({
   const [sourceCommit, setSourceCommit] = useState('');
   const [releaseReason, setReleaseReason] = useState('');
   const [snapshotOpen, setSnapshotOpen] = useState(false);
+  // #686：项目资料 Tab 与人工审核证据
+  const [drawerTab, setDrawerTab] = useState<'overview' | 'materials'>('overview');
+  const [selectedMaterialId, setSelectedMaterialId] = useState('');
+  const [materialContent, setMaterialContent] = useState<ProjectMaterialContentResponse | null>(null);
+  const [materialContentLoading, setMaterialContentLoading] = useState(false);
+  const [materialContentError, setMaterialContentError] = useState('');
+  const [materialRev, setMaterialRev] = useState(0);
+  const [materialFile, setMaterialFile] = useState<File | null>(null);
+  const [materialTags, setMaterialTags] = useState('');
+  const [copyDomainOpen, setCopyDomainOpen] = useState(false);
+  const [domainMaterials, setDomainMaterials] = useState<MaterialItem[]>([]);
+  const [domainMaterialIds, setDomainMaterialIds] = useState<string[]>([]);
+  const [domainMaterialsError, setDomainMaterialsError] = useState('');
+  const [currentDomainName, setCurrentDomainName] = useState('');
+  const [reviewEvidence, setReviewEvidence] = useState<ReviewEvidence[]>([]);
+  const [evMaterialId, setEvMaterialId] = useState('');
+  const [evLocator, setEvLocator] = useState('');
+  const [evQuote, setEvQuote] = useState('');
+  const [gatesResult, setGatesResult] = useState<Awaited<ReturnType<typeof api.projectGates>> | null>(null);
   const initialisedRef = useRef('');
 
   const refresh = useCallback(async () => {
@@ -848,6 +1012,26 @@ function ProjectDrawer({
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  useEffect(() => {
+    if (!selectedMaterialId) {
+      setMaterialContent(null);
+      setMaterialContentError('');
+      return;
+    }
+    let alive = true;
+    setMaterialContentLoading(true);
+    setMaterialContentError('');
+    api.projectMaterialContent(projectId, selectedMaterialId)
+      .then((data) => { if (alive) setMaterialContent(data); })
+      .catch((e) => {
+        if (!alive) return;
+        setMaterialContent(null);
+        setMaterialContentError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => { if (alive) setMaterialContentLoading(false); });
+    return () => { alive = false; };
+  }, [projectId, selectedMaterialId, materialRev]);
+
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(label);
     setNotice('');
@@ -882,6 +1066,162 @@ function ProjectDrawer({
     }));
   };
 
+  const uploadMaterial = async () => {
+    if (!materialFile) return;
+    const file = materialFile;
+    const tags = materialTags;
+    setBusy('上传资料');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.uploadProjectMaterial(projectId, file, tags);
+      setMaterialFile(null);
+      setMaterialTags('');
+      setDrawerTab('materials');
+      setSelectedMaterialId(res.material.material_id);
+      setMaterialRev((v) => v + 1);
+      setNotice(`上传资料完成：${res.material.material_id}`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`上传资料失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const deleteMaterial = async (materialId: string) => {
+    setBusy('删除资料');
+    setNotice('');
+    setError('');
+    try {
+      await api.deleteProjectMaterial(projectId, materialId);
+      if (selectedMaterialId === materialId) {
+        setSelectedMaterialId('');
+        setMaterialContent(null);
+      }
+      setMaterialRev((v) => v + 1);
+      setNotice(`删除资料完成：${materialId}`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`删除资料失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openCopyDomainMaterials = async () => {
+    setCopyDomainOpen(true);
+    setDomainMaterialsError('');
+    setDomainMaterials([]);
+    setDomainMaterialIds([]);
+    try {
+      const [domains, list] = await Promise.all([api.domains(), api.materialsList()]);
+      setCurrentDomainName(domains.current || '');
+      setDomainMaterials(list.materials || []);
+    } catch (e) {
+      setDomainMaterialsError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const copySelectedDomainMaterials = async () => {
+    if (!currentDomainName) {
+      setDomainMaterialsError('无法确定当前领域，不能复制资料快照。');
+      return;
+    }
+    if (domainMaterialIds.length === 0) {
+      setDomainMaterialsError('请选择至少一份资料。');
+      return;
+    }
+    setBusy('从当前领域引用资料');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.copyProjectMaterialsFromDomain(projectId, currentDomainName, domainMaterialIds);
+      setCopyDomainOpen(false);
+      setDomainMaterialIds([]);
+      setDrawerTab('materials');
+      const firstCopied = res.copied?.[0]?.material_id;
+      if (firstCopied) setSelectedMaterialId(firstCopied);
+      setMaterialRev((v) => v + 1);
+      setNotice(`从当前领域引用资料完成：${res.count ?? res.copied?.length ?? 0} 份`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setDomainMaterialsError(e instanceof Error ? e.message : String(e));
+      setError(`从当前领域引用资料失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const toggleBriefMaterial = async (materialId: string) => {
+    const currentRefs: string[] = [];
+    const brief = (detail?.brief || {}) as Record<string, unknown>;
+    for (const ref of (brief.materials as unknown[]) || []) {
+      const mid = typeof ref === 'string' ? ref : String((ref as Record<string, unknown>)?.material_id || '');
+      if (mid) currentRefs.push(mid);
+    }
+    const next = currentRefs.includes(materialId)
+      ? currentRefs.filter((id) => id !== materialId)
+      : [...currentRefs, materialId];
+    await run('更新 Brief 资料引用', () => api.updateDomainProject(projectId, {
+      brief: { materials: next },
+    }));
+  };
+
+  const jumpToMaterial = (materialId: string) => {
+    setDrawerTab('materials');
+    setSelectedMaterialId(materialId);
+    setMaterialRev((v) => v + 1);
+  };
+
+  const addReviewEvidence = () => {
+    const materials = (detail?.materials?.materials || []) as ProjectMaterial[];
+    const mid = evMaterialId || materials[0]?.material_id || '';
+    const material = materials.find((item) => item.material_id === mid);
+    if (!material) {
+      setError('请先选择项目资料');
+      return;
+    }
+    if (!evLocator.trim() || !evQuote.trim()) {
+      setError('证据格式要求 locator 与 quote 非空');
+      return;
+    }
+    setReviewEvidence((items) => [
+      ...items,
+      {
+        kind: 'material',
+        material_id: mid,
+        sha256: material.sha256 || '',
+        locator: evLocator.trim(),
+        quote: evQuote.trim(),
+      },
+    ]);
+    setEvMatLocatorReset();
+  };
+
+  const setEvMatLocatorReset = () => {
+    setEvLocator('');
+    setEvQuote('');
+  };
+
+  const loadGates = async () => {
+    setBusy('运行 P1 Gate');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.projectGates(projectId);
+      setGatesResult(res);
+      setNotice('P1 Gate 完成（T1/T4/T6 需人判断，输出 manual）');
+    } catch (e) {
+      setError(`运行 P1 Gate 失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const currentSeq = detail?.current_artifact_seq;
   const validation: DomainValidation | null = detail?.validation || null;
   const artifactReady = Boolean(currentSeq && validation?.artifact_seq === currentSeq && validation.ok);
@@ -890,6 +1230,20 @@ function ProjectDrawer({
   const source: DomainSourceInfo | undefined = detail?.source;
   const taskPacket = detail?.task_packet as Record<string, unknown> | null | undefined;
   const taskMarkdown = String(taskPacket?.markdown || '');
+  const projectMaterials = (detail?.materials?.materials || []) as ProjectMaterial[];
+  const projectMaterialsId = detail?.materials?.materials_id || null;
+  const briefMaterialIds: string[] = [];
+  {
+    const brief = (detail?.brief || {}) as Record<string, unknown>;
+    for (const ref of (brief.materials as unknown[]) || []) {
+      const mid = typeof ref === 'string' ? ref : String((ref as Record<string, unknown>)?.material_id || '');
+      if (mid) briefMaterialIds.push(mid);
+    }
+  }
+  const selectedMaterial = projectMaterials.find((item) => item.material_id === selectedMaterialId) || null;
+  const selectedMaterialForEvidence = evMaterialId || projectMaterials[0]?.material_id || '';
+  const briefPolicy = ((detail?.brief || {}) as Record<string, unknown>).materials_policy;
+  const policyObj = briefPolicy && typeof briefPolicy === 'object' ? briefPolicy as Record<string, unknown> : {};
 
   return (
     <div className="domain-drawer-backdrop" onClick={onClose}>
@@ -918,6 +1272,28 @@ function ProjectDrawer({
         {notice && <div className="domains-banner" role="status">{notice}</div>}
         {copied && <div className="domains-banner" role="status">{copied}</div>}
         {detail && (
+          <div className="domain-drawer-tabs" role="tablist" aria-label="项目详情视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === 'overview'}
+              className={`btn secondary${drawerTab === 'overview' ? ' active' : ''}`}
+              onClick={() => setDrawerTab('overview')}
+            >
+              项目详情
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === 'materials'}
+              className={`btn secondary${drawerTab === 'materials' ? ' active' : ''}`}
+              onClick={() => setDrawerTab('materials')}
+            >
+              资料（{projectMaterials.length}）
+            </button>
+          </div>
+        )}
+        {detail && drawerTab === 'overview' && (
           <div className="domain-drawer-body">
             <section className="domain-detail-section">
               <h4>Brief</h4>
@@ -1098,6 +1474,60 @@ function ProjectDrawer({
                 <span>审核意见</span>
                 <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见会进入下一轮要求" />
               </label>
+              <div className="domain-evidence-builder">
+                <b>资料证据（kind=material）</b>
+                {projectMaterials.length === 0 ? (
+                  <p className="domain-muted">项目尚无资料；先到「资料」Tab 上传或从当前领域引用后再添加证据。</p>
+                ) : (
+                  <div className="domains-actions">
+                    <label className="field">
+                      <span>证据资料</span>
+                      <select
+                        aria-label="证据资料"
+                        value={selectedMaterialForEvidence}
+                        onChange={(e) => setEvMaterialId(e.target.value)}
+                      >
+                        {projectMaterials.map((item) => (
+                          <option key={item.material_id} value={item.material_id}>
+                            {item.material_id} · {item.filename}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>定位 locator</span>
+                      <input value={evLocator} onChange={(e) => setEvLocator(e.target.value)} placeholder="第 3 节 / 表 2 / 第 12 段" />
+                    </label>
+                    <label className="field">
+                      <span>原文摘录 quote</span>
+                      <input value={evQuote} onChange={(e) => setEvQuote(e.target.value)} placeholder="原文摘录" />
+                    </label>
+                    <button type="button" className="btn secondary" onClick={addReviewEvidence}>添加证据</button>
+                  </div>
+                )}
+                {reviewEvidence.length > 0 && (
+                  <ul className="domain-evidence-list">
+                    {reviewEvidence.map((item, index) => (
+                      <li key={`${item.material_id}-${index}`}>
+                        <code>{item.material_id}</code>
+                        <span>{item.locator}</span>
+                        <span>“{item.quote}”</span>
+                        <button
+                          type="button"
+                          className="btn link"
+                          onClick={() => setReviewEvidence((items) => items.filter((_, idx) => idx !== index))}
+                        >
+                          移除
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="domain-muted">
+                  策略：require_citations={String(Boolean(policyObj.require_citations))}
+                  {' '}· allow_supplement={String(policyObj.allow_supplement !== false)}
+                </p>
+              </div>
               <div className="domains-actions">
                 {(['approve', 'return', 'reject'] as const).map((decision) => (
                   <button
@@ -1110,6 +1540,10 @@ function ProjectDrawer({
                       artifact_seq: Number(currentSeq),
                       decision,
                       comment,
+                      evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
+                    }).then((res) => {
+                      setReviewEvidence([]);
+                      return res;
                     }))}
                   >
                     {decision === 'approve' ? '批准 approve' : decision === 'return' ? '退回 return' : '拒绝 reject'}
@@ -1125,6 +1559,20 @@ function ProjectDrawer({
                       <b>#{review.artifact_seq} {review.decision}</b>
                       <span className="domain-muted">{review.reviewed_by} · {formatDate(review.created_at)}</span>
                       {review.comment && <span>{review.comment}</span>}
+                      {review.evidence && review.evidence.length > 0 && (
+                        <ul className="domain-review-evidence">
+                          {review.evidence.map((item, index) => (
+                            <li key={`${item.material_id}-${index}`}>
+                              <code>{item.material_id}</code>
+                              <span>{item.locator}</span>
+                              <span>“{item.quote}”</span>
+                              <button type="button" className="btn link" onClick={() => jumpToMaterial(item.material_id)}>
+                                查看资料正文
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -1351,6 +1799,45 @@ function ProjectDrawer({
               </details>
             </section>
 
+            <section className="domain-detail-section domain-gates-section">
+              <h4>P1 Gate 与 Ready</h4>
+              <p className="domain-muted">
+                只读运行 T1–T6 六任务 gate：机器可判给 pass / fail，需人判断给 manual；ready 每个条件都带证据，不折算总分。
+              </p>
+              <div className="domains-actions">
+                <button type="button" className="btn secondary" disabled={busy !== '' || !detail.current_artifact_seq} onClick={() => void loadGates()}>
+                  运行 P1 Gate（只读）
+                </button>
+              </div>
+              {gatesResult && (
+                <>
+                  <p>
+                    <span className={`badge ${gatesResult.ready ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
+                      ready: {gatesResult.ready ? '是' : '否'}
+                    </span>
+                    {' '}pass {gatesResult.summary.pass} · fail {gatesResult.summary.fail} · manual {gatesResult.summary.manual}
+                  </p>
+                  <ul className="domain-check-list">
+                    {gatesResult.tasks.map((task) => (
+                      <li key={task.task} className={task.result === 'pass' ? 'is-ok' : task.result === 'fail' ? 'is-bad' : ''}>
+                        <b>{task.task} · {task.result}</b>
+                        {task.gate ? <span>：{task.gate}</span> : null}
+                        {task.evidence ? <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(task.evidence, null, 2)}</pre></details> : null}
+                      </li>
+                    ))}
+                  </ul>
+                  <ul className="domain-check-list">
+                    {gatesResult.ready_conditions.map((cond) => (
+                      <li key={cond.key} className={cond.ok ? 'is-ok' : 'is-bad'}>
+                        <b>{cond.ok ? '✓' : '✗'} {cond.label}</b>
+                        <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(cond.evidence, null, 2)}</pre></details>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </section>
+
             <section className="domain-detail-section">
               <h4>时间线</h4>
               {detail.timeline.length === 0 ? (
@@ -1380,6 +1867,141 @@ function ProjectDrawer({
             </section>
           </div>
         )}
+        {detail && drawerTab === 'materials' && (
+          <div className="domain-drawer-body domain-project-materials" role="tabpanel" aria-label="项目资料">
+            <section className="domain-detail-section">
+              <h4>资料快照（{projectMaterials.length}）</h4>
+              <p className="domain-muted">
+                项目资料是事实源（<code>input/materials/</code>）；提交 artifact 时会自动打入 <code>materials/</code> 与{' '}
+                <code>materials_manifest.json</code>。当前 materials_id：<code>{projectMaterialsId || '—'}</code>。
+              </p>
+              <div className="domains-actions">
+                <label className="field">
+                  <span>上传资料 {materialFile ? `：${materialFile.name}` : ''}</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                    onChange={(e) => setMaterialFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <label className="field">
+                  <span>标签（逗号分隔）</span>
+                  <input value={materialTags} onChange={(e) => setMaterialTags(e.target.value)} placeholder="制度,术语" />
+                </label>
+                <button type="button" className="btn primary" disabled={!materialFile || busy !== ''} onClick={() => void uploadMaterial()}>
+                  上传资料
+                </button>
+                <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void openCopyDomainMaterials()}>
+                  从当前领域引用
+                </button>
+              </div>
+              {copyDomainOpen && (
+                <div className="domain-copy-domain">
+                  <b>从当前领域复制只读快照（domain: {currentDomainName || '—'}）</b>
+                  {domainMaterialsError && <div className="domain-error-text" role="alert">{domainMaterialsError}</div>}
+                  {domainMaterials.length === 0 ? (
+                    <p className="domain-muted">当前领域没有资料（或导入本体 / 通用模式无资料区）。</p>
+                  ) : (
+                    <ul className="domain-domain-materials">
+                      {domainMaterials.map((item) => (
+                        <li key={item.file_id}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={domainMaterialIds.includes(item.file_id)}
+                              onChange={(e) => setDomainMaterialIds((ids) => (
+                                e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
+                              ))}
+                            />
+                            {' '}
+                            <code>{item.file_id}</code> {item.filename} · {item.format}
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="domains-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy !== '' || domainMaterialIds.length === 0}
+                      onClick={() => void copySelectedDomainMaterials()}
+                    >
+                      引用所选资料（{domainMaterialIds.length}）
+                    </button>
+                    <button type="button" className="btn secondary" onClick={() => setCopyDomainOpen(false)}>取消</button>
+                  </div>
+                </div>
+              )}
+              {projectMaterials.length === 0 ? (
+                <p className="domain-muted">暂无项目资料。上传新资料，或从当前领域引用只读快照。</p>
+              ) : (
+                <ul className="domain-project-material-list">
+                  {projectMaterials.map((item) => {
+                    const referenced = briefMaterialIds.includes(item.material_id);
+                    return (
+                      <li key={item.material_id} className={selectedMaterialId === item.material_id ? 'is-active' : ''}>
+                        <button type="button" className="btn link" onClick={() => setSelectedMaterialId(item.material_id)}>
+                          <b>{item.material_id}</b> · {item.filename}
+                        </button>
+                        <span className="domain-muted">
+                          {item.format} · {item.convert_status} · 来源{' '}
+                          {item.origin?.kind === 'domain'
+                            ? `当前领域 ${item.origin.domain || ''} / ${item.origin.source_material_id || ''}`
+                            : '上传'}
+                        </span>
+                        <code title={item.sha256}>{String(item.sha256 || '').slice(0, 16)}…</code>
+                        <span className="domain-muted">{item.snapshot_path}</span>
+                        <div className="domains-actions domains-actions--compact">
+                          <button
+                            type="button"
+                            className="btn link"
+                            disabled={busy !== ''}
+                            onClick={() => void toggleBriefMaterial(item.material_id)}
+                          >
+                            {referenced ? '移出 Brief 引用' : '加入 Brief 引用'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn link domain-error-text"
+                            disabled={busy !== ''}
+                            onClick={() => void deleteMaterial(item.material_id)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <p className="domain-muted">
+                Brief 引用：{briefMaterialIds.length > 0 ? briefMaterialIds.join('、') : '未引用'} · 建模结论必须能追溯到资料。
+              </p>
+            </section>
+
+            <section className="domain-detail-section">
+              <h4>资料正文{selectedMaterialId ? `：${selectedMaterialId}` : ''}</h4>
+              {!selectedMaterialId && <p className="domain-muted">从上方清单选择一份资料查看正文。</p>}
+              {selectedMaterial && (
+                <p className="domain-muted">
+                  {selectedMaterial.filename} · {selectedMaterial.format} · sha256{' '}
+                  <code title={selectedMaterial.sha256}>{String(selectedMaterial.sha256 || '').slice(0, 16)}…</code>
+                  {selectedMaterial.snapshot_path ? ` · ${selectedMaterial.snapshot_path}` : ''}
+                </p>
+              )}
+              {materialContentLoading && <p className="domain-muted">正在读取资料正文…</p>}
+              {materialContentError && <div className="domain-error-text" role="alert">{materialContentError}</div>}
+              {materialContent && (
+                <pre className="domain-code domain-material-content">
+                  {materialContent.content_base64
+                    ? `（二进制原件 ${materialContent.format}，base64 内容 ${materialContent.content.slice(0, 120)}…）`
+                    : materialContent.content}
+                </pre>
+              )}
+            </section>
+          </div>
+        )}
       </aside>
     </div>
   );
@@ -1400,6 +2022,11 @@ function ImportedTab({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+  // #686：导入 OWL 创建项目时允许同时选择资料快照（可选）
+  const [importTarget, setImportTarget] = useState<OntologyWorkspaceSummary | null>(null);
+  const [importFiles, setImportFiles] = useState<File[]>([]);
+  const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -1429,6 +2056,25 @@ function ImportedTab({
       setMessage(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
+    }
+  };
+
+  const confirmFromImported = async () => {
+    if (!importTarget) return;
+    setImporting(true);
+    setImportError('');
+    try {
+      const project = await api.fromImportedWorkspace(importTarget.id);
+      for (const file of importFiles) {
+        await api.uploadProjectMaterial(project.id, file, '');
+      }
+      setImportTarget(null);
+      setImportFiles([]);
+      navigate(routeHash('/domains/projects', { project: project.id }));
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -1491,18 +2137,11 @@ function ImportedTab({
                         type="button"
                         className="btn link"
                         disabled={busy !== ''}
-                        onClick={() => void (async () => {
-                          setBusy('创建项目');
-                          setMessage('');
-                          try {
-                            const project = await api.fromImportedWorkspace(ws.id);
-                            navigate(routeHash('/domains/projects', { project: project.id }));
-                          } catch (e) {
-                            setMessage(`创建项目失败：${e instanceof Error ? e.message : String(e)}`);
-                          } finally {
-                            setBusy('');
-                          }
-                        })()}
+                        onClick={() => {
+                          setImportTarget(ws);
+                          setImportFiles([]);
+                          setImportError('');
+                        }}
                       >
                         以此为起点创建领域包项目
                       </button>
@@ -1512,6 +2151,42 @@ function ImportedTab({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {importTarget && (
+        <div className="modal-backdrop" onClick={() => !importing && setImportTarget(null)}>
+          <div
+            className="modal domain-create-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="从导入本体创建领域包项目"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>从导入本体创建领域包项目</h3>
+            <p className="domain-muted">
+              将复制 <code>{importTarget.original_filename || importTarget.display_name}</code> 为项目的
+              <code> input/seed.owl</code>；可同时选择资料快照（可选，上传到项目 <code>input/materials/</code>）。
+            </p>
+            {importError && <div className="domain-install-error" role="alert">{importError}</div>}
+            <label className="field">
+              <span>资料快照文件（可选，可多选）</span>
+              <input
+                type="file"
+                multiple
+                accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                onChange={(e) => setImportFiles(Array.from(e.target.files || []))}
+              />
+            </label>
+            {importFiles.length > 0 && (
+              <p className="domain-muted">将同时上传 {importFiles.length} 份资料：{importFiles.map((f) => f.name).join('、')}</p>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn primary" onClick={() => void confirmFromImported()} disabled={importing}>
+                {importing ? '创建中…' : '创建项目'}
+              </button>
+              <button type="button" className="btn secondary" onClick={() => setImportTarget(null)} disabled={importing}>取消</button>
+            </div>
+          </div>
         </div>
       )}
     </div>

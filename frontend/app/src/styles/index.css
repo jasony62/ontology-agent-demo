@@ -5461,3 +5461,36 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .domains-tab-toolbar { flex-direction: column; align-items: stretch; }
   .domains-table { min-width: 820px; }
 }
+
+/* #686：项目资料快照 / 证据 / 资料页引用到建域项目 */
+.domain-drawer-tabs {
+  display: flex; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4) 0; background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.domain-drawer-tabs .btn.active { background: var(--primary-soft); border-color: var(--primary); color: var(--link); }
+.domain-project-material-list, .domain-domain-materials, .domain-evidence-list, .domain-review-evidence {
+  list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-sm); min-width: 0;
+}
+.domain-project-material-list li {
+  display: flex; flex-direction: column; gap: 4px; padding: 7px 8px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--panel-2); min-width: 0;
+}
+.domain-project-material-list li.is-active { border-color: var(--primary); background: var(--primary-soft); }
+.domain-project-material-list li code, .domain-domain-materials code, .domain-evidence-list code,
+.domain-review-evidence code { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.domain-copy-domain {
+  display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.domain-domain-materials { max-height: 180px; overflow: auto; }
+.domain-domain-materials label { display: flex; align-items: center; gap: 4px; }
+.domain-evidence-builder {
+  display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.domain-evidence-list li, .domain-review-evidence li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-2);
+}
+.domain-review-evidence { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); width: 100%; }
+.domain-material-content { max-height: 360px; }
+.materials-reference-modal { width: min(560px, calc(100vw - 24px)); }

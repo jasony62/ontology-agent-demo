@@ -33,9 +33,43 @@ DEFAULT_BRIEF = {
     "examples": [],
     "rules_source": "",
     "acceptance": [],
+    # #686：资料引用与策略（#682 预留 materials / materials_policy 的正式落点）
+    "materials": [],
+    "materials_policy": {"require_citations": False, "allow_supplement": True},
 }
 _LIST_BRIEF_KEYS = ("scope", "non_goals", "cqs", "terms", "examples", "acceptance")
 _TRIMMED_KEYS = ("goal", "rules_source")
+_BRIEF_EXTRA_KEYS = ("materials", "materials_policy")
+
+
+def _default_brief() -> dict:
+    import copy
+
+    return copy.deepcopy(DEFAULT_BRIEF)
+
+
+def _normalize_materials_refs(value: Any) -> list:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = [line.strip() for line in value.splitlines()]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        raw = [value]
+    out: list = []
+    for item in raw:
+        if isinstance(item, dict):
+            mid = str(item.get("material_id") or item.get("id") or "").strip()
+            if mid:
+                entry = dict(item)
+                entry["material_id"] = mid
+                out.append(entry)
+        else:
+            text = str(item).strip()
+            if text:
+                out.append(text)
+    return out
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
 _MAX_ZIP_BYTES = 50 * 1024 * 1024
@@ -105,7 +139,7 @@ def _load_project(project_id: str) -> tuple[Path, dict]:
     if not isinstance(data, dict):
         raise StoreError(404, f"项目不存在：{project_id}", code="PROJECT_NOT_FOUND")
     data.setdefault("id", project_id)
-    data.setdefault("brief", dict(DEFAULT_BRIEF))
+    data.setdefault("brief", _default_brief())
     data.setdefault("archived", False)
     return directory, data
 
@@ -301,7 +335,7 @@ def _registry_set_installed(package: str, version: str | None, project_id: str |
 
 def _normalize_brief(raw: dict | None) -> dict:
     incoming = raw if isinstance(raw, dict) else {}
-    out = dict(DEFAULT_BRIEF)
+    out = _default_brief()
     for key in _TRIMMED_KEYS:
         if key in incoming:
             value = incoming.get(key)
@@ -318,6 +352,12 @@ def _normalize_brief(raw: dict | None) -> dict:
             out[key] = [str(item).strip() for item in value if str(item).strip()]
         else:
             out[key] = [str(value)]
+    if "materials" in incoming:
+        out["materials"] = _normalize_materials_refs(incoming.get("materials"))
+    if "materials_policy" in incoming:
+        from domain_center import materials as project_materials
+
+        out["materials_policy"] = project_materials.normalize_policy(incoming.get("materials_policy"))
     return out
 
 
@@ -402,6 +442,14 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
     _write_json(directory / "project.json", project)
     _write_json(directory / "brief.json", brief)
     _write_json(directory / "task_packet.json", project["task_packet"])
+    # #686：项目资料快照目录与初始 manifest（空清单也是合法状态）
+    try:
+        from domain_center import materials as project_materials
+
+        project_materials.materials_root(directory).mkdir(parents=True, exist_ok=True)
+        project_materials.sync_manifest(directory)
+    except Exception:  # noqa: BLE001 —— 初始空目录失败不阻断项目创建
+        pass
     if kind in {"linked", "git"}:
         # 登记时立即尝试生成只读快照；失败时项目仍可创建，错误落 source.last_error。
         try:
@@ -481,6 +529,16 @@ def _project_detail(directory: Path, project: dict) -> dict:
     records = list_install_records(pid)
     tokens = auth.list_agent_tokens(project_id=pid)
     source_view = _source_view(directory, project)
+    try:
+        from domain_center import materials as project_materials
+
+        materials_view = project_materials.list_project_materials(directory)
+        materials_view["manifest"] = project_materials.read_manifest(directory)
+    except Exception as exc:  # noqa: BLE001 —— 资料台账损坏不应拖垮项目详情
+        materials_view = {
+            "project_id": pid, "count": 0, "materials": [], "materials_id": None,
+            "error": str(exc),
+        }
     return {
         **project,
         "artifacts": artifacts,
@@ -491,6 +549,7 @@ def _project_detail(directory: Path, project: dict) -> dict:
         "install_records": records,
         "tokens": tokens,
         "source": source_view,
+        "materials": materials_view,
     }
 
 
@@ -504,16 +563,17 @@ def update_project(project_id: str, patch: dict, *, actor: str) -> dict:
     if "dev_agent" in patch:
         project["dev_agent"] = str(patch.get("dev_agent") or "").strip()
     if "goal" in patch:
-        project.setdefault("brief", dict(DEFAULT_BRIEF))["goal"] = str(patch.get("goal") or "").strip()
+        project.setdefault("brief", _default_brief())["goal"] = str(patch.get("goal") or "").strip()
         project["goal"] = project["brief"]["goal"]
     if "brief" in patch and isinstance(patch.get("brief"), dict):
-        merged = dict(project.get("brief") or DEFAULT_BRIEF)
+        merged = dict(project.get("brief") or _default_brief())
         merged.update(patch["brief"])
         project["brief"] = _normalize_brief(merged)
         project["goal"] = project["brief"].get("goal") or project.get("goal") or ""
-    elif any(key in patch for key in (*_LIST_BRIEF_KEYS, "rules_source")):
-        incoming = {key: patch[key] for key in (*_LIST_BRIEF_KEYS, "rules_source") if key in patch}
+    elif any(key in patch for key in (*_LIST_BRIEF_KEYS, *_TRIMMED_KEYS, *_BRIEF_EXTRA_KEYS)):
+        incoming = {key: patch[key] for key in (*_LIST_BRIEF_KEYS, *_TRIMMED_KEYS, *_BRIEF_EXTRA_KEYS) if key in patch}
         project["brief"] = _normalize_brief({**(project.get("brief") or {}), **incoming})
+        project["goal"] = project["brief"].get("goal") or project.get("goal") or ""
     if project.get("status") == "draft" and (project.get("brief") or {}).get("goal"):
         project["status"] = "brief_ready"
     _write_json(directory / "brief.json", project.get("brief") or DEFAULT_BRIEF)
@@ -529,18 +589,19 @@ def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:
     if payload.get("brief") and isinstance(payload.get("brief"), dict):
         project["brief"] = _normalize_brief({**(project.get("brief") or {}), **payload["brief"]})
         project["goal"] = project["brief"].get("goal") or ""
-    elif any(key in payload for key in (*_TRIMMED_KEYS, *_LIST_BRIEF_KEYS)):
-        incoming = {key: payload[key] for key in (*_TRIMMED_KEYS, *_LIST_BRIEF_KEYS) if key in payload}
+    elif any(key in payload for key in (*_TRIMMED_KEYS, *_LIST_BRIEF_KEYS, *_BRIEF_EXTRA_KEYS)):
+        incoming = {key: payload[key] for key in (*_TRIMMED_KEYS, *_LIST_BRIEF_KEYS, *_BRIEF_EXTRA_KEYS) if key in payload}
         project["brief"] = _normalize_brief({**(project.get("brief") or {}), **incoming})
         project["goal"] = project["brief"].get("goal") or ""
     if payload.get("dev_agent"):
         project["dev_agent"] = str(payload["dev_agent"]).strip()
     if payload.get("package_name"):
         project["package_name"] = str(payload["package_name"]).strip()
-    brief = project.get("brief") or DEFAULT_BRIEF
-    from domain_center import authoring
+    brief = project.get("brief") or _default_brief()
+    from domain_center import authoring, materials as project_materials
 
-    packet = authoring.build_task_packet(project, brief)
+    materials_view = project_materials.list_project_materials(directory)
+    packet = authoring.build_task_packet(project, brief, materials_view.get("materials") or [])
     project["task_packet"] = packet
     project["status"] = "planned"
     _write_json(directory / "brief.json", brief)
@@ -727,6 +788,7 @@ def submit_artifact(
     idempotency_key: str | None,
     actor: str,
     source: str = "upload",
+    evidence: Any = None,
 ) -> dict:
     directory, project = _load_project(project_id)
     if project.get("archived"):
@@ -740,6 +802,15 @@ def submit_artifact(
         raise StoreError(400, "上传的 zip 为空")
     if len(data) > _MAX_ZIP_BYTES:
         raise StoreError(400, "zip 超过 50MB 上限")
+    from domain_center import materials as project_materials
+    from materials.store import MaterialError
+
+    try:
+        evidence_items = project_materials.validate_evidence(
+            directory, evidence, brief=project.get("brief") or {}, require_for_approve=False,
+        )
+    except MaterialError as exc:
+        raise StoreError(400, str(exc), code=exc.code) from exc
     seq = int(project.get("artifact_seq") or 0) + 1
     artifact_dir = directory / "artifacts" / str(seq)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -748,28 +819,44 @@ def submit_artifact(
     try:
         with tempfile.TemporaryDirectory(prefix="oa-artifact-") as tmp:
             extracted = _safe_extract_zip(zip_path, Path(tmp) / "extract")
+            # #686：项目有资料快照时打入 package.zip（materials/ + materials_manifest.json）
+            injected = project_materials.inject_project_materials(directory, extracted)
+            if injected.get("injected"):
+                _zip_directory(extracted, zip_path)
+                final_bytes = zip_path.read_bytes()
+            else:
+                final_bytes = data
             checksum = _checksum_tree(extracted)
+            materials_id = injected.get("materials_id")
+            if not materials_id and (extracted / "materials").is_dir():
+                from materials import store as material_store
+
+                materials_id = material_store.materials_fingerprint(extracted)
     except StoreError:
         shutil.rmtree(artifact_dir, ignore_errors=True)
         raise
     except OSError as exc:
         shutil.rmtree(artifact_dir, ignore_errors=True)
         raise StoreError(400, f"产物处理失败：{exc}", code="INVALID_ARTIFACT") from exc
-    sha256 = hashlib.sha256(data).hexdigest()
+    sha256 = hashlib.sha256(final_bytes).hexdigest()
     manifest = {
         "artifact_seq": seq,
         "filename": str(filename or f"artifact-{seq}.zip")[:200],
-        "size": len(data),
+        "size": len(final_bytes),
         "sha256": sha256,
         "checksum": checksum,
         "content_id": f"sha256:{checksum}",
+        "materials_id": materials_id,
         "idempotency_key": key or None,
         "submitted_by": actor,
         "submitted_at": _now(),
         "source": source,
+        "evidence": evidence_items,
     }
     _write_json(artifact_dir / "manifest.json", manifest)
     (artifact_dir / "evidence").mkdir(exist_ok=True)
+    if evidence_items:
+        _write_json(artifact_dir / "evidence" / "evidence.json", evidence_items)
     project["artifact_seq"] = seq
     project["current_artifact_seq"] = seq
     project["approved_artifact_seq"] = None
@@ -777,6 +864,7 @@ def submit_artifact(
     _save_project(directory, project)
     _timeline_append(directory, "artifact.submitted", actor=actor, detail={
         "artifact_seq": seq, "filename": manifest["filename"], "checksum": checksum,
+        "materials_id": materials_id, "evidence": len(evidence_items),
     })
     record_audit({
         "action": "artifact.submitted", "project_id": project_id, "actor": actor,
@@ -784,7 +872,6 @@ def submit_artifact(
         "result": "ok",
     })
     return manifest
-
 
 def _find_artifact_by_key(directory: Path, key: str) -> dict | None:
     artifacts_dir = directory / "artifacts"
@@ -819,6 +906,8 @@ def _fixes_for_errors(errors: list[str]) -> list[str]:
         fixes.append("重新上传 zip，不要手工改 manifest；content_id 重算必须与声明的校验和一致。")
     if "规则清单" in joined:
         fixes.append("同步 rules/manifest.json 与 rules/*.ttl，或删除不一致的清单。")
+    if "materials_manifest" in joined or "资料快照" in joined or "materials_id" in joined:
+        fixes.append("核对 package.zip 中 materials/ 与 materials_manifest.json：清单每项文件存在、sha256 一致、无孤立文件，materials_id 由包内 materials/ 重算一致；重新上传 artifact 会自动使用项目资料快照。")
     if not fixes:
         fixes.append("按校验报告中的错误逐项修复后重新提交产物。")
     return fixes
@@ -838,6 +927,8 @@ def validate_artifact(project_id: str, *, artifact_seq: int | None = None, actor
     actual_checksum = None
     package_name = None
     declared_version = None
+    materials_id = None
+    materials_count = 0
     try:
         with tempfile.TemporaryDirectory(prefix="oa-validate-") as tmp:
             extracted = _safe_extract_zip(zip_path, Path(tmp) / "extract")
@@ -889,6 +980,33 @@ def validate_artifact(project_id: str, *, artifact_seq: int | None = None, actor
             except Exception as exc:  # noqa: BLE001
                 checks.append({"name": "rules_manifest", "ok": False, "detail": str(exc)})
                 errors.append(f"规则清单校验失败：{exc}")
+            # #686：资料快照清单核验（存在性 / sha256 / 路径 / 孤立文件 / materials_id 重算）
+            from domain_center import materials as project_materials
+
+            mat_result = project_materials.validate_package_materials(extracted)
+            materials_id = mat_result.get("materials_id")
+            materials_count = int(mat_result.get("materials_count") or 0)
+            mat_errors = list(mat_result.get("errors") or [])
+            brief_refs: list[str] = []
+            for ref in (project.get("brief") or {}).get("materials") or []:
+                mid = str(ref.get("material_id") if isinstance(ref, dict) else ref).strip()
+                if mid:
+                    brief_refs.append(mid)
+            if brief_refs and not materials_id:
+                mat_errors.append("brief 声明了资料但包内缺少资料快照（materials_id 为空）")
+            mat_ok = bool(mat_result.get("ok")) and not mat_errors
+            checks.append({
+                "name": "materials_manifest",
+                "ok": mat_ok,
+                "detail": (
+                    f"资料快照校验通过（{materials_count} 份，materials_id={materials_id or 'null'}）"
+                    if mat_ok else "；".join(mat_errors)
+                ),
+                "materials_id": materials_id,
+                "materials_count": materials_count,
+            })
+            if mat_errors:
+                errors.extend(f"资料快照：{item}" if not str(item).startswith("资料快照：") else str(item) for item in mat_errors)
     except StoreError as exc:
         checks.append({"name": "archive", "ok": False, "detail": exc.detail})
         errors.append(exc.detail)
@@ -899,6 +1017,8 @@ def validate_artifact(project_id: str, *, artifact_seq: int | None = None, actor
         "artifact_seq": seq,
         "checksum": actual_checksum or manifest.get("checksum"),
         "content_id": f"sha256:{actual_checksum or manifest.get('checksum') or ''}",
+        "materials_id": materials_id,
+        "materials_count": materials_count,
         "package_name": package_name,
         "declared_version": declared_version,
         "checks": checks,
@@ -922,7 +1042,7 @@ def validate_artifact(project_id: str, *, artifact_seq: int | None = None, actor
     _save_project(directory, project)
     _timeline_append(directory, "artifact.validated", actor=actor, detail={
         "artifact_seq": seq, "status": result["status"], "errors": errors,
-        "checksum": result["checksum"],
+        "checksum": result["checksum"], "materials_id": materials_id,
     }, result="ok" if ok else "failed")
     record_audit({
         "action": "artifact.validated", "project_id": project_id, "actor": actor,
@@ -940,7 +1060,11 @@ def submit_review(
     decision: str,
     comment: str,
     actor: str,
+    evidence: Any = None,
 ) -> dict:
+    from domain_center import materials as project_materials
+    from materials.store import MaterialError
+
     directory, project = _load_project(project_id)
     decision = str(decision or "").strip().lower()
     if decision not in {"approve", "return", "reject"}:
@@ -948,11 +1072,21 @@ def submit_review(
     seq = int(artifact_seq or project.get("current_artifact_seq") or 0)
     if seq != int(project.get("current_artifact_seq") or 0):
         raise StoreError(409, "只能审核当前 artifact_seq 对应的产物", code="STALE_ARTIFACT")
-    _read_artifact(directory, seq)
+    artifact_manifest, _ = _read_artifact(directory, seq)
     if decision == "approve":
         validation = _read_validation(directory, seq)
         if not validation or not validation.get("ok"):
             raise StoreError(400, "产物尚未通过契约校验（需 status=installable）后才能批准", code="VALIDATION_REQUIRED")
+    raw_evidence = evidence if evidence is not None else artifact_manifest.get("evidence")
+    try:
+        evidence_items = project_materials.validate_evidence(
+            directory,
+            raw_evidence or [],
+            brief=project.get("brief") or {},
+            require_for_approve=(decision == "approve"),
+        )
+    except MaterialError as exc:
+        raise StoreError(400, str(exc), code=exc.code) from exc
     now = _now()
     review = {
         "review_id": f"rev_{uuid.uuid4().hex[:8]}",
@@ -960,6 +1094,7 @@ def submit_review(
         "artifact_seq": seq,
         "decision": decision,
         "comment": str(comment or "").strip(),
+        "evidence": evidence_items,
         "reviewed_by": actor,
         "created_at": now,
     }
@@ -975,7 +1110,9 @@ def submit_review(
         project["approved_artifact_seq"] = None
         project["status"] = "rejected"
     _save_project(directory, project)
-    _timeline_append(directory, f"review.{decision}", actor=actor, detail={"artifact_seq": seq, "comment": review["comment"]})
+    _timeline_append(directory, f"review.{decision}", actor=actor, detail={
+        "artifact_seq": seq, "comment": review["comment"], "evidence": len(evidence_items),
+    })
     record_audit({
         "action": f"review.{decision}", "project_id": project_id, "actor": actor,
         "artifact_seq": seq, "package": project.get("package_name"), "result": "ok",
@@ -1048,6 +1185,34 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
         check_domain_name(package_name)
     except Exception as exc:  # noqa: BLE001
         raise StoreError(400, f"包名不合法：{exc}") from exc
+    # #686：资料快照绑定 —— release 的 materials_id 由包内 materials/ 重算；
+    # brief 声明了资料时不允许为 null。
+    from domain_center import materials as project_materials
+
+    materials_id = validation.get("materials_id") or manifest.get("materials_id")
+    brief = project.get("brief") or {}
+    brief_refs: list[str] = []
+    for ref in brief.get("materials") or []:
+        mid = str(ref.get("material_id") if isinstance(ref, dict) else ref).strip()
+        if mid:
+            brief_refs.append(mid)
+    project_manifest = project_materials.read_manifest(directory)
+    existing_ids = {str(item.get("material_id")) for item in project_manifest.get("materials") or []}
+    missing_refs = [mid for mid in brief_refs if mid not in existing_ids]
+    if missing_refs:
+        raise StoreError(400, f"brief 引用的项目资料不存在：{', '.join(missing_refs)}", code="MATERIAL_NOT_FOUND")
+    if brief_refs and not materials_id:
+        raise StoreError(
+            400,
+            "brief 声明了资料，release 的 materials_id 不能为空；请重新上传包含资料快照的 artifact 并校验通过",
+            code="MATERIALS_REQUIRED",
+        )
+    if project_manifest.get("materials") and not materials_id:
+        raise StoreError(
+            400,
+            "项目包含资料快照但校验报告缺少 materials_id；请重新校验 artifact",
+            code="MATERIALS_REQUIRED",
+        )
     manifest_data = _load_releases_manifest(directory, package_name)
     if any(str(item.get("version")) == version for item in manifest_data.get("releases") or []):
         raise StoreError(409, f"同项目同版本冲突：{package_name} {version} 已发布", code="VERSION_CONFLICT")
@@ -1076,6 +1241,7 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
         "checksum": checksum,
         "content_id": f"sha256:{checksum}",
         "content_ids": {"domain": f"sha256:{checksum}"},
+        "materials_id": materials_id,
         "package_zip": f"artifacts/{seq}/package.zip",
         "status": "active",
         "deprecated": False,
@@ -1093,6 +1259,7 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
         "artifact_seq": seq,
         "checksum": checksum,
         "content_ids": entry["content_ids"],
+        "materials_id": materials_id,
         "status": "active",
         "deprecated": False,
         "revoked": False,
@@ -1103,6 +1270,7 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
     _save_project(directory, project)
     _timeline_append(directory, "release.created", actor=actor, detail={
         "version": version, "artifact_seq": seq, "checksum": checksum,
+        "materials_id": materials_id,
     })
     record_audit({
         "action": "release.created", "project_id": project_id, "actor": actor,
@@ -1308,6 +1476,7 @@ def _install_release_internal(
         "artifact_seq": seq,
         "checksum": checksum,
         "content_id": release.get("content_id") or (f"sha256:{checksum}" if checksum else None),
+        "materials_id": release.get("materials_id"),
         "submitted_by": actors.get("submitted_by"),
         "validated_by": actors.get("validated_by"),
         "approved_by": actors.get("approved_by"),
@@ -1351,10 +1520,14 @@ def _install_release_internal(
                 root=domains_root,
                 name=package,
                 force=True,
+                # #686：回滚/更新按 release 恢复资料快照，不把当前运行态资料迁移进新版本
+                migrate_materials=False,
             )
         checksum_after = str(result.get("checksum") or actual_checksum)
         backup = result.get("backup")
         backup_id = Path(str(backup)).name if backup else None
+        installed_materials_id = result.get("materials_id") or release.get("materials_id")
+        installed_materials_count = int(result.get("materials_count") or 0)
         # 把项目归属 / 来源 / release 版本写进安装记录（#679 读取面用）。
         try:
             installed_meta = domains_root / ".installed" / f"{package}.json"
@@ -1365,6 +1538,9 @@ def _install_release_internal(
                     "source": f"project:{project_id}",
                     "source_kind": str((project.get("source_ref") or {}).get("kind") or "managed"),
                     "release_version": version,
+                    "materials_id": installed_materials_id,
+                    "materials_count": installed_materials_count,
+                    "release_materials_id": release.get("materials_id"),
                     "updated_at": _now(),
                     "last_validated_at": _now(),
                 })
@@ -1390,6 +1566,8 @@ def _install_release_internal(
             "content_id": f"sha256:{checksum_after}",
             "backup_id": backup_id,
             "backup_path": backup,
+            "materials_id": installed_materials_id,
+            "materials_count": installed_materials_count,
             "result": "success" if not reload_error else "success",
             "activated": activated,
             "reload_error": reload_error,
@@ -1410,6 +1588,7 @@ def _install_release_internal(
         _save_project(directory, project)
         _timeline_append(directory, f"{action}.succeeded", actor=actor, detail={
             "version": version, "checksum": checksum_after, "backup_id": backup_id,
+            "materials_id": installed_materials_id, "materials_count": installed_materials_count,
         })
         record_audit({
             "action": f"{action}.{record['result']}",
@@ -1432,6 +1611,8 @@ def _install_release_internal(
             "checksum": checksum_after,
             "content_id": f"sha256:{checksum_after}",
             "backup_id": backup_id,
+            "materials_id": installed_materials_id,
+            "materials_count": installed_materials_count,
             "health": health,
             "mcp_sync": mcp_sync,
             "mcp_synced": bool(mcp_sync.get("synced")),

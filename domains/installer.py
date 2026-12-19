@@ -73,7 +73,14 @@ def _purge_probe(module: ModuleType) -> None:
         del sys.modules[key]
 
 
-def _probe_import(pkg_dir: Path) -> ModuleType:
+def _package_prefix(label: str | None) -> str:
+    """#698：校验错误里的包名上下文；没有真实包名时用中性「领域包」，不拿暂存目录名冒充。"""
+    if not label or label == "领域包":
+        return "领域包"
+    return f"领域包 {label!r}"
+
+
+def _probe_import(pkg_dir: Path, label: str | None = None) -> ModuleType:
     """临时导入包做契约校验。
 
     模块名用随机前缀而非 `domains.<name>`：源目录名可能不是合法标识符
@@ -102,7 +109,7 @@ def _probe_import(pkg_dir: Path) -> ModuleType:
     except Exception as exc:
         _purge_probe(module)
         raise InstallError(
-            f"领域包导入失败（{pkg_dir.name}）：{type(exc).__name__}: {exc}"
+            f"{_package_prefix(label)} 导入失败：{type(exc).__name__}: {exc}"
         ) from exc
     finally:
         sys.dont_write_bytecode = prev_dont_write
@@ -134,7 +141,7 @@ def _check_onto_file(pkg_dir: Path, onto: object, declared: str) -> str:
     return inside.as_posix()
 
 
-def _check_cq_tests(pkg_dir: Path) -> None:
+def _check_cq_tests(pkg_dir: Path, label: str | None = None) -> None:
     """安装期校验包内 `cq_tests.json`（#275）：坏种子挡在安装前，别等首次访问 500。
 
     延迟导入 `cq.cq_store`：安装器本身不依赖 CQ 模块，只有包带种子时才需要。
@@ -147,17 +154,17 @@ def _check_cq_tests(pkg_dir: Path) -> None:
 
         data = json.loads(seed.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise InstallError(f"领域包 {pkg_dir.name!r} 的 cq_tests.json 不是合法 JSON：{exc}") from exc
+        raise InstallError(f"{_package_prefix(label)} 的 cq_tests.json 不是合法 JSON：{exc}") from exc
     try:
         cq_store.validate_set_payload(data)
     except ValueError as exc:
         raise InstallError(
-            f"领域包 {pkg_dir.name!r} 的 cq_tests.json 不符合当前 CQ schema：{exc}。"
+            f"{_package_prefix(label)} 的 cq_tests.json 不符合当前 CQ schema：{exc}。"
             "请先按 #179 的 regression{query, expect} 格式更新种子。"
         ) from exc
 
 
-def _check_extraction_spec(pkg_dir: Path) -> None:
+def _check_extraction_spec(pkg_dir: Path, label: str | None = None) -> None:
     """安装期校验包内 `extraction_spec.json`（#623 E1）：坏 spec 拒装。
 
     骨架字段属框架不可改；领域只能新增 category 且必须自带 payload 子 schema。
@@ -170,13 +177,13 @@ def _check_extraction_spec(pkg_dir: Path) -> None:
         from extraction import schema as extraction_schema
     except Exception as exc:  # noqa: BLE001
         raise InstallError(
-            f"领域包 {pkg_dir.name!r} 的 extraction_spec.json 无法校验：{exc}"
+            f"{_package_prefix(label)} 的 extraction_spec.json 无法校验：{exc}"
         ) from exc
     try:
         extraction_schema.validate_spec_file(pkg_dir)
     except extraction_schema.ExtractionSpecError as exc:
         raise InstallError(
-            f"领域包 {pkg_dir.name!r} 的 extraction_spec.json 不合法：{exc}"
+            f"{_package_prefix(label)} 的 extraction_spec.json 不合法：{exc}"
         ) from exc
 
 
@@ -186,16 +193,22 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
     if not pkg_dir.is_dir():
         raise InstallError(f"源路径不是目录：{pkg_dir}")
     if not (pkg_dir / "__init__.py").is_file():
-        raise InstallError(f"不是领域包（缺少 __init__.py）：{pkg_dir}")
+        named = f"（包名 {expect_name}）" if expect_name else ""
+        raise InstallError(
+            f"不是领域包（缺少 __init__.py）{named}；包根需包含 __init__.py，zip 顶层不要多余嵌套目录"
+        )
 
-    module = _probe_import(pkg_dir)
+    label = expect_name or "领域包"
+    module = _probe_import(pkg_dir, label)
     try:
+        declared_name = getattr(module, "NAME", None)
+        if isinstance(declared_name, str) and declared_name.strip():
+            label = expect_name or declared_name.strip()
         if not callable(getattr(module, "create_adapter_ctx", None)):
             raise InstallError(
-                f"领域包 {pkg_dir.name!r} 未提供 create_adapter_ctx(ctx)"
+                f"{_package_prefix(label)} 未提供 create_adapter_ctx(ctx)"
             )
 
-        declared_name = getattr(module, "NAME", None)
         if declared_name is not None and not isinstance(declared_name, str):
             raise InstallError(f"NAME 必须是字符串，实际为 {type(declared_name).__name__}")
 
@@ -221,7 +234,7 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
                 for item in bad_imports[:5]
             )
             raise InstallError(
-                f"领域包 {pkg_dir.name!r} 引用了宿主模块：{shown}。"
+                f"{_package_prefix(label)} 引用了宿主模块：{shown}。"
                 "领域包只允许 ontology_plugin_sdk / 标准库 / rdflib，请改用 SDK 门面。"
             )
 
@@ -233,14 +246,14 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
             )
         except ConfigError as exc:
             raise InstallError(
-                f"领域包 {pkg_dir.name!r} 无法通过激活期契约校验（能装不能换）：{exc}"
+                f"{_package_prefix(label)} 无法通过激活期契约校验（能装不能换）：{exc}"
             ) from exc
 
         onto = getattr(module, "ONTO_FILE", None)
         onto_rel = _check_onto_file(pkg_dir, onto, "ONTO_FILE") if onto else None
 
-        _check_cq_tests(pkg_dir)
-        _check_extraction_spec(pkg_dir)
+        _check_cq_tests(pkg_dir, label)
+        _check_extraction_spec(pkg_dir, label)
 
         # 说明文件与 ONTO_FILE 同级：安装是"复制进运行态"的唯一入口，
         # 不合格的包不该装进去、等启动时才失败。
@@ -256,7 +269,7 @@ def validate_package(pkg_dir: Path, *, expect_name: str | None = None) -> dict:
             )
         except DomainGuideError as exc:
             raise InstallError(
-                f"领域包 {pkg_dir.name!r} 的说明文件不符合契约：{exc}"
+                f"{_package_prefix(label)} 的说明文件不符合契约：{exc}"
             ) from exc
 
         return {

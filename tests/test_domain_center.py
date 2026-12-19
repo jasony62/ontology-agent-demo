@@ -574,3 +574,73 @@ def test_update_accepts_uploaded_artifact_and_rejects_version_only(isolated_api)
     # 已持久化在 owner project 的 releases 列表里
     releases = client.get(f"/api/domain-projects/{pid}").json()["releases"]
     assert {rel["version"] for rel in releases} >= {"1.0.0", "1.1.0"}
+
+
+def test_validate_feedback_uses_project_package_name_and_specific_fixes(isolated_api):
+    """#698：validate 报错不把暂存目录 extract 当包名；guide / ONTO_FILE / 宿主 import 的 fixes 按错误拆细。"""
+    client = isolated_api.client
+    project = _create_project(client, "contract_parse 项目", package_name="contract_parse")
+    pid = project["id"]
+
+    # R2：补了空 __init__.py 但没有 create_adapter_ctx → 报错使用项目包名，不含 'extract'
+    empty_init = io.BytesIO()
+    with zipfile.ZipFile(empty_init, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("__init__.py", 'NAME = "contract_parse"\n')
+    art = _upload(client, pid, empty_init.getvalue(), key="r2-empty-init")
+    report = client.post(f"/api/domain-projects/{pid}/validate", json={"artifact_seq": art["artifact_seq"]}).json()
+    assert report["status"] == "fix"
+    joined_errors = "\n".join(report["errors"])
+    assert "领域包 'contract_parse' 未提供 create_adapter_ctx(ctx)" in joined_errors
+    assert "领域包 'extract'" not in joined_errors
+    assert any("create_adapter_ctx(ctx)" in fix for fix in report["fixes"])
+
+    # 项目无 package_name 时用中性「领域包」，同样不出现 extract
+    neutral_project = _create_project(client, "无包名项目")
+    neutral_art = _upload(client, neutral_project["id"], empty_init.getvalue(), key="neutral-empty-init")
+    neutral = client.post(
+        f"/api/domain-projects/{neutral_project['id']}/validate",
+        json={"artifact_seq": neutral_art["artifact_seq"]},
+    ).json()
+    neutral_errors = "\n".join(neutral["errors"])
+    assert "'extract'" not in neutral_errors and "extract" not in neutral_errors.replace("create_adapter_ctx", "")
+    assert "未提供 create_adapter_ctx(ctx)" in neutral_errors
+    assert neutral["fixes"]
+
+    # R4：__init__.py 有工厂但缺 guide.json → detail 精确，fixes 指向补 guide.json 与槽位参考
+    missing_guide = io.BytesIO()
+    with zipfile.ZipFile(missing_guide, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(MINIMAL.rglob("*")):
+            if not path.is_file() or "__pycache__" in path.parts or path.name == "guide.json":
+                continue
+            rel = path.relative_to(MINIMAL).as_posix()
+            content = path.read_text(encoding="utf-8")
+            if rel == "__init__.py":
+                content = content.replace('NAME = "minimal"', 'NAME = "contract_parse"')
+            zf.writestr(rel, content)
+    art4 = _upload(client, pid, missing_guide.getvalue(), key="r4-missing-guide")
+    report4 = client.post(f"/api/domain-projects/{pid}/validate", json={"artifact_seq": art4["artifact_seq"]}).json()
+    assert report4["status"] == "fix"
+    errors4 = "\n".join(report4["errors"])
+    assert "领域包 'contract_parse' 的说明文件不符合契约" in errors4
+    assert "找不到说明文件 'guide.json'" in errors4
+    fixes4 = report4["fixes"]
+    assert any(
+        "examples/_minimal/guide.json" in fix
+        and "guide.json" in fix
+        and "display_name" in fix
+        and "covers" in fix
+        and "not_covers" in fix
+        for fix in fixes4
+    )
+    assert not any("按契约修正" in fix for fix in fixes4)
+    assert not any("宿主模块" in fix for fix in fixes4)
+
+    # _fixes_for_errors 分支按具体错误拆开，不再落回笼统契约泛述
+    host_fixes = store._fixes_for_errors([
+        "领域包 'contract_parse' 引用了宿主模块：__init__.py:3 → reasoner.engine。领域包只允许 ontology_plugin_sdk / 标准库 / rdflib"
+    ])
+    assert any("移除" in fix and "宿主模块" in fix for fix in host_fixes)
+    assert not any("guide.json" in fix for fix in host_fixes)
+    onto_fixes = store._fixes_for_errors(["领域包 'contract_parse' 的 ONTO_FILE 越界：'../../secret.owl' 解析到包外"])
+    assert any("ONTO_FILE" in fix and "包内" in fix for fix in onto_fixes)
+    assert not any("按契约修正" in fix for fix in onto_fixes)

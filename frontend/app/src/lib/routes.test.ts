@@ -25,10 +25,11 @@ describe('五对象路由解析（#637）', () => {
     expect(ONTOLOGY_TABS.map((tab) => tab.label)).toEqual(['图谱', '编辑', '改进建议', '质量', '说明']);
     expect(MATERIALS_TABS.map((tab) => tab.label)).toEqual(['资料', '原料审核']);
     expect(CQ_TABS.map((tab) => tab.label)).toEqual(['概览', '题目', '训练']);
-    expect(DOMAINS_TABS.map((tab) => tab.label)).toEqual(['已安装', '开发中', '导入本体', '契约与模板', '安装记录']);
+    expect(DOMAINS_TABS.map((tab) => tab.label)).toEqual(['已安装', '开发中', '导入本体', '安装记录 / 审计']);
     expect(DOMAINS_TABS.map((tab) => tab.href)).toEqual([
-      '#/domains/installed', '#/domains/projects', '#/domains/imported', '#/domains/contracts', '#/domains/audit',
+      '#/domains/installed', '#/domains/projects', '#/domains/imported', '#/domains/audit',
     ]);
+    expect(DOMAINS_TABS.some((tab) => tab.key === 'domains-contracts')).toBe(false);
     expect(ACCESS_TABS.map((tab) => tab.label)).toEqual(['名册', '岗位', 'MCP 配置']);
   });
 
@@ -81,9 +82,14 @@ describe('五对象路由解析（#637）', () => {
     });
     expect(parseRoute('#/domains/projects?project=p1').params.get('project')).toBe('p1');
     expect(parseRoute('#/domains/imported').name).toBe('domains-imported');
-    expect(parseRoute('#/domains/contracts').name).toBe('domains-contracts');
-    expect(parseRoute('#/domains/audit').name).toBe('domains-audit');
-    expect(parseRoute('#/domains/contracts').breadcrumbs[0]).toMatchObject({ label: '领域', hash: '#/domains/installed' });
+    // #695 旧深链：#/domains/contracts → 已安装 + devdocs=1（自动打开开发规范）
+    const oldContracts = parseRoute('#/domains/contracts');
+    expect(oldContracts.name).toBe('domains-installed');
+    expect(oldContracts.hash).toBe('#/domains/installed?devdocs=1');
+    expect(oldContracts.params.get('devdocs')).toBe('1');
+    expect(oldContracts.breadcrumbs[0]).toMatchObject({ label: '领域', hash: '#/domains/installed' });
+    expect(resolveLegacyRoute('#/domains/contracts')).toBe('#/domains/installed?devdocs=1');
+    expect(parseRoute('#/domains/audit')).toMatchObject({ name: 'domains-audit', title: '安装记录 / 审计' });
 
     expect(parseRoute('#/access/roster').name).toBe('access-roster');
     expect(parseRoute('#/access/roles?role=AU')).toMatchObject({

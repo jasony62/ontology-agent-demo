@@ -410,9 +410,15 @@ def test_team_settings_get_patch_lock_new_team_and_agent_forbidden(isolated_api,
     assert t["isolation"]["session_count"] == 1
     assert t["isolation"]["token_granularity"]
     assert t["compliance_required"] is False
+    assert t["p1_enabled"] is False and t["can_manage_p1"] is False
     detail = client.get(f"/api/domain-projects/{pid}").json()
     assert detail["team_template"] == "light" and detail["team_template_source"] == "recommended"
     assert detail["active_team_id"]
+
+    # #694：显式开启 P1 后，ADMIN 才有团队变更入口
+    monkeypatch.setenv("ONTOLOGY_ENABLE_TEAM_P1", "1")
+    team_p1 = client.get(f"/api/domain-projects/{pid}/team").json()
+    assert team_p1["p1_enabled"] is True and team_p1["can_manage_p1"] is True
 
     # P1 PATCH：首个 RoleRun 前成功（标准 3 agent/session/token）
     patched = client.patch(f"/api/domain-projects/{pid}/team", json={
@@ -426,8 +432,15 @@ def test_team_settings_get_patch_lock_new_team_and_agent_forbidden(isolated_api,
     assert len({r["agent_id"] for r in std["roles"]}) == 3
     assert len({r["session_id"] for r in std["roles"]}) == 3
     assert len({r["token_id"] for r in std["roles"] if r["token_id"]}) == 3
-    tokens = client.get(f"/api/admin/agent-tokens?project_id={pid}", headers={"Authorization": "Bearer local"}).status_code
-    # 本地 trusted 模式可直接读 token 列表
+    # #696：3 个 token 的 agent_id 与 team roles 的 3 个唯一 agent_id 一一对应
+    std_role_agents = {r["agent_id"] for r in std["roles"]}
+    assert len(std_role_agents) == 3
+    token_list = client.get(f"/api/admin/agent-tokens?project_id={pid}").json()["tokens"]
+    std_active = [x for x in token_list if x["active"]]
+    assert len(std_active) == 3
+    assert {x["agent_id"] for x in std_active} == std_role_agents
+    assert {x["role_group"] for x in std_active} == {"knowledge", "modeling", "review"}
+    assert all(x["agent_id"] and x["role_group"] for x in std_active)
     active_tokens = [x for x in auth.list_agent_tokens(project_id=pid) if x["active"]]
     assert len(active_tokens) == 3
 
@@ -445,6 +458,14 @@ def test_team_settings_get_patch_lock_new_team_and_agent_forbidden(isolated_api,
     assert all(r["token_mask"] for r in strict["roles"])
     active_after = [x for x in auth.list_agent_tokens(project_id=pid) if x["active"]]
     assert {x["token_id"] for x in active_after} == set(token_ids)
+    # #696：6 个 token 的 agent_id 各自唯一且与 6 个角色 Agent 对齐
+    strict_role_agents = {r["agent_id"] for r in strict["roles"]}
+    assert len(strict_role_agents) == 6
+    strict_public = client.get(f"/api/admin/agent-tokens?project_id={pid}").json()["tokens"]
+    strict_active = [x for x in strict_public if x["active"]]
+    assert len(strict_active) == 6
+    assert {x["agent_id"] for x in strict_active} == strict_role_agents
+    assert {x["role_group"] for x in strict_active} == {"knowledge", "modeling", "evidence", "quality", "question", "training"}
     assert all(r["self_review"] is False for r in strict["roles"])
     assert strict["can_edit"] is False
 
@@ -499,3 +520,121 @@ def test_team_settings_get_patch_lock_new_team_and_agent_forbidden(isolated_api,
     })
     assert admin_team.status_code == 200
     assert admin_team.json()["token_count"] == 6
+
+
+# ---------------------------------------------------------------- #694 / #696
+
+def test_team_p1_gate_defaults_off_for_local_admin_and_audits_denied(isolated_api):
+    client = isolated_api.client
+    project = _create_project(client, "默认 P0 团队项目")
+    pid = project["id"]
+
+    team_res = client.get(f"/api/domain-projects/{pid}/team")
+    assert team_res.status_code == 200, team_res.text
+    body = team_res.json()
+    assert body["can_manage_p1"] is False
+    assert body["p1_enabled"] is False
+    assert body["can_edit"] is False
+    assert "P0 只读" in body["can_manage_reason"]
+    assert "ONTOLOGY_ENABLE_TEAM_P1" in body["can_manage_reason"]
+
+    for method, path, payload in [
+        ("patch", f"/api/domain-projects/{pid}/team", {"team_template": "standard"}),
+        ("post", f"/api/domain-projects/{pid}/teams", {"team_template": "strict"}),
+        ("post", f"/api/domain-projects/{pid}/team/role-runs", {"role": "knowledge"}),
+    ]:
+        res = getattr(client, method)(path, json=payload)
+        assert res.status_code == 403, res.text
+        detail = res.json()["detail"]
+        assert detail["code"] == "FEATURE_DISABLED"
+
+    audit = client.get("/api/domain-projects/audit").json()["entries"]
+    denied = [
+        e for e in audit
+        if e.get("action") == "feature.denied"
+        and e.get("feature") == "team_p1"
+        and pid in str(e.get("path") or "")
+    ]
+    assert len(denied) == 3
+    assert all(e["result"] == "denied" and e["status_code"] == 403 for e in denied)
+    assert not any(e.get("action") in {"team_template.changed", "team.created", "role_run.recorded"} for e in audit)
+    # 拒绝后状态未变化
+    after = client.get(f"/api/domain-projects/{pid}/team").json()
+    assert after["team_template"] == "light"
+
+
+def test_team_p1_gate_enabled_admin_only(isolated_api, monkeypatch):
+    client = isolated_api.client
+    project = _create_project(client, "P1 开启团队项目")
+    pid = project["id"]
+    monkeypatch.setenv("ONTOLOGY_ENABLE_TEAM_P1", "1")
+
+    # local-admin = ADMIN：可看到并执行 P1
+    admin_view = client.get(f"/api/domain-projects/{pid}/team").json()
+    assert admin_view["p1_enabled"] is True and admin_view["can_manage_p1"] is True
+    patched = client.patch(f"/api/domain-projects/{pid}/team", json={
+        "team_template": "standard", "expected_locked_at": None,
+    })
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["team_template"] == "standard"
+
+    # AGENT_TOKEN：即使 gate 开启也只读 + 写端点 403 并审计
+    issued = client.post("/api/admin/agent-tokens", json={
+        "project_id": pid, "expires_in_seconds": 600, "agent_id": "agent-x",
+    })
+    assert issued.status_code == 200, issued.text
+    agent = {"Authorization": f"Bearer {issued.json()['token']}"}
+    agent_view = client.get(f"/api/domain-projects/{pid}/team", headers=agent)
+    assert agent_view.status_code == 200
+    assert agent_view.json()["p1_enabled"] is True
+    assert agent_view.json()["can_manage_p1"] is False
+    assert "仅 ADMIN" in agent_view.json()["can_manage_reason"]
+    assert client.patch(f"/api/domain-projects/{pid}/team", headers=agent, json={"team_template": "light"}).status_code == 403
+    assert client.post(f"/api/domain-projects/{pid}/teams", headers=agent, json={"team_template": "strict"}).status_code == 403
+    assert client.post(f"/api/domain-projects/{pid}/team/role-runs", headers=agent, json={"role": "knowledge"}).status_code == 403
+    audit = client.get("/api/domain-projects/audit").json()["entries"]
+    assert any(e.get("action") == "auth.denied" and pid in str(e.get("path") or "") for e in audit)
+
+
+def test_agent_token_agent_id_role_group_and_legacy_null(isolated_api):
+    client = isolated_api.client
+    project = _create_project(client, "token 字段项目")
+    pid = project["id"]
+
+    issued = client.post("/api/admin/agent-tokens", json={
+        "project_id": pid,
+        "expires_in_seconds": 600,
+        "agent_id": "team_abc-agent-1",
+        "role_group": "knowledge",
+        "actor": "team:team_abc:knowledge",
+    })
+    assert issued.status_code == 200, issued.text
+    created = issued.json()
+    assert created["agent_id"] == "team_abc-agent-1"
+    assert created["role_group"] == "knowledge"
+    assert "token" in created
+    listed = client.get(f"/api/admin/agent-tokens?project_id={pid}").json()["tokens"]
+    rec = next(item for item in listed if item["token_id"] == created["token_id"])
+    assert rec["agent_id"] == "team_abc-agent-1"
+    assert rec["role_group"] == "knowledge"
+    assert rec["actor"] == "team:team_abc:knowledge"
+    assert "token" not in rec and "token_hash" not in rec
+
+    # 旧 token record 无 agent_id / role_group：列表返回 null，不报错
+    issued2 = client.post("/api/admin/agent-tokens", json={
+        "project_id": pid, "expires_in_seconds": 600, "actor": "legacy-actor",
+    }).json()
+    store_path = auth.tokens_path()
+    raw = json.loads(store_path.read_text(encoding="utf-8"))
+    for item in raw["tokens"]:
+        if item.get("token_id") == issued2["token_id"]:
+            item.pop("agent_id", None)
+            item.pop("role_group", None)
+    store_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    listed2 = client.get(f"/api/admin/agent-tokens?project_id={pid}").json()["tokens"]
+    legacy = next(item for item in listed2 if item["token_id"] == issued2["token_id"])
+    assert legacy["agent_id"] is None and legacy["role_group"] is None
+    assert legacy["actor"] == "legacy-actor"
+    # 旧 token 仍可鉴权，submitted_by 来自 token actor 而非请求体
+    agent_headers = {"Authorization": f"Bearer {issued2['token']}"}
+    assert client.get(f"/api/domain-projects/{pid}", headers=agent_headers).status_code == 200

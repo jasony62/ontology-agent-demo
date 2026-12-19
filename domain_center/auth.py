@@ -51,6 +51,9 @@ class Principal:
     project_id: str | None = None
     token_id: str | None = None
     auth_mode: str = "local"
+    # #696：团队 token 绑定智能体标识；旧 token / admin 为 None。
+    agent_id: str | None = None
+    role_group: str | None = None
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -191,6 +194,9 @@ def _public_token_view(record: dict) -> dict:
         "token_id": record.get("token_id"),
         "project_id": record.get("project_id"),
         "actor": record.get("actor"),
+        # #696：按智能体粒度记录与返回；旧 token 缺字段时归一为 None。
+        "agent_id": record.get("agent_id") or None,
+        "role_group": record.get("role_group") or None,
         "created_at": record.get("created_at"),
         "expires_at": record.get("expires_at"),
         "last_used_at": record.get("last_used_at"),
@@ -207,6 +213,8 @@ def issue_agent_token(
     actor: str | None = None,
     ttl_seconds: int | None = None,
     expires_at: str | None = None,
+    agent_id: str | None = None,
+    role_group: str | None = None,
 ) -> dict:
     """签发项目级 AGENT_TOKEN；明文只在这里返回一次，存储只写哈希。"""
     project_id = str(project_id or "").strip()
@@ -232,6 +240,8 @@ def issue_agent_token(
         "token_hash": _hash_token(plaintext),
         "project_id": project_id,
         "actor": str(actor or f"agent:{project_id}"),
+        "agent_id": str(agent_id).strip() if agent_id else None,
+        "role_group": str(role_group).strip() if role_group else None,
         "created_at": now.isoformat(timespec="seconds"),
         "expires_at": expiry.isoformat(timespec="seconds"),
         "last_used_at": None,
@@ -246,6 +256,8 @@ def issue_agent_token(
         "token_id": token_id,
         "project_id": project_id,
         "actor": record["actor"],
+        "agent_id": record["agent_id"],
+        "role_group": record["role_group"],
         "created_at": record["created_at"],
         "expires_at": record["expires_at"],
     }
@@ -297,6 +309,8 @@ def validate_agent_token(plaintext: str) -> Principal:
                 project_id=str(record.get("project_id") or ""),
                 token_id=str(record.get("token_id") or ""),
                 auth_mode="token",
+                agent_id=str(record.get("agent_id") or "") or None,
+                role_group=str(record.get("role_group") or "") or None,
             )
     raise AuthError(401, "AGENT_TOKEN 无效", code="INVALID_TOKEN")
 

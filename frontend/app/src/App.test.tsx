@@ -320,8 +320,8 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     ['#/domains/installed', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
     ['#/domains/projects', '领域', '开发中', '.domains-page', '开发中 · — · 本体图谱工作台'],
     ['#/domains/imported', '领域', '导入本体', '.domains-page', '导入本体 · — · 本体图谱工作台'],
-    ['#/domains/contracts', '领域', '契约与模板', '.domains-page', '契约与模板 · — · 本体图谱工作台'],
-    ['#/domains/audit', '领域', '安装记录', '.domains-page', '安装记录 · — · 本体图谱工作台'],
+    ['#/domains/contracts', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
+    ['#/domains/audit', '领域', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体图谱工作台'],
     ['#/access/roles', '接入', '岗位', '.agents-page', '岗位 · — · 本体图谱工作台'],
     ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体图谱工作台'],
   ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
@@ -331,6 +331,19 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     expect(container!.querySelector(`${selector}`)).toBeTruthy();
     expect(container!.querySelector('.view-tab.active')?.textContent).toBe(tabLabel);
     expect(document.title).toBe(title);
+  });
+
+  it('#695 #/domains/contracts 旧深链落到已安装并自动打开「开发规范」，不落 404', async () => {
+    await renderAt('#/domains/contracts');
+
+    expect(window.location.hash).toBe('#/domains/installed?devdocs=1');
+    expect(container!.querySelector('.domains-page')).toBeTruthy();
+    expect(container!.querySelector('.view-tab.active')?.textContent).toBe('已安装');
+    const modal = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]');
+    expect(modal).toBeTruthy();
+    expect(modal?.textContent).toContain('领域包开发规范');
+    expect(container!.querySelector('.domains-tabs')?.textContent).not.toContain('契约与模板');
+    expect(container!.querySelector('.domains-tabs')?.textContent).toContain('安装记录 / 审计');
   });
 
   it('#/domains 入口规范化到默认 #/domains/installed（刷新不 404）', async () => {

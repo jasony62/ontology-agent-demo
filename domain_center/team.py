@@ -13,11 +13,20 @@ team_template_locked_at / active_team_id），角色与 Agent 列表落在 teams
 
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 from typing import Any
 
 from domain_center import auth
+
+ENV_TEAM_P1 = "ONTOLOGY_ENABLE_TEAM_P1"
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def team_p1_enabled() -> bool:
+    """#694：P1 团队设置默认关闭，显式 ONTOLOGY_ENABLE_TEAM_P1=1 才开放。"""
+    return os.environ.get(ENV_TEAM_P1, "").strip().lower() in _TRUTHY
 
 ROLE_SPECS: list[tuple[str, str]] = [
     ("knowledge", "知识获取"),
@@ -118,8 +127,11 @@ def build_team_record(
                 pid,
                 actor=f"team:{tid}:{agent_key}",
                 ttl_seconds=30 * 24 * 3600,
+                agent_id=agent_id,
+                role_group=agent_key,
             )
             token_entry = {
+                "agent_id": agent_id,
                 "role_group": agent_key,
                 "token_id": issued["token_id"],
                 "masked": f"oa_agent_…{issued['token'][-4:]}",
@@ -227,6 +239,14 @@ def team_view(directory: Path, project: dict, *, actor: str = "system", can_mana
         roles.append(item)
     template = str(project.get("team_template") or team.get("team_template") or "light")
     locked_at = project.get("team_template_locked_at")
+    p1_enabled = team_p1_enabled()
+    p1_active = bool(can_manage) and p1_enabled
+    if p1_active:
+        can_manage_reason = None
+    elif not p1_enabled:
+        can_manage_reason = "当前为 P0 只读；标准 / 严格属 P1，需显式开启 ONTOLOGY_ENABLE_TEAM_P1=1。"
+    else:
+        can_manage_reason = "仅 ADMIN 可发起 P1 团队变更；当前为只读身份。"
     return {
         "project_id": project["id"],
         "team_id": team.get("team_id"),
@@ -267,8 +287,9 @@ def team_view(directory: Path, project: dict, *, actor: str = "system", can_mana
         "can_edit_reason": "P0 只读：标准 / 严格切换属 P1，由 ADMIN 在首个 RoleRun 前受控变更；已锁定后必须新建 team 记录。",
         "p1_can_edit": not bool(locked_at),
         "p1_locked_reason": "已产生 RoleRun 锁定团队模板；必须 POST /teams 新建团队记录，不重跑已完成角色。" if locked_at else None,
-        "can_manage_p1": bool(can_manage),
-        "can_manage_reason": None if can_manage else "仅 ADMIN 可发起 P1 团队变更；当前为只读身份。",
+        "p1_enabled": p1_enabled,
+        "can_manage_p1": p1_active,
+        "can_manage_reason": can_manage_reason,
         "generated_at": _now(),
     }
 
@@ -405,6 +426,7 @@ def record_role_run(project_id: str, payload: dict, *, actor: str) -> dict:
 
 
 __all__ = [
+    "ENV_TEAM_P1",
     "ROLE_SPECS",
     "TEMPLATE_LABELS",
     "build_team_record",
@@ -412,6 +434,7 @@ __all__ = [
     "ensure_team",
     "record_role_run",
     "team_dir",
+    "team_p1_enabled",
     "team_view",
     "update_team_template",
 ]

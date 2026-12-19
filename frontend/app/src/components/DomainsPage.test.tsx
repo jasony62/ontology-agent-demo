@@ -312,8 +312,9 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(window.location.hash).toContain('#/domains/projects?project=proj_new');
   });
 
-  it('契约与模板：展示开发提示 / _minimal 下载 / 兼容矩阵与 P0 边界，复制按钮工作', async () => {
+  it('#695 开发规范：顶部入口打开弹窗（开发提示 / _minimal 下载 / 兼容矩阵 / P0 边界），4 Tab 无「契约与模板」', async () => {
     stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
       {
         match: (url) => url.endsWith('/api/authoring/contract'),
         reply: () => ({
@@ -334,18 +335,34 @@ describe('领域包中心页面（#679–#685）', () => {
         }),
       },
     ]);
-    await render({ active: 'domains-contracts' });
-    expect(container!.textContent).toContain('P0 只做契约校验');
-    expect(container!.textContent).toContain('开发提示：P0 只做契约校验');
-    expect(container!.textContent).not.toContain('domain check --all');
-    const download = container!.querySelector<HTMLAnchorElement>('a[download="_minimal.zip"]')!;
+    await render({ active: 'domains-installed' });
+    const tabs = [...container!.querySelectorAll<HTMLButtonElement>('.domains-tabs [role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['已安装', '开发中', '导入本体', '安装记录 / 审计']);
+    expect(container!.querySelector('.domains-tabs')?.textContent).not.toContain('契约与模板');
+    expect(container!.querySelector('.page-header-sub')?.textContent).toBe('领域包中心：已安装 / 开发中 / 导入本体 / 安装记录与审计');
+    expect(container!.querySelector('.page-header-sub')?.textContent).not.toContain('契约与模板');
+    // 顶部只保留一个「安装领域包」主入口
+    expect([...container!.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '安装领域包')).toHaveLength(1);
+    const devBtn = container!.querySelector<HTMLButtonElement>('button[aria-label="开发规范"]')!;
+    expect(devBtn).toBeTruthy();
+    await act(async () => { devBtn.click(); });
+    await flush();
+    const modal = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]')!;
+    expect(modal).toBeTruthy();
+    expect(modal.textContent).toContain('P0 只做契约校验');
+    expect(modal.textContent).toContain('开发提示：P0 只做契约校验');
+    expect(modal.textContent).not.toContain('domain check --all');
+    const download = modal.querySelector<HTMLAnchorElement>('a[download="_minimal.zip"]')!;
     expect(download.getAttribute('href')).toBe('/api/authoring/templates/_minimal');
-    expect(container!.textContent).toContain('领域包契约');
-    const copy = [...container!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制开发提示')!;
+    expect(modal.textContent).toContain('领域包契约');
+    const copy = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制开发提示')!;
     await act(async () => { copy.click(); });
     await flush();
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('开发提示：P0 只做契约校验');
-    expect(container!.textContent).toContain('内容已复制');
+    expect(modal.textContent).toContain('内容已复制');
+    const close = modal.querySelector<HTMLButtonElement>('button[aria-label="关闭开发规范"]')!;
+    await act(async () => { close.click(); });
+    expect(container!.querySelector('[aria-label="领域包开发规范"]')).toBeFalsy();
   });
 
   it('安装记录：聚合全局审计与各领域审计，空态显示「暂无记录」', async () => {
@@ -696,8 +713,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     can_edit_reason: 'P0 只读：标准 / 严格切换属 P1',
     p1_can_edit: true,
     p1_locked_reason: null,
+    p1_enabled: false,
     can_manage_p1: false,
-    can_manage_reason: '仅 ADMIN 可发起 P1 团队变更',
+    can_manage_reason: '当前为 P0 只读；标准 / 严格属 P1，需显式开启 ONTOLOGY_ENABLE_TEAM_P1=1。',
     ...overrides,
   });
 
@@ -890,12 +908,12 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     expect(drawer.textContent).toContain('认领仅本机 ADMIN / ADMIN_TOKEN 可用');
   });
 
-  it('#691 项目页团队卡打开团队设置抽屉：P0 只读展示模板 / 角色自审 / 隔离方式，无可点击模板切换', async () => {
+  it('#694 默认 local-admin 团队设置 P0 只读：无“发起团队变更”与标准/严格可点击项，文案指向 gate', async () => {
     const detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
     stubApi([
       { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
       { match: (url) => url.endsWith('/api/domain-projects/proj_v09') , reply: () => detail },
-      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam() },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam({ p1_enabled: false, can_manage_p1: false }) },
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
@@ -911,20 +929,44 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     for (const text of ['团队模板', '角色与 Agent', '隔离方式', '生效与切换', '知识获取', '本体建模', '证据整理', '质检/复核', '出题官', '训练管家', '共享项目工作区', 'session 数', 'token 粒度']) {
       expect(teamDrawer.textContent).toContain(text);
     }
-    // 标准 / 严格在 P0 只读口径里不是可点击按钮
+    // 默认 local-admin + gate 关闭：标准 / 严格在 P0 只读口径里不是可点击按钮
     const allButtons = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')];
     expect(allButtons.some((b) => b.textContent?.trim() === '标准' || b.textContent?.trim() === '严格')).toBe(false);
     expect(allButtons.some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
-    expect(teamDrawer.textContent).toContain('仅 ADMIN 可发起 P1 团队变更');
+    expect(teamDrawer.textContent).toContain('当前为 P0 只读；标准 / 严格属 P1，需显式开启 ONTOLOGY_ENABLE_TEAM_P1=1');
+    expect(teamDrawer.textContent).not.toContain('P0 只读：是');
+    expect(teamDrawer.textContent).not.toContain('P1 已启用');
     // 合并 / 自审 / RoleRun 状态可读
     expect(teamDrawer.textContent).toContain('合并');
     expect(teamDrawer.textContent).toContain('自审');
     expect(teamDrawer.textContent).toContain('completed');
   });
 
+  it('#694 非 ADMIN（gate 开启）只读且不出现 P1 可变更入口', async () => {
+    const detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09'), reply: () => detail },
+      {
+        match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'),
+        reply: () => buildTeam({ p1_enabled: true, can_manage_p1: false, can_manage_reason: '仅 ADMIN 可发起 P1 团队变更；当前为只读身份。' }),
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await act(async () => {
+      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
+    });
+    await flush();
+    const teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    expect(teamDrawer.textContent).toContain('仅 ADMIN 可发起 P1 团队变更');
+    expect(teamDrawer.textContent).not.toContain('发起团队变更 ');
+    expect([...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
+  });
+
   it('#691 P1 发起团队变更需二次确认并调用 PATCH；锁定后只能新建 team 记录（POST /teams）', async () => {
     let detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
-    let team = buildTeam({ can_manage_p1: true, can_manage_reason: null });
+    let team = buildTeam({ p1_enabled: true, can_manage_p1: true, can_manage_reason: null });
     const fetchMock = stubApi([
       { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
       { match: (url) => url.endsWith('/api/domain-projects/proj_v09'), reply: () => detail },
@@ -937,9 +979,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
           detail = { ...detail, team_template: 'standard', team_template_source: 'user_selected' };
           team = buildTeam({
             team_template: 'standard', team_template_label: '标准', team_template_source: 'user_selected',
-            can_manage_p1: true, can_manage_reason: null,
+            p1_enabled: true, can_manage_p1: true, can_manage_reason: null,
             agent_count: 3, session_count: 3, token_count: 3, has_self_review: true,
-            tokens: [{ role_group: 'knowledge', token_id: 'tok_1', masked: 'oa_agent_…aaaa', expires_at: '2027-01-01T00:00:00+00:00' }],
+            tokens: [{ agent_id: 'team_1-agent-1', role_group: 'knowledge', token_id: 'tok_1', masked: 'oa_agent_…aaaa', actor: 'team:team_1:knowledge', expires_at: '2027-01-01T00:00:00+00:00' }],
             isolation: { agent_count: 3, session_count: 3, token_count: 3, token_granularity: '按 Agent 分组（3 组 token）', workspace: '按 Agent 分组隔离（3 个工作区）', concurrency: 3 },
           });
           return team;
@@ -952,7 +994,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
           expect(body).toMatchObject({ team_template: 'standard', reason: 'P1 新建团队记录' });
           team = buildTeam({
             team_id: 'team_2', team_template: 'standard', team_template_source: 'user_selected',
-            team_template_locked_at: null, can_manage_p1: true, can_manage_reason: null,
+            team_template_locked_at: null, p1_enabled: true, can_manage_p1: true, can_manage_reason: null,
             agent_count: 3, session_count: 3, token_count: 3,
             isolation: { agent_count: 3, session_count: 3, token_count: 3, token_granularity: '按 Agent 分组（3 组 token）', workspace: '按 Agent 分组隔离（3 个工作区）', concurrency: 3 },
           });
@@ -967,6 +1009,10 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     });
     await flush();
     let teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
+    // #694：P1 显式开启后显示「P1 已启用（ADMIN）」，不再出现 P0 只读状态行
+    expect(teamDrawer.textContent).toContain('P1 已启用（ADMIN）');
+    expect(teamDrawer.textContent).not.toContain('P0 只读：是');
+    expect(teamDrawer.textContent).not.toContain('当前为 P0 只读');
     const changeBtn = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '发起团队变更')!;
     expect(changeBtn).toBeTruthy();
     await act(async () => { changeBtn.click(); });
@@ -984,13 +1030,17 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
     expect(teamDrawer.textContent).toContain('已切换团队模板：标准');
     expect(teamDrawer.textContent).toContain('3 组 token');
+    // #696：token 行优先显示 agent_id，同时保留 actor 兼容信息
+    expect(teamDrawer.textContent).toContain('team_1-agent-1');
+    expect(teamDrawer.textContent).toContain('oa_agent_…aaaa');
+    expect(teamDrawer.textContent).toContain('actor team:team_1:knowledge');
 
     // 锁定后：PATCH 入口消失，只能新建 team 记录
     team = buildTeam({
       team_template: 'standard', team_template_source: 'user_selected',
       team_template_locked_at: '2026-12-19T03:00:00+00:00',
       p1_can_edit: false, p1_locked_reason: '已产生 RoleRun 锁定团队模板；必须 POST /teams 新建团队记录，不重跑已完成角色。',
-      can_manage_p1: true, can_manage_reason: null,
+      p1_enabled: true, can_manage_p1: true, can_manage_reason: null,
       agent_count: 3, session_count: 3, token_count: 3,
     });
     const refreshBtn = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!.querySelector<HTMLButtonElement>('button[aria-label="关闭团队设置"]')!;
@@ -1016,5 +1066,83 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     await flush();
     expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).endsWith('/api/domain-projects/proj_v09/teams'))).toBe(true);
     expect(container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!.textContent).toContain('已新建团队记录：标准');
+  });
+
+  it('#695 新建项目弹窗与项目页复用同一份开发规范弹窗', async () => {
+    const specRoutes = [
+      { match: (url: string) => url.endsWith('/api/authoring/contract'), reply: () => ({ contract_version: '1', plugin_api: '2', dev_prompt: '开发规范提示', validation_scope: 'P0 只做契约校验' }) },
+      { match: (url: string) => url.endsWith('/api/authoring/templates'), reply: () => ({ templates: [{ id: '_minimal', name: '最小领域包模板' }], _minimal: { id: '_minimal', files: { '__init__.py': 'NAME = "minimal"' } } }) },
+      { match: (url: string) => url.endsWith('/api/authoring/compat'), reply: () => ({ plugin_api: '2', guide_versions: ['1'], python: '>=3.10', matrix: [{ component: '领域包契约', supported: 'PLUGIN_API=2', required: 'NAME', notes: '导入边界' }] }) },
+    ];
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [], count: 0 }) },
+      ...specRoutes,
+    ]);
+    await render({ active: 'domains-projects' });
+    const newBtn = [...container!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '新建项目')!;
+    await act(async () => { newBtn.click(); });
+    const createModal = container!.querySelector<HTMLElement>('[aria-label="新建领域包项目"]')!;
+    const specBtn = [...createModal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '开发规范')!;
+    expect(specBtn).toBeTruthy();
+    await act(async () => { specBtn.click(); });
+    await flush();
+    const specModal = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]')!;
+    expect(specModal).toBeTruthy();
+    expect(specModal.textContent).toContain('开发规范提示');
+    expect(specModal.textContent).toContain('领域包契约');
+    // 关闭开发规范后新建项目弹窗仍在
+    await act(async () => { specModal.querySelector<HTMLButtonElement>('button[aria-label="关闭开发规范"]')!.click(); });
+    expect(container!.querySelector('[aria-label="新建领域包项目"]')).toBeTruthy();
+
+    // 项目页同样能打开同一份开发规范
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const detail = baseProject();
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09'), reply: () => detail },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam() },
+      ...specRoutes,
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    const projectSpecBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '开发规范')!;
+    expect(projectSpecBtn).toBeTruthy();
+    await act(async () => { projectSpecBtn.click(); });
+    await flush();
+    const projectSpecModal = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]')!;
+    expect(projectSpecModal).toBeTruthy();
+    expect(projectSpecModal.textContent).toContain('开发规范提示');
+    expect(projectSpecModal.textContent).toContain('下载 _minimal 模板');
+  });
+
+  it('#696 项目页 AGENT_TOKEN 列表优先显示 agent_id，旧 token 回落 actor', async () => {
+    const detail = baseProject({
+      tokens: [
+        {
+          token_id: 'tok_1', project_id: 'proj_v09', actor: 'team:team_1:knowledge',
+          agent_id: 'team_1-agent-1', role_group: 'knowledge', created_at: '2026-12-19T01:00:00+00:00',
+          expires_at: '2027-01-01T00:00:00+00:00', revoked: false, expired: false, active: true,
+        },
+        {
+          token_id: 'tok_old', project_id: 'proj_v09', actor: 'legacy-actor',
+          agent_id: null, role_group: null, created_at: '2026-12-19T01:00:00+00:00',
+          expires_at: '2027-01-01T00:00:00+00:00', revoked: false, expired: false, active: true,
+        },
+      ],
+    });
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09'), reply: () => detail },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_v09/team'), reply: () => buildTeam() },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_v09' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(drawer.textContent).toContain('team_1-agent-1');
+    expect(drawer.textContent).toContain('agent_id team_1-agent-1');
+    expect(drawer.textContent).toContain('角色组 knowledge');
+    expect(drawer.textContent).toContain('actor team:team_1:knowledge');
+    // 旧 token 无 agent_id 时回落 actor
+    expect(drawer.textContent).toContain('legacy-actor');
   });
 });

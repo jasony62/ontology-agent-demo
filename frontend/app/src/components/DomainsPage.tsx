@@ -31,6 +31,8 @@ interface Props {
   active: string;
   domainName: string;
   projectId?: string;
+  /** #695：旧深链 #/domains/contracts 规范化到已安装并自动打开「开发规范」 */
+  initialDevSpecOpen?: boolean;
   authNotice?: string | null;
   onWorkspaceChanged?: () => void | Promise<void>;
   onOpenImport?: () => void;
@@ -202,10 +204,8 @@ function useCopy(label: string): [string, (text: string) => void] {
 
 function InstalledTab({
   onWorkspaceChanged,
-  onOpenInstall,
 }: {
   onWorkspaceChanged?: () => void | Promise<void>;
-  onOpenInstall: () => void;
 }) {
   const [info, setInfo] = useState<DomainInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -376,7 +376,6 @@ function InstalledTab({
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
-          <button type="button" className="btn primary" onClick={onOpenInstall}>安装领域包</button>
         </div>
       </div>
 
@@ -824,6 +823,7 @@ function ProjectsTab({
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createSpecOpen, setCreateSpecOpen] = useState(false);
   const [createDefaults, setCreateDefaults] = useState({ name: '', packageName: '', goal: '' });
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
@@ -1075,12 +1075,14 @@ function ProjectsTab({
               )}
             </div>
             <div className="modal-actions">
+              <button type="button" className="btn secondary" onClick={() => setCreateSpecOpen(true)}>开发规范</button>
               <button type="button" className="btn primary" onClick={() => void createProject()} disabled={creating}>{creating ? '创建中…' : '创建项目'}</button>
               <button type="button" className="btn secondary" onClick={() => setCreateOpen(false)}>取消</button>
             </div>
           </div>
         </div>
       )}
+      {createSpecOpen && <DevelopmentSpecModal onClose={() => setCreateSpecOpen(false)} />}
 
       {selectedId && (
         <ProjectDrawer
@@ -1166,6 +1168,8 @@ function ProjectDrawer({
   const [activateTarget, setActivateTarget] = useState<DomainRelease | null>(null);
   const [team, setTeam] = useState<TeamView | null>(null);
   const [teamOpen, setTeamOpen] = useState(false);
+  // #695：项目页复用同一份「开发规范」
+  const [specOpen, setSpecOpen] = useState(false);
   const initialisedRef = useRef('');
 
   const refresh = useCallback(async () => {
@@ -1563,6 +1567,7 @@ function ProjectDrawer({
                 >
                   生成任务包
                 </button>
+                <button type="button" className="btn secondary" onClick={() => setSpecOpen(true)}>开发规范</button>
               </div>
             </section>
 
@@ -1620,8 +1625,13 @@ function ProjectDrawer({
                   {detail.tokens.map((token) => (
                     <li key={token.token_id}>
                       <code>{token.token_id}</code>
+                      <span>{token.agent_id || token.actor}</span>
                       <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
-                      <span className="domain-muted">到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}</span>
+                      <span className="domain-muted">
+                        {token.agent_id ? `agent_id ${token.agent_id} · ` : ''}
+                        {token.role_group ? `角色组 ${token.role_group} · ` : ''}
+                        actor {token.actor} · 到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}
+                      </span>
                       {token.active && (
                         <button
                           type="button"
@@ -2322,6 +2332,7 @@ function ProjectDrawer({
             }}
           />
         )}
+        {specOpen && <DevelopmentSpecModal onClose={() => setSpecOpen(false)} />}
       </aside>
     </div>
   );
@@ -2524,7 +2535,12 @@ function TeamDrawer({
                   {team.tokens.map((token) => (
                     <li key={token.token_id}>
                       <code>{token.masked}</code>
-                      <span className="domain-muted">{token.role_group || '角色组'} · 到期 {formatDate(token.expires_at)}</span>
+                      <span>{token.agent_id || token.actor || token.role_group || '—'}</span>
+                      <span className="domain-muted">
+                        {token.role_group ? `${token.role_group} · ` : ''}
+                        {token.actor ? `actor ${token.actor} · ` : ''}
+                        到期 {formatDate(token.expires_at)}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -2536,14 +2552,22 @@ function TeamDrawer({
               <dl className="domain-kv domain-kv--compact">
                 <dt>当前阶段</dt><dd>{lockedAt ? '已产生 RoleRun · 团队模板锁定' : '首个 RoleRun 前 · 可受控变更'}</dd>
                 <dt>team_template_locked_at</dt><dd>{lockedAt || 'null'}</dd>
-                <dt>P0 只读</dt><dd>{team.can_edit ? '否' : '是'}（{team.can_edit_reason || 'P0 只读' }）</dd>
               </dl>
+              {team.can_manage_p1 ? (
+                <p className="domain-muted">
+                  P1 已启用（ADMIN）：切换只影响后续 RoleRun，不重跑已完成角色；锁定后必须新建 team 记录。
+                </p>
+              ) : (
+                <p className="domain-muted">
+                  {team.can_manage_reason || '当前为 P0 只读；标准 / 严格属 P1，需显式开启 ONTOLOGY_ENABLE_TEAM_P1=1。'}
+                </p>
+              )}
               {lockedAt && (
                 <p className="domain-warning-inline">
                   已锁定：{team.p1_locked_reason || '必须新建 team 记录，不迁移已完成 RoleRun。'}
                 </p>
               )}
-              {team.can_manage_p1 ? (
+              {team.can_manage_p1 && (
                 <div className="domains-actions">
                   {lockedAt ? (
                     <button type="button" className="btn secondary" onClick={openNew} disabled={busy !== ''}>
@@ -2555,8 +2579,6 @@ function TeamDrawer({
                     </button>
                   )}
                 </div>
-              ) : (
-                <p className="domain-muted">{team.can_manage_reason || '当前为只读身份，不能发起团队变更。'}</p>
               )}
             </section>
 
@@ -2792,9 +2814,9 @@ function ImportedTab({
   );
 }
 
-// ============================================================ 契约与模板
+// ============================================================ 开发规范（#695）
 
-function ContractsTab() {
+function DevelopmentSpecPanel() {
   const [contract, setContract] = useState<AuthoringContract | null>(null);
   const [templates, setTemplates] = useState<Record<string, string>>({});
   const [compat, setCompat] = useState<AuthoringCompat | null>(null);
@@ -2824,18 +2846,18 @@ function ContractsTab() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   return (
-    <div className="domains-tab domains-contracts">
+    <div className="domain-spec-panel">
       <div className="domains-tab-toolbar">
         <div>
-          <b>契约与模板</b>
-          <p className="domain-muted">P0 只做契约校验（installable / fix）；页面不展示 T1–T6 gate 命令，也不给 ready 结论。</p>
+          <b>领域包开发规范</b>
+          <p className="domain-muted">P0 只做契约校验（installable / fix）；不展示 T1–T6 gate 命令，也不给 ready 结论。</p>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
         </div>
       </div>
       {copied && <div className="domains-banner" role="status">{copied}</div>}
-      {error && <div className="domains-state domains-state--error" role="alert">读取契约失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
+      {error && <div className="domains-state domains-state--error" role="alert">读取开发规范失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
       {loading && !contract && <div className="domains-state">正在读取契约矩阵…</div>}
       {contract && (
         <>
@@ -2897,6 +2919,29 @@ function ContractsTab() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+function DevelopmentSpecModal({ onClose }: { onClose: () => void }) {
+  const dialogRef = useDialogA11y(onClose);
+  return (
+    <div className="modal-backdrop domain-spec-backdrop" onClick={onClose}>
+      <div
+        className="modal domain-spec-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="领域包开发规范"
+        tabIndex={-1}
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <h3>领域包开发规范</h3>
+          <button type="button" className="btn link" onClick={onClose} aria-label="关闭开发规范">×</button>
+        </div>
+        <DevelopmentSpecPanel />
+      </div>
     </div>
   );
 }
@@ -3011,11 +3056,13 @@ export default function DomainsPage({
   active,
   domainName,
   projectId,
+  initialDevSpecOpen,
   authNotice,
   onWorkspaceChanged,
   onOpenImport,
 }: Props) {
   const [installOpen, setInstallOpen] = useState(false);
+  const [specOpen, setSpecOpen] = useState(Boolean(initialDevSpecOpen));
   const [refreshKey, setRefreshKey] = useState(0);
   const activeTab = DOMAINS_TABS.some((tab) => tab.key === active) ? active : 'domains-installed';
 
@@ -3024,8 +3071,13 @@ export default function DomainsPage({
       <PageHeader
         title="领域"
         domainName={domainName}
-        subtitle="领域包中心：已安装 / 开发中 / 导入本体 / 契约与模板 / 安装记录"
-        actions={<button type="button" className="btn primary" onClick={() => setInstallOpen(true)}>安装领域包</button>}
+        subtitle="领域包中心：已安装 / 开发中 / 导入本体 / 安装记录与审计"
+        actions={
+          <div className="domains-header-actions">
+            <button type="button" className="btn secondary" aria-label="开发规范" onClick={() => setSpecOpen(true)}>开发规范</button>
+            <button type="button" className="btn primary" onClick={() => setInstallOpen(true)}>安装领域包</button>
+          </div>
+        }
       />
       <ViewTabs
         className="domains-tabs"
@@ -3039,7 +3091,6 @@ export default function DomainsPage({
         {activeTab === 'domains-installed' && (
           <InstalledTab
             onWorkspaceChanged={onWorkspaceChanged}
-            onOpenInstall={() => setInstallOpen(true)}
           />
         )}
         {activeTab === 'domains-projects' && (
@@ -3053,7 +3104,6 @@ export default function DomainsPage({
         {activeTab === 'domains-imported' && (
           <ImportedTab onOpenImport={onOpenImport} onWorkspaceChanged={onWorkspaceChanged} />
         )}
-        {activeTab === 'domains-contracts' && <ContractsTab />}
         {activeTab === 'domains-audit' && <AuditTab refreshKey={refreshKey} />}
       </div>
       {installOpen && (
@@ -3065,6 +3115,7 @@ export default function DomainsPage({
           }}
         />
       )}
+      {specOpen && <DevelopmentSpecModal onClose={() => setSpecOpen(false)} />}
     </>
   );
 }

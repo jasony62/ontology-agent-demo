@@ -624,10 +624,11 @@ export default function App() {
 
   const renderDomains = () => (
     <DomainsPage
-      key={`domains-${route.name}-${route.params.get('project') ?? ''}`}
+      key={`domains-${route.name}-${route.params.get('project') ?? ''}-${route.params.get('devdocs') ?? ''}`}
       active={route.name}
       domainName={domainDisplay}
       projectId={route.params.get('project') || ''}
+      initialDevSpecOpen={route.params.get('devdocs') === '1'}
       authNotice={authWarning}
       onWorkspaceChanged={() => void loadWorkspace()}
       onOpenImport={() => setImportOpen(true)}

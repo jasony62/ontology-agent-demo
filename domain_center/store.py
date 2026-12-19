@@ -1120,14 +1120,38 @@ def _read_validation(directory: Path, seq: int | None) -> dict | None:
 def _fixes_for_errors(errors: list[str]) -> list[str]:
     fixes: list[str] = []
     joined = "；".join(errors)
-    if "zip" in joined.lower() or "路径穿越" in joined or "符号链接" in joined:
+    lowered = joined.lower()
+    if "zip" in lowered or "路径穿越" in joined or "符号链接" in joined:
         fixes.append("重新打包 zip：只含相对路径文件，不要包含 ../、绝对路径或符号链接。")
     if "__init__.py" in joined:
         fixes.append("在包根目录补 __init__.py（领域包入口），确保 zip 顶层没有多余嵌套目录。")
     if "create_adapter_ctx" in joined:
         fixes.append("在 __init__.py 导出 create_adapter_ctx(ctx) 工厂函数。")
-    if "宿主模块" in joined or "ONTO_FILE" in joined or "guide" in joined.lower():
-        fixes.append("按契约修正：领域包只能 import ontology_plugin_sdk / 标准库 / rdflib，ONTO_FILE 必须在包内且 guide.json 槽位齐全。")
+    # #698：fixes 必须与 detail 的具体错误对应，不再用一段契约泛述兜住 guide / ONTO_FILE / 宿主 import。
+    if "找不到说明文件" in joined:
+        match = re.search(r"找不到说明文件\s+['\"]([^'\"]+)['\"]", joined)
+        guide_name = match.group(1) if match else "guide.json"
+        fixes.append(
+            f"在包根补 {guide_name}（与 ONTO_FILE 同级，或用 GUIDE_FILE 指向包内文件）；"
+            "槽位参照 examples/_minimal/guide.json：guide_version / display_name / summary / scenarios / "
+            "covers / not_covers / capability_notes / constraints / examples / integrations 必填，"
+            "没有内容的槽位显式写 [] / {}。"
+        )
+    elif "guide_version" in joined:
+        fixes.append('把 guide.json 的 guide_version 改为 "1"（当前 SDK 认识的格式号），其余槽位参照 examples/_minimal/guide.json。')
+    elif "guide.json" in joined or "说明文件" in joined or "槽位" in joined:
+        if "无法解析为 JSON" in joined:
+            fixes.append("把 guide.json 修正为合法 JSON 对象，槽位结构参照 examples/_minimal/guide.json。")
+        else:
+            fixes.append(
+                "按报错修正 guide.json 的槽位：必填槽位齐全（参照 examples/_minimal/guide.json：display_name / "
+                "summary / scenarios / covers / not_covers / capability_notes / constraints / examples / integrations），"
+                "没有内容的槽位显式写 [] / {}。"
+            )
+    if "ONTO_FILE" in joined:
+        fixes.append("修正 __init__.py 的 ONTO_FILE：指向包内真实存在的本体文件（相对包根路径，不能越出包目录或缺失文件）。")
+    if "宿主模块" in joined:
+        fixes.append("移除包内模块对宿主模块的 import：领域包只允许 ontology_plugin_sdk / 标准库 / rdflib，改用 SDK 门面。")
     if "content_id" in joined or "校验和" in joined:
         fixes.append("重新上传 zip，不要手工改 manifest；content_id 重算必须与声明的校验和一致。")
     if "规则清单" in joined:
@@ -1173,8 +1197,10 @@ def validate_artifact(project_id: str, *, artifact_seq: int | None = None, actor
                     f"content_id 重算不一致：声明 {expected_checksum or '空'}，实际 {actual_checksum or '空'}"
                 )
             # 契约校验（含 probe import / 宿主 import / guide / CQ schema）
+            # #698：带上项目包名上下文，错误消息不把解压暂存目录名 extract 当包名。
+            expected_name = str(project.get("package_name") or "").strip() or None
             try:
-                info = validate_package(extracted)
+                info = validate_package(extracted, expect_name=expected_name)
                 checks.append({"name": "contract", "ok": True, "detail": "契约校验通过"})
                 package_name = str(info.get("name") or "")
                 declared_version = info.get("version")

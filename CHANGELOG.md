@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **artifact validate 反馈质量（#698）**：①`validate_package` 的契约错误改用真实包名上下文（`store.validate_artifact` 传入项目 `package_name` 作为 `expect_name`，无包名时用中性「领域包」），不再把解压暂存目录名 `extract` 当作包名拼进 `create_adapter_ctx` / 宿主 import / guide / CQ schema 等报错；②`_fixes_for_errors` 按具体错误拆细：缺 `guide.json` 时给出「在包根补 guide.json，槽位参照 examples/_minimal/guide.json（guide_version / display_name / summary / scenarios / covers / not_covers / capability_notes / constraints / examples / integrations 必填，空槽位写 [] / {}）」，并单列 `guide_version`、guide 槽位 / JSON、`ONTO_FILE`、宿主模块 import 分支；不再用笼统「按契约修正」同时兜住多类错误。新增 `tests/test_domain_center.py` 覆盖 R2 包名 / R4 guide fixes / 无包名中性回退 / 分支拆分。
+
 ### Added
 
 - **方案 v0.9 验证整改（#694–#696）**：①（#694）团队设置 P1 增加显式 feature gate `ONTOLOGY_ENABLE_TEAM_P1`（默认关闭）：关闭时 `GET /team` 的 `can_manage_p1=false`、`p1_enabled=false` 并提示「当前为 P0 只读；标准/严格属 P1，需显式开启」，`PATCH /team`、`POST /teams`、`POST /team/role-runs` 统一返回 403 `FEATURE_DISABLED` 并写 `feature.denied` 审计；即使 gate 开启，仅 ADMIN 可变更，`AGENT_TOKEN` 仍只读且写端点 403；前端团队抽屉在 gate 关闭 / 非 ADMIN 时不渲染「发起团队变更」与标准 / 严格可点击项，P1 开启后显示「P1 已启用（ADMIN）」并保留二次确认，不再同时出现「P0 只读：是」。②（#695）领域页 IA 收敛为 4 Tab（已安装 / 开发中 / 导入本体 / 安装记录 / 审计），页头副标题改为「领域包中心：已安装 / 开发中 / 导入本体 / 安装记录与审计」；「契约与模板」不再占 Tab，新增页头「开发规范」按钮打开 `DevelopmentSpecModal`（契约下载 / 开发提示复制 / `_minimal` 模板下载 / 兼容矩阵 / P0 只做契约校验说明），新建项目弹窗与项目页复用同一弹窗；旧深链 `#/domains/contracts` 规范化到 `#/domains/installed?devdocs=1` 并自动打开开发规范；移除已安装页列表内重复的「安装领域包」主按钮，顶部只保留一个主入口。③（#696）`AGENT_TOKEN` 持久化 `agent_id` / `role_group`（`issue_agent_token` 可选参数；团队标准 3 组 / 严格 6 角色创建时传入并真实对应各自 Agent）；`GET /api/admin/agent-tokens` 与 `_public_token_view` 返回两字段，旧 token 缺失为 `null` 不报错，明文仍只在创建时返回一次；`Principal` / 鉴权保留旧 `actor` 字段用于审计兼容；前端项目页 token 列表与团队抽屉 token 行优先显示 `agent_id` / Agent 标识，同时保留 `actor` 兼容显示。同步 `tests/test_domain_center_v09.py`、`routes.test.ts`、`App.test.tsx`、`DomainsPage.test.tsx`。

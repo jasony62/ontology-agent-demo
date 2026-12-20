@@ -139,7 +139,36 @@ EVIDENCE_SCHEMA = {
 }
 
 
-def build_task_packet(project: dict, brief: dict, materials: list[dict] | None = None) -> dict:
+def _feedback_lines(feedback: dict) -> list[str]:
+    """#713：把上一轮人工审核与机器校验结论分开写成 Markdown 列表。"""
+    seq = feedback.get("artifact_seq")
+    decision = str(feedback.get("decision") or "").strip()
+    decision_label = {"return": "退回", "reject": "拒绝"}.get(decision, decision or "审核")
+    comment = str(feedback.get("comment") or "").strip()
+    validation = feedback.get("validation") if isinstance(feedback.get("validation"), dict) else {}
+    errors = feedback.get("errors")
+    if not isinstance(errors, list):
+        errors = validation.get("errors") if isinstance(validation.get("errors"), list) else []
+    fixes = feedback.get("fixes")
+    if not isinstance(fixes, list):
+        fixes = validation.get("fixes") if isinstance(validation.get("fixes"), list) else []
+    lines = [f"## 上一轮反馈（来自 #{seq} 产物）"]
+    lines.append(f"- 人工审核 · {decision_label}：{comment or '（未填写意见）'}")
+    if errors:
+        lines.append(f"- 契约校验 · 不通过：{'；'.join(str(item) for item in errors)}")
+    elif validation and validation.get("ok") is False:
+        lines.append(f"- 契约校验 · 不通过：{validation.get('status') or 'fix'}")
+    if fixes:
+        lines.append(f"- 修复建议：{'；'.join(str(item) for item in fixes)}")
+    return lines
+
+
+def build_task_packet(
+    project: dict,
+    brief: dict,
+    materials: list[dict] | None = None,
+    feedback: dict | None = None,
+) -> dict:
     brief_refs: list[str] = []
     for ref in brief.get("materials") or []:
         if isinstance(ref, dict):
@@ -166,6 +195,7 @@ def build_task_packet(project: dict, brief: dict, materials: list[dict] | None =
             "origin": raw.get("origin") or {"kind": "upload"},
             "referenced_in_brief": (not brief_refs) or (mid in brief_refs),
         })
+    feedback_data = feedback if isinstance(feedback, dict) and feedback else None
     packet = {
         "project_id": project.get("id"),
         "name": project.get("name"),
@@ -193,6 +223,8 @@ def build_task_packet(project: dict, brief: dict, materials: list[dict] | None =
         },
         "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(timespec="seconds"),
     }
+    if feedback_data:
+        packet["feedback"] = feedback_data
     lines = [
         f"# 任务包：{project.get('name')}",
         "",
@@ -248,6 +280,10 @@ def build_task_packet(project: dict, brief: dict, materials: list[dict] | None =
         "- 交付 zip 顶层直接是包根，不含 `__pycache__/`、`.git/`、符号链接。",
         "- 用 MCP `domain_project_artifact_submit` 提交（必须带 `idempotency_key`），"
         "`domain_project_validate` 查看契约校验与 `fixes`；系统会附带项目资料快照。",
+    ])
+    if feedback_data:
+        lines.extend(["", *_feedback_lines(feedback_data)])
+    lines.extend([
         "",
         "## 开发提示",
         CONTRACT["dev_prompt"],

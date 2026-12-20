@@ -36,13 +36,15 @@
     loop.add_signal_handler()（asyncio 程序捕获信号的唯一可靠方式）。
     因此本模块不用 server.run()，而是自行 asyncio.run + add_signal_handler。
 
-传输与端点（#171）：
-    默认 streamable-http，同进程内构建两个 MCPServer 实例、共享同一个引擎：
-      /mcp/ontology  本体推理领域工具 + 通用工具（与旧版 /mcp 一致）
+传输与端点（#171 / #702）：
+    默认 streamable-http，同进程内构建三个 MCPServer 实例、共享同一个引擎：
+      /mcp/ontology  本体推理领域工具 + 通用 / 建议 / 资料 / 抽取 / 能力卡工具（与旧版 /mcp 一致）
       /mcp/cq        CQ 集管理 / 出题质检 / TBox 校验 / 回归 / 审计（#172）
+      /mcp/project   建域项目管理工具（#702；按项目级 AGENT_TOKEN 鉴权，#703/#704）
     旧客户端仍可连接 /mcp（兼容别名，指向本体推理端点）。
     --transport stdio 供本地 MCP client / Claude Desktop 使用；stdio 只有单通道，
-    CQ 工具与本体工具注册在同一个 server 上（工具名统一 cq_ 前缀，不冲突）。
+    CQ 工具、项目管理工具与本体工具注册在同一个 server 上（工具名不冲突）。
+    #702 起 project 工具不再挂 /mcp/ontology，仅经 /mcp/project（stdio 并入单通道）。
 
 导入本体（#171）：
     --domain imported 不加载任何领域包，直接绑定当前导入工作区
@@ -143,7 +145,8 @@ _cards_mod = importlib.util.module_from_spec(_cards_spec)
 _cards_spec.loader.exec_module(_cards_mod)
 capability_cards_tools_mod = _cards_mod
 
-# 建域项目协作四工具（#682）：按项目级 AGENT_TOKEN 绑定项目，随本体走。
+# 建域项目管理 12 工具（#682 / #702 / #703 / #704）：按项目级 AGENT_TOKEN 鉴权，
+# 独立挂 /mcp/project；stdio 单通道时并入本体 server。
 _domain_project_spec = importlib.util.spec_from_file_location(
     "_mcp_domain_project_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain_project_tools.py"))
 _domain_project_mod = importlib.util.module_from_spec(_domain_project_spec)
@@ -517,6 +520,57 @@ def build_cq_server(get_engine, get_cq_context, *, domain_provider=None,
     return server
 
 
+def build_project_server(*, domain_provider=None,
+                         session_transport: str = "streamable-http",
+                         session_endpoint: str = "/mcp/project") -> MCPServer:
+    """组装建域项目管理 MCP Server（#702 / #703 / #704）。
+
+    工具全部按项目级 AGENT_TOKEN 鉴权并绑定项目；不提供 ADMIN_TOKEN 代执行，
+    也不提供 install / delete 等写操作。与本体推理 / CQ 端点同进程运行，
+    会话审计按 endpoint 自然分组。
+    """
+    server = MCPServer(
+        name="domain-project",
+        title="建域项目管理（项目协作 / 只读 / 开发契约）",
+        description=(
+            "建域项目协作与只读工具：上下文 / 产物提交与校验 / 资料 / 校验报告 / "
+            "审核 / 时间线 / release / 团队 / authoring 契约；需要项目级 AGENT_TOKEN"
+        ),
+        version=project_version(),  # 与发版号同源（#364）
+    )
+    domain_project_tools_mod.register_tools(_ToolNameGuard(server))
+    install_session_middleware(
+        server,
+        endpoint=session_endpoint,
+        transport=session_transport,
+        domain_provider=domain_provider or (lambda: "project"),
+    )
+    return server
+
+
+def _extra_tool_registrars(get_engine, get_advice_context,
+                           get_materials_context, get_extraction_context) -> list:
+    """框架级、随本体走的 `/mcp/ontology` 附加工具注册器（#392 / #436）。
+
+    #702 起项目管理工具迁到独立 `/mcp/project`，不在此列表内；
+    换域重挂（reregister_tools）与启动注册共用同一列表。
+    """
+    return [
+        lambda srv: advice_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_engine, get_advice_context,
+        ),
+        lambda srv: materials_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_materials_context,
+        ),
+        lambda srv: extraction_tools_mod.register_tools(
+            _ToolNameGuard(srv), get_extraction_context,
+        ),
+        lambda srv: capability_cards_tools_mod.register_tools(
+            _ToolNameGuard(srv),
+        ),
+    ]
+
+
 def _register_generic_tools(server: MCPServer, get_engine, policy=None, guard=None) -> None:
     """注册通用工具（引擎直接提供，与本体定义无关）。
 
@@ -747,7 +801,7 @@ def combined_http_app(servers: dict[str, MCPServer], *, host: str = "127.0.0.1",
     """把多个 MCPServer 挂到同一 ASGI 应用的不同路径（#171，单进程单引擎）。
 
     SDK 的 `streamable_http_app()` 每次调用会为对应 server 创建并记住一个
-    session manager；这里把两个 app 的路由合并，并在同一个 lifespan 里
+    session manager；这里把多个 app 的路由合并，并在同一个 lifespan 里
     依次进入各自的 `session_manager.run()`——不能分别 `run_streamable_http_async`
     （那会各起一个进程/端口，正是 issue 红线禁止的形态）。
 
@@ -910,7 +964,7 @@ def load_imported_or_fallback(settings) -> tuple:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="本体推理 MCP Server（内嵌引擎；/mcp/ontology 领域工具，/mcp/cq CQ 工具）")
+        description="本体推理 MCP Server（内嵌引擎；/mcp/ontology 领域工具，/mcp/cq CQ 工具，/mcp/project 项目管理工具）")
     parser.add_argument("--domain", default=None,
                         help="领域包标识（缺省取配置 domains.default；未配置且 root 下唯一时自动选用；"
                              "传 imported 绑定当前导入的本体）")
@@ -1300,23 +1354,9 @@ def main() -> int:
     # 注意：build_server 已注册通用工具，所以先记下基线再注册建议工具，
     # 否则 extra_tools 会把通用工具也算进去（#436 的计数会失真）。
     before_extra = _tool_names(ontology_server)
-    runtime["extra_tool_registrars"] = [
-        lambda srv: advice_tools_mod.register_tools(
-            _ToolNameGuard(srv), get_engine, get_advice_context,
-        ),
-        lambda srv: materials_tools_mod.register_tools(
-            _ToolNameGuard(srv), get_materials_context,
-        ),
-        lambda srv: extraction_tools_mod.register_tools(
-            _ToolNameGuard(srv), get_extraction_context,
-        ),
-        lambda srv: capability_cards_tools_mod.register_tools(
-            _ToolNameGuard(srv),
-        ),
-        lambda srv: domain_project_tools_mod.register_tools(
-            _ToolNameGuard(srv),
-        ),
-    ]
+    runtime["extra_tool_registrars"] = _extra_tool_registrars(
+        get_engine, get_advice_context, get_materials_context, get_extraction_context,
+    )
     for registrar in runtime["extra_tool_registrars"]:
         registrar(ontology_server)
     runtime["extra_tools"] = _tool_names(ontology_server) - before_extra
@@ -1330,28 +1370,37 @@ def main() -> int:
         session_transport=args.transport,
         session_endpoint="stdio" if args.transport == "stdio" else "/mcp/cq",
     )
+    project_server = build_project_server(
+        session_transport=args.transport,
+        session_endpoint="stdio" if args.transport == "stdio" else "/mcp/project",
+    )
 
     label = _label()
     if runtime["imported"]:
         label = f"{runtime['mod'].DISPLAY_NAME}（{Path(runtime['onto']).name}）"
 
     if args.transport == "stdio":
-        # stdio 只有单通道：CQ 工具与本体工具合并到同一个 server。
-        # cq_ 前缀与领域 / 通用工具不冲突（重复注册会被 _ToolNameGuard 拦下）。
+        # stdio 只有单通道：CQ 工具、项目管理工具与本体工具合并到同一个 server。
+        # cq_ / domain_project_ / domain_authoring_ 前缀不冲突（重名会被 _ToolNameGuard 拦下）。
         cq_tools_mod.register_tools(_ToolNameGuard(ontology_server), get_engine, get_cq_context)
-        print(f"[info] 本体推理 MCP Server（{label}）已启动（stdio，含 CQ 工具）；"
+        domain_project_tools_mod.register_tools(_ToolNameGuard(ontology_server))
+        print(f"[info] 本体推理 MCP Server（{label}）已启动（stdio，含 CQ / 项目管理工具）；"
               "kill -HUP / 文件监听热重载", file=sys.stderr, flush=True)
         _run_server(ontology_server, "stdio", _on_sighup)
     else:
         app = combined_http_app(
-            {"/mcp/ontology": ontology_server, "/mcp/cq": cq_server},
+            {
+                "/mcp/ontology": ontology_server,
+                "/mcp/cq": cq_server,
+                "/mcp/project": project_server,
+            },
             host=args.host,
-            aliases={"/mcp": "/mcp/ontology"},   # 旧客户端兼容
+            aliases={"/mcp": "/mcp/ontology"},   # 旧客户端兼容；project 不设别名
             control={"status": _status, "switch": _switch_domain,
                      "reload": _reload_domain_control},
         )
-        print(f"[info] 本体推理 MCP Server（{label}）已启动（streamable-http，单进程双端点）: "
-              f"http://{args.host}:{args.port}/mcp/ontology 与 /mcp/cq"
+        print(f"[info] 本体推理 MCP Server（{label}）已启动（streamable-http，单进程三端点）: "
+              f"http://{args.host}:{args.port}/mcp/ontology、/mcp/cq 与 /mcp/project"
               "（/mcp 为旧路径别名）；kill -HUP / 文件监听热重载",
               file=sys.stderr, flush=True)
         _run_http_app(app, args.host, args.port, _on_sighup)

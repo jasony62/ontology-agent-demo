@@ -32,7 +32,7 @@
 | **REST API** | 185 个端点：能力查询 / 能力变更 / 解释 / 一致性 / SPARQL / CQ 集管理与依据定位 / 资料管理 / 语义抽取与原料评分 / 人机协同入口（首页状态 / 智能体名册 / 能力卡）/ OWL 上传 | `http://127.0.0.1:8000/api-docs`（在线文档，含请求与响应说明） |
 | **资料管理** | 领域包 `materials/` 资产：docx / html / xlsx / csv / pdf 转 Markdown、txt / md / sql / json 原文直读；sha256 幂等、关键词检索、台账与生命周期协同（重装保留） | 页头「资料」/ `ontologyctl materials --help` |
 | **语义抽取与原料评分** | 资料 → 待审原料（七字段骨架 + evidence 原文定位 + payload 子 schema）→ 人审工作台（五态筛选 / evidence ⇄ payload 对照 / stale 三处置 / 批量流转）→ 建议；五维双层评分与三级标签仅预填分流，人工可改判并留痕 | 页头「资料 → 原料审核」/ `ontologyctl extraction --help` |
-| **MCP Server** | 同进程双端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）与 `/mcp/cq`（CQ 18），合计 58，智能体（豆包等）一行配置接入 | `make mcp` |
+| **MCP Server** | 同进程三端点：`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）与 `/mcp/cq`（CQ 18）与 `/mcp/project`（项目管理 12，需 AGENT_TOKEN），合计 70，智能体（豆包等）一行配置接入 | `make mcp` |
 | **工作台首页 / 智能体名册 / 能力卡** | 默认落地首页（`#home`）：六条能力线服务地图（产物 / 谁负责 / 入口）+ 四项状态徽标直达筛选视图 + 空态三条平级起步，只呈现现状不排序不建议；`#agents` 智能体名册：只读投影可重算（五类卡片、统一两格主指标 + 按岗位动态第三格、七席岗位视角与不可委托的裁定放行岗、三屏接入向导）；能力卡静态教学卡四面同源（REST `GET /api/domains/current/capability-cards` / MCP `capability_cards` / CLI `ontologyctl cards *` / Web 抽屉） | 页头「首页」「智能体名册」 |
 | **当前领域单页** | 六问导航：定位 / 能问什么 / 能做什么 / 凭什么可信 / 怎么接入 / 现在跑的是哪一份；示例题按「看一次编排 / 预测一次变化 / 其余示例」分组 | 页头「当前领域」 |
 | **CQ 集页** | 题库总览（承诺 / 已定位 / 可答 / 缺口 + 两档覆盖率）、逐题增删改（题干 / 题型 / 状态 / SPARQL 断言）、变更审计、运行评估、导入导出（JSON / cq-test / JUnit） | 页头「CQ 集」 |
@@ -172,7 +172,7 @@ npm run build               # 产物 frontend/app/dist
 ```
 浏览器前端 / 工作台               智能体（豆包等，经 MCP 接入）
         │                                │
-        │ REST /api/*                    │ MCP 工具调用（58 个）
+        │ REST /api/*                    │ MCP 工具调用（70 个）
         ▼                                ▼
 推理 API（api/main.py · FastAPI）   MCP Server（mcp/mcp_server.py · :9000）
         └────────────── 共享同一运行态 ──────────────┘
@@ -427,7 +427,7 @@ adapter = AgentTaskAdapter(get_engine(), DEFAULT_CONFIG.update(
 ## MCP 接入（智能体直接调用）
 
 本体推理已封装为标准 MCP Server（`mcp/mcp_server.py`，内嵌引擎、复用**当前领域**），
-同一进程内暴露两个 streamable-http 端点（`/mcp` 仍是 `/mcp/ontology` 的旧路径别名）：
+同一进程内暴露三个 streamable-http 端点（`/mcp` 仍是 `/mcp/ontology` 的旧路径别名）：
 
 - `/mcp/ontology`——本体推理：
   - **领域业务工具 10 个**随领域包走（`domains/<name>/mcp.py` 注册）：`capability_match` / `orchestrate` /
@@ -445,6 +445,12 @@ adapter = AgentTaskAdapter(get_engine(), DEFAULT_CONFIG.update(
   `cq_set_read` / `cq_set_write` / `cq_case_upsert` / `cq_case_remove` / `cq_locate` /
   `cq_validate` / `cq_author` / `cq_to_schema` / `cq_regression` / `cq_audit` /
   `cq_action_complete` / `cq_coverage` / `cq_decision` / `cq_agenda` / `cq_resume` / `cq_timeline` / `cq_training_write` / `cq_iteration_write`
+- `/mcp/project`——建域项目管理 12 个工具（项目协作 4 + 只读 7 + authoring 契约 1；**全部需项目级 `AGENT_TOKEN`**，不提供 install / delete，也不接受 ADMIN_TOKEN 代执行）：
+  `domain_project_context` / `domain_project_artifact_submit` / `domain_project_validate` / `domain_project_status` /
+  `domain_project_materials` / `domain_project_material_read` / `domain_project_validation` / `domain_project_reviews` /
+  `domain_project_timeline` / `domain_project_releases` / `domain_project_team` / `domain_authoring_contract`
+
+> `#702` 起项目管理工具不再挂 `/mcp/ontology`，旧客户端请改连 `/mcp/project`；stdio 单通道下 CQ 与项目管理工具仍并入本体 server。
 
 CQ 工具与本体端点共享同一个 `get_engine()` 工厂和同一份 `cq_store`：回归跑的是当前
 内存引擎图，不会吃到过期图；身份沿用 `workspaces` 的 `ontology_id`（导入态与 REST 同一个
@@ -467,7 +473,8 @@ cd <项目根目录>
 
 接入豆包：侧边栏「技能 / 连接器」→ 添加 → 新建自定义连接器 → 传输类型 **HTTP** →
 URL 填 `http://127.0.0.1:9000/mcp/ontology`（本体推理）或 `http://127.0.0.1:9000/mcp/cq`
-（CQ 集管理）；旧地址 `http://127.0.0.1:9000/mcp` 仍可连接本体推理。
+（CQ 集管理）或 `http://127.0.0.1:9000/mcp/project`（建域项目管理，需 AGENT_TOKEN）；旧地址
+`http://127.0.0.1:9000/mcp` 仍可连接本体推理。
 
 ## 与《本体上手指南》配套
 

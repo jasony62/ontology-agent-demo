@@ -258,20 +258,162 @@ def test_mcp_query_sparql_supports_ask():
     assert isinstance(select.get("results"), list) and select["results"]
 
 
-def test_combined_http_app_exposes_both_endpoints_with_alias():
-    """#171：单进程双端点；/mcp 保留为旧路径别名，不新建第二份会话管理。"""
+def test_combined_http_app_exposes_all_endpoints_with_alias():
+    """#171/#702：单进程三端点；/mcp 保留为旧路径别名，不新建第二份会话管理。"""
     adapter = types.SimpleNamespace(NAME="minimal")
     ontology_server = mcp_server.build_server(
         lambda: None, lambda: adapter, "minimal", "最小领域", with_domain_tools=False,
     )
     cq_server = mcp_server.build_cq_server(lambda: None, lambda: ("minimal", None))
+    project_server = mcp_server.build_project_server()
     app = mcp_server.combined_http_app(
-        {"/mcp/ontology": ontology_server, "/mcp/cq": cq_server},
+        {
+            "/mcp/ontology": ontology_server,
+            "/mcp/cq": cq_server,
+            "/mcp/project": project_server,
+        },
         aliases={"/mcp": "/mcp/ontology"},
     )
     paths = {getattr(route, "path", None) for route in app.routes}
-    assert {"/mcp/ontology", "/mcp/cq", "/mcp"} <= paths
+    assert {"/mcp/ontology", "/mcp/cq", "/mcp/project", "/mcp"} <= paths
     assert ontology_server.session_manager is not cq_server.session_manager
+    assert project_server.session_manager is not ontology_server.session_manager
+    assert project_server.session_manager is not cq_server.session_manager
+
+
+PROJECT_TOOL_NAMES = [
+    "domain_authoring_contract",
+    "domain_project_artifact_submit",
+    "domain_project_context",
+    "domain_project_material_read",
+    "domain_project_materials",
+    "domain_project_releases",
+    "domain_project_reviews",
+    "domain_project_status",
+    "domain_project_team",
+    "domain_project_timeline",
+    "domain_project_validate",
+    "domain_project_validation",
+]
+
+
+def test_build_project_server_tool_surface_and_version():
+    """#702/#703/#704：/mcp/project 12 工具（4 协作 + 7 只读 + 1 authoring），版本同源。"""
+    from config.version import project_version
+
+    server = mcp_server.build_project_server()
+    names = sorted(tool.name for tool in asyncio.run(server.list_tools()))
+    assert names == PROJECT_TOOL_NAMES
+    assert server.name == "domain-project"
+    assert server.version == project_version()
+
+
+def test_ontology_extra_registrars_exclude_project_tools():
+    """#702：/mcp/ontology 不再挂 project / authoring 工具，仅保留框架 four 组。"""
+    server = mcp_server.MCPServer(name="extra-check", title="t", description="d", version="0")
+    for registrar in mcp_server._extra_tool_registrars(
+        lambda: None,
+        lambda: ("onto", "agent_task", []),
+        lambda: {"domain": "agent_task", "epoch": "e", "package_dir": None},
+        lambda: {
+            "domain": "agent_task", "epoch": "e", "package_dir": None,
+            "ontology_id": "onto", "engine": None,
+        },
+    ):
+        registrar(server)
+    names = mcp_server._tool_names(server)
+    assert {"ontology_advice_context", "materials_list", "ontology_extract", "capability_cards"} <= names
+    assert not any(name.startswith("domain_project_") for name in names)
+    assert "domain_authoring_contract" not in names
+
+
+def test_stdio_merge_registers_cq_and_project_tools_without_conflicts():
+    """#702 决策点 3：stdio 单通道把 CQ 18 + 项目管理 12 一并注册且无重名。"""
+    server = mcp_server.MCPServer(name="stdio-merge", title="t", description="d", version="0")
+    guard = mcp_server._ToolNameGuard(server)
+    mcp_server.cq_tools_mod.register_tools(guard, lambda: None, lambda: ("agent_task", None))
+    mcp_server.domain_project_tools_mod.register_tools(guard)
+    names = mcp_server._tool_names(server)
+    assert len(names) == 18 + 12
+    assert {"cq_set_read", "cq_validate"} <= names
+    assert set(PROJECT_TOOL_NAMES) <= names
+
+
+def _sse_payload(response) -> dict:
+    """从 Streamable HTTP 的 SSE 响应里取第一条 JSON-RPC 消息。"""
+    for line in response.text.splitlines():
+        if line.startswith("data: "):
+            return json.loads(line[len("data: "):])
+    raise AssertionError(f"响应不是 SSE data 帧：{response.text[:200]}")
+
+
+def test_http_project_endpoint_initializes_and_lists_project_tools():
+    """#702 验收：/mcp/project 可 initialize（版本同源）；/mcp/ontology 不再含 project 工具。"""
+    from fastapi.testclient import TestClient
+
+    from config.version import project_version
+
+    adapter = types.SimpleNamespace(NAME="minimal")
+    ontology_server = mcp_server.build_server(
+        lambda: None, lambda: adapter, "minimal", "最小领域", with_domain_tools=False,
+    )
+    cq_server = mcp_server.build_cq_server(lambda: None, lambda: ("minimal", None))
+    project_server = mcp_server.build_project_server()
+    app = mcp_server.combined_http_app(
+        {
+            "/mcp/ontology": ontology_server,
+            "/mcp/cq": cq_server,
+            "/mcp/project": project_server,
+        },
+        aliases={"/mcp": "/mcp/ontology"},
+    )
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    initialize = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "pytest-project-endpoint", "version": "1"},
+        },
+    }
+    with TestClient(app, base_url="http://127.0.0.1:9000") as client:
+        response = client.post("/mcp/project", headers=headers, json=initialize)
+        assert response.status_code == 200, response.text
+        info = _sse_payload(response)["result"]["serverInfo"]
+        assert info["name"] == "domain-project"
+        assert info["version"] == project_version()
+        session_id = response.headers["mcp-session-id"]
+        session_headers = {**headers, "mcp-session-id": session_id}
+        ack = client.post(
+            "/mcp/project", headers=session_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        assert ack.status_code in (200, 202), ack.text
+        listed = client.post(
+            "/mcp/project", headers=session_headers,
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        assert listed.status_code == 200, listed.text
+        names = {tool["name"] for tool in _sse_payload(listed)["result"]["tools"]}
+        assert names == set(PROJECT_TOOL_NAMES)
+
+        # /mcp/ontology 不再暴露 project / authoring 工具
+        onto = client.post("/mcp/ontology", headers=headers, json=initialize)
+        assert onto.status_code == 200, onto.text
+        onto_headers = {**headers, "mcp-session-id": onto.headers["mcp-session-id"]}
+        client.post(
+            "/mcp/ontology", headers=onto_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+        onto_listed = client.post(
+            "/mcp/ontology", headers=onto_headers,
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+        )
+        assert onto_listed.status_code == 200, onto_listed.text
+        onto_names = {tool["name"] for tool in _sse_payload(onto_listed)["result"]["tools"]}
+        assert not (set(PROJECT_TOOL_NAMES) & onto_names)
 
 
 def test_imported_runtime_binds_current_workspace(tmp_path, monkeypatch):

@@ -613,9 +613,9 @@ CQ 相关 REST 共 31 个路径 / 37 个方法，全部挂在 `/api/domains/curr
 
 ## 9. MCP 接入（智能体直接调用，端口 9000）
 
-推理服务封装为标准 **MCP Server**（`mcp/mcp_server.py`，streamable-http），同进程双端点：
-`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1，合计 40）与 `/mcp/cq`（CQ 18），共 58 个工具；`/mcp` 是 `/mcp/ontology`
-的旧路径别名。两个端点共享同一 `get_engine()` 工厂与同一份 `cq_store`，不新起进程/引擎。
+推理服务封装为标准 **MCP Server**（`mcp/mcp_server.py`，streamable-http），同进程三端点：
+`/mcp/ontology`（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1，合计 40）、`/mcp/cq`（CQ 18）与 `/mcp/project`（项目管理 12），共 70 个工具；`/mcp` 是 `/mcp/ontology`
+的旧路径别名。三个端点共享同一 `get_engine()` 工厂与同一份 `cq_store`，不新起进程/引擎；`/mcp/project` 不设别名，项目管理工具全部按项目级 `AGENT_TOKEN` 鉴权并绑定 project_id（#702–#704）。
 
 `mcp/mcp_server.py` 是**通用出口层**（不含领域词汇）：10 个领域业务工具随领域包走
 （`domains/<name>/mcp.py` 的 `register_tools` 注册，见 5.3），16 个通用工具由引擎直接提供；
@@ -635,6 +635,12 @@ CQ 18 个工具由框架 `mcp/cq_tools.py` 独立注册，**不依赖领域包**
   外加 advice_round_open / advice_round_close。这是智能体提交改进建议的唯一通道——人不用它，人只用页面与 REST 做预检和处置。字段形状、16 个禁用键与四动作状态机见 §3.7。
 - **3 个资料工具**（`/mcp/ontology`，框架级只读）：materials_list / materials_read / materials_search。
   响应带 `domain` / `epoch`；上传 / 删除 / 改标签 / 重转仅在人工工作台或 CLI 操作，MCP 不提供写工具。详见 §3.8。
+- **12 个项目管理工具**（`/mcp/project`，框架级，需项目级 `AGENT_TOKEN`，不提供 `domain_install` / `domain_delete`、不接受 ADMIN_TOKEN 代执行）：
+  协作 4（`domain_project_context` / `domain_project_artifact_submit` / `domain_project_validate` / `domain_project_status`）+
+  只读 7（`domain_project_materials` / `domain_project_material_read` / `domain_project_validation` / `domain_project_reviews` /
+  `domain_project_timeline` / `domain_project_releases` / `domain_project_team`）+
+  authoring 契约 1（`domain_authoring_contract`，合并 contract / templates / compat 三读面）。错误统一
+  `{ok: false, error: {code, message}}`，返回脱敏宿主路径；#702 起不再挂 `/mcp/ontology`，`/mcp/ontology` 上只剩前三类（40 个）。
 
 调用护栏在同目录 `policy.py`（语义白名单门禁）与 `tool_guard.py`（预算熔断 / 循环拦截 /
 缓存复用 / 审计留痕），均随领域包配置，未启用时逐字节向后兼容。
@@ -846,6 +852,7 @@ adapter = create_adapter_ctx(ctx)   # 领域包唯一工厂：create_adapter_ctx
 │   ├── advice_tools.py             #   /mcp/ontology 的建议工具（8 个，框架级）
 │   ├── materials_tools.py          #   /mcp/ontology 的资料只读工具（3 个，框架级）
 │   ├── cq_tools.py                 #   /mcp/cq 的 18 个 CQ 工具
+│   ├── domain_project_tools.py     #   /mcp/project 的 12 个项目管理工具（协作 4 + 只读 7 + authoring 契约 1）
 │   ├── policy.py                   #   语义白名单门禁
 │   └── tool_guard.py               #   调用护栏（预算 / 循环 / 缓存 / 审计）
 ├── config/                         # 运行态配置

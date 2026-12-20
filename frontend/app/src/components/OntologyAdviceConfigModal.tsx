@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import type {
   AdvicePromptsConfig,
   AdvicePromptsPreview,
@@ -43,6 +44,7 @@ function toLines(value: string): string[] {
 }
 
 export default function OntologyAdviceConfigModal({ onClose }: OntologyAdviceConfigModalProps) {
+  const dialogRef = useDialogA11y(onClose);
   const [config, setConfig] = useState<AdvicePromptsConfig | null>(null);
   const [requirements, setRequirements] = useState<AdviceRequirement[]>([]);
   const [source, setSource] = useState('');
@@ -161,12 +163,14 @@ export default function OntologyAdviceConfigModal({ onClose }: OntologyAdviceCon
   };
 
   return (
-    <div className="oa-modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="oa-modal-backdrop" role="presentation">
       <div
         className="oa-modal oa-advice-config"
         role="dialog"
         aria-modal="true"
         aria-label="建议配置"
+        tabIndex={-1}
+        ref={dialogRef}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="oa-modal-head">

@@ -131,7 +131,7 @@ export default function DomainInstallModal({ onClose, onInstalled }: Props) {
 
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div
         className="modal domain-install-modal"
         role="dialog"
@@ -141,7 +141,7 @@ export default function DomainInstallModal({ onClose, onInstalled }: Props) {
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-head">
+        <div className="modal-header">
           <h3>安装领域包</h3>
           <button type="button" className="btn link" onClick={onClose} aria-label="关闭">×</button>
         </div>

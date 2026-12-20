@@ -66,7 +66,7 @@ function ConfirmDialog({ state, onSettle }: { state: ConfirmState; onSettle: (ok
     return () => window.removeEventListener('keydown', onKey);
   }, [onSettle]);
   return (
-    <div className="cq-confirm-backdrop" onClick={() => onSettle(false)}>
+    <div className="cq-confirm-backdrop" role="presentation">
       <div
         className="cq-confirm-dialog"
         role="alertdialog"
@@ -2602,7 +2602,7 @@ function CqGlossary({ onClose }: { onClose: () => void }) {
   }, [onClose]);
   return (
     <>
-    <div className="cq-glossary-backdrop" onClick={onClose} aria-hidden="true" />
+    <div className="cq-glossary-backdrop" aria-hidden="true" />
     <section className="cq-glossary" role="dialog" aria-label="术语说明">
       <div className="cq-glossary-head">
         <h3>术语说明</h3>

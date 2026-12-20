@@ -9,6 +9,7 @@ import type {
   AdviceRoundPreview,
   CqRoundListResponse,
 } from '../api/client';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import OntologyAdviceConfigModal from './OntologyAdviceConfigModal';
 import OntologyAdviceTimeline from './OntologyAdviceTimeline';
 import OntologyProposalCard from './OntologyProposalCard';
@@ -128,6 +129,10 @@ export default function OntologyProposalPanel({
   const [roundPreview, setRoundPreview] = useState<AdviceRoundPreview | null>(null);
   const [roundPreviewBusy, setRoundPreviewBusy] = useState(false);
   const [showRequest, setShowRequest] = useState(false);
+  // #700：三个弹窗各自接 Esc / 焦点循环；遮罩不再点击关闭。
+  const requestDialogRef = useDialogA11y(() => setShowRequest(false), showRequest);
+  const roundOpenDialogRef = useDialogA11y(() => setRoundPanel(null), roundPanel === 'open');
+  const roundCloseDialogRef = useDialogA11y(() => setRoundPanel(null), roundPanel === 'close');
   const [requestTitle, setRequestTitle] = useState('');
   const [requestDetail, setRequestDetail] = useState('');
 
@@ -703,12 +708,14 @@ export default function OntologyProposalPanel({
       </div>
 
       {showRequest && (
-        <div className="oa-modal-backdrop" role="presentation" onMouseDown={() => setShowRequest(false)}>
+        <div className="oa-modal-backdrop" role="presentation">
           <div
             className="oa-modal"
             role="dialog"
             aria-modal="true"
             aria-label="请求提议"
+            tabIndex={-1}
+            ref={requestDialogRef}
             onMouseDown={(event) => event.stopPropagation()}
           >
             <h2>请求智能体提议</h2>
@@ -749,12 +756,14 @@ export default function OntologyProposalPanel({
       )}
 
       {roundPanel === 'open' && (
-        <div className="oa-modal-backdrop" role="presentation" onMouseDown={() => setRoundPanel(null)}>
+        <div className="oa-modal-backdrop" role="presentation">
           <div
             className="oa-modal"
             role="dialog"
             aria-modal="true"
             aria-label="发起新一轮改进"
+            tabIndex={-1}
+            ref={roundOpenDialogRef}
             onMouseDown={(event) => event.stopPropagation()}
           >
             <h2>发起新一轮图谱改进</h2>
@@ -797,12 +806,14 @@ export default function OntologyProposalPanel({
       )}
 
       {roundPanel === 'close' && (
-        <div className="oa-modal-backdrop" role="presentation" onMouseDown={() => setRoundPanel(null)}>
+        <div className="oa-modal-backdrop" role="presentation">
           <div
             className="oa-modal"
             role="dialog"
             aria-modal="true"
             aria-label="收改进轮"
+            tabIndex={-1}
+            ref={roundCloseDialogRef}
             onMouseDown={(event) => event.stopPropagation()}
           >
             <h2>收一轮图谱改进</h2>

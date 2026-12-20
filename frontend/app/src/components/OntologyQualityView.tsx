@@ -1049,7 +1049,7 @@ export default function OntologyQualityView({
       </section>
 
       {bulkConfirmOpen && (
-        <div className="modal-backdrop" onClick={() => setBulkConfirmOpen(false)}>
+        <div className="modal-backdrop" role="presentation">
           <aside
             className="modal quality-bulk-dialog"
             role="dialog"
@@ -1059,7 +1059,7 @@ export default function OntologyQualityView({
             ref={bulkDialogRef}
             onClick={(event) => event.stopPropagation()}
           >
-            <header className="modal-head">
+            <header className="modal-header">
               <h3 id="quality-bulk-title">批量生成 CQ 题目</h3>
               <button type="button" className="modal-close" aria-label="关闭批量生成确认" onClick={() => setBulkConfirmOpen(false)}>×</button>
             </header>
@@ -1098,7 +1098,7 @@ export default function OntologyQualityView({
       )}
 
       {criteriaOpen && (
-        <div className="modal-backdrop" onClick={() => setCriteriaOpen(false)}>
+        <div className="modal-backdrop" role="presentation">
           <aside
             className="modal quality-criteria-drawer"
             role="dialog"
@@ -1108,7 +1108,7 @@ export default function OntologyQualityView({
             ref={criteriaRef}
             onClick={(event) => event.stopPropagation()}
           >
-            <header className="modal-head">
+            <header className="modal-header">
               <h3 id="quality-criteria-title">口径说明</h3>
               <button type="button" className="modal-close" aria-label="关闭口径说明" onClick={() => setCriteriaOpen(false)}>×</button>
             </header>

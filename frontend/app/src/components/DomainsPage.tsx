@@ -214,6 +214,8 @@ function InstalledTab({
   const [sourceFilter, setSourceFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
+  // #700：详情抽屉接 Esc / 焦点循环；遮罩不再点击关闭。
+  const detailDialogRef = useDialogA11y(() => setSelected(null), Boolean(selected));
   const [detail, setDetail] = useState<DomainDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
@@ -422,12 +424,14 @@ function InstalledTab({
       )}
 
       {selected && (
-        <div className="domain-drawer-backdrop" onClick={() => setSelected(null)}>
+        <div className="domain-drawer-backdrop" role="presentation">
           <aside
             className="domain-drawer"
             role="dialog"
             aria-modal="true"
             aria-label={`领域包详情 ${selected}`}
+            tabIndex={-1}
+            ref={detailDialogRef}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="domain-drawer-head">
@@ -807,6 +811,199 @@ function InstalledRow({ item, onOpen }: { item: InstalledDomainDetail; onOpen: (
 
 // ============================================================ 开发中项目
 
+// ============================================================ 新建项目弹窗（#700）
+
+interface CreateProjectPayload {
+  name: string;
+  packageName: string;
+  goal: string;
+  materialMode: 'none' | 'upload' | 'domain';
+  files: File[];
+  tags: string;
+  domainName: string;
+  domainIds: string[];
+}
+
+/**
+ * 新建领域包项目（#700 抽出）：标题行用 modal-header + ×，接 useDialogA11y，
+ * 遮罩只作视觉，不再点击关闭；底部保留「取消」。
+ */
+function CreateProjectModal({
+  defaults,
+  onCreate,
+  onClose,
+}: {
+  defaults: { name: string; packageName: string; goal: string };
+  onCreate: (payload: CreateProjectPayload) => Promise<string | null>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(defaults.name);
+  const [packageName, setPackageName] = useState(defaults.packageName);
+  const [goal, setGoal] = useState(defaults.goal);
+  // #686：新建项目向导允许选择「不上传 / 上传资料 / 从当前领域引用」
+  const [materialMode, setMaterialMode] = useState<'none' | 'upload' | 'domain'>('none');
+  const [files, setFiles] = useState<File[]>([]);
+  const [tags, setTags] = useState('');
+  const [domainName, setDomainName] = useState('');
+  const [domainMaterials, setDomainMaterials] = useState<MaterialItem[]>([]);
+  const [domainIds, setDomainIds] = useState<string[]>([]);
+  const [materialsError, setMaterialsError] = useState('');
+  const [loadingMaterials, setLoadingMaterials] = useState(false);
+  const [error, setError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [specOpen, setSpecOpen] = useState(false);
+  // 忙态保护：创建中 × / 取消 禁用，Esc 也不关闭。
+  const dialogRef = useDialogA11y(() => { if (!creating) onClose(); });
+
+  const chooseMaterialMode = async (mode: 'none' | 'upload' | 'domain') => {
+    setMaterialMode(mode);
+    setMaterialsError('');
+    if (mode !== 'domain') return;
+    setLoadingMaterials(true);
+    try {
+      const [domains, list] = await Promise.all([api.domains(), api.materialsList()]);
+      setDomainName(domains.current || '');
+      setDomainMaterials(list.materials || []);
+    } catch (e) {
+      setDomainMaterials([]);
+      setMaterialsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingMaterials(false);
+    }
+  };
+
+  const submit = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('项目名不能为空');
+      return;
+    }
+    setCreating(true);
+    setError('');
+    try {
+      const failure = await onCreate({
+        name: trimmed,
+        packageName: packageName.trim(),
+        goal: goal.trim(),
+        materialMode,
+        files,
+        tags,
+        domainName,
+        domainIds,
+      });
+      if (failure) setError(failure);
+      else onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="modal-backdrop" role="presentation">
+        <div
+          className="modal domain-create-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="新建领域包项目"
+          tabIndex={-1}
+          ref={dialogRef}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="modal-header">
+            <h3>新建领域包项目</h3>
+            <button type="button" className="modal-close" aria-label="关闭新建项目" onClick={onClose} disabled={creating}>×</button>
+          </div>
+          <p className="domain-muted">
+            开始前先想清楚这个领域包要回答什么业务问题；有业务资料就准备好（创建时可上传，或从已有领域引用）。也可以先看「开发规范」，了解最终要交什么。
+          </p>
+          {error && <div className="domain-install-error" role="alert">{error}</div>}
+          <div className="domain-form-grid">
+            <label className="field">
+              <span>项目名</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            </label>
+            <label className="field">
+              <span>包名（可选，合法标识符）</span>
+              <input value={packageName} onChange={(e) => setPackageName(e.target.value)} placeholder="如 customer_ops" />
+            </label>
+            <label className="field">
+              <span>Brief 目标</span>
+              <textarea rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} />
+            </label>
+            <label className="field domain-field-wide">
+              <span>资料快照（可选）</span>
+              <select
+                aria-label="项目资料方式"
+                value={materialMode}
+                onChange={(e) => void chooseMaterialMode(e.target.value as 'none' | 'upload' | 'domain')}
+              >
+                <option value="none">暂不添加资料</option>
+                <option value="upload">上传资料（可多选）</option>
+                <option value="domain">从当前领域引用只读快照</option>
+              </select>
+            </label>
+            {materialMode === 'upload' && (
+              <>
+                <label className="field">
+                  <span>选择资料文件（可多选）</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                    onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                  />
+                </label>
+                <label className="field">
+                  <span>资料标签（逗号分隔）</span>
+                  <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="制度,术语" />
+                </label>
+              </>
+            )}
+            {materialMode === 'domain' && (
+              <div className="domain-field-wide domain-copy-domain">
+                <b>当前领域：{domainName || '—'}</b>
+                {loadingMaterials && <p className="domain-muted">正在读取当前领域资料…</p>}
+                {materialsError && <div className="domain-error-text" role="alert">{materialsError}</div>}
+                {!loadingMaterials && domainMaterials.length === 0 && !materialsError && (
+                  <p className="domain-muted">当前领域没有资料（导入本体 / 通用模式没有资料区）。</p>
+                )}
+                {domainMaterials.length > 0 && (
+                  <ul className="domain-domain-materials">
+                    {domainMaterials.map((item) => (
+                      <li key={item.file_id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={domainIds.includes(item.file_id)}
+                            onChange={(e) => setDomainIds((ids) => (
+                              e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
+                            ))}
+                          />
+                          {' '}
+                          <code>{item.file_id}</code> {item.filename} · {item.format}
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="btn secondary" onClick={() => setSpecOpen(true)}>开发规范</button>
+            <button type="button" className="btn primary" onClick={() => void submit()} disabled={creating}>{creating ? '创建中…' : '创建项目'}</button>
+            <button type="button" className="btn secondary" onClick={onClose} disabled={creating}>取消</button>
+          </div>
+        </div>
+      </div>
+      {specOpen && <DevelopmentSpecModal onClose={() => setSpecOpen(false)} />}
+    </>
+  );
+}
+
 function ProjectsTab({
   initialProjectId,
   onOpenInstall,
@@ -823,19 +1020,7 @@ function ProjectsTab({
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
   const [createOpen, setCreateOpen] = useState(false);
-  const [createSpecOpen, setCreateSpecOpen] = useState(false);
   const [createDefaults, setCreateDefaults] = useState({ name: '', packageName: '', goal: '' });
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState('');
-  // #686：新建项目向导允许选择「不上传 / 上传资料 / 从当前领域引用」
-  const [materialMode, setMaterialMode] = useState<'none' | 'upload' | 'domain'>('none');
-  const [createFiles, setCreateFiles] = useState<File[]>([]);
-  const [createTags, setCreateTags] = useState('');
-  const [createDomainName, setCreateDomainName] = useState('');
-  const [createDomainMaterials, setCreateDomainMaterials] = useState<MaterialItem[]>([]);
-  const [createDomainIds, setCreateDomainIds] = useState<string[]>([]);
-  const [createMaterialsError, setCreateMaterialsError] = useState('');
-  const [loadingCreateMaterials, setLoadingCreateMaterials] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -868,69 +1053,33 @@ function ProjectsTab({
 
   const openCreate = (defaults: { name: string; packageName: string; goal: string }) => {
     setCreateDefaults(defaults);
-    setMaterialMode('none');
-    setCreateFiles([]);
-    setCreateTags('');
-    setCreateDomainIds([]);
-    setCreateDomainMaterials([]);
-    setCreateDomainName('');
-    setCreateMaterialsError('');
-    setCreateError('');
     setCreateOpen(true);
   };
 
-  const chooseCreateMaterialMode = async (mode: 'none' | 'upload' | 'domain') => {
-    setMaterialMode(mode);
-    setCreateMaterialsError('');
-    if (mode !== 'domain') return;
-    setLoadingCreateMaterials(true);
+  /** #700：新建项目弹窗抽成 CreateProjectModal；失败返回错误文案留在弹窗内。 */
+  const createProject = async (payload: CreateProjectPayload): Promise<string | null> => {
+    const created = await api.createDomainProject({
+      name: payload.name,
+      package_name: payload.packageName || undefined,
+      brief: { goal: payload.goal },
+    });
     try {
-      const [domains, list] = await Promise.all([api.domains(), api.materialsList()]);
-      setCreateDomainName(domains.current || '');
-      setCreateDomainMaterials(list.materials || []);
-    } catch (e) {
-      setCreateDomainMaterials([]);
-      setCreateMaterialsError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoadingCreateMaterials(false);
-    }
-  };
-
-  const createProject = async () => {
-    const name = createDefaults.name.trim();
-    if (!name) {
-      setCreateError('项目名不能为空');
-      return;
-    }
-    setCreating(true);
-    setCreateError('');
-    try {
-      const created = await api.createDomainProject({
-        name,
-        package_name: createDefaults.packageName.trim() || undefined,
-        brief: { goal: createDefaults.goal.trim() },
-      });
-      try {
-        if (materialMode === 'upload') {
-          for (const file of createFiles) {
-            await api.uploadProjectMaterial(created.id, file, createTags);
-          }
-        } else if (materialMode === 'domain' && createDomainIds.length > 0) {
-          if (!createDomainName) throw new Error('无法确定当前领域，未复制资料快照');
-          await api.copyProjectMaterialsFromDomain(created.id, createDomainName, createDomainIds);
+      if (payload.materialMode === 'upload') {
+        for (const file of payload.files) {
+          await api.uploadProjectMaterial(created.id, file, payload.tags);
         }
-      } catch (materialErr) {
-        // 项目已创建；资料附带失败不应丢失项目，打开项目让用户重试资料。
-        setCreateError(`项目已创建，但资料添加失败：${materialErr instanceof Error ? materialErr.message : String(materialErr)}`);
+      } else if (payload.materialMode === 'domain' && payload.domainIds.length > 0) {
+        if (!payload.domainName) throw new Error('无法确定当前领域，未复制资料快照');
+        await api.copyProjectMaterialsFromDomain(created.id, payload.domainName, payload.domainIds);
       }
-      setCreateOpen(false);
+    } catch (materialErr) {
+      // 项目已创建；资料附带失败不应丢失项目，提示留在弹窗内并刷新列表。
       await refresh();
-      openProject(created.id);
-    } catch (e) {
-      setCreateError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCreating(false);
+      return `项目已创建，但资料添加失败：${materialErr instanceof Error ? materialErr.message : String(materialErr)}`;
     }
+    await refresh();
+    openProject(created.id);
+    return null;
   };
 
   const empty = !loading && !error && projects.length === 0;
@@ -962,7 +1111,7 @@ function ProjectsTab({
       {empty && (
         <div className="domains-empty domains-project-empty">
           <h4>还没有领域包项目</h4>
-          <p className="domain-muted">从下面四个入口开始（P0 只做契约校验；T1–T6 gate 为 P1）：</p>
+          <p className="domain-muted">从下面四个入口开始。开始前先想清楚这个领域包要回答什么业务问题；有业务资料就准备好（创建时可上传，或从已有领域引用）。也可以先看「开发规范」，了解最终要交什么。</p>
           <div className="domains-empty-actions">
             <button type="button" className="btn" onClick={() => openCreate({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写 brief 并生成任务包' })}>交给开发智能体</button>
             <button type="button" className="btn" onClick={() => openCreate({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' })}>从模板新建</button>
@@ -998,91 +1147,12 @@ function ProjectsTab({
       )}
 
       {createOpen && (
-        <div className="modal-backdrop" onClick={() => setCreateOpen(false)}>
-          <div className="modal domain-create-modal" role="dialog" aria-modal="true" aria-label="新建领域包项目" onClick={(e) => e.stopPropagation()}>
-            <h3>新建领域包项目</h3>
-            {createError && <div className="domain-install-error" role="alert">{createError}</div>}
-            <div className="domain-form-grid">
-              <label className="field">
-                <span>项目名</span>
-                <input value={createDefaults.name} onChange={(e) => setCreateDefaults((p) => ({ ...p, name: e.target.value }))} autoFocus />
-              </label>
-              <label className="field">
-                <span>包名（可选，合法标识符）</span>
-                <input value={createDefaults.packageName} onChange={(e) => setCreateDefaults((p) => ({ ...p, packageName: e.target.value }))} placeholder="如 customer_ops" />
-              </label>
-              <label className="field">
-                <span>Brief 目标</span>
-                <textarea rows={3} value={createDefaults.goal} onChange={(e) => setCreateDefaults((p) => ({ ...p, goal: e.target.value }))} />
-              </label>
-              <label className="field domain-field-wide">
-                <span>资料快照（可选）</span>
-                <select
-                  aria-label="项目资料方式"
-                  value={materialMode}
-                  onChange={(e) => void chooseCreateMaterialMode(e.target.value as 'none' | 'upload' | 'domain')}
-                >
-                  <option value="none">暂不添加资料</option>
-                  <option value="upload">上传资料（可多选）</option>
-                  <option value="domain">从当前领域引用只读快照</option>
-                </select>
-              </label>
-              {materialMode === 'upload' && (
-                <>
-                  <label className="field">
-                    <span>选择资料文件（可多选）</span>
-                    <input
-                      type="file"
-                      multiple
-                      accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
-                      onChange={(e) => setCreateFiles(Array.from(e.target.files || []))}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>资料标签（逗号分隔）</span>
-                    <input value={createTags} onChange={(e) => setCreateTags(e.target.value)} placeholder="制度,术语" />
-                  </label>
-                </>
-              )}
-              {materialMode === 'domain' && (
-                <div className="domain-field-wide domain-copy-domain">
-                  <b>当前领域：{createDomainName || '—'}</b>
-                  {loadingCreateMaterials && <p className="domain-muted">正在读取当前领域资料…</p>}
-                  {createMaterialsError && <div className="domain-error-text" role="alert">{createMaterialsError}</div>}
-                  {!loadingCreateMaterials && createDomainMaterials.length === 0 && !createMaterialsError && (
-                    <p className="domain-muted">当前领域没有资料（导入本体 / 通用模式没有资料区）。</p>
-                  )}
-                  {createDomainMaterials.length > 0 && (
-                    <ul className="domain-domain-materials">
-                      {createDomainMaterials.map((item) => (
-                        <li key={item.file_id}>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={createDomainIds.includes(item.file_id)}
-                              onChange={(e) => setCreateDomainIds((ids) => (
-                                e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
-                              ))}
-                            />
-                            {' '}
-                            <code>{item.file_id}</code> {item.filename} · {item.format}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="modal-actions">
-              <button type="button" className="btn secondary" onClick={() => setCreateSpecOpen(true)}>开发规范</button>
-              <button type="button" className="btn primary" onClick={() => void createProject()} disabled={creating}>{creating ? '创建中…' : '创建项目'}</button>
-              <button type="button" className="btn secondary" onClick={() => setCreateOpen(false)}>取消</button>
-            </div>
-          </div>
-        </div>
+        <CreateProjectModal
+          defaults={createDefaults}
+          onCreate={createProject}
+          onClose={() => setCreateOpen(false)}
+        />
       )}
-      {createSpecOpen && <DevelopmentSpecModal onClose={() => setCreateSpecOpen(false)} />}
 
       {selectedId && (
         <ProjectDrawer
@@ -1166,6 +1236,8 @@ function ProjectDrawer({
   const [gatesResult, setGatesResult] = useState<Awaited<ReturnType<typeof api.projectGates>> | null>(null);
   // #689 / #691：安装激活拆分与团队设置抽屉
   const [activateTarget, setActivateTarget] = useState<DomainRelease | null>(null);
+  // #700：激活确认弹窗接 Esc / 焦点循环（忙态不关）；遮罩不再点击关闭。
+  const activateDialogRef = useDialogA11y(() => { if (busy === '') setActivateTarget(null); }, Boolean(activateTarget));
   const [team, setTeam] = useState<TeamView | null>(null);
   const [teamOpen, setTeamOpen] = useState(false);
   // #695：项目页复用同一份「开发规范」
@@ -1452,15 +1524,15 @@ function ProjectDrawer({
   };
 
   const loadGates = async () => {
-    setBusy('运行 P1 Gate');
+    setBusy('运行交付前检查');
     setNotice('');
     setError('');
     try {
       const res = await api.projectGates(projectId);
       setGatesResult(res);
-      setNotice('P1 Gate 完成（T1/T4/T6 需人判断，输出 manual）');
+      setNotice('交付前检查完成（需要人判断的项会标为「待人工确认」）');
     } catch (e) {
-      setError(`运行 P1 Gate 失败：${e instanceof Error ? e.message : String(e)}`);
+      setError(`运行交付前检查失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
     }
@@ -1490,7 +1562,7 @@ function ProjectDrawer({
   const policyObj = briefPolicy && typeof briefPolicy === 'object' ? briefPolicy as Record<string, unknown> : {};
 
   return (
-    <div className="domain-drawer-backdrop" onClick={onClose}>
+    <div className="domain-drawer-backdrop" role="presentation">
       <aside
         className="domain-drawer domain-project-drawer"
         role="dialog"
@@ -1541,18 +1613,63 @@ function ProjectDrawer({
           <div className="domain-drawer-body">
             <section className="domain-detail-section">
               <h4>Brief</h4>
+              <p className="domain-muted">只有「项目名」必填，其余都可以先留空、之后再补。</p>
               <div className="domain-form-grid">
-                <label className="field"><span>项目名</span><input value={name} onChange={(e) => setName(e.target.value)} /></label>
-                <label className="field"><span>包名</span><input value={packageName} onChange={(e) => setPackageName(e.target.value)} /></label>
-                <label className="field"><span>开发智能体</span><input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} /></label>
-                <label className="field domain-field-wide"><span>目标 goal</span><textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} /></label>
-                <label className="field"><span>范围 scope（逐行）</span><textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} /></label>
-                <label className="field"><span>不做 non_goals（逐行）</span><textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} /></label>
-                <label className="field"><span>CQ（逐行）</span><textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} /></label>
-                <label className="field"><span>术语 terms（逐行）</span><textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} /></label>
-                <label className="field"><span>示例 examples（逐行）</span><textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} /></label>
-                <label className="field"><span>规则来源 rules_source</span><input value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} /></label>
-                <label className="field domain-field-wide"><span>验收 acceptance（逐行）</span><textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} /></label>
+                <label className="field">
+                  <span title="name">项目名（必填）</span>
+                  <input value={name} onChange={(e) => setName(e.target.value)} />
+                  <span className="field-hint">给这个项目起个能认出来的名字。</span>
+                </label>
+                <label className="field">
+                  <span title="package_name">包名</span>
+                  <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
+                  <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
+                </label>
+                <label className="field">
+                  <span title="dev_agent">开发智能体</span>
+                  <input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} />
+                  <span className="field-hint">打算让哪个智能体来开发这个包，仅作记录写进任务包，不绑定账号或权限，可留空。</span>
+                </label>
+                <label className="field domain-field-wide">
+                  <span title="goal">这个包要解决什么问题</span>
+                  <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
+                  <span className="field-hint">一句话说清领域包要回答的业务问题。填了项目才算 Brief 就绪。</span>
+                </label>
+                <label className="field">
+                  <span title="scope">覆盖范围（每行一条）</span>
+                  <textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} />
+                  <span className="field-hint">这个包管哪些业务问题，一行一条。</span>
+                </label>
+                <label className="field">
+                  <span title="non_goals">不覆盖什么（每行一条）</span>
+                  <textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} />
+                  <span className="field-hint">明确不做什么，避免开发时越界。</span>
+                </label>
+                <label className="field">
+                  <span title="cqs">典型问题（每行一条）</span>
+                  <textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} />
+                  <span className="field-hint">用户会问这个包的代表性问题，是建模和验收的依据。</span>
+                </label>
+                <label className="field">
+                  <span title="terms">业务术语（每行一条）</span>
+                  <textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} />
+                  <span className="field-hint">业务专有名词，统一建类、属性时的用词。</span>
+                </label>
+                <label className="field">
+                  <span title="examples">输入输出示例（每行一条）</span>
+                  <textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} />
+                  <span className="field-hint">典型的提问与期望回答，帮助智能体理解边界。</span>
+                </label>
+                <label className="field domain-field-wide">
+                  <span title="rules_source">规则依据</span>
+                  <textarea rows={2} value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} />
+                  <span className="field-hint">业务规则出自哪份制度或文档，一行一条，可填文件名或链接。</span>
+                </label>
+                <label className="field domain-field-wide">
+                  <span title="acceptance">完成标准（每行一条）</span>
+                  <textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
+                  <span className="field-hint">怎样算做完，一行一条。</span>
+                </label>
               </div>
               <div className="domains-actions">
                 <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存 Brief</button>
@@ -1573,10 +1690,15 @@ function ProjectDrawer({
 
             <section className="domain-detail-section">
               <h4>任务包与开发提示</h4>
-              <p className="domain-muted">P0 只做契约校验；T1–T6 gate 是 P1。模板 <code>_minimal</code>。</p>
+              <p className="domain-muted">
+                这份内容随任务包复制给外部智能体，你不用逐字读。动作链：复制开发提示 → 交给智能体 → 拿到 zip → 回来提交。
+              </p>
               {taskPacket ? (
                 <>
-                  <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
+                  <details className="domain-task-packet-fold">
+                    <summary>展开任务包 Markdown（给智能体看的完整文本）</summary>
+                    <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
+                  </details>
                   <div className="domains-actions">
                     <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
                     <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
@@ -1590,7 +1712,7 @@ function ProjectDrawer({
 
             <section className="domain-detail-section">
               <h4>AGENT_TOKEN</h4>
-              <p className="domain-muted">项目级 token 绑定 project_id 与有效期，明文只显示一次；不能 install / activate / reload / review / release。</p>
+              <p className="domain-muted">令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。</p>
               <div className="domains-actions">
                 <label className="field">
                   <span>有效期（秒）</span>
@@ -1674,13 +1796,21 @@ function ProjectDrawer({
             <section className="domain-detail-section">
               <h4>版本 / 产物</h4>
               <div className="domains-actions">
-                <label className="field">
-                  <span>提交 package.zip（幂等键 {artifactKey || '自动生成'}）</span>
+                <label className="field domain-artifact-upload">
+                  <span>上传开发智能体交付的领域包压缩包</span>
                   <input type="file" accept=".zip,application/zip" onChange={(e) => {
                     setArtifactFile(e.target.files?.[0] ?? null);
                     setArtifactKey(`ui-${Date.now()}-${Math.random().toString(16).slice(2)}`);
                   }} />
+                  <span className="field-hint">
+                    包根目录（含 <code>__init__.py</code>、<code>guide.json</code>、本体文件）打成 zip，顶层不要多套一层目录。
+                    可先在「开发规范」下载 <code>_minimal</code> 模板对照。
+                  </span>
                 </label>
+                <details className="domain-idempotency-note">
+                  <summary>幂等键 {artifactKey ? '已生成' : '选文件后自动生成'}</summary>
+                  <p className="domain-muted">重复提交同一批内容时用同一个编号，系统不会重复建记录。</p>
+                </details>
                 <button
                   type="button"
                   className="btn"
@@ -1695,7 +1825,7 @@ function ProjectDrawer({
                   disabled={!currentSeq || busy !== ''}
                   onClick={() => void run('契约校验', () => api.validateDomainArtifact(projectId, currentSeq))}
                 >
-                  契约校验（P0）
+                  自动检查（能否安装）
                 </button>
               </div>
               {detail.artifacts.length === 0 ? (
@@ -2093,22 +2223,23 @@ function ProjectDrawer({
             </section>
 
             <section className="domain-detail-section domain-gates-section">
-              <h4>P1 Gate 与 Ready</h4>
+              <h4>交付前检查</h4>
               <p className="domain-muted">
-                只读运行 T1–T6 六任务 gate：机器可判给 pass / fail，需人判断给 manual；ready 每个条件都带证据，不折算总分。
+                检查六件事：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流。
+                机器能判的自动判，需要人判断的标「待人工确认」。
               </p>
               <div className="domains-actions">
                 <button type="button" className="btn secondary" disabled={busy !== '' || !detail.current_artifact_seq} onClick={() => void loadGates()}>
-                  运行 P1 Gate（只读）
+                  运行交付前检查（只读）
                 </button>
               </div>
               {gatesResult && (
                 <>
                   <p>
                     <span className={`badge ${gatesResult.ready ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
-                      ready: {gatesResult.ready ? '是' : '否'}
+                      是否满足进入人工审核的条件：{gatesResult.ready ? '是' : '否'}
                     </span>
-                    {' '}pass {gatesResult.summary.pass} · fail {gatesResult.summary.fail} · manual {gatesResult.summary.manual}
+                    {' '}自动通过 {gatesResult.summary.pass} · 不通过 {gatesResult.summary.fail} · 待人工确认 {gatesResult.summary.manual}
                   </p>
                   <ul className="domain-check-list">
                     {gatesResult.tasks.map((task) => (
@@ -2296,12 +2427,14 @@ function ProjectDrawer({
           </div>
         )}
         {activateTarget && (
-          <div className="modal-backdrop" onClick={() => (busy === '' ? setActivateTarget(null) : undefined)}>
+          <div className="modal-backdrop" role="presentation">
             <div
               className="modal domain-activate-modal"
               role="dialog"
               aria-modal="true"
               aria-label="确认激活 release"
+              tabIndex={-1}
+              ref={activateDialogRef}
               onClick={(e) => e.stopPropagation()}
             >
               <h3>确认激活 release {activateTarget.version}</h3>
@@ -2422,7 +2555,7 @@ function TeamDrawer({
   const roles = team?.roles || [];
 
   return (
-    <div className="domain-drawer-backdrop domain-team-backdrop" onClick={onClose}>
+    <div className="domain-drawer-backdrop domain-team-backdrop" role="presentation">
       <aside
         className="domain-drawer domain-team-drawer"
         role="dialog"
@@ -2645,6 +2778,8 @@ function ImportedTab({
   const [message, setMessage] = useState('');
   // #686：导入 OWL 创建项目时允许同时选择资料快照（可选）
   const [importTarget, setImportTarget] = useState<OntologyWorkspaceSummary | null>(null);
+  // #700：补齐取消 / Esc 主动关闭；遮罩不再点击关闭。
+  const importDialogRef = useDialogA11y(() => { if (!importing) setImportTarget(null); }, Boolean(importTarget));
   const [importFiles, setImportFiles] = useState<File[]>([]);
   const [importError, setImportError] = useState('');
   const [importing, setImporting] = useState(false);
@@ -2775,12 +2910,14 @@ function ImportedTab({
         </div>
       )}
       {importTarget && (
-        <div className="modal-backdrop" onClick={() => !importing && setImportTarget(null)}>
+        <div className="modal-backdrop" role="presentation">
           <div
             className="modal domain-create-modal"
             role="dialog"
             aria-modal="true"
             aria-label="从导入本体创建领域包项目"
+            tabIndex={-1}
+            ref={importDialogRef}
             onClick={(e) => e.stopPropagation()}
           >
             <h3>从导入本体创建领域包项目</h3>
@@ -2850,7 +2987,11 @@ function DevelopmentSpecPanel() {
       <div className="domains-tab-toolbar">
         <div>
           <b>领域包开发规范</b>
-          <p className="domain-muted">P0 只做契约校验（installable / fix）；不展示 T1–T6 gate 命令，也不给 ready 结论。</p>
+          <p className="domain-muted">最终要交付一个符合契约的领域包 zip 文件。</p>
+          <p className="domain-muted">
+            这页给你三样东西：开发提示（复制给智能体）、最小模板（下载对照）、契约要求（哪些必须有、哪些禁止）。
+          </p>
+          <p className="domain-muted">不用在线写代码：交给外部智能体开发，完成后回到项目页提交 zip 即可。</p>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
@@ -2863,13 +3004,21 @@ function DevelopmentSpecPanel() {
         <>
           <section className="domain-detail-section">
             <h4>开发提示与契约</h4>
-            <p className="domain-muted">{String(contract.validation_scope || 'P0 只做契约校验')}</p>
+            <p className="domain-muted">
+              提交后先做一次自动检查：结构是否符合契约、能不能被系统安装。有问题会列出需修复项。
+            </p>
             <div className="domains-actions">
               <button type="button" className="btn primary" onClick={() => onCopy(String(contract.dev_prompt || ''))}>复制开发提示</button>
               <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(contract, null, 2))}>复制契约 JSON</button>
               <a className="btn secondary" href={api.authoringTemplateDownloadUrl('_minimal')} download="_minimal.zip">下载 _minimal 模板</a>
             </div>
-            <pre className="domain-code">{String(contract.dev_prompt || '')}</pre>
+            <details className="domain-dev-prompt-fold">
+              <summary>展开开发提示（复制给外部智能体，不用逐字读）</summary>
+              <pre className="domain-code">{String(contract.dev_prompt || '')}</pre>
+              {contract.validation_scope && (
+                <p className="domain-muted">{String(contract.validation_scope)}</p>
+              )}
+            </details>
             <details>
               <summary>完整契约 JSON</summary>
               <pre className="domain-code">{JSON.stringify(contract, null, 2)}</pre>
@@ -2895,26 +3044,29 @@ function DevelopmentSpecPanel() {
           {compat && (
             <section className="domain-detail-section">
               <h4>最小兼容矩阵</h4>
-              <p className="domain-muted">
-                PLUGIN_API {compat.plugin_api || '2'} · guide { (compat.guide_versions || ['1']).join(' / ') } · Python {compat.python || '>=3.10'}
-              </p>
-              <div className="domains-table-wrap">
-                <table className="domains-table domains-compat-table">
-                  <thead>
-                    <tr><th>组件</th><th>支持</th><th>必需</th><th>说明</th></tr>
-                  </thead>
-                  <tbody>
-                    {compat.matrix.map((row) => (
-                      <tr key={row.component}>
-                        <td><b>{row.component}</b></td>
-                        <td>{row.supported || '—'}</td>
-                        <td>{row.required || '—'}</td>
-                        <td>{row.notes || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <details>
+                <summary>展开兼容矩阵（研发参考）</summary>
+                <p className="domain-muted">
+                  PLUGIN_API {compat.plugin_api || '2'} · guide { (compat.guide_versions || ['1']).join(' / ') } · Python {compat.python || '>=3.10'}
+                </p>
+                <div className="domains-table-wrap">
+                  <table className="domains-table domains-compat-table">
+                    <thead>
+                      <tr><th>组件</th><th>支持</th><th>必需</th><th>说明</th></tr>
+                    </thead>
+                    <tbody>
+                      {compat.matrix.map((row) => (
+                        <tr key={row.component}>
+                          <td><b>{row.component}</b></td>
+                          <td>{row.supported || '—'}</td>
+                          <td>{row.required || '—'}</td>
+                          <td>{row.notes || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
             </section>
           )}
         </>
@@ -2926,7 +3078,7 @@ function DevelopmentSpecPanel() {
 function DevelopmentSpecModal({ onClose }: { onClose: () => void }) {
   const dialogRef = useDialogA11y(onClose);
   return (
-    <div className="modal-backdrop domain-spec-backdrop" onClick={onClose}>
+    <div className="modal-backdrop domain-spec-backdrop" role="presentation">
       <div
         className="modal domain-spec-modal"
         role="dialog"
@@ -2936,7 +3088,7 @@ function DevelopmentSpecModal({ onClose }: { onClose: () => void }) {
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-head">
+        <div className="modal-header">
           <h3>领域包开发规范</h3>
           <button type="button" className="btn link" onClick={onClose} aria-label="关闭开发规范">×</button>
         </div>

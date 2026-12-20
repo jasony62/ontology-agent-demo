@@ -50,7 +50,7 @@ export default function CapabilityCardDrawer({ cardId, onClose, initialCard = nu
   const titleId = `cap-card-title-${cardId}`;
 
   return (
-    <div className="cards-drawer-backdrop" onClick={onClose}>
+    <div className="cards-drawer-backdrop" role="presentation">
       <aside
         className="cards-drawer"
         role="dialog"

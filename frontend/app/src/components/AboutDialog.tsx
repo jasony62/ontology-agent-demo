@@ -33,7 +33,7 @@ export default function AboutDialog({ onClose }: Props) {
   const address = typeof window !== 'undefined' ? window.location.origin : '';
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div
         className="modal about-dialog"
         role="dialog"

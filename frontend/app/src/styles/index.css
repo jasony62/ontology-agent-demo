@@ -5350,7 +5350,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   width: min(760px, 100vw); height: 100%; overflow-y: auto; background: var(--panel);
   box-shadow: var(--shadow-pop); display: flex; flex-direction: column; min-width: 0;
 }
-.domain-project-drawer { width: min(880px, 100vw); }
+.domain-project-drawer { width: min(880px, 100vw); overflow: hidden; }
+.domain-project-drawer .domain-drawer-head { flex: none; }
 .domain-drawer-head {
   position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between;
   gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--panel); border-bottom: 1px solid var(--border);
@@ -5587,4 +5588,93 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .domains-header-actions { width: 100%; }
   .domain-spec-modal { width: calc(100vw - 16px); padding: 14px; }
   .domain-spec-panel .domains-tab-toolbar { flex-direction: column; align-items: stretch; }
+}
+
+/* #706：项目详情六阶段布局（身份条 + 左侧阶段导航 + 右侧阶段内容） */
+.domain-project-layout { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
+.domain-stage-nav {
+  width: 160px; flex: 0 0 160px; display: flex; flex-direction: column; gap: 3px;
+  padding: var(--sp-3) var(--sp-2); border-right: 1px solid var(--border);
+  background: var(--panel-2); overflow-y: auto; min-width: 0;
+}
+.domain-stage-nav-label { padding: 0 10px var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
+.domain-stage-tab {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+  padding: 9px 8px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--heading); font-family: inherit; font-size: var(--fs-sm2);
+  text-align: left; cursor: pointer;
+}
+.domain-stage-tab:hover { background: var(--surface-hover); }
+.domain-stage-tab.is-active {
+  background: var(--panel); border-color: var(--border-strong); color: var(--link);
+  font-weight: 600; box-shadow: var(--shadow-sm);
+}
+.domain-stage-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.domain-stage-idx { flex: none; width: 16px; color: var(--muted); font-size: var(--fs-xs); }
+.domain-stage-tab.is-active .domain-stage-idx { color: var(--link); }
+.domain-stage-name { white-space: nowrap; }
+.domain-stage-state { margin-left: auto; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+.domain-stage-state.is-done { color: var(--ok); }
+.domain-stage-state.is-doing { color: var(--link); }
+.domain-stage-state.is-na { color: var(--muted); }
+.domain-stage-nav-note {
+  margin: var(--sp-3) 8px 0; padding-top: var(--sp-3); border-top: 1px solid var(--border);
+  color: var(--muted); font-size: var(--fs-xs); line-height: 1.6;
+}
+.domain-stage-content {
+  flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: var(--sp-3) var(--sp-4) var(--sp-6);
+  display: flex; flex-direction: column; gap: var(--sp-3);
+}
+.domain-stage-content .domain-detail-section { scroll-margin-top: var(--sp-3); }
+.domain-stage-content .domain-detail-section > * { min-width: 0; }
+.domain-stage-lead {
+  display: flex; align-items: flex-start; gap: var(--sp-2); padding: 9px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--primary-soft);
+  color: var(--heading); font-size: var(--fs-sm2); line-height: 1.6;
+}
+.domain-stage-lead b { flex: none; color: var(--link); font-weight: 600; white-space: nowrap; }
+.domain-card-head { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.domain-card-head h4 { font-size: var(--fs-md); color: var(--heading); }
+.domain-card-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.domain-audience {
+  flex: none; padding: 1px 8px; border-radius: var(--radius-pill); font-size: var(--fs-xs);
+  line-height: 1.6; white-space: nowrap; background: var(--surface-hover); color: var(--heading);
+}
+.domain-audience--you { background: var(--primary-soft); color: var(--link); }
+.domain-audience--agent { background: var(--success-bg); color: var(--ok); }
+.domain-audience--result { background: var(--warning-soft); color: var(--warning); }
+.domain-audience--all { background: var(--surface-hover); color: var(--heading); }
+.domain-waiting-card {
+  display: flex; flex-direction: column; gap: 4px; padding: var(--sp-3);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--primary-soft);
+}
+.domain-waiting-card b { color: var(--link); }
+.domain-waiting-card p { color: var(--heading); font-size: var(--fs-sm); line-height: 1.6; }
+.domain-handoff-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.domain-handoff-grid > div {
+  display: flex; flex-direction: column; gap: 2px; padding: var(--sp-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); min-width: 0;
+}
+.domain-handoff-grid b { color: var(--heading); font-size: var(--fs-sm); }
+.domain-handoff-grid span { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.domain-handoff-list { list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: var(--fs-sm); min-width: 0; }
+.domain-handoff-list li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-2);
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); min-width: 0;
+}
+.domain-handoff-list .btn.link { margin-left: auto; }
+.domain-project-alerts { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-4) 0; flex: none; }
+.domain-stage-content .domain-token-once code,
+.domain-stage-content .domain-code { max-width: 100%; }
+@media (max-width: 720px) {
+  .domain-project-layout { flex-direction: column; }
+  .domain-stage-nav {
+    width: auto; flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; align-items: center;
+    border-right: 0; border-bottom: 1px solid var(--border); overflow: visible; padding: var(--sp-2);
+  }
+  .domain-stage-nav-label, .domain-stage-nav-note { display: none; }
+  .domain-stage-tab { width: auto; flex: 0 0 auto; }
+  .domain-handoff-grid { grid-template-columns: minmax(0, 1fr); }
+  .domain-stage-content { padding: var(--sp-3) var(--sp-3) var(--sp-6); }
 }

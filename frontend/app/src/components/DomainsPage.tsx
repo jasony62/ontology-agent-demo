@@ -1973,7 +1973,7 @@ function ProjectDrawer({
                   客户端配置只含地址；调用工具时把签发的 AGENT_TOKEN 作为 <code>token</code> 参数传给工具（服务端同机也可用环境变量 <code>ONTOLOGY_AGENT_TOKEN</code>）。
                 </p>
                 <p className="domain-muted">
-                  外部智能体运行在容器内时，把地址中的主机换成它能访问的地址（例如 <code>host.docker.internal</code>）。
+                  外部智能体运行在容器内时，把客户端地址的主机换成它能访问的地址（例如 <code>host.docker.internal</code>），同时服务端以 <code>--allowed-hosts host.docker.internal:*</code> 放行。
                 </p>
                 <pre className="domain-code domain-mcp-config">{projectMcpConfig}</pre>
               </div>

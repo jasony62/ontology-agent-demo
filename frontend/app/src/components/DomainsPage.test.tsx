@@ -2261,7 +2261,7 @@ describe('#712 / #713 / #714 项目页接入引导、验收可理解性与开发
     expect(access.querySelector('.domain-mcp-config')?.textContent).toBe(expectedConfig);
     expect(access.textContent).toContain('首次使用时把这段加入智能体客户端的 MCP 配置，之后只需发送复制的指令');
     expect(access.textContent).toContain('客户端配置只含地址；调用工具时把签发的 AGENT_TOKEN 作为 token 参数传给工具（服务端同机也可用环境变量 ONTOLOGY_AGENT_TOKEN）。');
-    expect(access.textContent).toContain('外部智能体运行在容器内时，把地址中的主机换成它能访问的地址（例如 host.docker.internal）。');
+    expect(access.textContent).toContain('外部智能体运行在容器内时，把客户端地址的主机换成它能访问的地址（例如 host.docker.internal），同时服务端以 --allowed-hosts host.docker.internal:* 放行。');
     const copyConfig = [...access.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制配置')!;
     await act(async () => { copyConfig.click(); });
     expect((navigator.clipboard.writeText as unknown as { mock: { calls: string[][] } }).mock.calls.at(-1)?.[0]).toBe(expectedConfig);

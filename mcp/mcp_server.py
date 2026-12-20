@@ -66,6 +66,7 @@ import asyncio
 import contextlib
 import importlib
 import os
+import re
 import signal
 import sys
 import threading
@@ -92,6 +93,7 @@ from domains.registry import (
     package_content_hash,
 )
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 import mcp_sessions
 
 # 本地受控语义策略与调用护栏（mcp/policy.py、mcp/tool_guard.py）。注：仓库的 mcp/ 目录
@@ -204,6 +206,62 @@ class _ToolNameGuard:
             return result
 
         return wrapper
+
+
+# #718：HTTP 传输安全白名单（Host / Origin），与 --host 绑定地址解耦。
+# 默认值与 SDK 回环自动值一致；追加项由 --allowed-hosts / --allowed-origins 提供。
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
+DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*")
+_ALLOWED_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(?:\*|\d{1,5}))?$")
+_ALLOWED_ORIGIN_RE = re.compile(r"^https?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(?:\*|\d{1,5}))?$")
+
+
+def _merge_allowlist(values, defaults) -> list[str]:
+    out = list(defaults)
+    seen = set(out)
+    for value in values or ():
+        item = str(value).strip()
+        if item and item not in seen:
+            out.append(item)
+            seen.add(item)
+    return out
+
+
+def build_transport_security(allowed_hosts=None, allowed_origins=None) -> TransportSecuritySettings:
+    """#718：显式构造传输安全设置；默认保留回环三项保护，追加项不替换默认值。"""
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_merge_allowlist(allowed_hosts, DEFAULT_ALLOWED_HOSTS),
+        allowed_origins=_merge_allowlist(allowed_origins, DEFAULT_ALLOWED_ORIGINS),
+    )
+
+
+def _split_allowlist_args(values) -> list[str]:
+    out: list[str] = []
+    for raw in values or ():
+        for part in str(raw).split(","):
+            item = part.strip()
+            if item and item not in out:
+                out.append(item)
+    return out
+
+
+def _validate_allowlists(parser, raw_hosts, raw_origins) -> tuple[list[str], list[str]]:
+    hosts = _split_allowlist_args(raw_hosts)
+    origins = _split_allowlist_args(raw_origins)
+    for item in hosts:
+        if "://" in item or "/" in item or not _ALLOWED_HOST_RE.fullmatch(item):
+            parser.error(
+                f"--allowed-hosts 非法值：{item!r}（不得含协议头或路径；"
+                "允许 hostname、hostname:9000、hostname:*、127.0.0.1:*、[::1]:*）"
+            )
+    for item in origins:
+        if not _ALLOWED_ORIGIN_RE.fullmatch(item):
+            parser.error(
+                f"--allowed-origins 非法值：{item!r}（必须以 http:// 或 https:// 开头，"
+                "允许 :* 端口通配，如 https://mcp.example.com:*）"
+            )
+    return hosts, origins
 
 
 # #716：MCP 握手 instructions 是服务级静态文本，不写项目名 / 项目 id / 凭证明文 / 主机端口。
@@ -831,7 +889,8 @@ def _run_server(server, transport: str, on_sighup, **kwargs):
 
 def combined_http_app(servers: dict[str, MCPServer], *, host: str = "127.0.0.1",
                       aliases: dict[str, str] | None = None,
-                      control: dict | None = None):
+                      control: dict | None = None,
+                      allowed_hosts=None, allowed_origins=None):
     """把多个 MCPServer 挂到同一 ASGI 应用的不同路径（#171，单进程单引擎）。
 
     SDK 的 `streamable_http_app()` 每次调用会为对应 server 创建并记住一个
@@ -849,8 +908,12 @@ def combined_http_app(servers: dict[str, MCPServer], *, host: str = "127.0.0.1",
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
+    # #718：三端点共用同一份显式传输安全设置；即使 --host 0.0.0.0 也照样校验白名单。
+    transport_security = build_transport_security(allowed_hosts, allowed_origins)
     sub_apps = {
-        path: server.streamable_http_app(streamable_http_path=path, host=host)
+        path: server.streamable_http_app(
+            streamable_http_path=path, host=host, transport_security=transport_security,
+        )
         for path, server in servers.items()
     }
     routes = []
@@ -1009,11 +1072,20 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9000,
                         help="streamable-http 端口（默认 9000，避免与推理 API 8000 冲突）")
+    parser.add_argument("--allowed-hosts", action="append", default=[], metavar="PATTERN",
+                        help="追加允许的 Host 头模式（可重复或逗号分隔；追加在回环默认值之后，不替换默认值）。"
+                             "示例：--allowed-hosts \"host.docker.internal:*\" --allowed-hosts \"192.168.1.10:*\"")
+    parser.add_argument("--allowed-origins", action="append", default=[], metavar="ORIGIN",
+                        help="追加允许的 Origin 头（必须 http:// 或 https:// 开头，可重复或逗号分隔；"
+                             "示例：--allowed-origins \"https://mcp.example.com:*\"）")
     parser.add_argument("--watch", action="store_true", default=False,
                         help="文件监听热重载：本体文件（核心 owl + extensions/）变化自动重载，无需 kill -HUP")
     parser.add_argument("--watch-interval", type=float, default=2.0,
                         help="文件监听轮询间隔（秒，默认 2）")
     args = parser.parse_args()
+    allowed_hosts, allowed_origins = _validate_allowlists(
+        parser, args.allowed_hosts, args.allowed_origins,
+    )
 
     # 领域包自声明本体文件；领域名与 root 由配置决定（CLI 可覆盖）。
     # imported 是保留名，不能走 check_domain_name，单独解析。
@@ -1433,10 +1505,15 @@ def main() -> int:
             aliases={"/mcp": "/mcp/ontology"},   # 旧客户端兼容；project 不设别名
             control={"status": _status, "switch": _switch_domain,
                      "reload": _reload_domain_control},
+            allowed_hosts=allowed_hosts,
+            allowed_origins=allowed_origins,
         )
         print(f"[info] 本体推理 MCP Server（{label}）已启动（streamable-http，单进程三端点）: "
               f"http://{args.host}:{args.port}/mcp/ontology、/mcp/cq 与 /mcp/project"
               "（/mcp 为旧路径别名）；kill -HUP / 文件监听热重载",
+              file=sys.stderr, flush=True)
+        effective_security = build_transport_security(allowed_hosts, allowed_origins)
+        print(f"[info] MCP HTTP Host 白名单：{', '.join(effective_security.allowed_hosts)}",
               file=sys.stderr, flush=True)
         _run_http_app(app, args.host, args.port, _on_sighup)
     return 0

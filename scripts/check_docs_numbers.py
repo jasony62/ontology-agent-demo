@@ -111,6 +111,7 @@ def _mcp_tool_counts() -> dict[str, int]:
       - `ontology`：`/mcp/ontology` 全部工具（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1 = 40）；
       - `generic`：引擎通用工具（不含领域包、建议 / 资料 / 抽取 / 能力卡工具，16）；
       - `cq`：`/mcp/cq`（18）；
+      - `project`：`/mcp/project`（协作 4 + 只读 7 + authoring 1 = 12，#702/#703/#704）；
       - `imported`：导入态 `/mcp/ontology`（通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1 = 30）。
     """
     import asyncio
@@ -193,8 +194,10 @@ def _mcp_tool_counts() -> dict[str, int]:
     cq = len(asyncio.run(
         module.build_cq_server(lambda: ENGINE, lambda: (handle.name, None)).list_tools()
     ))
+    project = len(asyncio.run(module.build_project_server().list_tools()))
     return {
-        "ontology": ontology, "generic": generic, "cq": cq, "imported": imported_count,
+        "ontology": ontology, "generic": generic, "cq": cq,
+        "project": project, "imported": imported_count,
     }
 
 
@@ -293,6 +296,7 @@ def main() -> int:
         rules = (
             (r"通用 (\d+)", "generic", "引擎通用工具数"),
             (r"CQ (\d+)", "cq", "CQ 工具数"),
+            (r"项目管理 (\d+)", "project", "项目管理工具数"),
             (r"导入本体时为 (\d+)", "imported", "导入态工具数"),
         )
         for pattern, key, label in rules:

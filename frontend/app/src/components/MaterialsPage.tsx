@@ -1114,7 +1114,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
       )}
 
       {referenceOpen && (
-        <div className="modal-backdrop" onClick={() => setReferenceOpen(false)}>
+        <div className="modal-backdrop" role="presentation">
           <div
             className="modal materials-upload-modal materials-reference-modal"
             role="dialog"
@@ -1124,7 +1124,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
             ref={referenceDialogRef}
             onClick={(event) => event.stopPropagation()}
           >
-            <header className="modal-head">
+            <header className="modal-header">
               <h3>引用到建域项目</h3>
               <button
                 type="button"
@@ -1187,7 +1187,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
       )}
 
       {uploadOpen && (
-        <div className="modal-backdrop" onClick={() => setUploadOpen(false)}>
+        <div className="modal-backdrop" role="presentation">
           <div
             className="modal materials-upload-modal"
             role="dialog"
@@ -1197,7 +1197,7 @@ export default function MaterialsPage({ domainName, domainId }: { domainName?: s
             ref={uploadDialogRef}
             onClick={(event) => event.stopPropagation()}
           >
-            <header className="modal-head">
+            <header className="modal-header">
               <h3 id="materials-upload-title">上传资料</h3>
               <button
                 type="button"

@@ -206,11 +206,22 @@ def build_task_packet(project: dict, brief: dict, materials: list[dict] | None =
         f"- 不做：{'；'.join(brief.get('non_goals') or []) or '—'}",
         f"- CQ：{'；'.join(brief.get('cqs') or []) or '—'}",
         f"- 术语：{'；'.join(brief.get('terms') or []) or '—'}",
-        f"- 规则来源：{brief.get('rules_source') or '—'}",
+    ]
+    # #700：规则依据允许逐行列表；值含换行时输出为「- 规则来源：」+ 逐行缩进列表，
+    # 单行值时保持原有单行输出。
+    rules_source = str(brief.get("rules_source") or "").strip()
+    if "\n" in rules_source:
+        lines.append("- 规则来源：")
+        for item in (row.strip() for row in rules_source.splitlines()):
+            if item:
+                lines.append(f"  - {item}")
+    else:
+        lines.append(f"- 规则来源：{rules_source or '—'}")
+    lines.extend([
         f"- 验收：{'；'.join(brief.get('acceptance') or []) or '—'}",
         "",
         "## 资料清单（建模结论必须能追溯到资料）",
-    ]
+    ])
     if material_items:
         for item in material_items:
             ref_mark = "（brief 引用）" if item["referenced_in_brief"] else "（补充资料）"

@@ -8,6 +8,7 @@ import type {
   OntologySaveAuditEntry,
 } from '../api/client';
 import { formatLocalTime } from '../lib/time';
+import { useDialogA11y } from '../lib/useDialogA11y';
 
 /**
  * 改进时间线（#491）：只读聚合一条建议的生命周期。
@@ -17,6 +18,7 @@ import { formatLocalTime } from '../lib/time';
  * 某段数据缺失时保留节点并给明确占位，断链本身也是信息。
  */
 export default function OntologyAdviceTimeline({ onClose }: { onClose: () => void }) {
+  const dialogRef = useDialogA11y(onClose);
   const [proposals, setProposals] = useState<AdviceProposal[]>([]);
   const [selected, setSelected] = useState('');
   const [detail, setDetail] = useState<AdviceProposalDetail | null>(null);
@@ -186,12 +188,14 @@ export default function OntologyAdviceTimeline({ onClose }: { onClose: () => voi
   }, [detail, submitted, decision, audit, relatedRuns]);
 
   return (
-    <div className="oa-modal-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="oa-modal-backdrop" role="presentation">
       <div
         className="oa-modal oa-timeline-modal"
         role="dialog"
         aria-modal="true"
         aria-label="改进时间线"
+        tabIndex={-1}
+        ref={dialogRef}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="oa-timeline-head">

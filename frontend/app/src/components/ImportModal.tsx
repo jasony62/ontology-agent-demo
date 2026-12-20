@@ -120,9 +120,12 @@ export default function ImportModal({ onClose, onSynced }: Props) {
   const dialogRef = useDialogA11y(onClose);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div className="modal" role="dialog" aria-modal="true" aria-label="导入 OWL 知识" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
-        <h3>导入 OWL 知识</h3>
+        <div className="modal-header">
+          <h3>导入 OWL 知识</h3>
+          <button type="button" className="modal-close" aria-label="关闭导入" onClick={onClose}>×</button>
+        </div>
         <div className="import-hint">
           导入后页头会切换为<b>「导入的本体」</b>：<b>通用 OWL 2 RL 推理可用</b>
           （结构、物化、查询、依据）。领域专属推理（能力匹配 / 任务编排 / 合规检测）

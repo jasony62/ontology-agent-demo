@@ -72,7 +72,7 @@ export default function ExportDialog({ onClose }: Props) {
   const dialogRef = useDialogA11y(onClose);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div className="modal" role="dialog" aria-modal="true" aria-label="导出知识" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
         <h3>导出知识</h3>
         <p style={{ fontSize: 13, color: 'var(--muted)', margin: 0 }}>

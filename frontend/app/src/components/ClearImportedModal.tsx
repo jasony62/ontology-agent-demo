@@ -122,7 +122,7 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
   const dialogRef = useDialogA11y(onClose);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div className="modal clear-import" role="dialog" aria-modal="true" aria-label="管理导入数据" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
         <h3>管理导入数据</h3>
         {loading ? (

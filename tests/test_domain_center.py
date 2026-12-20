@@ -644,3 +644,37 @@ def test_validate_feedback_uses_project_package_name_and_specific_fixes(isolated
     onto_fixes = store._fixes_for_errors(["领域包 'contract_parse' 的 ONTO_FILE 越界：'../../secret.owl' 解析到包外"])
     assert any("ONTO_FILE" in fix and "包内" in fix for fix in onto_fixes)
     assert not any("按契约修正" in fix for fix in onto_fixes)
+
+
+def test_rules_source_multiline_task_packet_and_legacy_single_line(isolated_api):
+    """#700：规则依据支持多行，任务包逐行输出；旧项目单行值保持单行输出。"""
+    client = isolated_api.client
+
+    multi = _create_project(client, "多行规则项目")
+    patched = client.patch(
+        f"/api/domain-projects/{multi['id']}",
+        json={"brief": {"goal": "按制度建模", "rules_source": "制度 A 第 1 条\n\n制度 B 第 2 条\n"}},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["brief"]["rules_source"] == "制度 A 第 1 条\n\n制度 B 第 2 条"
+    planned = client.post(
+        f"/api/domain-projects/{multi['id']}/plan",
+        json={"package_name": "demo_center", "dev_agent": "coder-1"},
+    )
+    assert planned.status_code == 200, planned.text
+    markdown = planned.json()["task_packet"]["markdown"]
+    assert "- 规则来源：\n  - 制度 A 第 1 条\n  - 制度 B 第 2 条\n- 验收：" in markdown
+
+    single = _create_project(
+        client,
+        "单行规则项目",
+        brief={"goal": "按制度建模", "rules_source": "制度 A 第 1 条"},
+    )
+    planned_single = client.post(
+        f"/api/domain-projects/{single['id']}/plan",
+        json={"package_name": "demo_center"},
+    )
+    assert planned_single.status_code == 200, planned_single.text
+    markdown_single = planned_single.json()["task_packet"]["markdown"]
+    assert "- 规则来源：制度 A 第 1 条\n- 验收：" in markdown_single
+    assert "- 规则来源：\n" not in markdown_single

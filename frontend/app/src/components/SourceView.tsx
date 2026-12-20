@@ -27,7 +27,7 @@ export default function SourceView({ onClose }: Props) {
   const dialogRef = useDialogA11y(onClose);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="presentation">
       <div className="modal" role="dialog" aria-modal="true" aria-label="OWL 源码" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
         <h3>OWL 源码 · {sourceName || `ontology${meta.extension}`}</h3>
         <div className="source-view">{highlightSource(sourceXml, sourceFormat, RDF_HIGHLIGHT_DARK)}</div>

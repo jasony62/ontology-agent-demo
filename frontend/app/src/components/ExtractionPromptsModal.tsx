@@ -311,7 +311,7 @@ export default function ExtractionPromptsModal({
   const dialogRef = useDialogA11y(handleClose);
 
   return (
-    <div className="oa-modal-backdrop" role="presentation" onMouseDown={handleClose}>
+    <div className="oa-modal-backdrop" role="presentation">
       <div
         ref={dialogRef}
         className={`oa-modal materials-prompts${config && !loading ? ' has-config' : ''}`}

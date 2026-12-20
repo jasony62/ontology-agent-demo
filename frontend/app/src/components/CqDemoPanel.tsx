@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { CqCaseExplain, CqExplainProof } from '../api/client';
+import { useDialogA11y } from '../lib/useDialogA11y';
 
 interface Props {
   caseId: string;
@@ -64,6 +65,7 @@ export default function CqDemoPanel({ caseId, question, onClose }: Props) {
   const [data, setData] = useState<CqCaseExplain | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const dialogRef = useDialogA11y(onClose);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,8 +79,8 @@ export default function CqDemoPanel({ caseId, question, onClose }: Props) {
   }, [caseId]);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal cq-demo" role="dialog" aria-label="单题四步演示" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" role="presentation">
+      <div className="modal cq-demo" role="dialog" aria-modal="true" aria-label="单题四步演示" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
         <div className="cq-demo-head">
           <div>
             <span className="guide-muted">单题演示 · 只读</span>

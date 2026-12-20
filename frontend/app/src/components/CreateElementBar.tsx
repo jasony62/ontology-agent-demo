@@ -4,6 +4,7 @@ import { createClass, createInstance, createRelationship, deleteClass, deleteIns
 import { ILLEGAL_ID_CHARS } from '../data/validate';
 import { mergeOntologyIntoGraph } from '../data/toGraphData';
 import type { Ontology } from '../data/ontology';
+import { useDialogA11y } from '../lib/useDialogA11y';
 
 type LastCreated =
   | { kind: 'class'; id: string }
@@ -20,6 +21,7 @@ type LastCreated =
  * 避免图上出现没有归类边的空圆点。
  */
 export default function CreateElementBar() {
+  const factDialogRef = useDialogA11y(() => setFactOpen(false));
   const ontology = useAppStore((s) => s.ontology);
   const materialized = useAppStore((s) => s.materialized);
   const viewMode = useAppStore((s) => s.viewMode);
@@ -170,12 +172,14 @@ export default function CreateElementBar() {
       </span>
 
       {factOpen && (
-        <div className="modal-backdrop" onClick={() => setFactOpen(false)}>
+        <div className="modal-backdrop" role="presentation">
           <div
             className="modal create-fact-modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="create-fact-title"
+            tabIndex={-1}
+            ref={factDialogRef}
             onClick={(e) => e.stopPropagation()}
           >
             <h3 id="create-fact-title">添加一条事实</h3>

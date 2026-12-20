@@ -9,6 +9,7 @@ import type { EditModel, EditModelAssertion } from '../data/editModel';
 import { validateEditModel } from '../data/validateEditModel';
 import { nextUniqueNumberedId } from '../data/sketch';
 import { classCountLabel } from '../lib/format';
+import { useDialogA11y } from '../lib/useDialogA11y';
 
 /** 通用小部件：带标签的输入行 */
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -126,6 +127,7 @@ const CATEGORIES: { key: Category; label: string }[] = [
 ];
 
 export default function OntologyEditor() {
+  const overwriteDialogRef = useDialogA11y(() => setConfirmOverwrite(false));
   const {
     model, history, future, dirty, loading, error, savedFilename,
     commit, undo, redo, resetTo, setError, markSaved,
@@ -992,12 +994,14 @@ export default function OntologyEditor() {
       </div>
 
       {confirmOverwrite && (
-        <div className="modal-backdrop" onClick={() => setConfirmOverwrite(false)}>
+        <div className="modal-backdrop" role="presentation">
           <div
             className="modal overwrite-confirm"
             role="dialog"
             aria-modal="true"
             aria-labelledby="overwrite-confirm-title"
+            tabIndex={-1}
+            ref={overwriteDialogRef}
             onClick={(e) => e.stopPropagation()}
           >
             <h3 id="overwrite-confirm-title">覆盖当前本体文件？</h3>

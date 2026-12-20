@@ -1146,3 +1146,319 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     expect(drawer.textContent).toContain('legacy-actor');
   });
 });
+
+describe('#700 首次用户可读性与弹窗交互', () => {
+  const specRoutes = () => [
+    {
+      match: (url: string) => url.endsWith('/api/authoring/contract'),
+      reply: () => ({
+        contract_version: '1',
+        plugin_api: '2',
+        dev_prompt: '开发提示：P0 只做契约校验',
+        validation_scope: 'P0 只做契约校验（installable / fix）；T1–T6 gate 属 P1。',
+      }),
+    },
+    {
+      match: (url: string) => url.endsWith('/api/authoring/templates'),
+      reply: () => ({
+        templates: [{ id: '_minimal', name: '最小领域包模板' }],
+        _minimal: { id: '_minimal', files: { '__init__.py': 'NAME = "minimal"', 'guide.json': '{}' } },
+      }),
+    },
+    {
+      match: (url: string) => url.endsWith('/api/authoring/compat'),
+      reply: () => ({
+        plugin_api: '2',
+        guide_versions: ['1'],
+        python: '>=3.10',
+        matrix: [{ component: '领域包契约', supported: 'PLUGIN_API=2', required: 'NAME', notes: 'ready 判定' }],
+      }),
+    },
+  ];
+
+  it('#700 新建项目与开发规范弹窗：点遮罩不关闭，× / 取消 / Esc 主动关闭，规范标题同行且首屏无研发代号', async () => {
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [], count: 0 }) },
+      ...specRoutes(),
+    ]);
+    await render({ active: 'domains-projects' });
+    const newBtn = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '新建项目')!;
+    await act(async () => { newBtn.click(); });
+    let modal = container!.querySelector<HTMLElement>('[aria-label="新建领域包项目"]')!;
+    expect(modal.querySelector('.modal-header h3')?.textContent).toBe('新建领域包项目');
+    const closeBtn = modal.querySelector<HTMLButtonElement>('.modal-header button[aria-label="关闭新建项目"]')!;
+    expect(closeBtn.textContent).toBe('×');
+
+    // 点遮罩不关闭
+    await act(async () => { modal.parentElement!.click(); });
+    expect(container!.querySelector('[aria-label="新建领域包项目"]')).toBeTruthy();
+    // Esc 关闭
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container!.querySelector('[aria-label="新建领域包项目"]')).toBeFalsy();
+
+    // × 关闭
+    await act(async () => { newBtn.click(); });
+    modal = container!.querySelector<HTMLElement>('[aria-label="新建领域包项目"]')!;
+    await act(async () => { modal.querySelector<HTMLButtonElement>('button[aria-label="关闭新建项目"]')!.click(); });
+    expect(container!.querySelector('[aria-label="新建领域包项目"]')).toBeFalsy();
+
+    // 取消关闭
+    await act(async () => { newBtn.click(); });
+    modal = container!.querySelector<HTMLElement>('[aria-label="新建领域包项目"]')!;
+    const cancel = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '取消')!;
+    await act(async () => { cancel.click(); });
+    expect(container!.querySelector('[aria-label="新建领域包项目"]')).toBeFalsy();
+
+    // 开发规范弹窗
+    const devBtn = container!.querySelector<HTMLButtonElement>('button[aria-label="开发规范"]')!;
+    await act(async () => { devBtn.click(); });
+    await flush();
+    let spec = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]')!;
+    expect(spec.querySelector('.modal-header h3')?.textContent).toBe('领域包开发规范');
+    expect(spec.querySelector('.modal-head')).toBeNull();
+    const specClose = spec.querySelector<HTMLButtonElement>('.modal-header button[aria-label="关闭开发规范"]')!;
+    expect(specClose.textContent).toBe('×');
+    const toolbar = spec.querySelector('.domain-spec-panel > .domains-tab-toolbar')!.textContent || '';
+    expect(toolbar).toContain('最终要交付一个符合契约的领域包 zip 文件');
+    expect(toolbar).toContain('这页给你三样东西');
+    expect(toolbar).toContain('不用在线写代码');
+    // 首屏（折叠内容之外）不出现 P0 / P1 / T1–T6 / ready
+    const firstScreen = spec.cloneNode(true) as HTMLElement;
+    firstScreen.querySelectorAll('details').forEach((node) => node.remove());
+    expect(firstScreen.textContent || '').not.toMatch(/P0|P1|T1|T6|\bready\b/);
+    // 折叠区保留完整开发提示与契约说明
+    const promptFold = spec.querySelector<HTMLDetailsElement>('.domain-dev-prompt-fold')!;
+    expect(promptFold.open).toBe(false);
+    expect(promptFold.textContent).toContain('开发提示：P0 只做契约校验');
+    expect(spec.textContent).toContain('P0 只做契约校验（installable / fix）');
+
+    // 点遮罩不关闭；Esc 关闭
+    await act(async () => { spec.parentElement!.click(); });
+    expect(container!.querySelector('[aria-label="领域包开发规范"]')).toBeTruthy();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(container!.querySelector('[aria-label="领域包开发规范"]')).toBeFalsy();
+
+    // 重新打开后 × 关闭
+    await act(async () => { devBtn.click(); });
+    await flush();
+    spec = container!.querySelector<HTMLElement>('[aria-label="领域包开发规范"]')!;
+    await act(async () => { spec.querySelector<HTMLButtonElement>('button[aria-label="关闭开发规范"]')!.click(); });
+    expect(container!.querySelector('[aria-label="领域包开发规范"]')).toBeFalsy();
+  });
+
+  const makeProject = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_700',
+    name: '首次项目',
+    status: 'brief_ready',
+    archived: false,
+    dev_agent: '',
+    package_name: '',
+    source_kind: 'managed',
+    updated_at: '2026-12-20T01:00:00+00:00',
+    pending_human: false,
+    artifact_seq: 1,
+    current_artifact_seq: 1,
+    approved_artifact_seq: null,
+    installed_version: null,
+    brief: {
+      goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [],
+      rules_source: '制度A\n制度B', acceptance: [],
+    },
+    task_packet: {
+      markdown: '# 任务包\nP0 只做契约校验\nT1–T6 gate 与 ready 判定',
+      dev_prompt: '开发提示：P0 只做契约校验',
+    },
+    artifacts: [],
+    validation: null,
+    reviews: [],
+    releases: [],
+    timeline: [],
+    install_records: [],
+    activate_records: [],
+    tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    ...overrides,
+  });
+
+  const teamStub = {
+    project_id: 'proj_700',
+    team_id: 'team_700',
+    team_template: 'light',
+    team_template_label: '轻量',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    compliance_required: false,
+    template_options: [],
+    roles: [],
+    sessions: [],
+    tokens: [],
+    tokens_masked: [],
+    agent_count: 0,
+    session_count: 0,
+    token_count: 0,
+    has_self_review: false,
+    isolation: { agent_count: 0, session_count: 0, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [],
+    can_edit: false,
+    can_edit_reason: null,
+    p1_can_edit: false,
+    p1_locked_reason: null,
+    p1_enabled: false,
+    can_manage_p1: false,
+    can_manage_reason: null,
+  };
+
+  it('#700 项目详情：Brief 11 字段常驻说明与仅项目名必填，规则依据多行保存，任务包折叠/动作链与用户语言', async () => {
+    let detail = makeProject();
+    let patchPayload: Record<string, unknown> | null = null;
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_700') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          patchPayload = JSON.parse(String(init?.body || '{}'));
+          detail = {
+            ...detail,
+            name: String(patchPayload!.name || detail.name),
+            updated_at: '2026-12-20T01:05:00+00:00',
+            brief: { ...detail.brief, ...(patchPayload!.brief as Record<string, unknown>) },
+          };
+          return detail;
+        },
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_700/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_700'), reply: () => detail },
+      {
+        match: (url) => url.endsWith('/api/domain-projects/proj_700/gates'),
+        reply: () => ({
+          project_id: 'proj_700',
+          artifact_seq: 1,
+          tasks: [{ task: 'T1', gate: '领域选型', result: 'pass' }],
+          summary: { ok: true, pass: 2, fail: 1, manual: 1, exit_code: 0 },
+          ready: true,
+          ready_conditions: [{ key: 'validate', label: '产物已通过自动检查', ok: true, evidence: {} }],
+        }),
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_700' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(drawer).toBeTruthy();
+
+    // 项目详情遮罩不再点击关闭
+    await act(async () => { drawer.parentElement!.click(); });
+    expect(container!.querySelector('.domain-project-drawer')).toBeTruthy();
+
+    // 首屏（折叠内容之外）不出现 P0 / P1 / T1–T6 / ready
+    const firstScreen = drawer.cloneNode(true) as HTMLElement;
+    firstScreen.querySelectorAll('details').forEach((node) => node.remove());
+    expect(firstScreen.textContent || '').not.toMatch(/P0|P1|T1|T6|\bready\b/);
+
+    const sections = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')];
+    const sectionByTitle = (title: string) =>
+      sections.find((s) => s.querySelector('h4')?.textContent === title)!;
+
+    // Brief：11 个字段都有常驻中文说明，仅项目名必填
+    const briefSection = sectionByTitle('Brief');
+    expect(briefSection.textContent).toContain('只有「项目名」必填');
+    const fields = [...briefSection.querySelectorAll<HTMLElement>('.domain-form-grid > .field')];
+    expect(fields).toHaveLength(11);
+    const labels = fields.map((f) =>
+      [...f.children].find((el) => el.tagName === 'SPAN' && !el.classList.contains('field-hint')) as HTMLElement);
+    expect(labels.map((el) => el.textContent)).toEqual([
+      '项目名（必填）', '包名', '开发智能体', '这个包要解决什么问题',
+      '覆盖范围（每行一条）', '不覆盖什么（每行一条）', '典型问题（每行一条）',
+      '业务术语（每行一条）', '输入输出示例（每行一条）', '规则依据', '完成标准（每行一条）',
+    ]);
+    expect(labels.filter((el) => el.textContent?.includes('必填')).map((el) => el.textContent)).toEqual(['项目名（必填）']);
+    expect(labels.map((el) => el.getAttribute('title'))).toEqual([
+      'name', 'package_name', 'dev_agent', 'goal', 'scope', 'non_goals',
+      'cqs', 'terms', 'examples', 'rules_source', 'acceptance',
+    ]);
+    const hints = fields.map((f) => f.querySelector('.field-hint')?.textContent?.trim() || '');
+    expect(hints.every(Boolean)).toBe(true);
+    expect(hints[2]).toContain('打算让哪个智能体来开发这个包');
+    expect(hints[9]).toContain('业务规则出自哪份制度或文档');
+
+    // 规则依据为多行 textarea，回显两行并原样保存换行
+    const rulesField = fields[9];
+    expect(rulesField.querySelector('input')).toBeNull();
+    const rulesArea = rulesField.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(rulesArea.rows).toBe(2);
+    expect(rulesArea.value).toBe('制度A\n制度B');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(rulesArea, '制度 A\n制度 B');
+      rulesArea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const saveBtn = [...briefSection.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '保存 Brief')!;
+    await act(async () => { saveBtn.click(); });
+    await flush();
+    expect(patchPayload).toMatchObject({ brief: { rules_source: '制度 A\n制度 B' } });
+
+    // 任务包：动作链、默认折叠、复制按钮在折叠外
+    const taskSection = sectionByTitle('任务包与开发提示');
+    expect(taskSection.textContent).toContain('复制开发提示 → 交给智能体 → 拿到 zip → 回来提交');
+    const taskFold = taskSection.querySelector<HTMLDetailsElement>('details.domain-task-packet-fold')!;
+    expect(taskFold).toBeTruthy();
+    expect(taskFold.open).toBe(false);
+    expect(taskFold.textContent).toContain('# 任务包');
+    const copyBtns = [...taskSection.querySelectorAll<HTMLButtonElement>('button')]
+      .filter((b) => b.textContent?.includes('复制'));
+    expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown', '复制任务包 JSON', '复制开发提示']);
+    for (const btn of copyBtns) expect(btn.closest('details')).toBeNull();
+
+    // token / 上传 / 自动检查的用户语言
+    const tokenSection = sectionByTitle('AGENT_TOKEN');
+    expect(tokenSection.textContent).toContain('令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。');
+    expect(tokenSection.textContent).not.toContain('project_id');
+
+    const artifactSection = sectionByTitle('版本 / 产物');
+    expect(artifactSection.textContent).toContain('上传开发智能体交付的领域包压缩包');
+    expect(artifactSection.textContent).toContain('顶层不要多套一层目录');
+    expect(artifactSection.textContent).toContain('重复提交同一批内容时用同一个编号');
+    expect([...artifactSection.querySelectorAll<HTMLButtonElement>('button')]
+      .some((b) => b.textContent?.trim() === '自动检查（能否安装）')).toBe(true);
+    expect(artifactSection.textContent).not.toContain('契约校验（P0）');
+
+    // 交付前检查：标题 / 说明 / 结果文案中文化
+    const gatesSection = sectionByTitle('交付前检查');
+    expect(gatesSection.textContent).toContain('检查六件事：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流');
+    const runGates = [...gatesSection.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '运行交付前检查（只读）')!;
+    await act(async () => { runGates.click(); });
+    await flush();
+    expect(gatesSection.textContent).toContain('是否满足进入人工审核的条件：是');
+    expect(gatesSection.textContent).toContain('自动通过 2 · 不通过 1 · 待人工确认 1');
+    expect(drawer.textContent).toContain('交付前检查完成（需要人判断的项会标为「待人工确认」）');
+  });
+
+  it('#700 旧项目单行规则依据回显保持单行', async () => {
+    const detail = makeProject({
+      brief: {
+        goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [],
+        rules_source: '旧项目单行制度', acceptance: [],
+      },
+      task_packet: null,
+    });
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_700'), reply: () => detail },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_700/team'), reply: () => teamStub },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_700' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    const fields = [...drawer.querySelectorAll<HTMLElement>('.domain-form-grid > .field')];
+    const rulesArea = fields[9].querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(rulesArea.value).toBe('旧项目单行制度');
+    expect(rulesArea.value).not.toContain('\n');
+  });
+});

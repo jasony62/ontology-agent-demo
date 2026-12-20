@@ -17,6 +17,10 @@ interface Props {
   onClose: () => void;
   /** 切换 / 删除成功后整体重拉工作区（页头、说明页、图谱、CQ 页） */
   onSynced?: () => void | Promise<void>;
+  /** #723：行级删除目标工作区；传入时只做删除，不混入「退出导入」 */
+  workspace?: OntologyWorkspaceSummary;
+  /** 行级删除成功后的提示回调（供列表页顶部 banner 使用） */
+  onResult?: (message: string) => void | Promise<void>;
 }
 
 /**
@@ -26,11 +30,12 @@ interface Props {
  * 所以弹窗必须写清「题集会不会留、重新导入会不会再出现」；保留题的档位
  * 还要求勾选知晓才能确认（#354）。
  */
-export default function ClearImportedModal({ onClose, onSynced }: Props) {
+export default function ClearImportedModal({ onClose, onSynced, workspace: targetWorkspace, onResult }: Props) {
   const setNotice = useAppStore((s) => s.setNotice);
   const setError = useAppStore((s) => s.setError);
-  const [workspace, setWorkspace] = useState<OntologyWorkspaceSummary | null>(null);
-  const [loading, setLoading] = useState(true);
+  const rowMode = Boolean(targetWorkspace);
+  const [workspace, setWorkspace] = useState<OntologyWorkspaceSummary | null>(targetWorkspace ?? null);
+  const [loading, setLoading] = useState(!targetWorkspace);
   const [busy, setBusy] = useState<'exit' | DeleteScope | 'confirm' | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [expandDelete, setExpandDelete] = useState(false);
@@ -39,6 +44,13 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
   const [ack, setAck] = useState(false);
 
   const load = useCallback(async () => {
+    // #723：行级删除直接用传入的工作区，不读 list.current / 当前激活工作区
+    if (targetWorkspace) {
+      setWorkspace(targetWorkspace);
+      setLoading(false);
+      setLocalError(null);
+      return;
+    }
     setLoading(true);
     setLocalError(null);
     try {
@@ -53,13 +65,14 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [targetWorkspace]);
 
   useEffect(() => { void load(); }, [load]);
 
   const finish = async (message: string) => {
     setNotice(message);
     setError(null);
+    await onResult?.(message);
     await onSynced?.();
     onClose();
   };
@@ -123,8 +136,8 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
 
   return (
     <div className="modal-backdrop" role="presentation">
-      <div className="modal clear-import" role="dialog" aria-modal="true" aria-label="管理导入数据" tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
-        <h3>管理导入数据</h3>
+      <div className="modal clear-import" role="dialog" aria-modal="true" aria-label={rowMode ? '删除导入本体包' : '管理导入数据'} tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
+        <h3>{rowMode ? '删除导入本体包' : '管理导入数据'}</h3>
         {loading ? (
           <p className="guide-muted">正在读取导入记录…</p>
         ) : localError && !workspace ? (
@@ -133,8 +146,12 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
           <p className="guide-muted">当前没有处于激活态的导入本体。</p>
         ) : (
           <>
+            {rowMode && workspace.current && (
+              <p className="clear-import-current-hint">当前正在使用此工作区；删除会先切回默认领域并同步 MCP</p>
+            )}
             <p className="clear-import-title">
               <b>{workspace.display_name}</b>
+              {rowMode && <code>{workspace.original_filename || workspace.id}</code>}
               <span className="guide-muted">
                 导入于 {workspace.imported_at ? workspace.imported_at.replace('T', ' ').slice(0, 19) : '—'}
               </span>
@@ -155,6 +172,76 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
               题集与跑分记录会一起回来。下面每种操作都写明题集去留与重新导入的结果。
             </p>
 
+            {rowMode ? (
+              <div className="clear-import-delete">
+                <label>
+                  <input
+                    type="radio"
+                    name="clear-scope"
+                    checked={scope === 'source'}
+                    onChange={() => { setScope('source'); setConfirming(false); setAck(false); }}
+                  />
+                  仅删本体源文件（推荐）：保留 CQ 题集 {workspace.cq_cases} 道、跑分记录 {workspace.runs} 次；
+                  重新导入同一份本体会再次出现
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="clear-scope"
+                    checked={scope === 'all'}
+                    onChange={() => { setScope('all'); setConfirming(false); setAck(false); }}
+                  />
+                  全部删除：连同 CQ 题集 {workspace.cq_cases} 道、跑分记录 {workspace.runs} 次与日志一起删除；
+                  重新导入不会恢复
+                </label>
+                {!confirming ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={busy !== null}
+                      onClick={() => { setConfirming(true); setAck(false); }}
+                    >
+                      删除…
+                    </button>
+                    <button type="button" className="btn secondary" onClick={onClose}>取消</button>
+                  </>
+                ) : (
+                  <div className="cq-decision-confirm" role="alert">
+                    <span>
+                      将{scopeText(scope, workspace)}。{reimportText(scope)}删除后不可撤销。确认删除吗？
+                    </span>
+                    {scope === 'source' && (
+                      <label className="clear-import-ack">
+                        <input
+                          type="checkbox"
+                          checked={ack}
+                          onChange={(event) => setAck(event.target.checked)}
+                        />
+                        我已知晓：CQ 题集 {workspace.cq_cases} 道、跑分记录 {workspace.runs} 次会保留，
+                        重新导入同一份本体会再次出现
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={busy !== null || (scope === 'source' && !ack)}
+                      onClick={() => void deleteData()}
+                    >
+                      {busy === 'confirm' ? '删除中…' : '确认删除'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => { setConfirming(false); setAck(false); }}
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+            <>
             <div className="clear-import-actions">
               <button
                 type="button"
@@ -244,6 +331,8 @@ export default function ClearImportedModal({ onClose, onSynced }: Props) {
                   </div>
                 )}
               </div>
+            )}
+            </>
             )}
             {localError && <div className="element-readonly-note">{localError}</div>}
           </>

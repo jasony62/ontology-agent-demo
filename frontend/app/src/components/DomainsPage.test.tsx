@@ -427,7 +427,11 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(table.textContent).toContain('agent_task');
     expect(table.textContent).toContain('1.0.0');
     expect(table.textContent).toContain('bk1');
-    expect(table.textContent).toContain('abcdef0123456789');
+    const checksumCode = table.querySelector<HTMLElement>('code[title="abcdef0123456789"]')!;
+    expect(checksumCode.textContent).toBe('abcdef012345…');
+    expect(table.querySelector('.audit-cell-ellipsis[title="agent_task"]')?.textContent).toBe('agent_task');
+    expect(table.querySelector('.audit-cell-ellipsis[title="admin"]')?.textContent).toBe('admin');
+    expect(table.querySelector('.audit-cell-nowrap .badge')?.textContent).toBe('success');
 
     act(() => root!.unmount());
     root = createRoot(container!);
@@ -1472,8 +1476,15 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     expect(taskFold.textContent).toContain('# 任务包');
     const copyBtns = [...taskSection.querySelectorAll<HTMLButtonElement>('button')]
       .filter((b) => b.textContent?.includes('复制'));
-    expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown', '复制任务包 JSON', '复制项目开发提示']);
-    for (const btn of copyBtns) expect(btn.closest('details')).toBeNull();
+    expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown（推荐）', '复制任务包 JSON', '复制项目开发提示']);
+    expect(copyBtns[0].closest('details')).toBeNull();
+    const otherCopy = taskSection.querySelector<HTMLDetailsElement>('details.domain-copy-other-fold')!;
+    expect(otherCopy.open).toBe(false);
+    expect(otherCopy.querySelector('summary')?.textContent).toBe('其他复制方式');
+    expect(copyBtns[1].closest('details')).toBe(otherCopy);
+    expect(copyBtns[2].closest('details')).toBe(otherCopy);
+    expect(otherCopy.textContent).toContain('结构化原始数据，程序对接或排查时用，一般不手发');
+    expect(otherCopy.textContent).toContain('只有提示词与项目编号，不含目标和资料，已有会话补发时用');
 
     // #712：接入设置常驻在抽屉顶部，不在阶段内单列签发入口
     const accessSettings = drawer.querySelector<HTMLDetailsElement>('.domain-access-settings')!;
@@ -2344,10 +2355,11 @@ describe('#712 / #713 / #714 项目页接入引导、验收可理解性与开发
     const content = drawer.querySelector<HTMLElement>('.domain-stage-content')!;
     expect(content.textContent).toContain('每次提交生成新编号，只审最新一份；新提交会清掉上一份的批准，旧包只留档。');
     const items = [...content.querySelectorAll<HTMLLIElement>('.domain-artifact-list li')];
-    expect(items.map((li) => li.querySelector('.badge')?.textContent)).toEqual(['历史留档', '历史留档', '当前待审']);
-    expect(items[0].textContent).toContain('pkg-1.zip');
-    expect(items[0].textContent).toContain('me');
-    expect(items[0].textContent).not.toContain('sha256:cs');
+    expect(items.map((li) => li.querySelector('.badge')?.textContent)).toEqual(['当前待审', '历史留档', '历史留档']);
+    expect(items[0].textContent).toContain('pkg-3.zip');
+    expect(items[2].textContent).toContain('pkg-1.zip');
+    expect(items[2].textContent).toContain('me');
+    expect(items[2].textContent).not.toContain('sha256:cs');
   });
 
   it('#713 审核依据 manual 项给判断材料、T4 待裁定条目与包内文件；发布前检查分组与回指', async () => {
@@ -2689,5 +2701,601 @@ describe('#712 / #713 / #714 项目页接入引导、验收可理解性与开发
         expect(card.textContent).toContain('提交');
       }
     }
+  });
+});
+
+describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除', () => {
+  const teamStub = {
+    project_id: 'proj_721', team_id: 'team_721', team_template: 'light', team_template_label: '轻量',
+    team_template_source: 'recommended', team_template_locked_at: null, compliance_required: false,
+    template_options: [], roles: [], sessions: [], tokens: [], tokens_masked: [],
+    agent_count: 0, session_count: 0, token_count: 0, has_self_review: false,
+    isolation: { agent_count: 0, session_count: 0, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [], can_edit: false, can_edit_reason: null, p1_can_edit: false, p1_locked_reason: null,
+    p1_enabled: false, can_manage_p1: false, can_manage_reason: null,
+  };
+  const artifact = (seq: number, extra: Record<string, unknown> = {}) => ({
+    artifact_seq: seq, filename: `pkg-${seq}.zip`, size: 100, sha256: 'x', checksum: `cs${seq}`, content_id: `sha256:cs${seq}`,
+    submitted_by: 'agent-1', submitted_at: `2026-12-20T01:0${seq}:00+00:00`, source: 'mcp', ...extra,
+  });
+  const validation = (ok: boolean, seq = 1) => ({
+    ok, status: ok ? 'installable' : 'fix', artifact_seq: seq, checksum: `cs${seq}`, content_id: `sha256:cs${seq}`,
+    checks: [{ name: 'contract', ok, detail: ok ? '契约校验通过' : '缺 guide.json' }],
+    errors: ok ? [] : ['guide.json 缺少 required_slots'], fixes: ok ? [] : ['补齐 guide_required_slots 后重新提交。'],
+    validated_by: 'admin', validated_at: '2026-12-20T01:01:00+00:00',
+  });
+  const base = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_721', name: '交互项目', status: 'brief_ready', archived: false, dev_agent: '',
+    package_name: 'old_pkg', source_kind: 'managed', updated_at: '2026-12-20T01:00:00+00:00',
+    pending_human: false, artifact_seq: null, current_artifact_seq: null, approved_artifact_seq: null,
+    activated_version: null, installed_version: null,
+    brief: { goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+    brief_locks: [], brief_sources: {}, brief_backfill: null,
+    task_packet: null, artifacts: [], validation: null, reviews: [], releases: [], timeline: [],
+    install_records: [], activate_records: [], tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null,
+    materials: { project_id: 'proj_721', count: 0, total: 0, materials_id: null, materials: [] },
+    ...overrides,
+  });
+  const openProject = async (detail: Record<string, unknown>, extraRoutes: Parameters<typeof stubApi>[0] = []) => {
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      ...extraRoutes,
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721'), reply: () => detail },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    return { drawer: container!.querySelector<HTMLElement>('.domain-project-drawer')!, fetchMock };
+  };
+  const fieldByTitle = (drawer: HTMLElement, title: string) =>
+    [...drawer.querySelectorAll<HTMLElement>('.domain-form-grid > .field')]
+      .find((field) => field.querySelector(`[title="${title}"]`))!;
+
+  it('#721 包名规则提示、就地预检禁用保存、保存回执与发布后锁定置灰', async () => {
+    let detail: Record<string, unknown> = base();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const { drawer } = await openProject(base(), [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          patchBodies.push(body);
+          detail = {
+            ...detail,
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.package_name !== undefined ? { package_name: body.package_name } : {}),
+            updated_at: '2026-12-20T01:05:00+00:00',
+          };
+          return detail;
+        },
+      },
+    ]);
+    const pkgField = fieldByTitle(drawer, 'package_name');
+    expect(pkgField.textContent).toContain('小写字母或下划线开头，只含小写字母、数字、下划线；不能含横线、点、空格、中文；不能用 current、imported');
+    expect(pkgField.textContent).toContain('customer_ops 可，customer-ops、1crm、current 不可');
+    const input = pkgField.querySelector<HTMLInputElement>('input')!;
+    const saveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '保存项目目标')!;
+    for (const bad of ['customer-ops', '1crm', 'current', '中文包名']) {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, bad);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(pkgField.querySelector('.domain-error-text')?.textContent, bad).toContain('包名不合法');
+      expect(saveBtn.disabled, bad).toBe(true);
+    }
+    await act(async () => { saveBtn.click(); });
+    expect(patchBodies).toHaveLength(0);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'customer_ops');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(pkgField.querySelector('.domain-error-text')).toBeNull();
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => { saveBtn.click(); });
+    await flush();
+    expect(patchBodies[0]).toMatchObject({ package_name: 'customer_ops' });
+    expect(drawer.textContent).toContain('已保存 · 包名 customer_ops');
+
+    // 发布后锁定：输入框置灰并说明原因
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const locked = await openProject(base({
+      package_name: 'locked_pkg',
+      releases: [{ version: '1.0.0', status: 'available' }],
+    }));
+    const lockedField = fieldByTitle(locked.drawer, 'package_name');
+    expect(lockedField.querySelector<HTMLInputElement>('input')!.disabled).toBe(true);
+    expect(lockedField.textContent).toContain('已有发布或安装记录，包名已锁定');
+  });
+
+  it('#721 刷新按钮取新数据；脏表单刷新不覆盖输入并提示', async () => {
+    let serverDetail: Record<string, unknown> = base({
+      brief: { goal: '旧目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+    });
+    let resolveSecond: ((value: unknown) => void) | null = null;
+    let getCount = 0;
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [serverDetail], count: 1 }) },
+      {
+        match: (url) => url.endsWith('/api/domain-projects/proj_721/team'),
+        reply: () => teamStub,
+      },
+      {
+        match: (url) => url.endsWith('/api/domain-projects/proj_721'),
+        reply: () => {
+          getCount += 1;
+          if (getCount === 2 && resolveSecond) {
+            return new Promise((resolve) => { resolveSecond = resolve; }).then(() => serverDetail);
+          }
+          return serverDetail;
+        },
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    const refreshBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '刷新')!;
+    expect(refreshBtn).toBeTruthy();
+    // 外部回填：不脏时刷新回填字段并提示回填项数
+    serverDetail = base({
+      updated_at: '2026-12-20T01:03:00+00:00',
+      brief: { goal: '旧目标', scope: ['新范围'], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+      brief_sources: { scope: { kind: 'agent', material_ids: ['mat_1'] } },
+      brief_backfill: { applied: ['scope'], skipped: [], at: '2026-12-20T01:02:00+00:00' },
+    });
+    await act(async () => { refreshBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('已刷新 · 数据更新于');
+    expect(drawer.textContent).toContain('智能体已回填 1 项');
+    expect(fieldByTitle(drawer, 'scope').querySelector('textarea')!.value).toBe('新范围');
+
+    // 脏表单：先编辑 goal，再让服务端有新状态，刷新不覆盖输入
+    const goalInput = fieldByTitle(drawer, 'goal').querySelector<HTMLTextAreaElement>('textarea')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(goalInput, '我还没保存的新目标');
+      goalInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    serverDetail = { ...(serverDetail as Record<string, unknown>), name: '服务端新名字', status: 'planned', updated_at: '2026-12-20T01:06:00+00:00' };
+    await act(async () => { refreshBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('项目状态已刷新；表单有未保存修改，未覆盖');
+    expect(fieldByTitle(drawer, 'goal').querySelector('textarea')!.value).toBe('我还没保存的新目标');
+    expect(drawer.querySelector('.domain-drawer-head h3')?.textContent).toBe('服务端新名字');
+    // 刷新中按钮禁用并显示文案（用延迟响应验证）
+    getCount = 0;
+    let release: (() => void) | null = null;
+    const slowFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/domain-projects/proj_721')) {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return jsonResponse(serverDetail);
+      }
+      if (url.endsWith('/api/domain-projects/proj_721/team')) return jsonResponse(teamStub);
+      throw new Error(`offline: ${url}`);
+    });
+    vi.stubGlobal('fetch', slowFetch);
+    const refreshAgain = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '刷新')!;
+    await act(async () => { refreshAgain.click(); });
+    expect(refreshAgain.disabled).toBe(true);
+    expect(refreshAgain.textContent).toBe('刷新中…');
+    await act(async () => { release?.(); await Promise.resolve(); });
+    await flush();
+    expect(fetchMock).toBeTruthy();
+  });
+
+  it('#721 删除未安装项目成功后回到 #/domains/installed，失败留在抽屉', async () => {
+    window.location.hash = '#/domains/projects?project=proj_721';
+    let failDelete = false;
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [base()], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721') && init?.method === 'DELETE',
+        reply: () => (failDelete
+          ? jsonResponse({ detail: { code: 'PROJECT_INSTALLED', message: '项目已安装为领域包，请先卸载后再删除' } }, 409)
+          : { ok: true, deleted: 'proj_721' }),
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721'), reply: () => base() },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await openStage(drawer, '记录');
+    const delBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '删除未安装项目')!;
+    await act(async () => { delBtn.click(); });
+    await flush();
+    expect(window.location.hash).toBe('#/domains/installed');
+    expect(container!.querySelector('.domain-project-drawer')).toBeNull();
+    expect(container!.textContent).not.toContain('删除项目失败');
+
+    // 删除失败：留在抽屉并显示可读错误
+    failDelete = true;
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    window.location.hash = '#/domains/projects?project=proj_721';
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [base()], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721') && init?.method === 'DELETE',
+        reply: () => jsonResponse({ detail: { code: 'PROJECT_INSTALLED', message: '项目已安装为领域包，请先卸载后再删除' } }, 409),
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721'), reply: () => base() },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await openStage(drawer, '记录');
+    const delBtn2 = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '删除未安装项目')!;
+    await act(async () => { delBtn2.click(); });
+    await flush();
+    expect(container!.querySelector('.domain-project-drawer')).toBeTruthy();
+    expect(container!.textContent).toContain('删除项目失败');
+    expect(container!.textContent).toContain('项目已安装为领域包');
+    expect(fetchMock).toBeTruthy();
+  });
+
+  it('#721 补全入口在 7 项字段之前；生成任务包说明、空目标拦截与回执', async () => {
+    const detail = base();
+    let planCalls = 0;
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721/plan') && init?.method === 'POST',
+        reply: () => {
+          planCalls += 1;
+          return {
+            ...detail,
+            task_packet: { markdown: '# 任务包', dev_prompt: 'dev' },
+            materials: { project_id: 'proj_721', count: 2, total: 2, materials_id: 'm', materials: [{}, {}] },
+          };
+        },
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721'), reply: () => detail },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    const group = drawer.querySelector<HTMLElement>('.domain-goal-group-head--row')!;
+    const toggle = group.querySelector<HTMLButtonElement>('button')!;
+    expect(toggle.textContent?.trim()).toBe('让智能体补全项目目标');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-label')).toBe('让智能体补全项目目标');
+    const firstField = drawer.querySelector<HTMLElement>('.domain-form-grid > .field[data-backfill-key]')!;
+    expect(toggle.compareDocumentPosition(firstField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => { toggle.click(); });
+    const panel = drawer.querySelector<HTMLElement>('.domain-backfill-panel')!;
+    expect(panel.compareDocumentPosition(firstField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 动作行不再有同名按钮
+    const allBackfillButtons = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .filter((b) => b.textContent?.trim() === '让智能体补全项目目标');
+    expect(allBackfillButtons).toHaveLength(1);
+    // 任务包说明在两个入口都可见
+    const explains = [...drawer.querySelectorAll<HTMLElement>('.domain-task-packet-explain')];
+    expect(explains.length).toBeGreaterThanOrEqual(1);
+    expect(explains[0].textContent).toContain('把当前项目目标、7 项说明、资料清单和开发契约打包给智能体');
+    expect(explains[0].textContent).toContain('不改代码、不安装、不发布');
+    expect(explains[0].textContent).toContain('覆盖上一份任务包，不影响已提交产物与已批准结论');
+    // 生成回执
+    const genBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '生成任务包')!;
+    await act(async () => { genBtn.click(); });
+    await flush();
+    expect(planCalls).toBe(1);
+    expect(drawer.textContent).toMatch(/任务包已生成（\d{2}:\d{2}）· 目标已填 · 说明项 \d\/7 · 资料 2 份；下一步到交接复制给智能体/);
+    // 交接阶段入口同一回执与说明
+    await openStage(drawer, '交接');
+    expect(drawer.querySelector('.domain-task-packet-explain')?.textContent).toContain('不改代码、不安装、不发布');
+    expect(fetchMock).toBeTruthy();
+
+    // 空目标：不发请求并提示先填目标
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const emptyGoal = base({ status: 'draft', brief: { goal: '', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] } });
+    let emptyPlanCalls = 0;
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [emptyGoal], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721/plan') && init?.method === 'POST',
+        reply: () => { emptyPlanCalls += 1; return emptyGoal; },
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721'), reply: () => emptyGoal },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    const d2 = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await openStage(d2, '目标');
+    const genBtn2 = [...d2.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '生成任务包')!;
+    await act(async () => { genBtn2.click(); });
+    await flush();
+    expect(emptyPlanCalls).toBe(0);
+    expect(d2.textContent).toContain('先在『这个包要解决什么问题』填写目标，再生成任务包');
+  });
+
+  it('#721 复制按钮主次、其他复制方式折叠与带类型名的复制提示', async () => {
+    const detail = base({
+      status: 'planned',
+      task_packet: { markdown: '# 任务包\n完整文本', dev_prompt: '项目开发提示文本' },
+      timeline: [{ ts: '2026-12-20T01:00:00+00:00', action: 'project.planned', actor: 'admin', result: 'ok' }],
+    });
+    const { drawer } = await openProject(detail);
+    await openStage(drawer, '交接');
+    const primary = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '复制任务包 Markdown（推荐）')!;
+    expect(primary.closest('details')).toBeNull();
+    const otherFold = drawer.querySelector<HTMLDetailsElement>('details.domain-copy-other-fold')!;
+    expect(otherFold.open).toBe(false);
+    await act(async () => { primary.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('任务包 Markdown已复制');
+    const jsonBtn = [...otherFold.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '复制任务包 JSON')!;
+    await act(async () => { jsonBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('任务包 JSON已复制');
+    const devBtn = [...otherFold.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '复制项目开发提示')!;
+    await act(async () => { devBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('项目开发提示已复制');
+  });
+
+  it('#721 验收产物列表最新在前，6 条默认 5 条可展开收起', async () => {
+    const artifacts = [1, 2, 3, 4, 5, 6].map((seq) => artifact(seq));
+    const detail = base({
+      status: 'ready_for_review', artifact_seq: 6, current_artifact_seq: 6,
+      artifacts, validation: validation(true, 6),
+    });
+    const { drawer } = await openProject(detail);
+    const list = drawer.querySelector<HTMLElement>('.domain-artifact-list')!;
+    let items = [...list.querySelectorAll<HTMLLIElement>('li')];
+    expect(items).toHaveLength(5);
+    expect(items[0].textContent).toContain('pkg-6.zip');
+    expect(items[0].querySelector('.badge')?.textContent).toBe('当前待审');
+    expect(list.textContent).not.toContain('pkg-1.zip');
+    const expand = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '展开其余 1 条（共 6 条）')!;
+    expect(expand).toBeTruthy();
+    await act(async () => { expand.click(); });
+    items = [...drawer.querySelectorAll<HTMLLIElement>('.domain-artifact-list li')];
+    expect(items).toHaveLength(6);
+    expect(items[5].textContent).toContain('pkg-1.zip');
+    const collapse = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '收起')!;
+    expect(collapse).toBeTruthy();
+    await act(async () => { collapse.click(); });
+    expect(drawer.querySelectorAll<HTMLLIElement>('.domain-artifact-list li')).toHaveLength(5);
+  });
+
+  it('#721 审核前比对最新版次：过期不提交、更新详情并保留意见与证据；随后可提交最新版', async () => {
+    let latest: Record<string, unknown> = base({
+      status: 'ready_for_review', artifact_seq: 1, current_artifact_seq: 1,
+      artifacts: [artifact(1)], validation: validation(true, 1),
+    });
+    let firstGet = true;
+    const reviewCalls: Array<Record<string, unknown>> = [];
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [latest], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721/reviews') && init?.method === 'POST',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          reviewCalls.push(body);
+          latest = { ...latest, status: 'needs_fix', approved_artifact_seq: null };
+          return { review_id: 'rev_721', artifact_seq: body.artifact_seq, decision: body.decision, comment: body.comment, reviewed_by: 'admin', created_at: '2026-12-20T02:00:00+00:00' };
+        },
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => teamStub },
+      {
+        match: (url) => url.endsWith('/api/domain-projects/proj_721'),
+        reply: () => {
+          if (firstGet) { firstGet = false; return latest; }
+          return latest;
+        },
+      },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_721' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    const reviewSection = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')]
+      .find((sec) => sec.querySelector('h4')?.textContent === '人工决定')!;
+    expect(reviewSection.textContent).toContain('只审最新一版；智能体再交一版后需刷新再决定');
+    const commentBox = reviewSection.querySelector<HTMLTextAreaElement>('textarea')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(commentBox, '请按新版本修改');
+      commentBox.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // 页面停留期间智能体再交一版：后端当前最新变为第 2 版
+    latest = {
+      ...latest, artifact_seq: 2, current_artifact_seq: 2,
+      artifacts: [artifact(1), artifact(2, { submitted_at: '2026-12-20T01:02:00+00:00' })],
+      validation: validation(true, 2),
+    };
+    const returnBtn = [...reviewSection.querySelectorAll<HTMLButtonElement>('.domains-actions button')]
+      .find((b) => b.textContent?.trim() === '退回修改')!;
+    await act(async () => { returnBtn.click(); });
+    await flush();
+    expect(reviewCalls).toHaveLength(0);
+    const notice = drawer.textContent || '';
+    expect(notice).toContain('智能体刚提交了第 2 版产物（你看的是第 1 版），已更新到最新版；请核对后再决定');
+    expect([...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')]
+      .find((sec) => sec.querySelector('h4')?.textContent === '人工决定')!
+      .querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('请按新版本修改');
+    // 核对后再次提交最新版：正常发请求
+    const reviewSection2 = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')]
+      .find((sec) => sec.querySelector('h4')?.textContent === '人工决定')!;
+    const returnBtn2 = [...reviewSection2.querySelectorAll<HTMLButtonElement>('.domains-actions button')]
+      .find((b) => b.textContent?.trim() === '退回修改')!;
+    await act(async () => { returnBtn2.click(); });
+    await flush();
+    expect(reviewCalls).toHaveLength(1);
+    expect(reviewCalls[0]).toMatchObject({ artifact_seq: 2, decision: 'return', comment: '请按新版本修改' });
+  });
+
+  it('#722 审计表长文本与短列结构化显示', async () => {
+    const longPackage = 'contract-parse-super-long-package-name-2026';
+    const longActor = 'agent:proj_fea3b127273.very.long.actor';
+    const longError = '包名不合法：须小写字母或下划线开头，只含小写字母、数字、下划线；这是一条很长的失败原因，应当折行完整显示，不在右侧被裁切。';
+    const longChecksum = '0123456789abcdef0123456789abcdef';
+    stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      {
+        match: (url) => url.includes('/api/domain-projects/audit'),
+        reply: () => ({
+          entries: [{
+            id: 'a722', timestamp: '2026-12-20T01:00:00+00:00', action: 'install.success',
+            package: longPackage, version: '1.0.0', actor: longActor, checksum: longChecksum,
+            backup_id: 'bk_722', result: 'failed', error: longError,
+          }],
+          install_records: [], count: 1,
+        }),
+      },
+      { match: (url) => url.endsWith('/api/domains/agent_task/audit'), reply: () => ({ package: 'agent_task', entries: [] }) },
+    ]);
+    await render({ active: 'domains-audit' });
+    const table = container!.querySelector<HTMLElement>('.domains-audit-table')!;
+    expect(table).toBeTruthy();
+    const pkgSpan = table.querySelector<HTMLElement>(`.audit-cell-ellipsis[title="${longPackage}"]`)!;
+    expect(pkgSpan.textContent).toBe(longPackage);
+    const actorSpan = table.querySelector<HTMLElement>(`.audit-cell-ellipsis[title="${longActor}"]`)!;
+    expect(actorSpan.textContent).toBe(longActor);
+    const checksumCode = table.querySelector<HTMLElement>(`code[title="${longChecksum}"]`)!;
+    expect(checksumCode.textContent).toBe('0123456789ab…');
+    const badge = table.querySelector<HTMLElement>('.audit-cell-nowrap .badge')!;
+    expect(badge.textContent).toBe('failed');
+    const errorCell = table.querySelector<HTMLElement>('td.domain-error-text.audit-cell-error')!;
+    expect(errorCell.textContent).toBe(longError);
+    const rowCells = [...table.querySelectorAll<HTMLTableCellElement>('tbody tr td')];
+    expect(rowCells[0].className).toContain('audit-cell-nowrap');
+    expect(rowCells[1].className).toContain('audit-cell-nowrap');
+    expect(rowCells[2].className).toContain('audit-cell-ellipsis-cell');
+    expect(rowCells[3].className).toContain('audit-cell-nowrap');
+    expect(rowCells[4].className).toContain('audit-cell-ellipsis-cell');
+    expect(rowCells[5].className).toContain('audit-cell-nowrap');
+    expect(rowCells[6].className).toContain('audit-cell-nowrap');
+    expect(rowCells[7].className).toContain('audit-cell-nowrap');
+    expect(rowCells[8].className).toContain('audit-cell-error');
+  });
+
+  it('#723 导入本体每行可删除：非当前行仅删源文件、当前行全删带切换提示与 MCP 告警', async () => {
+    const wsCurrent = {
+      id: 'ws-current', display_name: '当前导入本体', original_filename: 'current.owl',
+      imported_at: '2026-12-18T01:00:00+00:00', current: true, source_bytes: 2048,
+      cq_cases: 8, runs: 3, audit_lines: 4, metrics_lines: 0, training_log_lines: 2,
+    };
+    const wsOther = {
+      id: 'ws-other', display_name: '其他导入本体', original_filename: 'other.owl',
+      imported_at: '2026-12-17T01:00:00+00:00', current: false, source_bytes: 4096,
+      cq_cases: 5, runs: 1, audit_lines: 1, metrics_lines: 0, training_log_lines: 0,
+    };
+    let workspaces = [wsCurrent, wsOther];
+    let currentId: string | null = 'ws-current';
+    let deleteCalls: string[] = [];
+    let listCalls = 0;
+    const onWorkspaceChanged = vi.fn(async () => undefined);
+    const fetchMock = stubApi([
+      {
+        match: (url) => url.endsWith('/api/ontology/workspaces'),
+        reply: () => { listCalls += 1; return { current: currentId, workspaces }; },
+      },
+      {
+        match: (url, init) => url.endsWith('/api/ontology/workspaces/ws-other/source') && init?.method === 'DELETE',
+        reply: () => {
+          deleteCalls.push('ws-other/source');
+          workspaces = workspaces.filter((item) => item.id !== 'ws-other');
+          return { status: 'ok', exited: false, workspace: 'ws-other' };
+        },
+      },
+      {
+        match: (url, init) => url.endsWith('/api/ontology/workspaces/ws-current?cascade_cq=true') && init?.method === 'DELETE',
+        reply: () => {
+          deleteCalls.push('ws-current/cascade_cq=true');
+          workspaces = workspaces.filter((item) => item.id !== 'ws-current');
+          currentId = 'agent_task';
+          return {
+            status: 'ok', exited: true, workspace: 'ws-current', domain: 'agent_task',
+            mcp_synced: false, mcp_error: 'MCP 未同步：连接拒绝',
+          };
+        },
+      },
+    ]);
+    await render({ active: 'domains-imported', onWorkspaceChanged });
+    const table = container!.querySelector<HTMLElement>('.domains-imported .domains-table')!;
+    const rows = [...table.querySelectorAll<HTMLTableRowElement>('tbody tr')];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const actionButtons = [...row.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.textContent?.trim());
+      expect(actionButtons[actionButtons.length - 1]).toBe('删除');
+      const actionTd = row.querySelector<HTMLTableCellElement>('td:last-child')!;
+      expect(actionTd.className).toContain('domain-cell-actions');
+    }
+    // 非当前行：默认仅删源文件，不显示当前使用提示，不渲染退出导入
+    const otherRow = rows.find((row) => row.textContent?.includes('其他导入本体'))!;
+    await act(async () => {
+      [...otherRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '删除')!.click();
+    });
+    await flush();
+    let modal = container!.querySelector<HTMLElement>('[aria-label="删除导入本体包"]')!;
+    expect(modal).toBeTruthy();
+    expect(modal.querySelector('h3')?.textContent).toBe('删除导入本体包');
+    expect(modal.textContent).toContain('其他导入本体');
+    expect(modal.textContent).toContain('other.owl');
+    expect(modal.textContent).toContain('4.0 KB');
+    expect(modal.textContent).toContain('5 道题');
+    expect(modal.textContent).toContain('1 次');
+    expect(modal.textContent).not.toContain('当前正在使用此工作区');
+    expect(modal.textContent).not.toContain('退出导入并切回默认领域');
+    expect([...modal.querySelectorAll<HTMLInputElement>('input[type="radio"]')][0].checked).toBe(true);
+    const initialListCalls = listCalls;
+    const deleteStep = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '删除…')!;
+    await act(async () => { deleteStep.click(); });
+    const confirmBtn = () => [...modal.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((b) => b.textContent?.trim() === '确认删除') as HTMLButtonElement;
+    expect(confirmBtn().disabled).toBe(true);
+    const ack = modal.querySelector<HTMLInputElement>('.clear-import-ack input')!;
+    await act(async () => { ack.click(); });
+    expect(confirmBtn().disabled).toBe(false);
+    await act(async () => { confirmBtn().click(); });
+    await flush();
+    expect(deleteCalls).toEqual(['ws-other/source']);
+    expect(listCalls).toBeGreaterThan(initialListCalls);
+    expect(onWorkspaceChanged).toHaveBeenCalled();
+    expect(container!.querySelector('[aria-label="删除导入本体包"]')).toBeNull();
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('已删除「其他导入本体」的本体源文件');
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('CQ 题集 5 道、跑分记录 1 次');
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('再次看到');
+    expect(container!.querySelector('.domains-imported .domains-table')?.textContent).not.toContain('其他导入本体');
+
+    // 当前激活行：提示会切回默认领域；全部删除 + MCP 告警
+    const currentRow = [...container!.querySelectorAll<HTMLTableRowElement>('.domains-imported tbody tr')]
+      .find((row) => row.textContent?.includes('当前导入本体'))!;
+    await act(async () => {
+      [...currentRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '删除')!.click();
+    });
+    await flush();
+    modal = container!.querySelector<HTMLElement>('[aria-label="删除导入本体包"]')!;
+    expect(modal.textContent).toContain('当前正在使用此工作区；删除会先切回默认领域并同步 MCP');
+    const radios = [...modal.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    await act(async () => { radios[1].click(); });
+    const deleteStep2 = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '删除…')!;
+    await act(async () => { deleteStep2.click(); });
+    const confirm2 = [...modal.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((b) => b.textContent?.trim() === '确认删除')!;
+    expect(confirm2.disabled).toBe(false);
+    await act(async () => { confirm2.click(); });
+    await flush();
+    expect(deleteCalls).toEqual(['ws-other/source', 'ws-current/cascade_cq=true']);
+    expect(window.location.hash).toBeTruthy();
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('整个工作区');
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('重新导入不会恢复');
+    expect(container!.querySelector('.domains-banner')?.textContent).toContain('MCP 未同步到「agent_task」');
+    expect(fetchMock).toBeTruthy();
   });
 });

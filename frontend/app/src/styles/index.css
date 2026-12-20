@@ -5318,7 +5318,25 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domains-table tbody tr:hover { background: var(--surface-hover); }
 .domains-table tbody tr:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .domains-audit-table tbody tr, .domains-compat-table tbody tr { cursor: default; }
-.domains-table td:last-child { white-space: nowrap; }
+/* #722：审计表 9 列排版：短列不折行、中长列省略截断、失败原因限宽换行 */
+.domains-audit-table { min-width: 1360px; }
+.domains-audit-table td.audit-cell-nowrap { white-space: nowrap; }
+.domains-audit-table td.audit-cell-ellipsis-cell { white-space: nowrap; }
+.domains-audit-table td.audit-cell-error {
+  white-space: normal; overflow-wrap: anywhere; min-width: 280px; max-width: 420px;
+}
+.domains-audit-table th.audit-col-time { width: 176px; }
+.domains-audit-table th.audit-col-action { width: 96px; }
+.domains-audit-table th.audit-col-version { width: 70px; }
+.domains-audit-table th.audit-col-backup { width: 110px; }
+.domains-audit-table th.audit-col-result { width: 80px; }
+.audit-cell-ellipsis {
+  display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: bottom;
+}
+.domain-danger-link { color: var(--danger); }
+.domain-cell-actions { white-space: nowrap; }
+.domains-table .badge { white-space: nowrap; }
 .domain-name-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .domain-name-cell code { font-size: var(--fs-xs); color: var(--muted); }
 .domains-state {
@@ -5357,6 +5375,21 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--panel); border-bottom: 1px solid var(--border);
 }
 .domain-drawer-head h3 { font-size: var(--fs-title); color: var(--heading); }
+.domain-drawer-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
+/* #721：任务包入口、复制方式与补全入口前置 */
+.domain-goal-group-head--row { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.domain-goal-group-head--row > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.domain-task-packet-explain { margin: 0; line-height: 1.6; }
+.domain-copy-other-fold > summary { cursor: pointer; color: var(--link); font-size: var(--fs-sm2); }
+.domain-copy-other-fold[open] > summary { color: var(--heading); margin-bottom: var(--sp-2); }
+.domain-copy-other-fold { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.domain-copy-other-row { display: flex; flex-direction: column; gap: var(--sp-2); }
+.domain-copy-other-row > div { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.domain-copy-other-row p { margin: 0; }
+.clear-import-current-hint {
+  margin: 0 0 var(--sp-2); padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--warning-soft); color: var(--warning); font-size: var(--fs-sm);
+}
 .domain-drawer-body { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-6); }
 .domain-detail-section {
   display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3);

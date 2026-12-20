@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import type {
   AuthoringCompat,
   AuthoringContract,
@@ -24,6 +24,7 @@ import type {
 import PageHeader from './PageHeader';
 import ViewTabs from './ViewTabs';
 import DomainInstallModal from './DomainInstallModal';
+import ClearImportedModal from './ClearImportedModal';
 import { DOMAINS_TABS, navigate, routeHash } from '../lib/routes';
 import { formatTime } from '../lib/format';
 import { useDialogA11y } from '../lib/useDialogA11y';
@@ -155,6 +156,37 @@ const PROJECT_MCP_TOOLS = [
   'domain_project_material_read',
   'domain_project_brief_update',
 ];
+
+// #721：包名与后端 #720 同规则（^[a-z_][a-z0-9_]*$ + 保留字 + 长度上限）
+const PACKAGE_NAME_RE = /^[a-z_][a-z0-9_]*$/;
+const RESERVED_PACKAGE_NAMES = new Set(['current', 'imported']);
+const PACKAGE_NAME_MAX_LEN = 64;
+const PACKAGE_NAME_HINT = '小写字母或下划线开头，只含小写字母、数字、下划线；不能含横线、点、空格、中文；不能用 current、imported。例：customer_ops 可，customer-ops、1crm、current 不可';
+
+function packageNameIssue(value: string): string {
+  const text = value.trim();
+  if (!text) return '';
+  if (text.length > PACKAGE_NAME_MAX_LEN) return `包名过长（最多 ${PACKAGE_NAME_MAX_LEN} 个字符）`;
+  if (RESERVED_PACKAGE_NAMES.has(text) || !PACKAGE_NAME_RE.test(text)) {
+    return '包名不合法：须小写字母或下划线开头，只含小写字母、数字、下划线；不能含横线、点、空格、中文；不能用 current / imported';
+  }
+  return '';
+}
+
+function clockTime(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function shortTime(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function artifactSortKey(art: { submitted_at?: string; artifact_seq?: number }): [number, number] {
+  const ts = Date.parse(art.submitted_at || '');
+  return [Number.isFinite(ts) ? ts : 0, Number(art.artifact_seq || 0)];
+}
 
 function defaultProjectStage(detail: DomainProjectDetail): ProjectStageKey {
   const status = detail.status || '';
@@ -351,11 +383,11 @@ function formatDate(value?: string | null): string {
   return value ? formatTime(value) : '—';
 }
 
-function useCopy(label: string): [string, (text: string) => void] {
+function useCopy(label: string): [string, (text: string, typeLabel?: string) => void] {
   const [copied, setCopied] = useState('');
-  const onCopy = (text: string) => {
+  const onCopy = (text: string, typeLabel?: string) => {
     void copyText(text).then((ok) => {
-      setCopied(ok ? `${label}已复制` : '复制失败，请手动选择文本');
+      setCopied(ok ? `${typeLabel || label}已复制` : '复制失败，请手动选择文本');
       window.setTimeout(() => setCopied(''), 2200);
     });
   };
@@ -962,7 +994,7 @@ function InstalledRow({ item, onOpen }: { item: InstalledDomainDetail; onOpen: (
       <td>{item.cq_coverage?.cases ?? 0} 题</td>
       <td>{formatDate(item.last_validated_at)}</td>
       <td>{formatDate(item.updated_at)}</td>
-      <td>
+      <td className="domain-cell-actions">
         <button type="button" className="btn link" onClick={(e) => { e.stopPropagation(); onOpen(); }}>
           详情
         </button>
@@ -1320,6 +1352,13 @@ function ProjectsTab({
         <ProjectDrawer
           projectId={selectedId}
           onClose={closeProject}
+          onDeleted={async (id) => {
+            setSelectedId('');
+            setProjects((items) => items.filter((item) => item.id !== id));
+            navigate('/domains/installed');
+            await refresh();
+            await onWorkspaceChanged?.();
+          }}
           onChanged={async () => {
             await refresh();
             await onWorkspaceChanged?.();
@@ -1333,10 +1372,12 @@ function ProjectsTab({
 function ProjectDrawer({
   projectId,
   onClose,
+  onDeleted,
   onChanged,
 }: {
   projectId: string;
   onClose: () => void;
+  onDeleted?: (id: string) => void | Promise<void>;
   onChanged?: () => void | Promise<void>;
 }) {
   const dialogRef = useDialogA11y(onClose);
@@ -1420,7 +1461,59 @@ function ProjectDrawer({
   const [teamOpen, setTeamOpen] = useState(false);
   // #695：项目页复用同一份「开发规范」
   const [specOpen, setSpecOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [artifactListExpanded, setArtifactListExpanded] = useState(false);
   const initialisedRef = useRef('');
+  const formBaselineRef = useRef('');
+  const formSnapshotRef = useRef('');
+  const detailRef = useRef<DomainProjectDetail | null>(null);
+  detailRef.current = detail;
+
+  const formSnapshot = JSON.stringify({
+    name, devAgent, packageName, goal, scope, nonGoals, cqs, terms, examples, rulesSource, acceptance,
+  });
+  formSnapshotRef.current = formSnapshot;
+
+  const applyDetailForm = (data: DomainProjectDetail) => {
+    const nextName = data.name || '';
+    const nextDevAgent = data.dev_agent || '';
+    const nextPackage = data.package_name || '';
+    const brief = (data.brief || {}) as Record<string, unknown>;
+    const next = {
+      name: nextName,
+      devAgent: nextDevAgent,
+      packageName: nextPackage,
+      goal: String(brief.goal || ''),
+      scope: briefLines(brief.scope),
+      nonGoals: briefLines(brief.non_goals),
+      cqs: briefLines(brief.cqs),
+      terms: briefLines(brief.terms),
+      examples: briefLines(brief.examples),
+      rulesSource: String(brief.rules_source || ''),
+      acceptance: briefLines(brief.acceptance),
+    };
+    setName(next.name);
+    setDevAgent(next.devAgent);
+    setPackageName(next.packageName);
+    setGoal(next.goal);
+    setScope(next.scope);
+    setNonGoals(next.nonGoals);
+    setCqs(next.cqs);
+    setTerms(next.terms);
+    setExamples(next.examples);
+    setRulesSource(next.rulesSource);
+    setAcceptance(next.acceptance);
+    formBaselineRef.current = JSON.stringify(next);
+    setSourceKind(data.source?.kind === 'git' ? 'git' : 'linked');
+    setSourcePath(String(data.source?.path || ''));
+    setSourceUrl(String(data.source?.url || ''));
+    setSourceCommit(String(data.source?.commit || ''));
+    const versions = data.releases?.map((item) => item.version) || [];
+    if (versions.length >= 2) {
+      setDiffOld(versions[versions.length - 2]);
+      setDiffNew(versions[versions.length - 1]);
+    }
+  };
 
   const refresh = useCallback(async () => {
     setError('');
@@ -1433,27 +1526,7 @@ function ProjectDrawer({
       }
       if (initialisedRef.current !== `${data.id}:${data.updated_at}`) {
         initialisedRef.current = `${data.id}:${data.updated_at}`;
-        setName(data.name || '');
-        setDevAgent(data.dev_agent || '');
-        setPackageName(data.package_name || '');
-        const brief = (data.brief || {}) as Record<string, unknown>;
-        setGoal(String(brief.goal || ''));
-        setScope(briefLines(brief.scope));
-        setNonGoals(briefLines(brief.non_goals));
-        setCqs(briefLines(brief.cqs));
-        setTerms(briefLines(brief.terms));
-        setExamples(briefLines(brief.examples));
-        setRulesSource(String(brief.rules_source || ''));
-        setAcceptance(briefLines(brief.acceptance));
-        setSourceKind(data.source?.kind === 'git' ? 'git' : 'linked');
-        setSourcePath(String(data.source?.path || ''));
-        setSourceUrl(String(data.source?.url || ''));
-        setSourceCommit(String(data.source?.commit || ''));
-        const versions = data.releases?.map((item) => item.version) || [];
-        if (versions.length >= 2) {
-          setDiffOld(versions[versions.length - 2]);
-          setDiffNew(versions[versions.length - 1]);
-        }
+        applyDetailForm(data);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1463,6 +1536,47 @@ function ProjectDrawer({
   }, [projectId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError('');
+    setNotice('');
+    const before = detailRef.current;
+    const wasDirty = formBaselineRef.current !== '' && formSnapshotRef.current !== formBaselineRef.current;
+    try {
+      const [data, teamData] = await Promise.all([
+        api.domainProject(projectId),
+        api.projectTeam(projectId).catch(() => null),
+      ]);
+      setDetail(data);
+      setTeam(teamData);
+      setMaterialRev((value) => value + 1);
+      if (wasDirty) {
+        setNotice('项目状态已刷新；表单有未保存修改，未覆盖');
+        return;
+      }
+      applyDetailForm(data);
+      initialisedRef.current = `${data.id}:${data.updated_at}`;
+      let agentCount = 0;
+      if (before) {
+        const oldSources = (before.brief_sources || {}) as Record<string, { kind?: string; [key: string]: unknown } | undefined>;
+        const newSources = (data.brief_sources || {}) as Record<string, { kind?: string; [key: string]: unknown } | undefined>;
+        const oldBrief = (before.brief || {}) as Record<string, unknown>;
+        const newBrief = (data.brief || {}) as Record<string, unknown>;
+        for (const key of BRIEF_BACKFILL_KEYS) {
+          const sourceChanged = JSON.stringify(oldSources[key] || null) !== JSON.stringify(newSources[key] || null);
+          const valueChanged = JSON.stringify(oldBrief[key] ?? null) !== JSON.stringify(newBrief[key] ?? null);
+          if (newSources[key]?.kind === 'agent' && (sourceChanged || valueChanged)) agentCount += 1;
+        }
+      }
+      setNotice(`已刷新 · 数据更新于 ${clockTime()}${agentCount > 0 ? ` · 智能体已回填 ${agentCount} 项` : ''}`);
+    } catch (e) {
+      setError(`刷新失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     // 切换项目时重新按状态计算默认落点；同一次打开内不因刷新回跳。
@@ -1553,21 +1667,56 @@ function ProjectDrawer({
   };
 
   const saveBrief = async () => {
-    await run('保存项目目标', () => api.updateDomainProject(projectId, {
-      name: name.trim(),
-      dev_agent: devAgent.trim(),
-      package_name: packageName.trim() || undefined,
-      brief: {
-        goal: goal.trim(),
-        scope: splitLines(scope),
-        non_goals: splitLines(nonGoals),
-        cqs: splitLines(cqs),
-        terms: splitLines(terms),
-        examples: splitLines(examples),
-        rules_source: rulesSource.trim(),
-        acceptance: splitLines(acceptance),
-      },
-    }));
+    const issue = packageNameIssue(packageName);
+    if (issue) {
+      setError(issue);
+      return;
+    }
+    const locked = (detail?.releases || []).length > 0
+      || Boolean(detail?.installed_version) || Boolean(detail?.activated_version);
+    const oldPkg = String(detail?.package_name || '').trim();
+    const newPkg = packageName.trim();
+    setBusy('保存项目目标');
+    setNotice('');
+    setError('');
+    try {
+      await api.updateDomainProject(projectId, {
+        name: name.trim(),
+        dev_agent: devAgent.trim(),
+        ...(locked ? {} : { package_name: newPkg || undefined }),
+        brief: {
+          goal: goal.trim(),
+          scope: splitLines(scope),
+          non_goals: splitLines(nonGoals),
+          cqs: splitLines(cqs),
+          terms: splitLines(terms),
+          examples: splitLines(examples),
+          rules_source: rulesSource.trim(),
+          acceptance: splitLines(acceptance),
+        },
+      });
+      setNotice(newPkg && newPkg !== oldPkg && !locked ? `已保存 · 包名 ${newPkg}` : '已保存');
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`保存项目目标失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const deleteProject = async () => {
+    setBusy('删除项目');
+    setNotice('');
+    setError('');
+    try {
+      await api.deleteDomainProject(projectId);
+      await onDeleted?.(projectId);
+    } catch (e) {
+      setError(`删除项目失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
   };
 
   const toggleBriefLock = async (key: BriefBackfillKey) => {
@@ -1749,6 +1898,8 @@ function ProjectDrawer({
   const artifactReady = Boolean(currentSeq && validation?.artifact_seq === currentSeq && validation.ok);
   const approved = Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq);
   const releases = detail?.releases || [];
+  const packageNameError = packageNameIssue(packageName);
+  const packageLocked = releases.length > 0 || Boolean(detail?.installed_version) || Boolean(detail?.activated_version);
   const source: DomainSourceInfo | undefined = detail?.source;
   const taskPacket = detail?.task_packet as Record<string, unknown> | null | undefined;
   const taskMarkdown = String(taskPacket?.markdown || '');
@@ -1843,6 +1994,12 @@ function ProjectDrawer({
     ...(feedbackCard.fixes.length > 0 ? [`修复建议：${feedbackCard.fixes.join('；')}`] : []),
     '下一步：智能体可用 domain_project_reviews 读取完整审核记录，修改后用 domain_project_artifact_submit 重新提交，并调用 domain_project_validate 查看校验结果。',
   ].join('\n') : '';
+  const sortedArtifacts = [...(detail?.artifacts || [])].sort((a, b) => {
+    const [ta, sa] = artifactSortKey(a);
+    const [tb, sb] = artifactSortKey(b);
+    return tb - ta || sb - sa;
+  });
+  const visibleArtifacts = artifactListExpanded ? sortedArtifacts : sortedArtifacts.slice(0, 5);
   const completedStages: Record<ProjectStageKey, boolean> = {
     materials: projectMaterials.length > 0,
     goal: briefGoal !== '',
@@ -1862,6 +2019,91 @@ function ProjectDrawer({
   }, {} as Record<ProjectStageKey, 'done' | 'doing' | 'todo' | 'na'>);
   const stageLead = STAGE_LEADS[activeStage][completedStages[activeStage] ? 'done' : 'todo'];
   const taskPacketAt = (detail?.timeline || []).find((item) => item.action === 'project.planned')?.ts;
+
+  const generateTaskPacket = async (label = '生成任务包') => {
+    if (!goal.trim()) {
+      setError('先在『这个包要解决什么问题』填写目标，再生成任务包');
+      return;
+    }
+    setBusy(label);
+    setNotice('');
+    setError('');
+    try {
+      const updated = await api.planDomainProject(projectId, {
+        dev_agent: devAgent.trim(),
+        package_name: packageName.trim() || undefined,
+      });
+      const filledCount = BRIEF_BACKFILL_KEYS.filter((key) => {
+        const value = {
+          scope, non_goals: nonGoals, cqs, terms, examples, rules_source: rulesSource, acceptance,
+        }[key];
+        return value.trim() !== '';
+      }).length;
+      const materialCount = updated.materials?.count ?? updated.materials?.materials?.length ?? projectMaterials.length;
+      setNotice(
+        `任务包已生成（${shortTime()}）· 目标已填 · 说明项 ${filledCount}/7 · 资料 ${materialCount} 份；下一步到交接复制给智能体`,
+      );
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const submitReview = async (decision: 'approve' | 'return' | 'reject') => {
+    if (!currentSeq || busy !== '') return;
+    const label = decision === 'approve' ? '审核通过' : decision === 'return' ? '退回修改' : '拒绝';
+    const seenSeq = Number(currentSeq);
+    setBusy(label);
+    setNotice('');
+    setError('');
+    try {
+      const latest = await api.domainProject(projectId);
+      const latestSeq = latest.current_artifact_seq;
+      if (Number(latestSeq) !== seenSeq) {
+        setDetail(latest);
+        setNotice(`智能体刚提交了第 ${latestSeq ?? '?'} 版产物（你看的是第 ${seenSeq} 版），已更新到最新版；请核对后再决定`);
+        return;
+      }
+      const res = await api.reviewDomainProject(projectId, {
+        artifact_seq: seenSeq,
+        decision,
+        comment,
+        evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
+      });
+      setReviewEvidence([]);
+      if (decision === 'return' || decision === 'reject') {
+        setLastFeedback({
+          artifact_seq: Number(res.artifact_seq ?? seenSeq),
+          decision,
+          comment: res.comment ?? comment,
+          errors: validation?.artifact_seq === seenSeq ? (validation.errors || []) : [],
+          fixes: validation?.artifact_seq === seenSeq ? (validation.fixes || []) : [],
+        });
+      } else {
+        setLastFeedback(null);
+      }
+      setNotice(`${label}完成`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'STALE_ARTIFACT') {
+        try {
+          const latest = await api.domainProject(projectId);
+          setDetail(latest);
+          setNotice(`智能体刚提交了第 ${latest.current_artifact_seq ?? '?'} 版产物（你看的是第 ${seenSeq} 版），已更新到最新版；请核对后再决定`);
+        } catch (refreshErr) {
+          setError(`审核失败：${e.message}（刷新最新版失败：${refreshErr instanceof Error ? refreshErr.message : String(refreshErr)}）`);
+        }
+        return;
+      }
+      setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
 
   const chooseStage = (next: ProjectStageKey) => {
     stageInitializedRef.current = true;
@@ -1941,7 +2183,12 @@ function ProjectDrawer({
               </p>
             )}
           </div>
-          <button type="button" className="btn link" onClick={onClose} aria-label="关闭项目详情">×</button>
+          <div className="domain-drawer-head-actions">
+            <button type="button" className="btn secondary" onClick={() => void handleRefresh()} disabled={refreshing}>
+              {refreshing ? '刷新中…' : '刷新'}
+            </button>
+            <button type="button" className="btn link" onClick={onClose} aria-label="关闭项目详情">×</button>
+          </div>
         </div>
         {loading && <div className="domains-state">正在读取项目…</div>}
         {error && <div className="domains-state domains-state--error" role="alert">{error}</div>}
@@ -2284,10 +2531,12 @@ function ProjectDrawer({
                           <input value={name} onChange={(e) => setName(e.target.value)} />
                           <span className="field-hint">给这个项目起个能认出来的名字。</span>
                         </label>
-                        <label className="field">
+                        <label className={`field${packageLocked ? ' is-locked' : ''}`}>
                           <span title="package_name">包名</span>
-                          <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
-                          <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
+                          <input value={packageName} onChange={(e) => setPackageName(e.target.value)} disabled={packageLocked} />
+                          <span className="field-hint">{PACKAGE_NAME_HINT}</span>
+                          {packageLocked && <span className="field-hint">已有发布或安装记录，包名已锁定</span>}
+                          {!packageLocked && packageNameError && <span className="domain-error-text" role="alert">{packageNameError}</span>}
                         </label>
                         <label className="field">
                           <span title="dev_agent">开发智能体</span>
@@ -2303,10 +2552,71 @@ function ProjectDrawer({
                     </div>
 
                     <div className="domain-goal-group">
-                      <div className="domain-goal-group-head">
-                        <b>智能体补全 · 可回填</b>
-                        <span className="domain-muted">以下 7 项由智能体读资料后补全；你可以逐项锁定，不让智能体改。</span>
+                      <div className="domain-goal-group-head domain-goal-group-head--row">
+                        <div>
+                          <b>智能体补全 · 可回填</b>
+                          <span className="domain-muted">以下 7 项由智能体读资料后补全；你可以逐项锁定，不让智能体改。</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          aria-expanded={backfillOpen}
+                          aria-label="让智能体补全项目目标"
+                          onClick={() => setBackfillOpen((open) => !open)}
+                        >
+                          让智能体补全项目目标
+                        </button>
                       </div>
+                    {backfillOpen && (
+                      <div className="domain-backfill-panel" role="region" aria-label="让智能体补全项目目标">
+                        <div className="domain-card-head">
+                          <b>交给智能体的补全要求</b>
+                          <div className="domain-card-actions">
+                            <button type="button" className="btn secondary" onClick={() => onCopy(backfillBundle)}>复制给智能体的内容</button>
+                          </div>
+                        </div>
+                        <div className="domain-backfill-guide">
+                          <section className="domain-backfill-guide-section" data-guide="should">
+                            <b>要不要接</b>
+                            <p>
+                              {recommendAgent
+                                ? `已引用 ${referencedMaterialCount} 份资料，其中 ${emptyUnlockedCount} 项说明还没填。建议交给智能体逐条提炼并标出出处；你只需核对。`
+                                : '说明项不多或资料较少，自己填更快。随时可以回来改用智能体。'}
+                            </p>
+                          </section>
+                          <section className="domain-backfill-guide-section" data-guide="how">
+                            <b>怎么接</b>
+                            <ol>
+                              <li>到抽屉顶部「接入设置」签发凭证并把 MCP 配置加入客户端，全项目一次；尚未配置时请先在项目顶部「接入设置」签发或配置。</li>
+                              <li>回本面板点「复制给智能体的内容」整段发给智能体客户端，已配置过从这步开始。</li>
+                              <li>写回后回本阶段核对来源。</li>
+                            </ol>
+                            <p className="domain-muted">没有可用的智能体，直接在下面 7 项里自己填，效果一样。</p>
+                          </section>
+                          <section className="domain-backfill-guide-section" data-guide="what">
+                            <b>接了做什么</b>
+                            <ul>
+                              <li>只读标记为「用于提炼」的资料并逐条给出处；</li>
+                              <li>只补未锁定 7 项，不改目标、包名与资料；</li>
+                              <li>写完本阶段显示回填来源，人手改过的标「人工确认」。</li>
+                            </ul>
+                          </section>
+                        </div>
+                        <details className="domain-backfill-details">
+                          <summary>展开短指令与工具名</summary>
+                          <div className="domain-backfill-block">
+                            <b>短指令</b>
+                            <pre className="domain-code">{backfillInstruction}</pre>
+                          </div>
+                          <div className="domain-backfill-block">
+                            <b>工具名</b>
+                            <ul className="domain-tool-chip-list">
+                              {PROJECT_MCP_TOOLS.map((toolName) => <li key={toolName}><code>{toolName}</code></li>)}
+                            </ul>
+                          </div>
+                        </details>
+                      </div>
+                    )}
                       <div className="domain-form-grid">
                         {backfillFieldRows.map((row) => {
                           const locked = briefLocks.includes(row.key);
@@ -2360,78 +2670,19 @@ function ProjectDrawer({
                     </div>
 
                     <div className="domains-actions">
-                      <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存项目目标</button>
+                      <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== '' || Boolean(packageNameError)}>保存项目目标</button>
                       <button
                         type="button"
                         className="btn secondary"
-                        onClick={() => void run('生成任务包', () => api.planDomainProject(projectId, {
-                          dev_agent: devAgent.trim(),
-                          package_name: packageName.trim() || undefined,
-                        }))}
+                        onClick={() => void generateTaskPacket()}
                         disabled={busy !== ''}
                       >
                         生成任务包
                       </button>
-                      <button
-                        type="button"
-                        className="btn secondary"
-                        aria-expanded={backfillOpen}
-                        onClick={() => setBackfillOpen((open) => !open)}
-                      >
-                        让智能体补全项目目标
-                      </button>
                     </div>
-
-                    {backfillOpen && (
-                      <div className="domain-backfill-panel" role="region" aria-label="让智能体补全项目目标">
-                        <div className="domain-card-head">
-                          <b>交给智能体的补全要求</b>
-                          <div className="domain-card-actions">
-                            <button type="button" className="btn secondary" onClick={() => onCopy(backfillBundle)}>复制给智能体的内容</button>
-                          </div>
-                        </div>
-                        <div className="domain-backfill-guide">
-                          <section className="domain-backfill-guide-section" data-guide="should">
-                            <b>要不要接</b>
-                            <p>
-                              {recommendAgent
-                                ? `已引用 ${referencedMaterialCount} 份资料，其中 ${emptyUnlockedCount} 项说明还没填。建议交给智能体逐条提炼并标出出处；你只需核对。`
-                                : '说明项不多或资料较少，自己填更快。随时可以回来改用智能体。'}
-                            </p>
-                          </section>
-                          <section className="domain-backfill-guide-section" data-guide="how">
-                            <b>怎么接</b>
-                            <ol>
-                              <li>到抽屉顶部「接入设置」签发凭证并把 MCP 配置加入客户端，全项目一次；尚未配置时请先在项目顶部「接入设置」签发或配置。</li>
-                              <li>回本面板点「复制给智能体的内容」整段发给智能体客户端，已配置过从这步开始。</li>
-                              <li>写回后回本阶段核对来源。</li>
-                            </ol>
-                            <p className="domain-muted">没有可用的智能体，直接在下面 7 项里自己填，效果一样。</p>
-                          </section>
-                          <section className="domain-backfill-guide-section" data-guide="what">
-                            <b>接了做什么</b>
-                            <ul>
-                              <li>只读标记为「用于提炼」的资料并逐条给出处；</li>
-                              <li>只补未锁定 7 项，不改目标、包名与资料；</li>
-                              <li>写完本阶段显示回填来源，人手改过的标「人工确认」。</li>
-                            </ul>
-                          </section>
-                        </div>
-                        <details className="domain-backfill-details">
-                          <summary>展开短指令与工具名</summary>
-                          <div className="domain-backfill-block">
-                            <b>短指令</b>
-                            <pre className="domain-code">{backfillInstruction}</pre>
-                          </div>
-                          <div className="domain-backfill-block">
-                            <b>工具名</b>
-                            <ul className="domain-tool-chip-list">
-                              {PROJECT_MCP_TOOLS.map((toolName) => <li key={toolName}><code>{toolName}</code></li>)}
-                            </ul>
-                          </div>
-                        </details>
-                      </div>
-                    )}
+                    <p className="domain-muted domain-task-packet-explain">
+                      把当前项目目标、7 项说明、资料清单和开发契约打包给智能体；只生成材料，不改代码、不安装、不发布；可重复生成，覆盖上一份任务包，不影响已提交产物与已批准结论。
+                    </p>
                   </section>
 
                   <section className="domain-detail-section domain-team-card">
@@ -2583,31 +2834,59 @@ function ProjectDrawer({
                           <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
                         </details>
                         <div className="domains-actions">
-                          <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
-                          <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
-                          <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制项目开发提示</button>
+                          <button
+                            type="button"
+                            className="btn primary"
+                            onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2), '任务包 Markdown')}
+                          >
+                            复制任务包 Markdown（推荐）
+                          </button>
                         </div>
+                        <details className="domain-copy-other-fold">
+                          <summary>其他复制方式</summary>
+                          <div className="domain-copy-other-row">
+                            <div>
+                              <button
+                                type="button"
+                                className="btn secondary"
+                                onClick={() => onCopy(JSON.stringify(taskPacket, null, 2), '任务包 JSON')}
+                              >
+                                复制任务包 JSON
+                              </button>
+                              <p className="domain-muted">结构化原始数据，程序对接或排查时用，一般不手发；</p>
+                            </div>
+                            <div>
+                              <button
+                                type="button"
+                                className="btn secondary"
+                                onClick={() => onCopy(String(taskPacket.dev_prompt || ''), '项目开发提示')}
+                              >
+                                复制项目开发提示
+                              </button>
+                              <p className="domain-muted">只有提示词与项目编号，不含目标和资料，已有会话补发时用。</p>
+                            </div>
+                          </div>
+                        </details>
                       </>
                     ) : (
                       <p className="domain-empty-inline">尚未生成任务包：填写项目目标后点「生成任务包」。</p>
                     )}
                     {(!taskPacket || hasReviewFeedback) && (
-                      <div className="domains-actions">
-                        <button
-                          type="button"
-                          className={`btn${taskPacket ? ' secondary' : ' primary'}`}
-                          disabled={busy !== ''}
-                          onClick={() => void run(
-                            hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包',
-                            () => api.planDomainProject(projectId, {
-                              dev_agent: devAgent.trim(),
-                              package_name: packageName.trim() || undefined,
-                            }),
-                          )}
-                        >
-                          {hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包'}
-                        </button>
-                      </div>
+                      <>
+                        <div className="domains-actions">
+                          <button
+                            type="button"
+                            className={`btn${taskPacket ? ' secondary' : ' primary'}`}
+                            disabled={busy !== ''}
+                            onClick={() => void generateTaskPacket(hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包')}
+                          >
+                            {hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包'}
+                          </button>
+                        </div>
+                        <p className="domain-muted domain-task-packet-explain">
+                          把当前项目目标、7 项说明、资料清单和开发契约打包给智能体；只生成材料，不改代码、不安装、不发布；可重复生成，覆盖上一份任务包，不影响已提交产物与已批准结论。
+                        </p>
+                      </>
                     )}
                   </section>
                 </>
@@ -2721,11 +3000,11 @@ function ProjectDrawer({
                       </button>
                     </div>
                     <p className="domain-muted">每次提交生成新编号，只审最新一份；新提交会清掉上一份的批准，旧包只留档。</p>
-                    {detail.artifacts.length === 0 ? (
+                    {sortedArtifacts.length === 0 ? (
                       <p className="domain-muted">暂无产物。</p>
                     ) : (
                       <ul className="domain-artifact-list">
-                        {detail.artifacts.map((art: DomainArtifact) => {
+                        {visibleArtifacts.map((art: DomainArtifact) => {
                           const isCurrent = art.artifact_seq === currentSeq;
                           const statusText = isCurrent ? (approved ? '已批准' : '当前待审') : '历史留档';
                           return (
@@ -2742,6 +3021,19 @@ function ProjectDrawer({
                           );
                         })}
                       </ul>
+                    )}
+                    {sortedArtifacts.length > 5 && (
+                      <div className="domains-actions">
+                        <button
+                          type="button"
+                          className="btn link"
+                          onClick={() => setArtifactListExpanded((value) => !value)}
+                        >
+                          {artifactListExpanded
+                            ? '收起'
+                            : `展开其余 ${sortedArtifacts.length - 5} 条（共 ${sortedArtifacts.length} 条）`}
+                        </button>
+                      </div>
                     )}
                     {validation && (
                       <div className="domain-validation-card" aria-label="校验报告">
@@ -2856,7 +3148,7 @@ function ProjectDrawer({
                       <h4>人工决定</h4>
                       <span className="domain-audience domain-audience--result">你来处理结果</span>
                     </div>
-                    <p className="domain-muted">只能审当前 artifact_seq；人工审核通过要求校验 status=installable。</p>
+                    <p className="domain-muted">只审最新一版；智能体再交一版后需刷新再决定；人工审核通过要求校验 status=installable。</p>
                     <label className="field">
                       <span>审核意见</span>
                       <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="退回时填写：告诉智能体要改什么。通过时填写只作记录。" />
@@ -2924,26 +3216,7 @@ function ProjectDrawer({
                           className={`btn${decision === 'approve' ? ' primary' : ''}`}
                           disabled={!currentSeq || busy !== '' || (decision === 'approve' && !artifactReady)}
                           title={decision === 'approve' && !artifactReady ? '需先通过契约校验（installable）' : undefined}
-                          onClick={() => void run(decision === 'approve' ? '审核通过' : decision === 'return' ? '退回修改' : '拒绝', () => api.reviewDomainProject(projectId, {
-                            artifact_seq: Number(currentSeq),
-                            decision,
-                            comment,
-                            evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
-                          }).then((res) => {
-                            setReviewEvidence([]);
-                            if (decision === 'return' || decision === 'reject') {
-                              setLastFeedback({
-                                artifact_seq: Number(res.artifact_seq ?? currentSeq ?? 0),
-                                decision,
-                                comment: res.comment ?? comment,
-                                errors: validation?.artifact_seq === Number(currentSeq) ? (validation.errors || []) : [],
-                                fixes: validation?.artifact_seq === Number(currentSeq) ? (validation.fixes || []) : [],
-                              });
-                            } else {
-                              setLastFeedback(null);
-                            }
-                            return res;
-                          }))}
+                          onClick={() => void submitReview(decision)}
                         >
                           {decision === 'approve' ? '通过并进入发布' : decision === 'return' ? '退回修改' : '拒绝（终止项目）'}
                         </button>
@@ -3253,7 +3526,7 @@ function ProjectDrawer({
                     </div>
                     <div className="domains-actions">
                       <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void run('归档项目', () => api.archiveDomainProject(projectId))}>归档项目</button>
-                      <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void run('删除项目', () => api.deleteDomainProject(projectId))}>删除未安装项目</button>
+                      <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void deleteProject()}>删除未安装项目</button>
                     </div>
                   </section>
                 </>
@@ -3613,6 +3886,8 @@ function ImportedTab({
   const [message, setMessage] = useState('');
   // #686：导入 OWL 创建项目时允许同时选择资料快照（可选）
   const [importTarget, setImportTarget] = useState<OntologyWorkspaceSummary | null>(null);
+  // #723：行级删除目标工作区（确认弹窗复用 ClearImportedModal）
+  const [deleteTarget, setDeleteTarget] = useState<OntologyWorkspaceSummary | null>(null);
   // #700：补齐取消 / Esc 主动关闭；遮罩不再点击关闭。
   const importDialogRef = useDialogA11y(() => { if (!importing) setImportTarget(null); }, Boolean(importTarget));
   const [importFiles, setImportFiles] = useState<File[]>([]);
@@ -3713,7 +3988,7 @@ function ImportedTab({
                   <td>{formatDate(ws.imported_at)}</td>
                   <td>{currentId === ws.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
                   <td>{ws.cq_cases} 题 / {ws.runs} 次</td>
-                  <td>
+                  <td className="domain-cell-actions">
                     <div className="domains-actions domains-actions--compact">
                       <button
                         type="button"
@@ -3735,6 +4010,14 @@ function ImportedTab({
                         }}
                       >
                         以此为起点创建领域包项目
+                      </button>
+                      <button
+                        type="button"
+                        className="btn link domain-danger-link"
+                        disabled={busy !== ''}
+                        onClick={() => setDeleteTarget({ ...ws, current: currentId === ws.id })}
+                      >
+                        删除
                       </button>
                     </div>
                   </td>
@@ -3781,6 +4064,17 @@ function ImportedTab({
             </div>
           </div>
         </div>
+      )}
+      {deleteTarget && (
+        <ClearImportedModal
+          workspace={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onResult={(msg) => setMessage(msg)}
+          onSynced={async () => {
+            await refresh();
+            await onWorkspaceChanged?.();
+          }}
+        />
       )}
     </div>
   );
@@ -4004,35 +4298,45 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
           <table className="domains-table domains-audit-table">
             <thead>
               <tr>
-                <th>时间</th>
-                <th>动作</th>
+                <th className="audit-col-time">时间</th>
+                <th className="audit-col-action">动作</th>
                 <th>包</th>
-                <th>版本</th>
+                <th className="audit-col-version">版本</th>
                 <th>操作者</th>
                 <th>checksum</th>
-                <th>备份</th>
-                <th>结果</th>
+                <th className="audit-col-backup">备份</th>
+                <th className="audit-col-result">结果</th>
                 <th>失败原因</th>
               </tr>
             </thead>
             <tbody>
-              {entries.slice(0, 400).map((entry, index) => (
-                <tr key={entry.id || `${entry.timestamp}-${index}`}>
-                  <td>{formatDate(entry.timestamp)}</td>
-                  <td>{actionLabel(entry.action)}</td>
-                  <td>{entry.package || '—'}</td>
-                  <td>{entry.version || '—'}</td>
-                  <td>{entry.installed_by || entry.actor || '—'}</td>
-                  <td>{entry.checksum ? <code title={entry.checksum}>{String(entry.checksum).slice(0, 16)}…</code> : '—'}</td>
-                  <td>{entry.backup_id || '—'}</td>
-                  <td>
-                    <span className={`badge ${entry.result === 'failed' || entry.result === 'denied' ? 'domain-badge-fix' : 'domain-badge-ok'}`}>
-                      {entry.result || 'ok'}
-                    </span>
-                  </td>
-                  <td className="domain-error-text">{entry.error || '—'}</td>
-                </tr>
-              ))}
+              {entries.slice(0, 400).map((entry, index) => {
+                const operator = entry.installed_by || entry.actor || '';
+                const checksum = entry.checksum ? String(entry.checksum) : '';
+                return (
+                  <tr key={entry.id || `${entry.timestamp}-${index}`}>
+                    <td className="audit-cell-nowrap">{formatDate(entry.timestamp)}</td>
+                    <td className="audit-cell-nowrap">{actionLabel(entry.action)}</td>
+                    <td className="audit-cell-ellipsis-cell">
+                      <span className="audit-cell-ellipsis" title={entry.package || undefined}>{entry.package || '—'}</span>
+                    </td>
+                    <td className="audit-cell-nowrap">{entry.version || '—'}</td>
+                    <td className="audit-cell-ellipsis-cell">
+                      <span className="audit-cell-ellipsis" title={operator || undefined}>{operator || '—'}</span>
+                    </td>
+                    <td className="audit-cell-nowrap">
+                      {checksum ? <code title={checksum}>{checksum.slice(0, 12)}…</code> : '—'}
+                    </td>
+                    <td className="audit-cell-nowrap">{entry.backup_id || '—'}</td>
+                    <td className="audit-cell-nowrap">
+                      <span className={`badge ${entry.result === 'failed' || entry.result === 'denied' ? 'domain-badge-fix' : 'domain-badge-ok'}`}>
+                        {entry.result || 'ok'}
+                      </span>
+                    </td>
+                    <td className="domain-error-text audit-cell-error">{entry.error || '—'}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

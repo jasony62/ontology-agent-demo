@@ -3299,3 +3299,188 @@ describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除'
     expect(fetchMock).toBeTruthy();
   });
 });
+
+
+describe('#726 / #729 源已删状态与训练固化来源/下载入口', () => {
+  const teamStub = {
+    project_id: 'proj_729', team_id: 'team_729', team_template: 'light', team_template_label: '轻量',
+    team_template_source: 'recommended', team_template_locked_at: null, compliance_required: false,
+    template_options: [], roles: [], sessions: [], tokens: [], tokens_masked: [],
+    agent_count: 0, session_count: 0, token_count: 0, has_self_review: false,
+    isolation: { agent_count: 0, session_count: 0, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [], can_edit: false, can_edit_reason: null, p1_can_edit: false, p1_locked_reason: null,
+    p1_enabled: false, can_manage_p1: false, can_manage_reason: null,
+  };
+  const artifact = (seq: number, extra: Record<string, unknown> = {}) => ({
+    artifact_seq: seq, filename: `pkg-${seq}.zip`, size: 100, sha256: 'x', checksum: `cs${seq}`,
+    content_id: `sha256:cs${seq}`, submitted_by: 'admin', submitted_at: '2026-12-20T01:00:00+00:00',
+    source: 'upload', ...extra,
+  });
+  const base = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_729', name: '训练固化项目', status: 'approved', archived: false, dev_agent: '',
+    package_name: 'train_pkg', source_kind: 'managed', updated_at: '2026-12-20T01:00:00+00:00',
+    pending_human: false, artifact_seq: 1, current_artifact_seq: 1, approved_artifact_seq: 1,
+    activated_version: null, installed_version: null,
+    brief: { goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+    brief_locks: [], brief_sources: {}, brief_backfill: null,
+    task_packet: null, artifacts: [], validation: null, reviews: [], releases: [], timeline: [],
+    install_records: [], activate_records: [], tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null,
+    materials: { project_id: 'proj_729', count: 0, total: 0, materials_id: null, materials: [] },
+    ...overrides,
+  });
+
+  const openProject729 = async (
+    detail: Record<string, unknown>,
+    authMode: 'local' | 'token',
+    extraRoutes: Parameters<typeof stubApi>[0] = [],
+  ) => {
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: authMode, token_required: authMode !== 'local', admin_token_configured: authMode !== 'local', remote_mode: authMode !== 'local' }) },
+      ...extraRoutes,
+      { match: (url) => url.endsWith('/api/domain-projects/proj_729/team'), reply: () => teamStub },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_729'), reply: () => detail },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_729' });
+    return { drawer: container!.querySelector<HTMLElement>('.domain-project-drawer')!, fetchMock };
+  };
+
+  it('#729 版本行来源徽标、产物行训练固化徽标、admin 下载与生成训练固化产物回执', async () => {
+    const detail = base({
+      artifacts: [
+        artifact(1, { source: 'admin_export', content_origin: 'training_export', content_origin_label: '训练成果固化' }),
+      ],
+      releases: [
+        { version: '1.0.0', status: 'current', created_at: '2026-12-20T01:00:00+00:00', package_zip_exists: true, content_origin: 'training_export', content_origin_label: '训练成果固化' },
+        { version: '0.9.0', status: 'available', created_at: '2026-12-19T01:00:00+00:00', package_zip_exists: true, content_origin: 'agent_dev', content_origin_label: '外部智能体开发' },
+      ],
+    });
+    const exportCalls: Array<Record<string, unknown>> = [];
+    const { drawer } = await openProject729(detail, 'local', [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_729/artifacts/training-export') && init?.method === 'POST',
+        reply: () => {
+          exportCalls.push({ called: true });
+          return artifact(2, {
+            source: 'admin_export', content_origin: 'training_export', content_origin_label: '训练成果固化',
+            fallback_runtime: true, warnings: ['资料快照不一致，已按项目资料重新注入'],
+          });
+        },
+      },
+    ]);
+
+    await openStage(drawer, '验收');
+    const artifactList = drawer.querySelector('.domain-artifact-list')!;
+    expect(artifactList.textContent).toContain('训练固化产物');
+    expect(artifactList.textContent).toContain('来源 训练固化导出');
+
+    await openStage(drawer, '发布');
+    const releaseList = drawer.querySelector('.domain-release-list')!;
+    expect(releaseList.textContent).toContain('训练固化');
+    expect(releaseList.textContent).toContain('智能体交付');
+    const download = [...releaseList.querySelectorAll<HTMLAnchorElement>('a')]
+      .find((link) => link.textContent?.trim() === '下载')!;
+    expect(download).toBeTruthy();
+    expect(download.getAttribute('href')).toBe('/api/domain-projects/proj_729/releases/1.0.0/package');
+
+    const exportBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.trim() === '生成训练固化产物')!;
+    expect(exportBtn).toBeTruthy();
+    await act(async () => { exportBtn.click(); });
+    await flush();
+    expect(exportCalls).toHaveLength(1);
+    const banner = drawer.querySelector('.domains-banner')!;
+    expect(banner.textContent).toContain('已生成训练固化产物 #2');
+    expect(banner.textContent).toContain('已回退使用运行副本源码');
+    expect(banner.textContent).toContain('提示：资料快照不一致，已按项目资料重新注入');
+    expect(banner.textContent).toContain('仍需人工审核通过后才能发布');
+  });
+
+  it('#729 生成训练固化产物失败给出可见错误；非 admin 不显示下载与生成按钮', async () => {
+    const detail = base({
+      artifacts: [artifact(1)],
+      releases: [{ version: '1.0.0', status: 'current', created_at: '2026-12-20T01:00:00+00:00', package_zip_exists: true, content_origin: 'agent_dev' }],
+    });
+    const { drawer } = await openProject729(detail, 'local', [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_729/artifacts/training-export') && init?.method === 'POST',
+        reply: () => jsonResponse({ detail: { code: 'PENDING_CANDIDATES', message: '训练成果还有待确认候选：c-1' } }, 409),
+      },
+    ]);
+    await openStage(drawer, '发布');
+    const exportBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.trim() === '生成训练固化产物')!;
+    await act(async () => { exportBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('生成训练固化产物失败');
+    expect(drawer.textContent).toContain('训练成果还有待确认候选');
+
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const nonAdmin = await openProject729(detail, 'token');
+    await openStage(nonAdmin.drawer, '发布');
+    expect([...nonAdmin.drawer.querySelectorAll('a')].some((link) => link.textContent?.trim() === '下载')).toBe(false);
+    expect([...nonAdmin.drawer.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === '生成训练固化产物')).toBe(false);
+    // 版本来源徽标仍显示
+    expect(nonAdmin.drawer.querySelector('.domain-release-list')?.textContent).toContain('智能体交付');
+  });
+
+  it('#729 审计表动作标签识别训练固化导出与 release 下载', async () => {
+    stubApi([
+      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+      {
+        match: (url) => url.includes('/api/domain-projects/audit'),
+        reply: () => ({
+          entries: [
+            { id: 'a1', timestamp: '2026-12-20T01:00:00+00:00', action: 'artifact.training_export', actor: 'admin', package: 'train_pkg', result: 'ok' },
+            { id: 'a2', timestamp: '2026-12-20T01:01:00+00:00', action: 'release.downloaded', actor: 'agent', package: 'train_pkg', version: '1.0.0', result: 'ok' },
+          ],
+          install_records: [], count: 2,
+        }),
+      },
+      { match: (url) => url.endsWith('/api/domains/agent_task/audit'), reply: () => ({ package: 'agent_task', entries: [] }) },
+    ]);
+    await render({ active: 'domains-audit' });
+    const table = container!.querySelector('.domains-audit-table')!;
+    expect(table.textContent).toContain('生成训练固化产物');
+    expect(table.textContent).toContain('下载 release 包体');
+  });
+
+  it('#726 源已删工作区仍在列表可见、CQ 题数可读、切换与导出不可用', async () => {
+    stubApi([
+      {
+        match: (url) => url.endsWith('/api/ontology/workspaces'),
+        reply: () => ({
+          current: null,
+          workspaces: [
+            {
+              id: 'ws-normal', display_name: '正常本体', original_filename: 'normal.owl',
+              imported_at: '2026-12-18T01:00:00+00:00', current: true, source_deleted: false,
+              source_bytes: 2048, cq_cases: 3, runs: 1, audit_lines: 1, metrics_lines: 0, training_log_lines: 0,
+            },
+            {
+              id: 'ws-deleted', display_name: '已删源本体', original_filename: 'deleted.owl',
+              imported_at: '2026-12-17T01:00:00+00:00', current: false, source_deleted: true,
+              source_bytes: 0, cq_cases: 5, runs: 2, audit_lines: 2, metrics_lines: 0, training_log_lines: 0,
+            },
+          ],
+        }),
+      },
+    ]);
+    await render({ active: 'domains-imported' });
+    const rows = [...container!.querySelectorAll<HTMLTableRowElement>('.domains-imported tbody tr')];
+    expect(rows).toHaveLength(2);
+    const deletedRow = rows.find((row) => row.textContent?.includes('已删源本体'))!;
+    expect(deletedRow.textContent).toContain('源已删');
+    expect(deletedRow.textContent).toContain('5 题 / 2 次');
+    const switchBtn = [...deletedRow.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.trim() === '查看 / 切换')!;
+    expect(switchBtn.disabled).toBe(true);
+    expect([...deletedRow.querySelectorAll('a')].some((a) => a.textContent?.includes('导出源文件'))).toBe(false);
+    const normalRow = rows.find((row) => row.textContent?.includes('正常本体'))!;
+    expect(normalRow.textContent).not.toContain('源已删');
+    expect([...normalRow.querySelectorAll('a')].some((a) => a.textContent?.includes('导出源文件'))).toBe(true);
+  });
+});

@@ -27,6 +27,7 @@ import DomainInstallModal from './DomainInstallModal';
 import ClearImportedModal from './ClearImportedModal';
 import { DOMAINS_TABS, navigate, routeHash } from '../lib/routes';
 import { formatTime } from '../lib/format';
+import { PROJECT_STATUS_LABELS } from '../lib/projectLabels';
 import { useDialogA11y } from '../lib/useDialogA11y';
 
 interface Props {
@@ -39,23 +40,6 @@ interface Props {
   onWorkspaceChanged?: () => void | Promise<void>;
   onOpenImport?: () => void;
 }
-
-const PROJECT_STATUS_LABELS: Record<string, string> = {
-  draft: '草稿',
-  brief_ready: '目标已填写',
-  planned: '已规划',
-  building: '开发中',
-  submitted: '已提交产物',
-  validating: '校验中',
-  needs_fix: '待修复',
-  ready_for_review: '待审核',
-  approved: '已批准',
-  installed: '已安装',
-  active: '已激活',
-  rejected: '已拒绝',
-  rolled_back: '已回滚',
-  archived: '已归档',
-};
 
 const SOURCE_KIND_LABELS: Record<string, string> = {
   managed: '项目托管',
@@ -77,10 +61,12 @@ const ACTION_LABELS: Record<string, string> = {
   'project.from_imported': '从导入本体创建项目',
   'artifact.submitted': '提交产物',
   'artifact.validated': '契约校验',
+  'artifact.training_export': '生成训练固化产物',
   'review.approve': '审核通过',
   'review.return': '退回修改',
   'review.reject': '拒绝',
   'release.created': '创建 release',
+  'release.downloaded': '下载 release 包体',
   'release.deprecate': '弃用 release',
   'release.revoke': '撤回 release',
   'install.success': '安装成功',
@@ -321,6 +307,7 @@ function withCurrentHost(raw: string): string {
 function artifactSourceLabel(source?: string): string {
   if (source === 'mcp') return 'MCP 提交';
   if (source === 'upload') return '界面上传';
+  if (source === 'admin_export') return '训练固化导出';
   return source || '未记录';
 }
 
@@ -1433,6 +1420,8 @@ function ProjectDrawer({
   const [materialContentError, setMaterialContentError] = useState('');
   const [materialRev, setMaterialRev] = useState(0);
   const [materialFile, setMaterialFile] = useState<File | null>(null);
+  // #729：仅 admin 可见训练固化导出与 release 下载入口（显隐只是 UX，后端仍以权限矩阵为准）
+  const [authMode, setAuthMode] = useState('');
   const [materialTags, setMaterialTags] = useState('');
   const [copyDomainOpen, setCopyDomainOpen] = useState(false);
   const [domainMaterials, setDomainMaterials] = useState<MaterialItem[]>([]);
@@ -1536,6 +1525,9 @@ function ProjectDrawer({
   }, [projectId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    api.authStatus().then((data) => setAuthMode(data.mode || '')).catch(() => setAuthMode(''));
+  }, []);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -1700,6 +1692,25 @@ function ProjectDrawer({
       await onChanged?.();
     } catch (e) {
       setError(`保存项目目标失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const runTrainingExport = async () => {
+    setBusy('生成训练固化产物');
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.createTrainingExport(projectId);
+      const parts = [`已生成训练固化产物 #${res.artifact_seq}`];
+      if (res.fallback_runtime) parts.push('已回退使用运行副本源码');
+      if (res.warnings && res.warnings.length > 0) parts.push(`提示：${res.warnings.join('；')}`);
+      setNotice(`${parts.join(' · ')}；仍需人工审核通过后才能发布`);
+      await refresh();
+      await onChanged?.();
+    } catch (e) {
+      setError(`生成训练固化产物失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
     }
@@ -1898,6 +1909,7 @@ function ProjectDrawer({
   const artifactReady = Boolean(currentSeq && validation?.artifact_seq === currentSeq && validation.ok);
   const approved = Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq);
   const releases = detail?.releases || [];
+  const canAdmin = authMode === 'local';
   const packageNameError = packageNameIssue(packageName);
   const packageLocked = releases.length > 0 || Boolean(detail?.installed_version) || Boolean(detail?.activated_version);
   const source: DomainSourceInfo | undefined = detail?.source;
@@ -3012,6 +3024,9 @@ function ProjectDrawer({
                               <b>#{art.artifact_seq}</b>
                               <span>{art.filename}</span>
                               <span className={`badge${isCurrent && approved ? ' domain-badge-ok' : ''}`}>{statusText}</span>
+                              {art.content_origin === 'training_export' && (
+                                <span className="badge domain-badge-training">训练固化产物</span>
+                              )}
                               {isCurrent && <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>}
                               <span className="domain-muted">
                                 {art.submitted_by} · {formatDate(art.submitted_at)}
@@ -3354,6 +3369,16 @@ function ProjectDrawer({
                       >
                         生成 release
                       </button>
+                      {canAdmin && (
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          disabled={busy !== ''}
+                          onClick={() => void runTrainingExport()}
+                        >
+                          生成训练固化产物
+                        </button>
+                      )}
                     </div>
                     {releases.length === 0 ? (
                       <p className="domain-muted">暂无 release。</p>
@@ -3368,6 +3393,9 @@ function ProjectDrawer({
                               <div>
                                 <b>{rel.version}</b>{' '}
                                 <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>{' '}
+                                {rel.content_origin === 'training_export'
+                                  ? <span className="badge domain-badge-training">训练固化</span>
+                                  : <span className="badge domain-badge-origin">智能体交付</span>}{' '}
                                 {pending && <span className="badge domain-badge-fix">已安装待激活</span>}{' '}
                                 {isActivated && <span className="badge domain-badge-ok">已激活</span>}
                                 <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
@@ -3376,6 +3404,16 @@ function ProjectDrawer({
                                 安装只创建安装记录（不改 domains/）；激活才会备份旧版、替换 domains/ 并全局切换。
                               </p>
                               <div className="domains-actions domains-actions--compact">
+                                {canAdmin && (
+                                  <a
+                                    className="btn link"
+                                    href={api.releasePackageUrl(projectId, rel.version)}
+                                    download={`${rel.domain || detail.package_name || 'release'}-${rel.version}.zip`}
+                                    title="下载该 release 的包体"
+                                  >
+                                    下载
+                                  </a>
+                                )}
                                 <button
                                   type="button"
                                   className="btn link"
@@ -3984,7 +4022,10 @@ function ImportedTab({
                       <code>{ws.original_filename || ws.id}</code>
                     </div>
                   </td>
-                  <td><span className="badge">只读副本</span></td>
+                  <td>
+                    <span className="badge">只读副本</span>
+                    {ws.source_deleted && <span className="badge domain-badge-fix" title="仅删源文件后工作区仍保留；重新导入同一份本体可恢复">源已删</span>}
+                  </td>
                   <td>{formatDate(ws.imported_at)}</td>
                   <td>{currentId === ws.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
                   <td>{ws.cq_cases} 题 / {ws.runs} 次</td>
@@ -3993,12 +4034,13 @@ function ImportedTab({
                       <button
                         type="button"
                         className="btn link"
-                        disabled={busy !== '' || currentId === ws.id}
+                        disabled={busy !== '' || currentId === ws.id || Boolean(ws.source_deleted)}
+                        title={ws.source_deleted ? '源文件已删除，重新导入同一份本体可恢复后再切换' : undefined}
                         onClick={() => void run('切换导入本体', () => api.activateWorkspace(ws.id))}
                       >
                         查看 / 切换
                       </button>
-                      <a className="btn link" href={api.workspaceSourceUrl(ws.id)} download>导出源文件</a>
+                      {!ws.source_deleted && <a className="btn link" href={api.workspaceSourceUrl(ws.id)} download>导出源文件</a>}
                       <button
                         type="button"
                         className="btn link"

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from domain_center import authoring, auth, store
 from domain_center.auth import AuthError, Principal, require_admin, require_principal, require_project_scope
@@ -332,6 +332,17 @@ async def submit_project_artifact(
     return artifact
 
 
+@router.post(
+    "/api/domain-projects/{project_id}/artifacts/training-export",
+    tags=["领域包中心"],
+    summary="从训练后的源码生成训练固化产物（仅 ADMIN，仍需人工审核后才可发布）",
+)
+def create_training_export(project_id: str, request: Request):
+    """#727：把训练后的源码打成训练固化产物，仍需人工审核通过后才可发布。"""
+    principal = require_admin(request)
+    return store.submit_training_export(project_id, actor=principal.actor)
+
+
 @router.post("/api/domain-projects/{project_id}/validate", tags=["领域包中心"], summary="契约校验（P0 只做契约校验）")
 def validate_project_artifact(project_id: str, request: Request, payload: dict | None = Body(None)):
     principal = require_principal(request)
@@ -596,6 +607,43 @@ def create_project_release(project_id: str, request: Request, payload: dict = Bo
         version=str(payload.get("version") or ""),
         artifact_seq=seq_int,
         actor=principal.actor,
+    )
+
+
+@router.get(
+    "/api/domain-projects/{project_id}/releases/{version}/package",
+    tags=["领域包中心"],
+    summary="下载 release 包体（AGENT_TOKEN 可用，绑定项目）",
+)
+def download_project_release_package(project_id: str, version: str, request: Request):
+    """#728：REST 流式下载 release 包体；跨项目 403、撤回 410、弃用仍可下。"""
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    release = store.get_release(project_id, version)
+    if release.get("revoked") or release.get("status") == "revoked":
+        raise store.StoreError(410, f"release {version} 已撤回，不可下载", code="RELEASE_REVOKED")
+    directory, project = store._load_project(project_id)
+    seq = int(release.get("artifact_seq") or 0)
+    zip_path = directory / "artifacts" / str(seq) / "package.zip"
+    if not zip_path.is_file():
+        raise store.StoreError(404, f"release {version} 的包体不存在", code="RELEASE_PACKAGE_MISSING")
+    package = str(release.get("domain") or project.get("package_name") or "release")
+    store.record_audit({
+        "action": "release.downloaded",
+        "project_id": project_id,
+        "actor": principal.actor,
+        "role": principal.role,
+        "package": package,
+        "version": version,
+        "content_id": release.get("content_id"),
+        "agent_id": principal.agent_id,
+        "role_group": principal.role_group,
+        "result": "ok",
+    })
+    return FileResponse(
+        zip_path,
+        filename=f"{package}-{version}.zip",
+        media_type="application/zip",
     )
 
 

@@ -1813,9 +1813,10 @@ def home_activity_endpoint(
         200: {
             "model": OpenEnvelope,
             "description": (
-                "五类卡片（具名智能体 / MCP 会话未投产 / 匿名通道桶 / 手工指令 / 空态引导）、"
-                "统一主指标（最近落账 + 留痕总数）与按岗位动态第三指标（缺数据为 —）、"
-                "岗位映射、接入向导（复制配置 / 连接验证 / 第一单）。只读纯查，可重放。"
+                "version 2 名册投影：账本事件（事件身份卡 + summary.events）、当前领域 MCP 连接"
+                "（clients[] 按客户端名归并 + summary.connections）、其它通道聚合（other_channels）与"
+                "项目开发只读维度（project_development）；另含岗位映射与接入向导（复制配置 / 连接验证 / 第一单）。"
+                "四个维度各算各的、不相加；只读纯查，可重放。"
             ),
         },
     },
@@ -6536,6 +6537,7 @@ def _workspace_summary(meta: dict, current_id: str | None) -> dict:
         "original_filename": meta.get("original_filename"),
         "imported_at": meta.get("imported_at"),
         "current": workspace_id == current_id,
+        "source_deleted": not source.is_file(),
         "source_bytes": source.stat().st_size if source.is_file() else 0,
         "cq_cases": cq_cases,
         "runs": runs,
@@ -6820,8 +6822,8 @@ def delete_workspace_source_endpoint(
     _domain_audit_from_request(request, "workspace.source.delete", workspace_id=workspace_id, package="imported")
     return {
         "status": "ok", **exit_result, "workspace": workspace_id,
-        "deleted": ["source.owl", "meta.json"],
-        "kept": ["cq_set.json", "runs/", "cq_set.audit.jsonl", "metrics.jsonl", "training_log.jsonl"],
+        "deleted": ["source.owl"],
+        "kept": ["meta.json", "cq_set.json", "runs/", "cq_set.audit.jsonl", "metrics.jsonl", "training_log.jsonl"],
     }
 
 

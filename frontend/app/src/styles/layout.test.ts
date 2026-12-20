@@ -267,3 +267,14 @@ describe('领域中心审计表排版守卫（#722）', () => {
     expect(indexCss).toMatch(/\.audit-cell-ellipsis\s*\{[^}]*max-width:\s*160px;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis/);
   });
 });
+
+
+describe('接入区与 MCP 项目通道样式守卫（#725）', () => {
+  it('会话明细限高 280px 可滚动；概览两列与项目通道区块在窄屏收单列', () => {
+    expect(indexCss).toMatch(/\.agents-client-sessions\s*\{[^}]*max-height:\s*280px;[^}]*overflow:\s*auto/);
+    expect(indexCss).toMatch(/\.agents-overview\s*\{[^}]*grid-template-columns:\s*repeat\(2/);
+    expect(indexCss).toMatch(/\.mcp-project-channel\b/);
+    expect(indexCss).toMatch(/\.agents-identity-page\b/);
+    expect(indexCss).toMatch(/@media \(max-width:\s*900px\)[\s\S]*\.agents-overview\s*\{\s*grid-template-columns:\s*1fr/);
+  });
+});

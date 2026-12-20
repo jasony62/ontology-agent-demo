@@ -356,6 +356,9 @@ export interface DomainRelease {
   revoked_reason?: string | null;
   package_zip?: string;
   package_zip_exists?: boolean;
+  /** #727：内容来源维度（agent_dev / training_export） */
+  content_origin?: string;
+  content_origin_label?: string;
 }
 
 export interface DomainArtifact {
@@ -371,6 +374,9 @@ export interface DomainArtifact {
   submitted_by: string;
   submitted_at: string;
   source?: string;
+  /** #727：内容来源维度（agent_dev / training_export） */
+  content_origin?: string;
+  content_origin_label?: string;
   idempotent_replay?: boolean;
 }
 
@@ -653,6 +659,8 @@ export interface OntologyWorkspaceSummary {
   original_filename?: string | null;
   imported_at?: string | null;
   current: boolean;
+  /** #726：仅删源文件后工作区仍可见，重导入同内容回到原 id */
+  source_deleted?: boolean;
   source_bytes: number;
   cq_cases: number;
   runs: number;
@@ -2384,6 +2392,123 @@ export interface AgentCard {
   anonymous_ratio_display?: string;
 }
 
+/** #725：按客户端名归并后的 MCP 连接会话明细 */
+export interface AgentClientSession {
+  session_id: string;
+  initialized_at: string;
+  last_seen_at: string;
+  tool_calls: number;
+  write_actions: number;
+  last_tool: string;
+  endpoint: string;
+  domain: string;
+  transport: string;
+  client_version: string;
+  protocol_version: string;
+}
+
+export interface AgentClient {
+  id: string;
+  name: string;
+  unsigned: boolean;
+  role: AgentRoleBrief | null;
+  role_label: string;
+  connections: number;
+  tool_calls: number;
+  write_actions: number;
+  production: boolean;
+  last_tool: string;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  endpoints: string[];
+  sessions: AgentClientSession[];
+  hidden: boolean;
+  hidden_reason: string;
+  hidden_group: string;
+}
+
+export interface OtherChannelRow {
+  domain: string;
+  connections: number;
+  tool_calls: number;
+  write_actions: number;
+}
+
+export interface OtherChannels {
+  connections: number;
+  tool_calls: number;
+  write_actions: number;
+  by_domain: OtherChannelRow[];
+}
+
+export interface AgentProjectTeamAgent {
+  agent_id: string;
+  roles: string[];
+}
+
+export interface AgentProjectLastValidation {
+  at: string | null;
+  result: string | null;
+  artifact_seq: number | null;
+  message: string | null;
+}
+
+export interface AgentProjectDevelopmentItem {
+  id: string;
+  name: string;
+  package_name: string | null;
+  status: string;
+  team_template: string;
+  team_template_label: string;
+  agents: number;
+  roles: string[];
+  roles_merged: boolean;
+  team_agents: AgentProjectTeamAgent[];
+  tokens_issued: number;
+  submissions: number;
+  last_submission_at: string | null;
+  submitter: string | null;
+  submitter_bound: boolean;
+  last_validation: AgentProjectLastValidation | null;
+  last_activity: string | null;
+}
+
+export interface AgentProjectDevelopment {
+  unavailable: boolean;
+  role_labels: Record<string, string>;
+  projects: number;
+  active: number;
+  agents: number;
+  submissions: number;
+  recent_at: string | null;
+  items: AgentProjectDevelopmentItem[];
+}
+
+export interface AgentEventsSummary {
+  agent_total: number;
+  named: number;
+  anonymous: number;
+  anonymous_ratio: number | null;
+  anonymous_ratio_display: string;
+  hidden_human: number;
+  hidden_other: number;
+  recent_at: string | null;
+  recent_at_display: string;
+}
+
+export interface AgentConnectionsSummary {
+  clients: number;
+  production_clients: number;
+  idle_clients: number;
+  total: number;
+  tool_calls: number;
+  write_actions: number;
+  hidden_clients: number;
+  hidden_total: number;
+  recent_at: string | null;
+  recent_at_display: string;
+}
+
 export interface AgentsMcpConfig {
   transport: string;
   url: string;
@@ -2404,6 +2529,8 @@ export interface AgentsWizardStep {
   actor_convention?: string;
   sessions?: AgentSessionInfo[];
   sessions_count?: number;
+  /** #725：连接验证按客户端分组展示 */
+  clients?: AgentClient[];
   example_prompt?: string;
   example_prompt_hint?: string;
 }
@@ -2417,40 +2544,19 @@ export interface AgentsResponse {
   replayable: boolean;
   empty: boolean;
   summary: {
-    total: number;
-    visible: number;
-    hidden: number;
-    named_agents: number;
-    sessions: number;
-    idle_sessions: number;
-    manual: number;
-    anonymous: number;
-    anonymous_events: number;
-    agent_events: number;
-    anonymous_ratio: number | null;
-    anonymous_ratio_display: string;
-    recent_at: string | null;
-    recent_at_display: string;
-    trace_total: number;
-    trace_total_display: string;
-    /** #639 P0-3：合计 = 可见卡 + 默认隐藏卡 */
-    trace_total_visible?: number;
-    trace_total_hidden?: number;
-  };
-  metrics: {
-    recent_at: string | null;
-    recent_at_display: string;
-    trace_total: number;
-    trace_total_display: string;
+    events: AgentEventsSummary;
+    connections: AgentConnectionsSummary;
+    other_channels: OtherChannels;
   };
   human: {
+    events: number;
     recent_at: string | null;
     recent_at_display: string;
-    trace_total: number;
-    trace_total_display: string;
     note: string;
   };
   cards: AgentCard[];
+  clients: AgentClient[];
+  project_development: AgentProjectDevelopment;
   roles: AgentRoleDef[];
   actor_convention: string;
   mcp: AgentsMcpConfig;
@@ -3333,6 +3439,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ version, artifact_seq: artifactSeq }),
     }),
+  /** #728：release 包体下载地址（admin 按钮用；后端仍以权限矩阵为准） */
+  releasePackageUrl: (id: string, version: string) =>
+    `/api/domain-projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(version)}/package`,
+  /** #727：从训练后的源码生成训练固化产物（仅 ADMIN；仍需人工审核后才可发布） */
+  createTrainingExport: (id: string) =>
+    request<DomainArtifact & { fallback_runtime?: boolean; warnings?: string[]; project_id?: string }>(
+      `/api/domain-projects/${encodeURIComponent(id)}/artifacts/training-export`,
+      { method: 'POST' },
+    ),
   /** #685：P1 六任务 gate（T1–T6 输出 pass/fail/manual）与 ready 条件证据 */
   projectGates: (id: string) =>
     request<{

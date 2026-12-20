@@ -63,13 +63,13 @@ HTTP 传输层显式启用 DNS rebinding 防护：默认只放行本机回环三
 2. 传输类型选 **HTTP**，MCP 服务器 URL 填 `http://127.0.0.1:9000/mcp/ontology`（要管 CQ 集再加一个 `/mcp/cq` 连接器；要协作建域项目再加一个 `/mcp/project` 连接器，调用时传项目级 `AGENT_TOKEN`）；
 3. 保存后即可在对话中直接调用本体推理工具。
 
-> 连接器本质：把"对话中能看到哪些工具"告诉豆包。保存后豆包就"认识"了本体的 40 个工具（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；CQ 连接器另加 18 个；项目管理连接器另加 13 个）。
+> 连接器本质：把"对话中能看到哪些工具"告诉豆包。保存后豆包就"认识"了本体的 40 个工具（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；CQ 连接器另加 18 个；项目管理连接器另加 14 个）。
 
 **怎么确认接上了？** 保存后直接问一句最轻的话，例如「登录模块开发谁能做？」——如果豆包调用到了本体工具（比如追问"为什么是他"能触发 `explain`），就说明接通了；如果没反应，先看容器日志 `docker compose logs mcp`，确认 `:9000` 起来、URL 没填错。
 
 ## 第 3 步：认识核心工具（完整清单见速查表 §C）
 
-服务在同一进程内暴露三个端点，共 **71 个工具**：`/mcp/ontology` 40 个（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）、`/mcp/cq` 18 个、`/mcp/project` 13 个（项目管理 13：项目协作 5 + 只读 7 + authoring 契约 1，需项目级 `AGENT_TOKEN`）。按来源分：
+服务在同一进程内暴露三个端点，共 **72 个工具**：`/mcp/ontology` 40 个（领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）、`/mcp/cq` 18 个、`/mcp/project` 14 个（项目管理 14：项目协作 5 + 只读 7 + release 包体下载 1 + authoring 契约 1，需项目级 `AGENT_TOKEN`）。按来源分：
 
 - **领域业务工具 10 个**——随领域包注册（`capability_match`/`orchestrate`/`assign`/`classify`/`consistency`/`explain`/`ontology`/`entities`/`status`/`validate_shapes`），换领域这组跟着换；
 - **引擎通用工具 16 个**——任意 `.owl` 可用（SPARQL、个体、类、类型、属性、重推理、证明、守卫、闸门、规则执行、合并预检等）；
@@ -78,7 +78,7 @@ HTTP 传输层显式启用 DNS rebinding 防护：默认只放行本机回环三
 - **抽取工具 2 个**——框架级（`ontology_extract` 只读组装提示词与资料输入包，`extraction_save` 写原料草稿并触发五维评分）；
 - **能力卡工具 1 个**——框架级只读 `capability_cards(category?)`：取六条能力线的静态教学卡（定义 / 产物 / 验收口径 / 示例指令 / 最小调用序列），无 actor 参数、不留痕，与 `capability_match`（本体能力匹配）不是一回事；
 - **CQ 工具 18 个**——框架级 `/mcp/cq`，不依赖领域包，导入裸 OWL 也可用（集读写 / 单题增删 / 依据定位 / 批量质检 / 出题 / TBox 校验 / 回归 / 审计 / 题干覆盖 / 决策议程）；
-- **项目管理工具 13 个**——框架级 `/mcp/project`（#702–#704 / #708），全部需项目级 `AGENT_TOKEN` 并绑定项目：协作 5（`domain_project_context` / `domain_project_brief_update` / `artifact_submit` / `validate` / `status`）+ 只读 7（`materials` / `material_read` / `validation` / `reviews` / `timeline` / `releases` / `team`）+ 开发契约 1（`domain_authoring_contract`）；不提供 install / delete，`/mcp/ontology` 不再挂这些工具（旧客户端需改用 `/mcp/project`）。
+- **项目管理工具 14 个**——框架级 `/mcp/project`（#702–#704 / #708 / #728），全部需项目级 `AGENT_TOKEN` 并绑定项目：协作 5（`domain_project_context` / `domain_project_brief_update` / `artifact_submit` / `validate` / `status`）+ 只读 7（`materials` / `material_read` / `validation` / `reviews` / `timeline` / `releases` / `team`）+ release 包体下载 1（`domain_project_release_download`）+ 开发契约 1（`domain_authoring_contract`）；不提供 install / delete，`/mcp/ontology` 不再挂这些工具（旧客户端需改用 `/mcp/project`）。
 
 > **握手即知用途（#716）**：三个 MCP server 的 `initialize` 响应都带 `instructions`。`/mcp/project` 的说明强调「只作用于 `AGENT_TOKEN` 绑定的单个项目、不是对话个人助手、不需要设定身份」，并写明凭证传法（工具参数 `token`，或服务端同机环境变量 `ONTOLOGY_AGENT_TOKEN`）与标准顺序：`domain_project_context` 读上下文 → 读资料后 `domain_project_brief_update` 补全（锁定项跳过）→ `domain_project_artifact_submit`（带 `idempotency_key`）提交 → `domain_project_validate` 看校验与 fixes → 只读工具查资料 / 校验 / 审核 / 时间线 / 发布 / 团队 / 契约；安装、激活、审核、发布仍由人在 Web 端决定。`/mcp/ontology` 与 `/mcp/cq` 也有各自简短说明；stdio 单通道会追加「同时注册 cq_ 与 domain_project_ 工具」。客户端不展示 `instructions` 时，以工具描述与 `domain_project_context` 返回为准。
 
@@ -134,7 +134,7 @@ HTTP 传输层显式启用 DNS rebinding 防护：默认只放行本机回环三
 |---|---|---|
 | 面向 | 前端页面、脚本、任何 HTTP 客户端 | 智能体（豆包连接器等 MCP 客户端） |
 | 协议 | HTTP + JSON | MCP（JSON-RPC / SSE） |
-| 工具/端点 | 186 个端点 | 71 个工具（本体 40 + CQ 18 + 项目管理 13） |
+| 工具/端点 | 188 个端点 | 72 个工具（本体 40 + CQ 18 + 项目管理 14） |
 | 依赖 | 独立进程 | 内嵌引擎，不依赖 REST |
 
 两者共享**同一套引擎与领域包**——这就是篇 5（搭建本体推理服务）所讲的服务"多通道出口"：**同一种能力，按消费方选通道**。脚本和前端走 REST；智能体走 MCP。
@@ -143,7 +143,7 @@ HTTP 传输层显式启用 DNS rebinding 防护：默认只放行本机回环三
 
 1. **MCP = 智能体的 USB 接口**：能力封装成标准工具，智能体自动发现、按说明调用。
 2. **一行命令启动**：`docker compose up -d mcp`，内嵌引擎零依赖；豆包侧边栏加连接器即可接入。
-3. **71 个工具**：10 个领域业务工具 + 16 个引擎通用工具（含 `mcp_status` 自省）+ 8 个建议工具 + 3 个资料工具 + 2 个抽取工具 + 1 个能力卡工具（`capability_cards`，取静态教学卡、无 actor 不留痕）（合计 `/mcp/ontology` 40 个）+ 18 个框架级 CQ 工具（`/mcp/cq`）+ 13 个项目管理工具（`/mcp/project`，项目管理 13：协作 5 + 只读 7 + authoring 契约 1，需项目级 `AGENT_TOKEN`）；入门先掌握 `capability_match` / `orchestrate` / `entities`，带资料建模时再加 `materials_search` / `materials_read`。
+3. **72 个工具**：10 个领域业务工具 + 16 个引擎通用工具（含 `mcp_status` 自省）+ 8 个建议工具 + 3 个资料工具 + 2 个抽取工具 + 1 个能力卡工具（`capability_cards`，取静态教学卡、无 actor 不留痕）（合计 `/mcp/ontology` 40 个）+ 18 个框架级 CQ 工具（`/mcp/cq`）+ 14 个项目管理工具（`/mcp/project`，项目管理 14：协作 5 + 只读 7 + release 包体下载 1 + authoring 契约 1，需项目级 `AGENT_TOKEN`）；入门先掌握 `capability_match` / `orchestrate` / `entities`，带资料建模时再加 `materials_search` / `materials_read`。
 4. **智能体听懂人话，本体算得准讲得清**——MCP 是两者的"合体通道"。
 
 **常见问题**

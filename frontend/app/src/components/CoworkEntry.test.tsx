@@ -4,7 +4,9 @@ import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentCard,
+  AgentClient,
   AgentMetric,
+  AgentProjectDevelopment,
   AgentRoleDef,
   AgentSessionInfo,
   AgentsResponse,
@@ -178,7 +180,7 @@ function metrics(third: AgentMetric): AgentMetric[] {
     },
     {
       key: 'trace_total',
-      label: '留痕总数',
+      label: '留痕（事件）',
       value: 12,
       display: '12',
       available: true,
@@ -242,28 +244,6 @@ const NAMED_AGENT = baseCard({
   capability_cards: ['cq-training'],
 });
 
-const SESSION_CARD = baseCard({
-  id: 'session:sess-0001',
-  kind: 'session',
-  identity_kind: 'session',
-  name: 'MCP 会话 claude-code',
-  actor: 'mcp',
-  actor_type: 'agent',
-  status: 'idle',
-  production: false,
-  status_label: '未投产',
-  session: SESSION,
-  metrics: metrics({
-    key: 'write_actions',
-    label: '写入动作',
-    value: 1,
-    display: '1',
-    available: true,
-    source: 'mcp_sessions',
-  }),
-  sources: ['mcp_sessions'],
-});
-
 const MANUAL_CARD = baseCard({
   id: 'manual:guanjia',
   kind: 'manual',
@@ -280,9 +260,9 @@ const ANONYMOUS_CARD = baseCard({
   kind: 'anonymous',
   identity_kind: 'anonymous',
   name: '匿名通道桶',
-  anonymous_events: 3,
-  anonymous_ratio: 0.25,
-  anonymous_ratio_display: '25.0%',
+  anonymous_events: 2,
+  anonymous_ratio: 0.5,
+  anonymous_ratio_display: '50%',
   metrics: metrics(THIRD_ANONYMOUS),
   sources: ['training_log'],
 });
@@ -303,26 +283,112 @@ const HIDDEN_HUMAN_CARD = baseCard({
   id: 'hidden:human',
   kind: 'hidden',
   identity_kind: 'human',
-  name: '人工审核留痕',
+  name: 'web',
   actor: 'web',
   default_hidden: true,
   hidden_reason: 'human 留痕默认归并',
   hidden_group: 'human',
-  trace_total: 2,
+  trace_total: 12,
   sources: ['training_log'],
 });
 
-const HIDDEN_TEST_CARD = baseCard({
-  id: 'hidden:verify-123',
-  kind: 'hidden',
-  identity_kind: 'test',
-  name: 'verify-123',
-  actor: 'verify-123',
-  default_hidden: true,
-  hidden_reason: '测试残留默认归并',
-  hidden_group: 'test',
-  sources: ['training_log'],
-});
+function makeClient(
+  id: string,
+  name: string,
+  connections: number,
+  extra: Partial<AgentClient> = {},
+): AgentClient {
+  const sessions = Array.from({ length: connections }, (_, index) => ({
+    session_id: `${id}-sess-${index + 1}`,
+    initialized_at: '2026-12-16T07:00:00+00:00',
+    last_seen_at: '2026-12-16T07:30:00+00:00',
+    tool_calls: 0,
+    write_actions: 0,
+    last_tool: extra.tool_calls ? 'ontology_advice_shape' : '',
+    endpoint: '/mcp/ontology',
+    domain: 'agent_task',
+    transport: 'streamable-http',
+    client_version: '1.0',
+    protocol_version: '2025-06-18',
+  }));
+  return {
+    id,
+    name,
+    unsigned: false,
+    role: null,
+    role_label: '',
+    connections,
+    tool_calls: 0,
+    write_actions: 0,
+    production: false,
+    last_tool: '',
+    first_seen_at: '2026-12-16T07:00:00+00:00',
+    last_seen_at: '2026-12-16T07:30:00+00:00',
+    endpoints: ['/mcp/ontology'],
+    sessions,
+    hidden: false,
+    hidden_reason: '',
+    hidden_group: '',
+    ...extra,
+  };
+}
+
+const CLIENTS: AgentClient[] = [
+  makeClient('client:__unsigned__', '未署名客户端', 4, { unsigned: true }),
+  makeClient('client:v', 'v', 3),
+  makeClient('client:t', 't', 2),
+  makeClient('client:check', 'check', 1),
+  makeClient('client:probe', 'probe', 1),
+  makeClient('client:oa-verify', 'oa-verify', 13, {
+    hidden: true,
+    hidden_reason: '测试残留（verify-* / test* 等）',
+    hidden_group: 'test',
+  }),
+];
+
+const PROJECT_DEV: AgentProjectDevelopment = {
+  unavailable: false,
+  role_labels: {
+    knowledge: '知识获取',
+    modeling: '本体建模',
+    evidence: '证据整理',
+    quality: '质检/复核',
+    question: '出题官',
+    training: '训练管家',
+  },
+  projects: 1,
+  active: 1,
+  agents: 1,
+  submissions: 18,
+  recent_at: '2026-12-20T01:10:00+00:00',
+  items: [{
+    id: 'proj_1',
+    name: '合同解析',
+    package_name: 'contract-parse',
+    status: 'needs_fix',
+    team_template: 'light',
+    team_template_label: '轻量',
+    agents: 1,
+    roles: ['knowledge', 'modeling', 'evidence', 'quality', 'question', 'training'],
+    roles_merged: true,
+    team_agents: [{
+      agent_id: 'team_9213b7c8-agent-1',
+      roles: ['knowledge', 'modeling', 'evidence', 'quality', 'question', 'training'],
+    }],
+    tokens_issued: 0,
+    submissions: 18,
+    last_submission_at: '2026-12-20T01:00:00+00:00',
+    submitter: 'agent:proj_fea3b17273',
+    submitter_bound: false,
+    last_validation: {
+      at: '2026-12-20T01:05:00+00:00',
+      result: 'failed',
+      artifact_seq: 18,
+      message: '包名不合法',
+    },
+    last_activity: '2026-12-20T01:10:00+00:00',
+  }],
+};
 
 const ROLES: AgentRoleDef[] = [
   {
@@ -380,7 +446,7 @@ const MCP_CONFIG = {
 };
 
 const AGENTS: AgentsResponse = {
-  version: 1,
+  version: 2,
   domain: 'agent_task',
   display_name: '智能体任务领域',
   imported: false,
@@ -388,47 +454,50 @@ const AGENTS: AgentsResponse = {
   replayable: true,
   empty: false,
   summary: {
-    total: 7,
-    visible: 5,
-    hidden: 2,
-    named_agents: 1,
-    sessions: 1,
-    idle_sessions: 1,
-    manual: 1,
-    anonymous: 1,
-    anonymous_events: 3,
-    agent_events: 12,
-    anonymous_ratio: 0.25,
-    anonymous_ratio_display: '25.0%',
-    recent_at: '2026-12-16T08:00:00+00:00',
-    recent_at_display: '2026-12-16 08:00',
-    trace_total: 14,
-    trace_total_display: '14',
-    trace_total_visible: 12,
-    trace_total_hidden: 2,
-  },
-  metrics: {
-    recent_at: '2026-12-16T08:00:00+00:00',
-    recent_at_display: '2026-12-16 08:00',
-    trace_total: 14,
-    trace_total_display: '14',
+    events: {
+      agent_total: 4,
+      named: 2,
+      anonymous: 2,
+      anonymous_ratio: 0.5,
+      anonymous_ratio_display: '50%',
+      hidden_human: 12,
+      hidden_other: 0,
+      recent_at: '2026-12-16T08:00:00+00:00',
+      recent_at_display: '2026-12-16 08:00',
+    },
+    connections: {
+      clients: 5,
+      production_clients: 0,
+      idle_clients: 5,
+      total: 11,
+      tool_calls: 0,
+      write_actions: 0,
+      hidden_clients: 1,
+      hidden_total: 13,
+      recent_at: '2026-12-16T07:30:00+00:00',
+      recent_at_display: '2026-12-16 07:30',
+    },
+    other_channels: {
+      connections: 49,
+      tool_calls: 67,
+      write_actions: 22,
+      by_domain: [{ domain: 'project', connections: 49, tool_calls: 67, write_actions: 22 }],
+    },
   },
   human: {
+    events: 12,
     recent_at: '2026-12-16T07:50:00+00:00',
     recent_at_display: '2026-12-16 07:50',
-    trace_total: 8,
-    trace_total_display: '8',
     note: 'human 留痕默认隐藏；裁定放行岗（AU）的指标挂在这里。',
   },
   cards: [
     NAMED_AGENT,
-    SESSION_CARD,
     MANUAL_CARD,
     ANONYMOUS_CARD,
-    EMPTY_CARD,
     HIDDEN_HUMAN_CARD,
-    HIDDEN_TEST_CARD,
   ],
+  clients: CLIENTS,
+  project_development: PROJECT_DEV,
   roles: ROLES,
   actor_convention: '写工具 actor 用小写字母开头、最长 32 位 [a-z0-9_-]，例如 guanjia / chutiguan。',
   mcp: MCP_CONFIG,
@@ -448,7 +517,8 @@ const AGENTS: AgentsResponse = {
         title: '连接验证',
         description: '启用 MCP 后客户端会发 initialize；会话登记亮灯即连接成功（不落任务台账）。',
         sessions: [SESSION],
-        sessions_count: 1,
+        sessions_count: 11,
+        clients: CLIENTS.filter((client) => !client.hidden),
       },
       {
         id: 'first_task',
@@ -783,132 +853,129 @@ describe('概览（#637，由 #632 首页改写）', () => {
   });
 });
 
-describe('智能体名册（#632）', () => {
-  it('五类卡片穷举、统一三格指标诚实缺省、岗位徽标与 AU 不可委托', async () => {
-    await renderAgents();
+describe('智能体名册（#632 / #725 v2）', () => {
+  it('概览两组 + 范围说明 + 项目开发区 + 事件身份卡 + 仅连接客户端折叠与展开', async () => {
+    const calls = await renderAgents();
 
     expect(container!.querySelector('.agents-page')).toBeTruthy();
+    const summaryText = container!.querySelector('.agents-summary')!.textContent ?? '';
+    expect(summaryText).toContain('4 条事件');
+    expect(summaryText).toContain('具名 2');
+    expect(summaryText).toContain('匿名 2');
+    expect(summaryText).toContain('未归属占比 50%（2 ÷ 4，仅事件维度）');
+    expect(summaryText).toContain('5 个客户端');
+    expect(summaryText).toContain('已投产 0');
+    expect(summaryText).toContain('仅连接 5 个（11 次连接）');
+    expect(summaryText).toContain('工具调用 0');
+    expect(summaryText).toContain('写动作 0');
+    expect(summaryText).not.toContain('83');
+    expect(container!.querySelector('.agents-account-bar')).toBeNull();
+
+    // 范围说明：其它通道默认不展开客户端；点「查看」按通道一行
+    expect(summaryText).toContain('另有 49 次连接来自其它通道，不计入本页统计');
+    expect(summaryText).not.toContain('领域中心项目管理');
+    const otherBtn = [...container!.querySelectorAll<HTMLButtonElement>('.agents-scope-line button')]
+      .find((btn) => btn.textContent?.trim() === '查看')!;
+    await act(async () => { otherBtn.click(); });
+    const otherRow = container!.querySelector('.agents-other-channels')!;
+    expect(otherRow.textContent).toContain('领域中心项目管理');
+    expect(otherRow.textContent).toContain('49 次连接');
+    expect(otherRow.textContent).toContain('工具调用 67');
+    expect(otherRow.textContent).toContain('写动作 22');
+    expect(container!.textContent).not.toContain('qwenpaw');
+
+    // 项目开发区位于范围说明之后、事件身份之前
+    const project = container!.querySelector('.agents-project')!;
+    expect(project).toBeTruthy();
+    expect(project.textContent).toContain('项目开发（1）');
+    expect(project.textContent).toContain('另一条产品线，不受当前领域过滤');
+    expect(project.textContent).toContain('合同解析');
+    expect(project.textContent).toContain('contract-parse');
+    expect(project.textContent).toContain('待修复');
+    expect(project.textContent).toContain('轻量模板 · 通用开发智能体 ×1（6 个角色合并）· 独立 token 0 个');
+    expect(project.textContent).toContain('产物提交 18 次');
+    expect(project.textContent).toContain('失败（包名不合法）');
+    expect(project.textContent).toContain('agent:proj_fea3b17273');
+    expect(project.textContent).toContain('未绑定角色组');
+    expect(project.textContent).toContain('尚未签发项目 token，智能体还不能通过该通道写入');
+    expect(project.textContent).toContain('展开团队角色（6）');
+    expect(project.textContent).toContain('team_9213b7c8-agent-1');
+    for (const roleName of ['知识获取', '本体建模', '证据整理', '质检/复核', '出题官', '训练管家']) {
+      expect(project.textContent).toContain(roleName);
+    }
+    expect(project.textContent).not.toContain('qwenpaw');
+    const summaryEl = container!.querySelector('.agents-summary')!;
+    const cardsEl = container!.querySelector('.agents-cards')!;
+    expect(summaryEl.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(project.compareDocumentPosition(cardsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // 事件身份区只渲染事件身份（无 session 卡、无 empty 卡）
     const visible = [...container!.querySelectorAll('.agents-card-grid .agents-card')];
-    expect(visible).toHaveLength(5);
     expect(visible.map((card) => card.getAttribute('data-agent-id'))).toEqual([
       'agent:guanjia',
-      'session:sess-0001',
       'manual:guanjia',
       'anonymous',
-      'empty',
     ]);
     expect(visible[0].textContent).toContain('具名智能体');
-    expect(visible[1].textContent).toContain('未投产');
-    expect(visible[3].textContent).toContain('25.0%');
-    expect(visible[4].classList.contains('non-identity')).toBe(true);
-    expect(visible[4].textContent).toContain('尚未接入智能体');
-
-    // 主指标统一两格 + 第三格按岗位动态选；数据面未接入显示「—」
     const agentMetrics = [...visible[0].querySelectorAll('.agents-metric')];
     expect(agentMetrics.map((item) => item.querySelector('dt')?.textContent))
-      .toEqual(['最近记录', '留痕总数', '回归通过率']);
-    expect(agentMetrics[2].textContent).toContain('—');
-    expect(agentMetrics[2].classList.contains('unavailable')).toBe(true);
-    expect(visible[0].querySelector('.agents-role-badge')?.textContent)
-      .toContain('岗位 · 训练管家');
-    expect(visible[0].querySelector('.agents-actor')?.textContent).toBe('actor=guanjia');
+      .toEqual(['最近记录', '留痕（事件）', '回归通过率']);
+    expect(visible[2].textContent).toContain('50%');
 
-    // 摘要与人类留痕
-    const summary = container!.querySelector('.agents-summary')!.textContent ?? '';
-    expect(summary).toMatch(/12-16 \d{2}:\d{2}/);
-    expect(summary).toContain('14');
-    expect(summary).toContain('实时累计');
-    expect(summary).toContain('25.0%');
-    expect(summary).toContain('人类留痕');
-    expect(summary).toContain('AU');
+    // MCP 客户端：已投产常显空态；仅连接默认折叠
+    const clientsSection = container!.querySelector('.agents-clients')!;
+    expect(clientsSection.textContent).toContain('已投产（0）');
+    expect(clientsSection.textContent).toContain('仅连接、无写动作（5 个 · 11 次连接 · 0 次工具调用）');
+    expect(clientsSection.querySelector('.agents-client-table')).toBeNull();
+    const toggle = [...clientsSection.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.includes('展开查看'))!;
+    expect(toggle.textContent).toBe('展开查看（5）');
+    await act(async () => { toggle.click(); });
+    const rows = [...clientsSection.querySelectorAll<HTMLTableRowElement>('tbody tr[data-client-id]')];
+    expect(rows.map((row) => [...row.querySelectorAll('td')][0].textContent)).toEqual([
+      '未署名客户端', 'v', 't', 'check', 'probe',
+    ]);
+    expect(rows.map((row) => [...row.querySelectorAll('td')][1].textContent)).toEqual(['4', '3', '2', '1', '1']);
+    for (const row of rows) {
+      expect([...row.querySelectorAll('td')][2].textContent).toBe('0');
+      expect([...row.querySelectorAll('td')][3].textContent).toBe('0');
+    }
+    // 查看会话：行下展开明细，工具名只在明细里
+    const sessionBtn = [...rows[0].querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.includes('查看会话（4）'))!;
+    await act(async () => { sessionBtn.click(); });
+    const detail = clientsSection.querySelector('.agents-client-sessions')!;
+    expect(detail).toBeTruthy();
+    expect(detail.textContent).toContain('初始化');
+    expect(detail.textContent).toContain('/mcp/ontology');
+    expect(rows[0].textContent).not.toContain('ontology_advice_shape');
+
+    // 本地存储与视图操作不向服务端写任何东西
+    expect(calls.every((url) => url === '/api/agents' || url.includes('/capability-cards'))).toBe(true);
     // 页头只保留一句定位；设计说明收进「?」浮层
     expect(container!.querySelector('.agents-lead')?.textContent).toContain('这里看谁在用');
-    expect(container!.querySelector('.agents-lead')?.textContent).not.toContain('名册不是权限系统');
     expect(container!.querySelector('.agents-help')?.textContent).toContain('名册不是权限系统');
-
-    // 七席岗位视角：AU 没有智能体卡、标记不可委托；岗位卡给出业务文案与目标页
-    const roleItems = [...container!.querySelectorAll('.agents-role-item')];
-    expect(roleItems).toHaveLength(7);
-    const au = roleItems.find((item) => item.getAttribute('data-role-code') === 'AU')!;
-    expect(au.classList.contains('non-delegable')).toBe(true);
-    expect(au.textContent).toContain('无智能体卡 · 不可委托');
-    const ad = roleItems.find((item) => item.getAttribute('data-role-code') === 'AD')!;
-    expect(ad.textContent).toContain('去质量检查');
-    expect(ad.textContent).not.toContain('目标页：质量检查');
-    expect(ad.querySelector('a[title*="质量检查"]')).toBeTruthy();
-    expect(ad.querySelector('code')?.getAttribute('title')).toContain('断言质检');
-    const evidence = roleItems.find((item) => item.getAttribute('data-role-code') === 'zhengjuguan')!;
-    expect(evidence.textContent).toContain('去原料评分');
-    expect(evidence.textContent).not.toContain('目标页：原料审核');
-    expect(evidence.querySelector('a[title*="原料审核"]')).toBeTruthy();
-    const guanjia = roleItems.find((item) => item.getAttribute('data-role-code') === 'guanjia')!;
-    expect(guanjia.textContent).toContain('当前登记：');
-    expect(guanjia.textContent).toContain('最近操作：');
-
-    // P1-6：可委托 6 席（3 列×2 行）+ 人类保留 1 席整行；不出现「共 7 席」
-    const groups = [...container!.querySelectorAll('.agents-role-group-title')].map((node) => node.textContent);
-    expect(groups).toEqual(['可委托智能体（6）', '人类保留（1）']);
-    expect(container!.querySelector('.agents-roles')?.textContent).not.toContain('共 7 席');
-    // P1-9：账目等式与堆叠条、隐藏段按人类/系统拆出
-    const summaryText = container!.querySelector('.agents-summary')!.textContent ?? '';
-    expect(summaryText).toContain('合计 14 条留痕 = 可见身份卡 4 张（12 条） + 默认隐藏 2 张（2 条）');
-    expect(summaryText).toContain('可见留痕 12 条中 3 条未归属；隐藏 2 条另计');
-    expect(container!.querySelector('.agents-account-bar')).toBeTruthy();
-    const hiddenText = container!.querySelector('.agents-hidden')!.textContent ?? '';
-    expect(hiddenText).toContain('未归属留痕（2）');
-    expect(hiddenText).toContain('人类 2 条');
-    expect(hiddenText).toContain('系统 0 条');
-    // 来源 chip 与指标来源标题中文化，不直接露源码标识
-    expect(container!.querySelector('.agents-source-chip')?.textContent).toBe('训练日志');
-    expect(container!.querySelector('[data-agent-id="agent:guanjia"] .agents-metric')?.getAttribute('title')).toBe('来源：训练日志');
-    // #650 P2-3：mcp 显示层标「未署名」，技术详情（title）保留原值
-    const mcpChip = container!.querySelector('[data-agent-id="empty"] .agents-source-chip')!;
-    expect(mcpChip.textContent).toBe('MCP 通道（未署名）');
-    expect(mcpChip.getAttribute('title')).toBe('mcp');
-    const hiddenHuman = container!.querySelector('[data-agent-id="hidden:human"]');
-    expect(hiddenHuman).toBeNull();
-    expect(container!.querySelector('.agents-hidden .agents-muted')?.textContent).not.toContain('human');
   });
 
-  it('#650 P1-3 岗位卡「查看能力卡」最多一个：多张折叠成菜单，能力卡去重，入口去重', async () => {
-    const duplicatedRoles = AGENTS.roles.map((role) => {
-      if (role.code === 'guanjia') {
-        return {
-          ...role,
-          capability_cards: ['cq-training', 'cq-training', 'service-open', 'service-open'],
-        };
-      }
-      if (role.code === 'AD') {
-        return { ...role, capability_cards: ['quality-gates', 'quality-gates'] };
-      }
-      return role;
+  it('项目开发数据不可用时只降级该区块，上方概览与身份卡照常', async () => {
+    await renderAgents({
+      agents: {
+        ...AGENTS,
+        project_development: {
+          unavailable: true,
+          role_labels: {},
+          projects: 0,
+          active: 0,
+          agents: 0,
+          submissions: 0,
+          recent_at: null,
+          items: [],
+        },
+      },
     });
-    await renderAgents({ agents: { ...AGENTS, roles: duplicatedRoles } });
-
-    const guanjia = [...container!.querySelectorAll('.agents-role-item')]
-      .find((item) => item.getAttribute('data-role-code') === 'guanjia')!;
-    const cardButtons = [...guanjia.querySelectorAll<HTMLButtonElement>('button')]
-      .filter((button) => (button.textContent || '').startsWith('查看能力卡'));
-    expect(cardButtons).toHaveLength(1);
-    expect(cardButtons[0].textContent).toBe('查看能力卡（2）');
-    await act(async () => { cardButtons[0].click(); });
-    const menu = guanjia.querySelector('.agents-card-cards-menu')!;
-    expect(menu).toBeTruthy();
-    const menuItems = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    expect(menuItems.map((item) => item.textContent)).toEqual(['题库与训练', '服务与开放']);
-    await act(async () => { menuItems[0].click(); });
-    await flush();
-    expect(container!.querySelector('.cards-drawer')).toBeTruthy();
-
-    const ad = [...container!.querySelectorAll('.agents-role-item')]
-      .find((item) => item.getAttribute('data-role-code') === 'AD')!;
-    const links = [...ad.querySelectorAll<HTMLAnchorElement>('a')]
-      .filter((link) => (link.textContent || '').includes('去质量检查'));
-    expect(links).toHaveLength(1);
-    const adCardButtons = [...ad.querySelectorAll<HTMLButtonElement>('button')]
-      .filter((button) => (button.textContent || '').startsWith('查看能力卡'));
-    expect(adCardButtons).toHaveLength(1);
-    expect(adCardButtons[0].textContent).toBe('查看能力卡');
+    expect(container!.querySelector('.agents-summary')?.textContent).toContain('4 条事件');
+    expect(container!.querySelector('.agents-project')?.textContent).toContain('项目开发数据暂不可用');
+    expect(container!.querySelector('.agents-cards')).toBeTruthy();
   });
 
   it('#650 P1-3 身份卡能力卡去重后只渲染一个「查看能力卡」', async () => {
@@ -926,71 +993,88 @@ describe('智能体名册（#632）', () => {
     expect(buttons[0].textContent).toBe('查看能力卡');
   });
 
-  it('七席都没有登记时给页级三步空态，岗位筛选支持旧别名（#648 P1-6）', async () => {
+  it('空名册只给事件身份空态引导；只有连接时 empty=false 而是客户区有内容', async () => {
     const emptyAgents: AgentsResponse = {
       ...AGENTS,
-      cards: [EMPTY_CARD, HIDDEN_HUMAN_CARD, HIDDEN_TEST_CARD],
+      empty: true,
+      summary: {
+        ...AGENTS.summary,
+        events: {
+          ...AGENTS.summary.events,
+          agent_total: 0,
+          named: 0,
+          anonymous: 0,
+          anonymous_ratio: null,
+          anonymous_ratio_display: '—',
+        },
+        connections: {
+          ...AGENTS.summary.connections,
+          clients: 0,
+          production_clients: 0,
+          idle_clients: 0,
+          total: 0,
+          hidden_clients: 0,
+          hidden_total: 0,
+        },
+        other_channels: { connections: 0, tool_calls: 0, write_actions: 0, by_domain: [] },
+      },
+      cards: [EMPTY_CARD],
+      clients: [],
     };
     await renderAgents({ agents: emptyAgents });
-    const roles = container!.querySelector('.agents-roles')!;
-    const empty = roles.querySelector('.agents-role-empty')!;
-    expect(empty.textContent).toContain('还没有智能体登记岗位');
-    expect(empty.querySelectorAll('ol li')).toHaveLength(3);
-    expect(roles.textContent).not.toContain('暂无登记');
-    expect(roles.querySelectorAll('.agents-role-item')).toHaveLength(7);
+    const grid = container!.querySelector('.agents-card-grid')!;
+    expect(grid.querySelectorAll('.agents-card')).toHaveLength(1);
+    expect(grid.textContent).toContain('尚未接入智能体');
+    expect(container!.querySelector('.agents-clients')?.textContent).toContain('仅连接、无写动作（0 个 · 0 次连接 · 0 次工具调用）');
 
     act(() => { root!.unmount(); });
     root = createRoot(container!);
-    stubCowork({ agents: emptyAgents });
-    act(() => {
-      root!.render(<AgentsPage mode="roles" roleFilter="jianmuguan" embedded />);
+    await renderAgents({
+      agents: {
+        ...emptyAgents,
+        empty: false,
+        summary: {
+          ...emptyAgents.summary,
+          connections: { ...emptyAgents.summary.connections, clients: 1, idle_clients: 1, total: 1 },
+        },
+        cards: [],
+        clients: [makeClient('client:v', 'v', 1)],
+      },
     });
-    await flush();
-    const items = [...container!.querySelectorAll('.agents-role-item')];
-    expect(items.map((item) => item.getAttribute('data-role-code'))).toEqual(['jianmoguan']);
-    expect(container!.querySelector('.agents-role-filter-note')?.textContent).toContain('建模官');
+    expect(container!.querySelector('.agents-cards')?.textContent).toContain('暂无账本事件身份');
+    expect(container!.querySelector('.agents-clients')?.textContent).toContain('仅连接、无写动作（1 个 · 1 次连接 · 0 次工具调用）');
   });
 
-  it('human / CLI / 测试残留默认归并，展开与收起仅视图层且记忆到 localStorage', async () => {
-    const calls = await renderAgents();
-
-    const hiddenSection = container!.querySelector('.agents-hidden');
-    expect(hiddenSection).toBeTruthy();
-    expect(container!.querySelector('.agents-hidden-cards')).toBeNull();
-    expect(container!.querySelector('[data-agent-id="hidden:human"]')).toBeNull();
-    const groups = [...container!.querySelectorAll('.agents-hidden-group')];
+  it('未归属留痕默认折叠：测试残留 1 组 13 次连接、人类 web 12 条事件，不出现 13 张卡', async () => {
+    await renderAgents();
+    const section = container!.querySelector('.agents-hidden')!;
+    expect(section).toBeTruthy();
+    expect(section.textContent).toContain('未归属留痕（2 组）');
+    expect(section.querySelector('.agents-hidden-rows')).toBeNull();
+    const groups = [...section.querySelectorAll('.agents-hidden-group')];
     expect(groups).toHaveLength(2);
-
+    const testGroup = groups.find((group) => group.textContent?.includes('测试残留'))!;
+    expect(testGroup.textContent).toContain('oa-verify · 1 个客户端 · 13 次连接');
     const humanGroup = groups.find((group) => group.textContent?.includes('人类操作留痕'))!;
-    expect(humanGroup).toBeTruthy();
-    const toggle = humanGroup.querySelector<HTMLButtonElement>('button')!;
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    await act(async () => { toggle.click(); });
-    await flush();
+    expect(humanGroup.textContent).toContain('web · 12 条事件');
 
-    expect(container!.querySelector('[data-agent-id="hidden:human"]')).toBeTruthy();
-    expect(container!.querySelector('[data-agent-id="hidden:verify-123"]')).toBeNull();
-    expect(window.localStorage.getItem('oa.agents.hidden.v1')).toBe('{"human":true}');
-    // 归并只改本页视图，不向服务端写任何东西
-    expect(calls.every((url) => url === '/api/agents' || url.includes('/capability-cards')))
-      .toBe(true);
+    const testToggle = testGroup.querySelector<HTMLButtonElement>('button')!;
+    expect(testToggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { testToggle.click(); });
+    expect(container!.querySelectorAll('.agents-card').length).toBeLessThan(10);
+    expect(testGroup.querySelector('.agents-hidden-rows')?.textContent).toContain('oa-verify');
+    expect(window.localStorage.getItem('oa.agents.hidden.v1')).toBe('{"test":true}');
+    const humanToggle = humanGroup.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => { humanToggle.click(); });
+    expect(humanGroup.querySelector('.agents-hidden-rows')?.textContent).toContain('web · 12 条事件');
 
-    // 重放（重新挂载）恢复本地视图偏好
-    act(() => { root!.unmount(); });
-    root = createRoot(container!);
-    act(() => { root!.render(<AgentsPage />); });
-    await flush();
-    expect(container!.querySelector('[data-agent-id="hidden:human"]')).toBeTruthy();
-
-    const hideBtn = [...container!.querySelectorAll<HTMLButtonElement>('.agents-hidden-head button')]
+    const hideBtn = [...testGroup.querySelectorAll<HTMLButtonElement>('.agents-hidden-head button')]
       .find((button) => button.textContent === '收起归并')!;
     await act(async () => { hideBtn.click(); });
-    await flush();
-    expect(container!.querySelector('[data-agent-id="hidden:human"]')).toBeNull();
-    expect(window.localStorage.getItem('oa.agents.hidden.v1')).toBe('{"human":false}');
+    expect(testGroup.querySelector('.agents-hidden-rows')).toBeNull();
   });
 
-  it('接入向导三屏：复制 MCP 双端点配置 → 会话登记亮灯 → 第一单教学示例', async () => {
+  it('接入向导三屏：连接验证按客户端渲染，不再逐条列会话', async () => {
     await renderAgents();
 
     const tabs = [...container!.querySelectorAll<HTMLButtonElement>('.wizard-step-tab')];
@@ -1001,24 +1085,19 @@ describe('智能体名册（#632）', () => {
       '3第一单',
     ]);
 
-    // 第一屏：双端点 + actor 命名约定
     let screen = container!.querySelector('.wizard-screen')!;
-    let text = screen.textContent ?? '';
-    expect(text).toContain('http://127.0.0.1:9000/mcp/ontology');
-    expect(text).toContain('http://127.0.0.1:9000/mcp/cq');
-    expect(text).toContain('actor 命名约定');
-    expect(screen.querySelector('.code-block pre')?.textContent)
-      .toContain('http://127.0.0.1:9000/mcp/cq');
+    expect(screen.textContent).toContain('http://127.0.0.1:9000/mcp/ontology');
+    expect(screen.textContent).toContain('http://127.0.0.1:9000/mcp/cq');
+    expect(screen.textContent).toContain('actor 命名约定');
 
-    // 第二屏：会话登记亮灯
     await act(async () => { tabs[1].click(); });
     await flush();
     screen = container!.querySelector('.wizard-screen')!;
     expect(screen.querySelector('.wizard-light.on')).toBeTruthy();
-    expect(screen.textContent).toContain('已登记 1 个会话：连接成功');
-    expect(screen.textContent).toContain('claude-code');
+    expect(screen.textContent).toContain('已登记 5 个客户端 · 11 次连接：连接成功');
+    expect(screen.textContent).toContain('未署名客户端');
+    expect(screen.textContent).toContain('4 次连接');
 
-    // 第三屏：第一单领取能力卡示例指令（教学演示不落账）
     await act(async () => { tabs[2].click(); });
     await flush();
     screen = container!.querySelector('.wizard-screen')!;

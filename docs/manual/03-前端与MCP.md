@@ -96,7 +96,7 @@ docker compose up -d mcp
 |---|---|---|
 | `/mcp/ontology` | 40（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；导入本体时为 30（无领域包，保留通用 + 建议 + 资料 + 抽取 + 能力卡） |
 | `/mcp/cq` | 18 | CQ 集管理 / 训练决策 / 现场 / 时间线 / 定位 / 质检 / 出题 / TBox 校验 / 回归 / 审计（不依赖领域包） |
-| `/mcp/project` | 13（项目管理 13） | 项目协作 5 + 只读 7 + authoring 契约 1；全部按项目级 `AGENT_TOKEN` 鉴权，不提供 install / delete；`/mcp/ontology` 不再挂这些工具（#702） |
+| `/mcp/project` | 14（项目管理 14） | 项目协作 5 + 只读 7 + release 包体下载 1 + authoring 契约 1；全部按项目级 `AGENT_TOKEN` 鉴权，不提供 install / delete；`/mcp/ontology` 不再挂这些工具（#702） |
 | `/mcp` | 同 `/mcp/ontology` | 旧路径别名，兼容既有客户端 |
 
 **通用工具**（`mcp/mcp_server.py`，与本体无关，任意 `.owl` 可用）：
@@ -212,10 +212,13 @@ docker compose up -d mcp
 | `domain_project_reviews(token?)` | 读取人工审核意见（与 `GET .../reviews` 同源） |
 | `domain_project_timeline(token?)` | 读取完整项目时间线（与 `GET .../timeline` 同源；不受 context 前 20 条限制） |
 | `domain_project_releases(token?)` | 读取 release 列表与内容身份（与 `GET .../releases` 同源） |
+| `domain_project_release_download(version, token?, meta_only?)` | 下载绑定项目指定 release 的包体（base64；`meta_only=true` 只取元信息；超 16MB 提示改用 REST 流式端点）；只读，仅下载本 token 绑定项目的 release（#728） |
 | `domain_project_team(token?)` | 读取团队视图与角色绑定（与 `GET .../team` 同源，AGENT 只读口径） |
 | `domain_authoring_contract(token?)` | 合并返回开发契约 / 最小模板 / 兼容矩阵（与 `/api/authoring/contract`、`templates`、`compat` 三读面同源；不绑定项目、需有效 AGENT_TOKEN；无写工具） |
 
 > 创建项目、签发 token、人工审核、发布 / 安装 / 激活 / 删除等领域包中心写动作仍由人在界面完成，`AGENT_TOKEN` 一律 403 并写 `auth.denied` 审计；`/mcp/project` 不提供 `domain_install` / `domain_delete`。
+
+**训练固化与 release 下载（#727 / #728）**：`POST /api/domain-projects/{id}/artifacts/training-export` 仅 ADMIN 可用，从训练后的源码（linked 来源；其余回退运行副本并标 `fallback_runtime`）生成 `content_origin=training_export` 的产物（存在同包名 pending fixation 候选返回 409 `PENDING_CANDIDATES`，契约校验失败 400 `VALIDATION_FAILED` 且不落 artifacts），仍需人工审核通过后才能创建 release；`GET /api/domain-projects/{id}/releases/{version}/package` 供绑定的 `AGENT_TOKEN` / ADMIN 只读流式下载（跨项目 403、不存在 404、撤回 410、弃用放行，写 `release.downloaded` 审计）；`content_origin` 区分 `agent_dev`（默认，旧数据读侧视为 `agent_dev`）与 `training_export`，版本行与产物行显示对应徽标；前端下载与生成入口仅本机 ADMIN 可见，后端权限矩阵仍为准。
 
 **握手说明 `instructions` 与标准调用顺序（#716）**：三个 MCP server 在 `initialize` 握手中通过 `instructions` 返回服务级静态说明（不含项目名、项目 id、凭证明文与写死的主机端口）。`/mcp/project` 明确「只作用于 `AGENT_TOKEN` 绑定的那一个领域包项目，不是对话个人助手，不需要设置身份或记忆」，给出凭证传法（调用工具时把用户提供的项目 `AGENT_TOKEN` 传入 `token` 参数；服务端同机已设置 `ONTOLOGY_AGENT_TOKEN` 时可省略），以及标准顺序：① 先调 `domain_project_context` 读取项目目标、资料、任务包、锁定项与已有反馈；② 补全目标时先读资料再调 `domain_project_brief_update`（锁定项会被跳过）；③ 把包根打成 zip，用 `domain_project_artifact_submit`（必须带 `idempotency_key`）提交，再用 `domain_project_validate` 查看校验结果与 `fixes`；④ 用只读工具查资料、校验报告、审核意见、时间线、发布记录、团队与开发契约。安装、激活、审核、发布仍由人在 Web 端决定。`/mcp/ontology` 与 `/mcp/cq` 也各有简短服务说明；stdio 单通道会在本体说明后追加「当前为 stdio 单通道，同时注册 cq_ 与 domain_project_ 工具」。客户端不展示 `instructions` 时，以工具描述、`domain_project_context` 与任务包内容为准。
 

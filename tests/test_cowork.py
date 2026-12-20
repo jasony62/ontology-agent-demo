@@ -569,11 +569,12 @@ def test_home_activity_skips_items_without_timestamp(cowork_api):
     assert body["total"] == 0
 
 
-# ---------------------------------------------------------------- 智能体名册
+# ---------------------------------------------------------------- 智能体名册（#725 version 2）
 
 
 def test_agents_empty_roster_shows_non_identity_empty_card(cowork_api):
     body = cowork_api.client.get("/api/agents").json()
+    assert body["version"] == 2
     assert body["empty"] is True
     assert body["replayable"] is True
     assert len(body["cards"]) == 1
@@ -586,14 +587,25 @@ def test_agents_empty_roster_shows_non_identity_empty_card(cowork_api):
     assert card["metrics"][1]["display"] == "0"
     assert card["metrics"][2]["display"] == "—"
     assert card["metrics"][2]["available"] is False
-    assert body["metrics"]["trace_total"] == 0
-    assert body["summary"]["trace_total_visible"] == 0
-    assert body["summary"]["trace_total_hidden"] == 0
-    assert body["metrics"]["recent_at_display"] == "—"
+    assert body["summary"]["events"]["agent_total"] == 0
+    assert body["summary"]["events"]["anonymous_ratio"] is None
+    assert body["summary"]["connections"]["clients"] == 0
+    assert body["summary"]["connections"]["total"] == 0
+    assert body["summary"]["other_channels"] == {
+        "connections": 0, "tool_calls": 0, "write_actions": 0, "by_domain": [],
+    }
+    assert body["clients"] == []
+    assert body["human"]["events"] == 0
     assert body["human"]["recent_at_display"] == "—"
+    assert body["project_development"]["unavailable"] is False
+    assert body["project_development"]["projects"] == 0
+    steps = body["wizard"]["steps"]
+    assert steps[1]["clients"] == []
+    assert steps[1]["sessions"] == []
+    assert steps[1]["sessions_count"] == 0
 
 
-def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
+def test_agents_v2_clients_grouping_domain_filter_and_event_summary(cowork_api):
     oid = cowork_api.oid
     client = cowork_api.client
 
@@ -603,30 +615,32 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s2"},
-        actor_type="agent", actor="mcp",
+        actor_type="agent", actor="guanjia",
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s3"},
-        actor_type="human", actor="web",
+        actor_type="agent", actor="mcp",
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s4"},
-        actor_type="system", actor="system",
+        actor_type="agent", actor="",
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s5"},
-        actor_type="human", actor="cli",
+        actor_type="human", actor="web",
     )
     training_log.append_event(
         oid, "case_suite_authored", {"suite": "s6"},
-        actor_type="agent", actor="verify-bot",
+        actor_type="system", actor="system",
     )
     training_log.append_event(
-        oid, "regression_run",
-        {"run_ref": "run-1", "total": 4, "pass": 3, "fail": 1, "cannot_tell": 0, "not_tested": 0},
-        actor_type="agent", actor="guanjia",
+        oid, "case_suite_authored", {"suite": "s7"},
+        actor_type="human", actor="cli",
     )
-    # 手工指令留痕：extractor 不在训练事件具名 actor 中
+    training_log.append_event(
+        oid, "case_suite_authored", {"suite": "s8"},
+        actor_type="agent", actor="verify-bot",
+    )
     extraction_store.write(oid, {"extracts": [
         {
             "extract_id": "ext_0001", "category": "rule", "source_doc": "mat_0001",
@@ -635,113 +649,130 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
             "status": "raw",
         },
     ]})
-    # 会话①：未投产；会话②：已投产；会话③：测试残留客户端
+    # 当前领域连接：同一客户端不同大小写归并成一条；空名归一组；测试残留整组隐藏
+    for sid, cname, endpoint, writes in (
+        ("sess-idle", "codex-cli", "/mcp/ontology", 0),
+        ("sess-active-1", "Chutiguan", "/mcp/cq", 1),
+        ("sess-active-2", "chutiguan", "/mcp/cq", 0),
+        ("sess-unsigned-1", "", "/mcp/ontology", 0),
+        ("sess-unsigned-2", "   ", "/mcp/ontology", 0),
+        ("sess-test-1", "oa-verify", "/mcp/ontology", 0),
+        ("sess-test-2", "oa-verify", "/mcp/ontology", 0),
+    ):
+        mcp_sessions.record_session(
+            session_id=sid, client_name=cname, client_version="1",
+            protocol_version="2025-06-18", endpoint=endpoint,
+            transport="streamable-http", domain=cowork_api.name,
+        )
+        if writes:
+            mcp_sessions.record_tool_call("extraction_save", session_id=sid)
+    # 缺 domain 的旧记录：/mcp/cq 归当前领域；/mcp/project 归其它通道
     mcp_sessions.record_session(
-        session_id="sess-idle", client_name="codex-cli", client_version="1",
-        protocol_version="2025-06-18", endpoint="/mcp/ontology",
-        transport="streamable-http", domain=cowork_api.name,
+        session_id="sess-legacy-cq", client_name="legacy-cq", endpoint="/mcp/cq",
+        transport="streamable-http", domain="",
     )
     mcp_sessions.record_session(
-        session_id="sess-active", client_name="chutiguan", client_version="1",
-        protocol_version="2025-06-18", endpoint="/mcp/cq",
-        transport="streamable-http", domain=cowork_api.name,
+        session_id="sess-project", client_name="qwenpaw", endpoint="/mcp/project",
+        transport="streamable-http", domain="project",
     )
-    mcp_sessions.record_tool_call("extraction_save", session_id="sess-active")
     mcp_sessions.record_session(
-        session_id="sess-test", client_name="verify-client",
-        endpoint="/mcp/ontology", transport="streamable-http", domain=cowork_api.name,
+        session_id="sess-project-legacy", client_name="paw2", endpoint="/mcp/project",
+        transport="streamable-http", domain="",
     )
+    mcp_sessions.record_tool_call("domain_project_context", session_id="sess-project")
+    mcp_sessions.record_tool_call("domain_project_releases", session_id="sess-project")
 
     r1 = client.get("/api/agents")
     assert r1.status_code == 200
     body = r1.json()
+    assert body["version"] == 2
     assert body["empty"] is False
     assert body["replayable"] is True
     assert len(body["roles"]) == 7
-    role_codes = {role["code"] for role in body["roles"]}
-    assert role_codes == {"guanjia", "MD", "jianmoguan", "chutiguan", "zhengjuguan", "AD", "AU"}
     au = next(role for role in body["roles"] if role["code"] == "AU")
-    assert au["has_agent_card"] is False
-    assert au["non_delegable"] is True
-    au_cn = {role["name"] for role in body["roles"]}
-    assert len(au_cn) == 7
+    assert au["has_agent_card"] is False and au["non_delegable"] is True
 
     cards = body["cards"]
+    # 不再产出 session 卡；只保留事件身份
+    assert not any(card["kind"] == "session" for card in cards)
     kinds = {card["kind"] for card in cards}
-    assert {"agent", "session", "manual", "anonymous", "hidden"} <= kinds
-
-    # ① 具名智能体卡：jianmoguan 显示岗位徽标、第三指标按岗位动态
+    assert {"agent", "manual", "anonymous", "hidden"} <= kinds
     jian = next(c for c in cards if c["kind"] == "agent" and c["actor"] == "jianmoguan")
-    assert jian["role"]["code"] == "jianmoguan"
     assert jian["role_label"] == "建模官"
-    assert jian["metrics"][0]["key"] == "recent_at"
-    assert jian["metrics"][1]["key"] == "trace_total"
+    assert jian["metrics"][1]["label"] == "留痕（事件）"
     assert jian["metrics"][1]["display"] == "1"
-    assert jian["third_metric"]["key"] == "advice_adopted_rate"
-    assert jian["capability_cards"]
-
-    guan = next(c for c in cards if c["kind"] == "agent" and c["actor"] == "guanjia")
-    assert guan["role_label"] == "训练管家"
-    assert guan["third_metric"]["key"] == "regression_pass_rate"
-    assert guan["third_metric"]["display"] == "75%"
-
-    # ③ 匿名通道桶：actor 空回落 mcp；未归因占比 = 1 / (1 + 2 具名事件)
     anon = next(c for c in cards if c["kind"] == "anonymous")
-    assert anon["trace_total"] == 1
-    assert anon["anonymous_ratio"] == round(1 / 3, 4)
-    assert anon["anonymous_ratio_display"] == "33.3%"
-    assert "actor" in anon["hint"] and "mcp" in anon["hint"]
-
-    # ② 会话卡：未投产 / 已投产状态
-    sessions = {c["session"]["session_id"]: c for c in cards if c["kind"] == "session"}
-    assert sessions["sess-idle"]["status"] == "idle"
-    assert sessions["sess-idle"]["production"] is False
-    assert "未投产" in sessions["sess-idle"]["status_label"]
-    assert sessions["sess-active"]["status"] == "active"
-    assert sessions["sess-active"]["production"] is True
-    assert sessions["sess-test"]["default_hidden"] is True
-    assert sessions["sess-test"]["hidden_group"] == "test"
-
-    # ④ 手工指令：extraction provenance.extractor 留痕
+    assert anon["trace_total"] == 2  # mcp + 空 actor 两条匿名事件
     manual = next(c for c in cards if c["kind"] == "manual")
     assert manual["name"] == "extractor"
-    assert manual["trace_total"] == 1
-    assert manual["third_metric"]["key"] == "extract_count"
 
-    # hidden：human / system / CLI / 测试残留默认隐藏且可撤销（视图层）
-    hidden = [c for c in cards if c["default_hidden"]]
-    hidden_ids = {c["identity_kind"] for c in hidden}
-    assert {"human", "system", "cli", "test"} <= hidden_ids
-    assert all(c["hidden_reason"] for c in hidden)
-    assert body["summary"]["hidden"] == len(hidden)
-    # #639 P0-3：留痕总数闭合——可见卡 + 默认隐藏卡，差额有出处
-    summary = body["summary"]
-    identity_cards = [c for c in cards if c["kind"] != "empty"]
-    assert summary["trace_total_visible"] == sum(
-        c["trace_total"] for c in identity_cards if not c.get("default_hidden")
-    )
-    assert summary["trace_total_hidden"] == sum(
-        c["trace_total"] for c in identity_cards if c.get("default_hidden")
-    )
-    assert summary["trace_total"] == summary["trace_total_visible"] + summary["trace_total_hidden"]
+    # 事件摘要：未归属占比分母只算事件（具名 2 + 匿名 2 = 4）
+    events = body["summary"]["events"]
+    assert events["named"] == 2
+    assert events["anonymous"] == 2
+    assert events["agent_total"] == 4
+    assert events["anonymous_ratio"] == 0.5
+    assert events["anonymous_ratio_display"] == "50%"
+    assert events["hidden_human"] == 1
+    assert events["hidden_other"] == 3  # system + test(verify-bot) + ... cli 是 human bucket
+    assert events["recent_at"] is not None
+    assert body["human"]["events"] == 1
+    assert body["human"]["recent_at"] is not None
 
-    # 每个身份卡都有统一的三格指标；未接入的数据面诚实显示 —
-    for card in cards:
-        assert len(card["metrics"]) == 3
-        assert [m["key"] for m in card["metrics"][:2]] == ["recent_at", "trace_total"]
-        assert card["metrics"][2] is not None
-        if card["metrics"][2]["available"] is False:
-            assert card["metrics"][2]["display"] == "—"
+    # 连接按客户端归并：Chutiguan + chutiguan 合并；空名合并；测试残留整组隐藏
+    clients = body["clients"]
+    by_id = {c["id"]: c for c in clients}
+    assert "client:chutiguan" in by_id
+    merged = by_id["client:chutiguan"]
+    assert merged["name"].lower() == "chutiguan"
+    assert merged["connections"] == 2 and merged["tool_calls"] == 1 and merged["write_actions"] == 1
+    assert merged["production"] is True
+    assert [s["session_id"] for s in merged["sessions"]] == ["sess-active-2", "sess-active-1"] or set(
+        s["session_id"] for s in merged["sessions"]
+    ) == {"sess-active-1", "sess-active-2"}
+    unsigned = next(c for c in clients if c["unsigned"] is True)
+    assert unsigned["id"] == "client:__unsigned__"
+    assert unsigned["name"] == "未署名客户端"
+    assert unsigned["connections"] == 2
+    test_client = by_id["client:oa-verify"]
+    assert test_client["hidden"] is True and test_client["hidden_group"] == "test"
+    assert test_client["connections"] == 2
+    assert "qwenpaw" not in by_id  # project 通道客户端不进当前领域名册
+    assert "client:legacy-cq" in by_id  # 缺 domain 的 /mcp/cq 归当前领域
+    # 排序：已投产客户端在前
+    assert clients[0]["id"] == "client:chutiguan"
 
-    # 三屏接入向导 + 双端点配置 + actor 命名约定
+    # 连接摘要不含隐藏测试残留
+    connections = body["summary"]["connections"]
+    visible_clients = [c for c in clients if not c["hidden"]]
+    assert connections["clients"] == len(visible_clients)
+    assert connections["production_clients"] == 1
+    assert connections["idle_clients"] == len(visible_clients) - 1
+    assert connections["total"] == sum(c["connections"] for c in visible_clients)
+    assert connections["tool_calls"] == 1
+    assert connections["write_actions"] == 1
+    assert connections["hidden_clients"] == 1
+    assert connections["hidden_total"] == 2
+    assert connections["recent_at"] is not None
+
+    # 其它通道只给按通道聚合，不列客户端名
+    other = body["summary"]["other_channels"]
+    assert other["connections"] == 2
+    assert other["tool_calls"] == 2
+    assert other["write_actions"] == 0
+    assert other["by_domain"] == [
+        {"domain": "project", "connections": 2, "tool_calls": 2, "write_actions": 0},
+    ]
+    assert "qwenpaw" not in json.dumps(other, ensure_ascii=False)
+
+    # 向导连接验证：当前领域、排除测试残留与跨域；新增 clients
     steps = body["wizard"]["steps"]
     assert [step["id"] for step in steps] == ["connect", "verify", "first_task"]
-    assert [step["order"] for step in steps] == [1, 2, 3]
-    assert steps[0]["mcp"]["url"].endswith("/mcp/ontology")
-    assert steps[0]["mcp"]["cq_url"].endswith("/mcp/cq")
-    assert "actor" in body["actor_convention"]
-    assert "mcp" in body["actor_convention"]
-    assert steps[1]["sessions_count"] == 3
+    verify = steps[1]
+    assert verify["sessions_count"] == sum(c["connections"] for c in visible_clients)
+    assert len(verify["clients"]) == len(visible_clients)
+    assert all(s["session_id"] not in {"sess-test-1", "sess-test-2", "sess-project"} for s in verify["sessions"])
+    assert "actor" in body["actor_convention"] and "mcp" in body["actor_convention"]
     assert "教学演示不落账" in steps[2]["description"]
 
     # 可重放：重复请求除 generated_at 外完全一致
@@ -749,6 +780,21 @@ def test_agents_five_kinds_roles_hidden_anonymous_and_metrics(cowork_api):
     b1 = {k: v for k, v in body.items() if k != "generated_at"}
     b2 = {k: v for k, v in r2.json().items() if k != "generated_at"}
     assert b1 == b2
+
+
+def test_agents_only_connections_is_not_empty_and_no_event_cards(cowork_api):
+    mcp_sessions.record_session(
+        session_id="sess-only", client_name="v", endpoint="/mcp/ontology",
+        transport="streamable-http", domain=cowork_api.name,
+    )
+    body = cowork_api.client.get("/api/agents").json()
+    assert body["empty"] is False
+    assert body["summary"]["connections"]["clients"] == 1
+    assert body["summary"]["connections"]["total"] == 1
+    assert not any(card["kind"] == "empty" for card in body["cards"])
+    assert not any(card["kind"] == "session" for card in body["cards"])
+    assert body["wizard"]["steps"][1]["sessions_count"] == 1
+    assert [c["name"] for c in body["wizard"]["steps"][1]["clients"]] == ["v"]
 
 
 def test_agents_au_self_reported_card_is_hidden_and_human_carries_metric(cowork_api):
@@ -769,7 +815,7 @@ def test_agents_au_self_reported_card_is_hidden_and_human_carries_metric(cowork_
     assert au_card["hidden_group"] == "non_delegable"
     assert "不可委托" in au_card["hidden_reason"]
     assert au_card["role"]["has_agent_card"] is False
-    assert body["human"]["trace_total"] == 1
+    assert body["human"]["events"] == 1
     assert body["human"]["recent_at"] is not None
     assert "AU" in body["human"]["note"]
 
@@ -785,3 +831,140 @@ def test_agents_unknown_actor_third_metric_is_honest_dash(cowork_api):
     third = card["third_metric"]
     assert third["available"] is False
     assert third["display"] == "—"
+
+
+def test_project_development_snapshot_is_readonly_and_projects_team_artifacts(cowork_api, tmp_path):
+    from domain_center import store as domain_store
+    from domain_center import team as team_mod
+
+    # 1) 无 teams/ 的旧项目：快照不补建团队文件、project.json 不变
+    project = domain_store.create_project(
+        {"name": "合同解析", "package_name": "contract_parse", "brief": {"goal": "解析合同"}},
+        actor="admin",
+    )
+    pid = project["id"]
+    directory, _ = domain_store._load_project(pid)
+    # 模拟 #691 之前的旧项目：没有 teams/ 目录（当前 create_project 会初始化轻量团队）
+    shutil.rmtree(directory / "teams", ignore_errors=True)
+    project_file = directory / "project.json"
+    before_bytes = project_file.read_bytes()
+    before_mtime = project_file.stat().st_mtime_ns
+    snap0 = domain_store.project_development_snapshot()
+    assert snap0["unavailable"] is False
+    assert snap0["projects"] == 1 and snap0["active"] == 1
+    assert snap0["agents"] == 0 and snap0["submissions"] == 0
+    for label in ("知识获取", "本体建模", "证据整理", "质检/复核", "出题官", "训练管家"):
+        assert label in snap0["role_labels"].values()
+    item0 = snap0["items"][0]
+    assert item0["name"] == "合同解析" and item0["package_name"] == "contract_parse"
+    assert item0["agents"] == 0 and item0["roles"] == [] and item0["team_agents"] == []
+    assert item0["tokens_issued"] == 0 and item0["roles_merged"] is False
+    assert item0["last_validation"] is None
+    assert not (directory / "teams").exists()
+    assert project_file.read_bytes() == before_bytes
+    assert project_file.stat().st_mtime_ns == before_mtime
+
+    # 2) 有团队：light 1 智能体 6 角色（合并）
+    _, project = domain_store._load_project(pid)
+    team = team_mod.ensure_team(directory, project)
+    tid = team["team_id"]
+    # 人为写入一个不带明文的 token 元信息，验证将 submitter 绑定到团队
+    team_file = directory / "teams" / f"{tid}.json"
+    team_data = json.loads(team_file.read_text(encoding="utf-8"))
+    team_data["tokens"] = [{"token_id": "tok_demo", "agent_id": f"{tid}-agent-1", "role_group": "general", "masked": "oa_agent_…demo"}]
+    team_data["token_count"] = 1
+    team_file.write_text(json.dumps(team_data, ensure_ascii=False), encoding="utf-8")
+
+    # 两份产物 + 最近一次校验失败 + 时间线
+    art1 = directory / "artifacts" / "1"
+    art2 = directory / "artifacts" / "2"
+    art1.mkdir(parents=True)
+    art2.mkdir(parents=True)
+    (art1 / "manifest.json").write_text(json.dumps({
+        "artifact_seq": 1, "submitted_at": "2026-12-20T01:00:00+00:00",
+        "submitted_by": "team:other-tid:knowledge",
+    }, ensure_ascii=False), encoding="utf-8")
+    (art2 / "manifest.json").write_text(json.dumps({
+        "artifact_seq": 2, "submitted_at": "2026-12-20T02:00:00+00:00",
+        "submitted_by": f"team:{tid}:knowledge",
+    }, ensure_ascii=False), encoding="utf-8")
+    with (directory / "timeline.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "ts": "2026-12-20T02:05:00+00:00", "action": "artifact.validated",
+            "actor": "admin", "result": "failed", "artifact_seq": 2,
+            "errors": ["包名不合法：须小写"], "checksum": "abc",
+        }, ensure_ascii=False) + "\n")
+        fh.write(json.dumps({
+            "ts": "2026-12-20T02:10:00+00:00", "action": "artifact.validated",
+            "actor": "admin", "result": "failed", "artifact_seq": 2,
+            "errors": ["最新一次失败原因"], "checksum": "abc",
+        }, ensure_ascii=False) + "\n")
+    snap1 = domain_store.project_development_snapshot()
+    item1 = snap1["items"][0]
+    assert item1["id"] == pid
+    assert item1["agents"] == 1
+    assert item1["roles"] == ["knowledge", "modeling", "evidence", "quality", "question", "training"]
+    assert item1["roles_merged"] is True
+    assert len(item1["team_agents"]) == 1
+    assert item1["team_agents"][0]["agent_id"] == f"{tid}-agent-1"
+    assert item1["team_agents"][0]["roles"] == item1["roles"]
+    assert item1["tokens_issued"] == 1
+    assert item1["submissions"] == 2
+    assert item1["last_submission_at"] == "2026-12-20T02:00:00+00:00"
+    assert item1["submitter"] == f"team:{tid}:knowledge"
+    assert item1["submitter_bound"] is True
+    assert item1["last_validation"] == {
+        "at": "2026-12-20T02:10:00+00:00",
+        "result": "failed",
+        "artifact_seq": 2,
+        "message": "最新一次失败原因",
+    }
+    assert item1["last_activity"] and item1["last_activity"] >= "2026-12-20T02:10:00+00:00"
+    assert "oa_agent_…demo" not in json.dumps(snap1, ensure_ascii=False)
+    # 归档项目不进快照
+    domain_store.archive_project(pid, actor="admin")
+    snap_archived = domain_store.project_development_snapshot()
+    assert snap_archived["projects"] == 0 and snap_archived["items"] == []
+
+    # 3) 读取异常整体降级；名册其余字段正常
+    domain_store.create_project({"name": "排序甲", "package_name": "sort_a"}, actor="admin")
+    domain_store.create_project({"name": "排序乙", "package_name": "sort_b"}, actor="admin")
+    original = domain_store.projects_root
+    def boom():
+        raise RuntimeError("projects root unreadable")
+    domain_store.projects_root = boom
+    try:
+        degraded = domain_store.project_development_snapshot()
+        assert degraded == {
+            "unavailable": True, "role_labels": {}, "projects": 0, "active": 0,
+            "agents": 0, "submissions": 0, "recent_at": None, "items": [],
+        }
+        body = cowork_api.client.get("/api/agents").json()
+        assert body["project_development"] == degraded
+        assert "version" in body and "summary" in body
+    finally:
+        domain_store.projects_root = original
+
+
+def test_project_development_snapshot_truncates_at_20_and_sorts_active_first(cowork_api):
+    from domain_center import store as domain_store
+
+    ids = []
+    for index in range(21):
+        item = domain_store.create_project(
+            {"name": f"批量项目{index:02d}", "package_name": f"batch_{index:02d}"},
+            actor="admin",
+        )
+        ids.append(item["id"])
+    # 把一个项目标记为 active（非进行中），应排到最后
+    directory, project = domain_store._load_project(ids[0])
+    project["status"] = "active"
+    domain_store._save_project(directory, project)
+    snap = domain_store.project_development_snapshot()
+    assert snap["projects"] == 21
+    assert snap["active"] == 20
+    assert len(snap["items"]) == 20
+    assert all(item["id"] != ids[0] for item in snap["items"])
+    # 进行中优先：active（已安装/已激活）不在前 20
+    snap_after = domain_store.project_development_snapshot()
+    assert snap_after["items"][0]["status"] not in {"installed", "active"}

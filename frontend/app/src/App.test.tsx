@@ -172,6 +172,15 @@ describe('人机协同入口（#632）', () => {
     expect(urls.some((url) => url.endsWith('/api/agents'))).toBe(true);
   });
 
+  it('#/access/roles 渲染「智能体与岗位」页，页签与副标题按 #725 更新', async () => {
+    await renderAt('#/access/roles');
+    expect(container!.querySelector('.agents-identity-page')).toBeTruthy();
+    expect(container!.querySelector('.view-tab.active')?.textContent).toBe('智能体与岗位');
+    expect(container!.querySelector('.page-header')?.textContent).toContain('有哪些外部智能体、各自在哪个岗位');
+    const tabs = [...container!.querySelectorAll('.view-tab')].map((tab) => tab.textContent);
+    expect(tabs).toEqual(['名册', '智能体与岗位', 'MCP 配置']);
+  });
+
   it('显式 #graph 仍进图谱工作台，不再被默认首页吞掉', async () => {
     await renderAt('#graph');
 
@@ -322,7 +331,7 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     ['#/domains/imported', '领域', '导入本体', '.domains-page', '导入本体 · — · 本体图谱工作台'],
     ['#/domains/contracts', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
     ['#/domains/audit', '领域', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体图谱工作台'],
-    ['#/access/roles', '接入', '岗位', '.agents-page', '岗位 · — · 本体图谱工作台'],
+    ['#/access/roles', '接入', '智能体与岗位', '.agents-identity-page', '智能体与岗位 · — · 本体图谱工作台'],
     ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体图谱工作台'],
   ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
     await renderAt(hash);
@@ -404,7 +413,8 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     expect(subtitle).toBeTruthy();
     const help = subtitle.querySelector<HTMLButtonElement>('.cq-help')!;
     expect(help).toBeTruthy();
-    expect(help.getAttribute('aria-label')).toContain('全站只在这里渲染一份');
+    expect(help.getAttribute('aria-label')).toContain('当前领域的完整 MCP 配置只在本页渲染一份');
+    expect(help.getAttribute('aria-label')).toContain('项目开发通道（/mcp/project）按项目配置');
     // 直接可见文字（去掉帮助气泡）只有一句定位
     const visible = [...subtitle.childNodes]
       .filter((node) => node.nodeType === Node.TEXT_NODE)

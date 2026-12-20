@@ -2,6 +2,7 @@ import type { DomainGuide, GuideEntityField, McpSyncStatus } from '../api/client
 import CopyBlock, { pretty } from './CopyBlock';
 import AsyncSection from './AsyncSection';
 import AgentsPage from './AgentsPage';
+import McpProjectChannelSection from './McpProjectChannelSection';
 import { resolveDomainDisplayName } from '../lib/routes';
 import { displayDomain, mcpSyncReason } from '../lib/format';
 
@@ -180,6 +181,8 @@ export default function McpConfigPanel({
             />
           </div>
         </div>
+
+        <McpProjectChannelSection mcpUrl={mcpDisplayUrl} />
 
         <h4 className="guide-subhead">MCP 工具清单</h4>
         <ul className="guide-list guide-mcp-tools">

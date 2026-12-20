@@ -30,7 +30,7 @@ describe('五对象路由解析（#637）', () => {
       '#/domains/installed', '#/domains/projects', '#/domains/imported', '#/domains/audit',
     ]);
     expect(DOMAINS_TABS.some((tab) => tab.key === 'domains-contracts')).toBe(false);
-    expect(ACCESS_TABS.map((tab) => tab.label)).toEqual(['名册', '岗位', 'MCP 配置']);
+    expect(ACCESS_TABS.map((tab) => tab.label)).toEqual(['名册', '智能体与岗位', 'MCP 配置']);
   });
 
   it('规范地址解析出对象、视图、query、能力卡 id / 资料 id 与面包屑', () => {
@@ -93,7 +93,7 @@ describe('五对象路由解析（#637）', () => {
 
     expect(parseRoute('#/access/roster').name).toBe('access-roster');
     expect(parseRoute('#/access/roles?role=AU')).toMatchObject({
-      name: 'access-roles', object: 'access', title: '岗位',
+      name: 'access-roles', object: 'access', title: '智能体与岗位',
     });
     expect(parseRoute('#/access/mcp').name).toBe('access-mcp');
   });

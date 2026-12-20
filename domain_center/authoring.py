@@ -40,7 +40,8 @@ CONTRACT = {
     ],
     "validation_scope": "P0 只做契约校验（installable / fix）；T1–T6 六任务 gate 与 ready 判定属 P1。",
     "dev_prompt": (
-        "你正在为一个外部领域包工作。系统 Web 端不提供在线 IDE，请只修改任务包中给出的文件。\n"
+        "你正在开发一个外部领域包。若已收到某个项目的任务包，以任务包中的目标、资料与锁定项为准；"
+        "系统 Web 端不提供在线 IDE，只修改任务包给出的文件。\n"
         "契约：__init__.py 导出 NAME / DESCRIPTION / ONTO_FILE / GUIDE_FILE / create_adapter_ctx(ctx)，"
         "PLUGIN_API=\"2\"；只能 import ontology_plugin_sdk、标准库与 rdflib；guide.json 必填槽位齐全。\n"
         "交付：把包根目录打成 zip（顶层不要多余嵌套，不含 __pycache__/、.git/、符号链接），"
@@ -223,6 +224,17 @@ def build_task_packet(
         },
         "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(timespec="seconds"),
     }
+    # #716：任务包的开发提示绑定到本项目，与开发规范里的通用契约提示区分开。
+    project_id = str(project.get("id") or "").strip() or "—"
+    project_name = str(project.get("name") or "").strip() or "（未命名项目）"
+    package_name = str(project.get("package_name") or "").strip() or "（待填写）"
+    bound_dev_prompt = (
+        f"你正在为项目 {project_id}（{project_name}，建议包名 {package_name}）开发领域包。"
+        "先调用 domain_project_context 读取本项目的目标、资料、任务包与锁定项；"
+        "本任务包内容与项目资料优先于通用约定。\n"
+        f"{CONTRACT['dev_prompt']}"
+    )
+    packet["dev_prompt"] = bound_dev_prompt
     if feedback_data:
         packet["feedback"] = feedback_data
     lines = [
@@ -286,7 +298,7 @@ def build_task_packet(
     lines.extend([
         "",
         "## 开发提示",
-        CONTRACT["dev_prompt"],
+        bound_dev_prompt,
     ])
     packet["markdown"] = "\n".join(lines)
     return packet

@@ -212,6 +212,8 @@ docker compose up -d mcp
 
 > 创建项目、签发 token、人工审核、发布 / 安装 / 激活 / 删除等领域包中心写动作仍由人在界面完成，`AGENT_TOKEN` 一律 403 并写 `auth.denied` 审计；`/mcp/project` 不提供 `domain_install` / `domain_delete`。
 
+**握手说明 `instructions` 与标准调用顺序（#716）**：三个 MCP server 在 `initialize` 握手中通过 `instructions` 返回服务级静态说明（不含项目名、项目 id、凭证明文与写死的主机端口）。`/mcp/project` 明确「只作用于 `AGENT_TOKEN` 绑定的那一个领域包项目，不是对话个人助手，不需要设置身份或记忆」，给出凭证传法（调用工具时把用户提供的项目 `AGENT_TOKEN` 传入 `token` 参数；服务端同机已设置 `ONTOLOGY_AGENT_TOKEN` 时可省略），以及标准顺序：① 先调 `domain_project_context` 读取项目目标、资料、任务包、锁定项与已有反馈；② 补全目标时先读资料再调 `domain_project_brief_update`（锁定项会被跳过）；③ 把包根打成 zip，用 `domain_project_artifact_submit`（必须带 `idempotency_key`）提交，再用 `domain_project_validate` 查看校验结果与 `fixes`；④ 用只读工具查资料、校验报告、审核意见、时间线、发布记录、团队与开发契约。安装、激活、审核、发布仍由人在 Web 端决定。`/mcp/ontology` 与 `/mcp/cq` 也各有简短服务说明；stdio 单通道会在本体说明后追加「当前为 stdio 单通道，同时注册 cq_ 与 domain_project_ 工具」。客户端不展示 `instructions` 时，以工具描述、`domain_project_context` 与任务包内容为准。
+
 **受控语义接口**：配置领域包 `access_policy.json` 语义白名单后，MCP 只暴露允许的类/谓词（含子类继承），白名单外查询被拒并返回诚实提示；策略激活时 `query_sparql` 禁用。
 
 **Agent 调用护栏（tool_guard）**：为通用工具注册管道统一加装四道防线（默认关闭，`guard_config.json` 置 `enabled: true` 启用）：

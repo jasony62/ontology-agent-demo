@@ -9,7 +9,7 @@
 |---|---|---|
 | OWL 2 RL 推理引擎 | REST API / CLI / MCP | [02 推理与查询](02-推理与查询.md) |
 | 业务规则 R1–R4 + 可解释推导链 / 结构化证明 | `/api/domains/current/capabilities/query`、`/api/domains/current/capabilities/apply`、`explain`、MCP | [02 推理与查询](02-推理与查询.md) |
-| REST API（185 个端点） | `http://127.0.0.1:8000/api-docs`（在线文档）/ `/docs`（Swagger UI） | [02 推理与查询](02-推理与查询.md) |
+| REST API（186 个端点） | `http://127.0.0.1:8000/api-docs`（在线文档）/ `/docs`（Swagger UI） | [02 推理与查询](02-推理与查询.md) |
 | CLI 双通道（query.py / ontologyctl） | `scripts/` | [02 推理与查询](02-推理与查询.md) / [04 运维](04-运维与本体管理.md) |
 | 工作台首页（服务地图六条能力线 + 四状态徽标 + 空态起步） | `http://127.0.0.1:8000`（默认 `#home`）/ `GET /api/home/status` | [03 前端与 MCP](03-前端与MCP.md) |
 | 智能体名册（只读投影：五类卡片 + 岗位视角 + 三屏接入向导） | `http://127.0.0.1:8000`（`#agents`）/ `GET /api/agents` | [03 前端与 MCP](03-前端与MCP.md) |

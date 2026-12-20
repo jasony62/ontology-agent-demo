@@ -160,6 +160,7 @@ def _load_project(project_id: str) -> tuple[Path, dict]:
     if not isinstance(data.get("brief_sources"), dict):
         data["brief_sources"] = {}
     data.setdefault("brief_backfill", None)
+    data.setdefault("review_feedback", None)
     return directory, data
 
 
@@ -709,6 +710,7 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
         "brief_locks": _normalize_brief_locks(payload.get("brief_locks")),
         "brief_sources": {},
         "brief_backfill": None,
+        "review_feedback": None,
         "task_packet": None,
         "archived": False,
         "artifact_seq": 0,
@@ -1011,7 +1013,12 @@ def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:
     from domain_center import authoring, materials as project_materials
 
     materials_view = project_materials.list_project_materials(directory)
-    packet = authoring.build_task_packet(project, brief, materials_view.get("materials") or [])
+    packet = authoring.build_task_packet(
+        project,
+        brief,
+        materials_view.get("materials") or [],
+        feedback=project.get("review_feedback"),
+    )
     project["task_packet"] = packet
     project["status"] = "planned"
     _write_json(directory / "brief.json", brief)
@@ -1545,6 +1552,26 @@ def submit_review(
     else:
         project["approved_artifact_seq"] = None
         project["status"] = "rejected"
+    if decision in {"return", "reject"}:
+        # #713：结论回灌下一轮任务包；人工意见与机器校验结论分开存并保留出处。
+        validation = _read_validation(directory, seq) or {}
+        project["review_feedback"] = {
+            "artifact_seq": seq,
+            "decision": decision,
+            "comment": review["comment"],
+            "reviewed_by": actor,
+            "reviewed_at": now,
+            "errors": list(validation.get("errors") or []),
+            "fixes": list(validation.get("fixes") or []),
+            "validation": {
+                "status": validation.get("status"),
+                "ok": validation.get("ok"),
+                "errors": list(validation.get("errors") or []),
+                "fixes": list(validation.get("fixes") or []),
+                "validated_by": validation.get("validated_by"),
+                "validated_at": validation.get("validated_at"),
+            },
+        }
     _save_project(directory, project)
     _timeline_append(directory, f"review.{decision}", actor=actor, detail={
         "artifact_seq": seq, "comment": review["comment"], "evidence": len(evidence_items),
@@ -1554,6 +1581,107 @@ def submit_review(
         "artifact_seq": seq, "package": project.get("package_name"), "result": "ok",
     })
     return review
+
+
+# ---------------------------------------------------------------- #713：待审产物包内判断材料（只读）
+
+_MANUAL_FILE_KINDS = (
+    ("spec", "领域规格书"),
+    ("cases", "题集"),
+    ("checks", "checks.json"),
+    ("structure", "结构对照表"),
+)
+_MANUAL_FILE_LABELS = dict(_MANUAL_FILE_KINDS)
+_MANUAL_FILE_MAX_BYTES = 200_000
+
+
+def _classify_manual_file(rel_path: str) -> str | None:
+    """#713：白名单判定（只按包内相对路径的文件名，不读任意文件）。"""
+    name = Path(rel_path).name.lower()
+    suffix = Path(name).suffix.lower()
+    stem = Path(name).stem.lower()
+    if name == "checks.json":
+        return "checks"
+    if name in {"cq_tests.json", "cases.json"} or (suffix == ".json" and stem in {"题集"}):
+        return "cases"
+    if suffix in {".md", ".txt", ".markdown"}:
+        if stem in {"spec", "domain_spec", "domain-spec", "领域规格书"} or "规格书" in name or "spec" in stem:
+            return "spec"
+        if (
+            stem in {"structure", "structure_comparison", "structure-comparison", "structure_compare", "结构对照表"}
+            or "对照表" in name or "结构对照" in name or "structure" in stem
+        ):
+            return "structure"
+    return None
+
+
+def read_artifact_files(
+    project_id: str,
+    *,
+    artifact_seq: int | None = None,
+    kind: str = "",
+    name: str = "",
+) -> dict:
+    """#713：只读读取待审产物 zip 内白名单判断材料；不解包执行、不改运行态。"""
+    directory, project = _load_project(project_id)
+    seq = int(artifact_seq or project.get("current_artifact_seq") or 0)
+    if seq <= 0:
+        raise StoreError(404, "尚无待审产物，无法读取包内判断材料", code="ARTIFACT_NOT_FOUND")
+    _, zip_path = _read_artifact(directory, seq)
+    requested_kind = str(kind or "").strip().lower()
+    if requested_kind and requested_kind not in _MANUAL_FILE_LABELS:
+        raise StoreError(400, f"不支持的判断材料类型：{kind}")
+    requested_name = str(name or "").strip().replace("\\", "/")
+    if requested_name:
+        if requested_name.startswith(("/", "~")) or ".." in requested_name.split("/"):
+            raise StoreError(400, "只允许读取包内相对路径的白名单文件")
+        if _classify_manual_file(requested_name) is None:
+            raise StoreError(400, f"不在白名单内：{requested_name}")
+    files: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="oa-artifact-files-") as tmp:
+        extracted = _safe_extract_zip(zip_path, Path(tmp) / "extract")
+        candidates: list[tuple[Path, str, str, str]] = []
+        for path in sorted(extracted.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel = path.relative_to(extracted).as_posix()
+            if "__pycache__" in path.parts or ".git" in path.parts:
+                continue
+            file_kind = _classify_manual_file(rel)
+            if not file_kind:
+                continue
+            if requested_kind and file_kind != requested_kind:
+                continue
+            if requested_name and rel.lower() != requested_name.lower() and path.name.lower() != requested_name.lower():
+                continue
+            candidates.append((path, rel, file_kind, _MANUAL_FILE_LABELS[file_kind]))
+        if requested_name and not candidates:
+            raise StoreError(404, f"包内没有该白名单文件：{requested_name}")
+        order = {key: index for index, (key, _) in enumerate(_MANUAL_FILE_KINDS)}
+        candidates.sort(key=lambda item: (order.get(item[2], 99), item[1]))
+        for path, rel, file_kind, label in candidates:
+            raw = path.read_bytes()
+            truncated = len(raw) > _MANUAL_FILE_MAX_BYTES
+            data = raw[:_MANUAL_FILE_MAX_BYTES] if truncated else raw
+            content = data.decode("utf-8", errors="replace")
+            files.append({
+                "kind": file_kind,
+                "label": label,
+                "name": rel,
+                "size": len(raw),
+                "truncated": truncated,
+                "content": content,
+            })
+    by_kind: dict[str, list[dict]] = {key: [] for key, _ in _MANUAL_FILE_KINDS}
+    for item in files:
+        by_kind[item["kind"]].append(item)
+    return {
+        "project_id": project_id,
+        "artifact_seq": seq,
+        "files": files,
+        "by_kind": by_kind,
+        "count": len(files),
+    }
 
 
 def _releases_manifest_path(directory: Path) -> Path:

@@ -148,7 +148,7 @@ const BRIEF_BACKFILL_LABELS: Record<BriefBackfillKey, string> = {
   rules_source: '规则依据',
   acceptance: '完成标准',
 };
-const PROJECT_MCP_ENDPOINT = 'http://127.0.0.1:9000/mcp/project';
+const DEFAULT_PROJECT_MCP_ENDPOINT = 'http://127.0.0.1:9000/mcp/project';
 const PROJECT_MCP_TOOLS = [
   'domain_project_context',
   'domain_project_materials',
@@ -181,19 +181,19 @@ const STAGE_LEADS: Record<ProjectStageKey, { done: string; todo: string }> = {
   },
   goal: {
     done: '目标已填写。7 项说明可以由智能体读资料后补全或手动填写；确认后到「交接」生成任务包。',
-    todo: '先填写「这个包要解决什么问题」，填了才算目标已填写；其余 7 项可手动补，也可以逐项锁定后交给智能体补全。',
+    todo: '先填写「这个包要解决什么问题」。其余 7 项可以自己填；若资料已引用且空项多，点「让智能体补全项目目标」看「要不要接 / 怎么接 / 接了做什么」三段判断后再决定。',
   },
   handoff: {
-    done: '任务包已生成。复制 Markdown 或开发提示交给开发智能体；需要凭证时签发访问凭证（可选项）。',
-    todo: '先生成任务包并复制给开发智能体；需要访问凭证时再签发（可选项）。',
+    done: '任务包已生成。复制 Markdown 或开发提示交给智能体，拿到 zip 后回「验收」提交。',
+    todo: '先生成任务包并复制给智能体，拿到 zip 后回「验收」提交。',
   },
   develop: {
     done: '已收到产物，不需要在这里填写；到「验收」查看自动检查与校验报告。',
-    todo: '现在轮到智能体开发。这里没有要填的表，只需确认交给了谁、何时交的、在等什么；产物到达后到「验收」提交。',
+    todo: '智能体在外部开发。这里没有要填的，只需看有没有回音：产物到达后到「验收」查看校验并做决定；长时间没回音时，回「交接」查看交接材料，或到顶部「接入设置」检查访问凭证是否仍有效。',
   },
   accept: {
-    done: '当前产物已批准。需要时运行交付前检查确认能否进入发布，然后到「发布」生成发布版本。',
-    todo: '上传或接收智能体交付的 zip，运行自动检查和交付前检查，确认后批准、退回或拒绝；审核证据可以跳回资料正文核对。',
+    done: '当前产物已批准。到「发布」生成版本并做发布前检查。',
+    todo: '上传产物、看安装校验、做人工决定；发布检查在发布阶段。审核证据可以跳回资料正文核对。',
   },
   release: {
     done: '已激活发布版本。需要更新、回滚、弃用、撤回或对比版本时在这里处理。',
@@ -273,6 +273,69 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function withCurrentHost(raw: string): string {
+  if (!raw) return raw;
+  try {
+    const url = new URL(raw);
+    url.hostname = window.location.hostname;
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return raw;
+  }
+}
+
+function artifactSourceLabel(source?: string): string {
+  if (source === 'mcp') return 'MCP 提交';
+  if (source === 'upload') return '界面上传';
+  return source || '未记录';
+}
+
+function waitedLabel(ts?: string): string {
+  const value = ts ? new Date(ts).getTime() : NaN;
+  if (!Number.isFinite(value)) return '约 1 小时';
+  const hours = Math.max(0, Math.floor((Date.now() - value) / 3_600_000));
+  if (hours >= 24) return `约 ${Math.floor(hours / 24)} 天`;
+  return `约 ${Math.max(1, hours)} 小时`;
+}
+
+function t4HumanReviewRows(evidence: unknown): Array<{ id: string; rule: string; reason: string }> {
+  if (!evidence || typeof evidence !== 'object') return [];
+  const ev = evidence as Record<string, unknown>;
+  const humanReview = Array.isArray(ev.human_review) ? ev.human_review.map((item) => String(item)) : [];
+  const byCase = Array.isArray(ev.by_case) ? ev.by_case as Array<Record<string, unknown>> : [];
+  const byRule = Array.isArray(ev.by_rule) ? ev.by_rule as Array<Record<string, unknown>> : [];
+  const merged = [...byCase, ...byRule];
+  const ids = [...humanReview];
+  for (const entry of byCase) {
+    const id = String(entry.id || '');
+    if (id && !ids.includes(id) && (entry.verdict === 'undecided' || entry.detail === 'mode_decision')) ids.push(id);
+  }
+  for (const entry of byRule) {
+    const id = String(entry.id || '');
+    const gaps = Array.isArray(entry.gaps) ? (entry.gaps as unknown[]).map(String) : [];
+    if (id && !ids.includes(id) && (gaps.includes('no_negative') || gaps.includes('no_boundary'))) ids.push(id);
+  }
+  return ids.map((id) => {
+    const entry = merged.find((item) => String(item.id) === id);
+    const gaps = Array.isArray(entry?.gaps) ? (entry!.gaps as unknown[]).map(String) : [];
+    const detail = String(entry?.detail || '');
+    const reasons: string[] = [];
+    if (gaps.includes('no_negative')) reasons.push('缺反例');
+    if (gaps.includes('no_boundary')) reasons.push('缺边界例');
+    if (reasons.length === 0) {
+      if (detail === 'mode_decision' || detail === 'no_expect' || detail === 'unsupported_operator' || (entry?.verdict === 'undecided' && !detail)) {
+        reasons.push('预期不可判');
+      } else if (entry?.reason) {
+        reasons.push(String(entry.reason));
+      } else {
+        reasons.push('待人工裁定');
+      }
+    }
+    const rule = entry?.rule ? String(entry.rule) : (entry && byRule.includes(entry) ? id : (entry?.source === 'cq_tests' ? '—' : (entry ? id : '—')));
+    return { id, rule, reason: reasons.join('、') };
+  });
 }
 
 function briefLines(value: unknown): string {
@@ -1340,6 +1403,15 @@ function ProjectDrawer({
   const [evLocator, setEvLocator] = useState('');
   const [evQuote, setEvQuote] = useState('');
   const [gatesResult, setGatesResult] = useState<Awaited<ReturnType<typeof api.projectGates>> | null>(null);
+  const [manualFiles, setManualFiles] = useState<Array<{ kind: string; label: string; name: string; size: number; truncated?: boolean; content: string }>>([]);
+  const [manualFilesError, setManualFilesError] = useState('');
+  const [lastFeedback, setLastFeedback] = useState<{
+    artifact_seq: number;
+    decision: string;
+    comment: string;
+    errors: string[];
+    fixes: string[];
+  } | null>(null);
   // #689 / #691：安装激活拆分与团队设置抽屉
   const [activateTarget, setActivateTarget] = useState<DomainRelease | null>(null);
   // #700：激活确认弹窗接 Esc / 焦点循环（忙态不关）；遮罩不再点击关闭。
@@ -1649,16 +1721,24 @@ function ProjectDrawer({
     setEvQuote('');
   };
 
-  const loadGates = async () => {
-    setBusy('运行交付前检查');
+  const loadGates = async (label = '审核依据') => {
+    setBusy(`运行${label}`);
     setNotice('');
     setError('');
     try {
       const res = await api.projectGates(projectId);
       setGatesResult(res);
-      setNotice('交付前检查完成（需要人判断的项会标为「待人工确认」）');
+      try {
+        const filesRes = await api.projectArtifactFiles(projectId);
+        setManualFiles(filesRes.files || []);
+        setManualFilesError('');
+      } catch (filesErr) {
+        setManualFiles([]);
+        setManualFilesError(`读取包内判断材料失败：${filesErr instanceof Error ? filesErr.message : String(filesErr)}`);
+      }
+      setNotice(`${label}完成（需要人判断的项会标为「待人工确认」）`);
     } catch (e) {
-      setError(`运行交付前检查失败：${e instanceof Error ? e.message : String(e)}`);
+      setError(`运行${label}失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
     }
@@ -1707,15 +1787,67 @@ function ProjectDrawer({
   const backfillBundle = [
     backfillInstruction,
     '',
-    `MCP 端点：${PROJECT_MCP_ENDPOINT}`,
     `MCP 工具：${PROJECT_MCP_TOOLS.join('、')}`,
-    issuedToken ? `访问凭证（AGENT_TOKEN）：${issuedToken}` : '访问凭证：尚未签发，请到「交接」阶段签发后回来查看。',
+    '首次使用先到接入设置配一次（签发凭证并复制客户端配置），之后只需发送这段指令。',
   ].join('\n');
+  const backfillValues: Record<BriefBackfillKey, string> = {
+    scope, non_goals: nonGoals, cqs, terms, examples, rules_source: rulesSource, acceptance,
+  };
+  const referencedMaterialCount = briefMaterialIds.length > 0
+    ? projectMaterials.filter((item) => briefMaterialIds.includes(item.material_id)).length
+    : projectMaterials.length;
+  const emptyUnlockedCount = BRIEF_BACKFILL_KEYS.filter((key) => !briefLocks.includes(key) && !backfillValues[key].trim()).length;
+  const recommendAgent = referencedMaterialCount >= 1 && emptyUnlockedCount >= 3;
+  const mcpEndpoint = withCurrentHost(detail?.mcp_endpoint || DEFAULT_PROJECT_MCP_ENDPOINT);
+  const mcpEndpointFallback = !detail?.mcp_endpoint;
+  const projectMcpConfig = JSON.stringify({
+    mcpServers: {
+      'ontology-project': {
+        type: 'http',
+        url: mcpEndpoint,
+      },
+    },
+  }, null, 2);
+  const currentArtifact = (detail?.artifacts || []).find((art) => art.artifact_seq === currentSeq) || null;
+  const acceptGuide = approved
+    ? { lead: '到「发布」生成版本', chain: '发布前检查 → 生成 release' }
+    : !currentSeq
+      ? { lead: '把智能体交付的 zip 传上来', chain: '提交 → 自动检查 → 批准或退回' }
+      : (validation && validation.artifact_seq === currentSeq && !validation.ok)
+        ? { lead: '让智能体按修复清单改一版再交', chain: '复制修复清单 → 交给智能体 → 提交新包' }
+        : { lead: '确认能否接受这一份产物', chain: '看校验报告 → 通过 / 退回' };
+  const readyConditions = gatesResult?.ready_conditions || [];
+  const preReleaseConditions = readyConditions.filter((cond) => cond.key !== 'release_created');
+  const postReleaseConditions = readyConditions.filter((cond) => cond.key === 'release_created');
+  const releasePreReady = preReleaseConditions.length > 0 && preReleaseConditions.every((cond) => cond.ok);
+  const hasReviewFeedback = Boolean(detail?.review_feedback);
+  const latestReview = (detail?.reviews || [])[0];
+  const backendFeedback = detail?.review_feedback && ['return', 'reject'].includes(String(detail.review_feedback.decision || 'return'))
+    && (!latestReview || (
+      ['return', 'reject'].includes(latestReview.decision)
+      && Number(detail.review_feedback.artifact_seq) === Number(latestReview.artifact_seq)
+    ))
+    ? detail.review_feedback
+    : null;
+  const feedbackCard = lastFeedback || (backendFeedback ? {
+    artifact_seq: Number(backendFeedback.artifact_seq || latestReview?.artifact_seq || currentSeq || 0),
+    decision: String(backendFeedback.decision || latestReview?.decision || 'return'),
+    comment: String(backendFeedback.comment || latestReview?.comment || ''),
+    errors: (backendFeedback.errors || backendFeedback.validation?.errors || []) as string[],
+    fixes: (backendFeedback.fixes || backendFeedback.validation?.fixes || []) as string[],
+  } : null);
+  const feedbackCopyText = feedbackCard ? [
+    `产物 #${feedbackCard.artifact_seq} · 人工审核 · ${feedbackCard.decision === 'return' ? '退回修改' : '拒绝（终止项目）'}`,
+    `人工意见：${feedbackCard.comment || '（未填写意见）'}`,
+    ...(feedbackCard.errors.length > 0 ? [`契约校验 · 不通过：${feedbackCard.errors.join('；')}`] : []),
+    ...(feedbackCard.fixes.length > 0 ? [`修复建议：${feedbackCard.fixes.join('；')}`] : []),
+    '下一步：智能体可用 domain_project_reviews 读取完整审核记录，修改后用 domain_project_artifact_submit 重新提交，并调用 domain_project_validate 查看校验结果。',
+  ].join('\n') : '';
   const completedStages: Record<ProjectStageKey, boolean> = {
     materials: projectMaterials.length > 0,
     goal: briefGoal !== '',
     handoff: Boolean(taskPacket),
-    develop: Boolean(currentSeq),
+    develop: Boolean(taskPacket) && Boolean(currentSeq),
     accept: Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq),
     release: Boolean(detail?.activated_version),
     record: false,
@@ -1729,7 +1861,6 @@ function ProjectDrawer({
     return acc;
   }, {} as Record<ProjectStageKey, 'done' | 'doing' | 'todo' | 'na'>);
   const stageLead = STAGE_LEADS[activeStage][completedStages[activeStage] ? 'done' : 'todo'];
-  const activeTokenCount = (detail?.tokens || []).filter((token) => token.active).length;
   const taskPacketAt = (detail?.timeline || []).find((item) => item.action === 'project.planned')?.ts;
 
   const chooseStage = (next: ProjectStageKey) => {
@@ -1774,6 +1905,22 @@ function ProjectDrawer({
     { key: 'acceptance', title: 'acceptance', label: '完成标准（每行一条）', hint: '怎样算做完，一行一条。', value: acceptance, onChange: setAcceptance },
   ];
 
+  const manualFilesFor = (kind: string) => {
+    const files = manualFiles.filter((file) => file.kind === kind);
+    if (manualFilesError) return <p className="domain-error-text">{manualFilesError}</p>;
+    if (files.length === 0) return <p className="domain-muted">包内未找到该类判断材料。</p>;
+    return (
+      <div className="domain-manual-files">
+        {files.map((file) => (
+          <details key={file.name}>
+            <summary><code>{file.name}</code>{file.truncated ? '（已截断）' : ''}</summary>
+            <pre className="domain-code">{file.content}</pre>
+          </details>
+        ))}
+      </div>
+    );
+  };
+
   return (
     <div className="domain-drawer-backdrop" role="presentation">
       <aside
@@ -1801,6 +1948,92 @@ function ProjectDrawer({
         {notice && <div className="domains-banner" role="status">{notice}</div>}
         {copied && <div className="domains-banner" role="status">{copied}</div>}
         {detail && (
+          <details className="domain-access-settings">
+            <summary className="domain-access-summary">
+              <b>接入设置</b>
+              <span className="domain-muted">一次性设置，与阶段无关，做一次即可</span>
+            </summary>
+            <div className="domain-access-body">
+              <div className="domain-access-block">
+                <b>MCP 端点</b>
+                <p className="domain-muted">
+                  <code>{mcpEndpoint}</code>
+                  {mcpEndpointFallback && <span>（默认本机地址）</span>}
+                </p>
+              </div>
+              <div className="domain-access-block">
+                <div className="domain-card-head">
+                  <b>客户端配置 JSON</b>
+                  <div className="domain-card-actions">
+                    <button type="button" className="btn secondary" onClick={() => onCopy(projectMcpConfig)}>复制配置</button>
+                  </div>
+                </div>
+                <p className="domain-muted">首次使用时把这段加入智能体客户端的 MCP 配置，之后只需发送复制的指令。</p>
+                <pre className="domain-code domain-mcp-config">{projectMcpConfig}</pre>
+              </div>
+              <div className="domain-access-block">
+                <b>访问凭证（AGENT_TOKEN）</b>
+                <p className="domain-muted">令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。</p>
+                <div className="domains-actions">
+                  <label className="field">
+                    <span>有效期（秒）</span>
+                    <input type="number" min={60} value={tokenTtl} onChange={(e) => setTokenTtl(e.target.value)} aria-label="AGENT_TOKEN 有效期" />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy !== ''}
+                    onClick={() => {
+                      const seconds = Number(tokenTtl) || 86400;
+                      void run('签发 AGENT_TOKEN', async () => {
+                        const issued = await api.issueAgentToken(projectId, seconds);
+                        setIssuedToken(issued.token);
+                      });
+                    }}
+                  >
+                    签发 AGENT_TOKEN
+                  </button>
+                </div>
+                {issuedToken && (
+                  <div className="domain-token-once" role="status">
+                    <b>明文只显示一次，请立即保存：</b>
+                    <code>{issuedToken}</code>
+                    <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
+                  </div>
+                )}
+                {detail.tokens.length === 0 ? (
+                  <p className="domain-muted">尚未签发 token。</p>
+                ) : (
+                  <ul className="domain-token-list">
+                    {detail.tokens.map((token) => (
+                      <li key={token.token_id}>
+                        <code>{token.token_id}</code>
+                        <span>{token.agent_id || token.actor}</span>
+                        <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
+                        <span className="domain-muted">
+                          {token.agent_id ? `agent_id ${token.agent_id} · ` : ''}
+                          {token.role_group ? `角色组 ${token.role_group} · ` : ''}
+                          actor {token.actor} · 到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}
+                        </span>
+                        {token.active && (
+                          <button
+                            type="button"
+                            className="btn link"
+                            disabled={busy !== ''}
+                            onClick={() => void run('吊销 token', () => api.revokeAgentToken(token.token_id))}
+                          >
+                            吊销
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </details>
+        )}
+        {detail && (
           <div className="domain-project-layout">
             <nav className="domain-stage-nav" role="tablist" aria-label="项目阶段" aria-orientation="vertical">
               <div className="domain-stage-nav-label">项目阶段</div>
@@ -1817,11 +2050,15 @@ function ProjectDrawer({
                     aria-controls={activeStage === item.key ? `project-stage-panel-${item.key}` : undefined}
                     tabIndex={activeStage === item.key ? 0 : -1}
                     className={`domain-stage-tab${activeStage === item.key ? ' is-active' : ''}`}
+                    title={item.key === 'develop' && currentSeq && !taskPacket ? '这份产物是直接提交的，没有经过交接任务包' : undefined}
                     onClick={() => chooseStage(item.key)}
                     onKeyDown={(event) => handleStageKeyDown(event, index)}
                   >
                     <span className="domain-stage-idx">{item.index}</span>
                     <span className="domain-stage-name">{item.label}</span>
+                    {item.key === 'develop' && currentSeq && !taskPacket ? (
+                      <span className="domain-stage-tip" title="这份产物是直接提交的，没有经过交接任务包">未经过交接</span>
+                    ) : null}
                     <span className={`domain-stage-state is-${state}`}>{stateText}</span>
                   </button>
                 );
@@ -1835,10 +2072,12 @@ function ProjectDrawer({
               aria-labelledby={`project-stage-tab-${activeStage}`}
               ref={stageContentRef}
             >
-              <div className="domain-stage-lead">
-                <b>你现在可以做什么</b>
-                <span>{stageLead}</span>
-              </div>
+              {activeStage !== 'develop' && (
+                <div className="domain-stage-lead">
+                  <b>你现在可以做什么</b>
+                  <span>{stageLead}</span>
+                </div>
+              )}
 
               {activeStage === 'materials' && (
                 <>
@@ -2019,6 +2258,7 @@ function ProjectDrawer({
                   <div className="domain-backfill-summary" role="status">
                     7 项中 {backfillApplied.length} 项已回填，{backfillSkipped.length} 项已锁定跳过
                   </div>
+                  <p className="domain-muted">需要智能体补全时，请先在项目顶部「接入设置」签发或配置。</p>
 
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
@@ -2141,34 +2381,49 @@ function ProjectDrawer({
                         <div className="domain-card-head">
                           <b>交给智能体的补全要求</b>
                           <div className="domain-card-actions">
-                            <button type="button" className="btn secondary" onClick={() => onCopy(backfillBundle)}>复制交给智能体的内容</button>
+                            <button type="button" className="btn secondary" onClick={() => onCopy(backfillBundle)}>复制给智能体的内容</button>
                           </div>
                         </div>
-                        <div className="domain-backfill-block">
-                          <b>短指令</b>
-                          <pre className="domain-code">{backfillInstruction}</pre>
-                        </div>
-                        <div className="domain-backfill-block">
-                          <b>访问凭证（AGENT_TOKEN 明文）</b>
-                          {issuedToken ? (
-                            <div className="domain-token-once" role="status">
-                              <code>{issuedToken}</code>
-                              <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
-                            </div>
-                          ) : (
-                            <p className="domain-muted">
-                              尚未签发 AGENT_TOKEN，请到「交接」阶段用现有签发入口生成后回来查看。
-                              <button type="button" className="btn link" onClick={() => chooseStage('handoff')}>去交接阶段</button>
+                        <div className="domain-backfill-guide">
+                          <section className="domain-backfill-guide-section" data-guide="should">
+                            <b>要不要接</b>
+                            <p>
+                              {recommendAgent
+                                ? `已引用 ${referencedMaterialCount} 份资料，其中 ${emptyUnlockedCount} 项说明还没填。建议交给智能体逐条提炼并标出出处；你只需核对。`
+                                : '说明项不多或资料较少，自己填更快。随时可以回来改用智能体。'}
                             </p>
-                          )}
+                          </section>
+                          <section className="domain-backfill-guide-section" data-guide="how">
+                            <b>怎么接</b>
+                            <ol>
+                              <li>到抽屉顶部「接入设置」签发凭证并把 MCP 配置加入客户端，全项目一次；尚未配置时请先在项目顶部「接入设置」签发或配置。</li>
+                              <li>回本面板点「复制给智能体的内容」整段发给智能体客户端，已配置过从这步开始。</li>
+                              <li>写回后回本阶段核对来源。</li>
+                            </ol>
+                            <p className="domain-muted">没有可用的智能体，直接在下面 7 项里自己填，效果一样。</p>
+                          </section>
+                          <section className="domain-backfill-guide-section" data-guide="what">
+                            <b>接了做什么</b>
+                            <ul>
+                              <li>只读标记为「用于提炼」的资料并逐条给出处；</li>
+                              <li>只补未锁定 7 项，不改目标、包名与资料；</li>
+                              <li>写完本阶段显示回填来源，人手改过的标「人工确认」。</li>
+                            </ul>
+                          </section>
                         </div>
-                        <div className="domain-backfill-block">
-                          <b>MCP 端点与工具名</b>
-                          <p className="domain-muted">端点：<code>{PROJECT_MCP_ENDPOINT}</code></p>
-                          <ul className="domain-tool-chip-list">
-                            {PROJECT_MCP_TOOLS.map((toolName) => <li key={toolName}><code>{toolName}</code></li>)}
-                          </ul>
-                        </div>
+                        <details className="domain-backfill-details">
+                          <summary>展开短指令与工具名</summary>
+                          <div className="domain-backfill-block">
+                            <b>短指令</b>
+                            <pre className="domain-code">{backfillInstruction}</pre>
+                          </div>
+                          <div className="domain-backfill-block">
+                            <b>工具名</b>
+                            <ul className="domain-tool-chip-list">
+                              {PROJECT_MCP_TOOLS.map((toolName) => <li key={toolName}><code>{toolName}</code></li>)}
+                            </ul>
+                          </div>
+                        </details>
                       </div>
                     )}
                   </section>
@@ -2292,68 +2547,9 @@ function ProjectDrawer({
 
               {activeStage === 'handoff' && (
                 <>
-                  <section className="domain-detail-section">
-                    <div className="domain-card-head">
-                      <h4>访问凭证</h4>
-                      <span className="domain-audience domain-audience--agent">交给智能体</span>
-                    </div>
-                    <p className="domain-muted">令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。</p>
-                    <div className="domains-actions">
-                      <label className="field">
-                        <span>有效期（秒）</span>
-                        <input type="number" min={60} value={tokenTtl} onChange={(e) => setTokenTtl(e.target.value)} aria-label="AGENT_TOKEN 有效期" />
-                      </label>
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={busy !== ''}
-                        onClick={() => {
-                          const seconds = Number(tokenTtl) || 86400;
-                          void run('签发 AGENT_TOKEN', async () => {
-                            const issued = await api.issueAgentToken(projectId, seconds);
-                            setIssuedToken(issued.token);
-                          });
-                        }}
-                      >
-                        签发 AGENT_TOKEN
-                      </button>
-                    </div>
-                    {issuedToken && (
-                      <div className="domain-token-once" role="status">
-                        <b>明文只显示一次，请立即保存：</b>
-                        <code>{issuedToken}</code>
-                        <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
-                      </div>
-                    )}
-                    {detail.tokens.length === 0 ? (
-                      <p className="domain-muted">尚未签发 token。</p>
-                    ) : (
-                      <ul className="domain-token-list">
-                        {detail.tokens.map((token) => (
-                          <li key={token.token_id}>
-                            <code>{token.token_id}</code>
-                            <span>{token.agent_id || token.actor}</span>
-                            <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
-                            <span className="domain-muted">
-                              {token.agent_id ? `agent_id ${token.agent_id} · ` : ''}
-                              {token.role_group ? `角色组 ${token.role_group} · ` : ''}
-                              actor {token.actor} · 到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}
-                            </span>
-                            {token.active && (
-                              <button
-                                type="button"
-                                className="btn link"
-                                disabled={busy !== ''}
-                                onClick={() => void run('吊销 token', () => api.revokeAgentToken(token.token_id))}
-                              >
-                                吊销
-                              </button>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
+                  <div className="domain-stage-jump">
+                    <span className="domain-muted">客户端配置与访问凭证在抽屉顶部「接入设置」，已配过可跳过。</span>
+                  </div>
 
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
@@ -2366,6 +2562,14 @@ function ProjectDrawer({
                     <p className="domain-muted">
                       这份内容随任务包复制给外部智能体，你不用逐字读。动作链：复制开发提示 → 交给智能体 → 拿到 zip → 回来提交。
                     </p>
+                    {hasReviewFeedback && (
+                      <div className="domain-feedback-hint" role="status">
+                        <b>有上一轮反馈，重新生成后智能体可以读到</b>
+                        <span className="domain-muted">
+                          上一轮意见与机器修复项会写入下一轮任务包的「上一轮反馈」段；回灌只把结论变成文字，不自动改代码或重新提交。
+                        </span>
+                      </div>
+                    )}
                     {taskPacket ? (
                       <>
                         <details className="domain-task-packet-fold">
@@ -2381,71 +2585,97 @@ function ProjectDrawer({
                     ) : (
                       <p className="domain-empty-inline">尚未生成任务包：填写项目目标后点「生成任务包」。</p>
                     )}
+                    {(!taskPacket || hasReviewFeedback) && (
+                      <div className="domains-actions">
+                        <button
+                          type="button"
+                          className={`btn${taskPacket ? ' secondary' : ' primary'}`}
+                          disabled={busy !== ''}
+                          onClick={() => void run(
+                            hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包',
+                            () => api.planDomainProject(projectId, {
+                              dev_agent: devAgent.trim(),
+                              package_name: packageName.trim() || undefined,
+                            }),
+                          )}
+                        >
+                          {hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包'}
+                        </button>
+                      </div>
+                    )}
                   </section>
                 </>
               )}
 
               {activeStage === 'develop' && (
-                <>
-                  <div className="domain-waiting-card" role="status">
-                    {currentSeq ? (
-                      <>
-                        <b>已收到第 {currentSeq} 版产物</b>
-                        <p>产物已进入「验收」阶段，请到那里查看自动检查、校验报告并提交人工审核。</p>
-                      </>
-                    ) : (
-                      <>
-                        <b>正在等待智能体交付产物</b>
-                        <p>尚未收到产物。产物到达后会出现在「验收」阶段，届时需要你检查并提交审核。</p>
-                      </>
-                    )}
-                  </div>
-                  <section className="domain-detail-section">
-                    <div className="domain-card-head">
-                      <h4>交接清单</h4>
-                      <span className="domain-audience domain-audience--agent">交给智能体</span>
-                      <div className="domain-card-actions">
-                        <button type="button" className="btn secondary" onClick={() => chooseStage('handoff')}>返回交接内容</button>
+                <div className="domain-waiting-card domain-echo-card" role="status">
+                  {approved ? (
+                    <>
+                      <b>当前产物已批准</b>
+                      <span className="domain-echo-fact">
+                        第 {currentSeq} 版于 {currentArtifact?.submitted_at ? formatDate(currentArtifact.submitted_at) : '—'} 提交
+                      </span>
+                      <p>开发与验收已完成，可到「发布」生成版本。</p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn primary" onClick={() => chooseStage('release')}>去发布</button>
                       </div>
-                    </div>
-                    <div className="domain-handoff-grid">
-                      <div>
-                        <b>交给谁</b>
-                        <span>{detail.dev_agent || '未指定（开发智能体可留空）'}</span>
+                    </>
+                  ) : currentSeq && taskPacket ? (
+                    <>
+                      <b>已收到第 {currentSeq} 版产物</b>
+                      <span className="domain-echo-fact">
+                        第 {currentSeq} 版提交于 {currentArtifact?.submitted_at ? formatDate(currentArtifact.submitted_at) : '—'}
+                        {' '}· {currentArtifact?.submitted_by || '—'} · 来源 {artifactSourceLabel(currentArtifact?.source)}
+                      </span>
+                      <p>产物已进入「验收」，下一步看自动校验并做人工决定。</p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn primary" onClick={() => chooseStage('accept')}>去验收</button>
                       </div>
-                      <div>
-                        <b>何时交的</b>
-                        <span>{taskPacketAt ? `${formatDate(taskPacketAt)} 生成任务包` : '尚未生成任务包'}</span>
+                    </>
+                  ) : currentSeq && !taskPacket ? (
+                    <>
+                      <b>已收到第 {currentSeq} 版产物，但项目未生成任务包</b>
+                      <span className="domain-echo-fact">
+                        第 {currentSeq} 版提交于 {currentArtifact?.submitted_at ? formatDate(currentArtifact.submitted_at) : '—'}
+                        {' '}· {currentArtifact?.submitted_by || '—'} · 来源 {artifactSourceLabel(currentArtifact?.source)}
+                      </span>
+                      <p>这份产物是直接提交的，没有经过交接任务包，验收时没有任务包可对照。</p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn primary" onClick={() => chooseStage('accept')}>去验收查看</button>
+                        <button type="button" className="btn secondary" onClick={() => chooseStage('handoff')}>去交接生成任务包</button>
                       </div>
-                      <div>
-                        <b>等什么</b>
-                        <span>{currentSeq ? `第 ${currentSeq} 版产物已收到` : '一份领域包 zip 产物'}</span>
+                    </>
+                  ) : taskPacket ? (
+                    <>
+                      <b>正在等智能体交回产物</b>
+                      <span className="domain-echo-fact">
+                        任务包生成于 {taskPacketAt ? formatDate(taskPacketAt) : '—'} · 已等{waitedLabel(taskPacketAt)}
+                      </span>
+                      <p>智能体在外部开发，这里没有要填的；产物到达后会出现在「验收」。长时间没回音时，回「交接」检查访问凭证是否仍有效（客户端配置与凭证入口在顶部「接入设置」）。</p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn secondary" onClick={() => chooseStage('handoff')}>去交接查看</button>
                       </div>
-                    </div>
-                    <ul className="domain-handoff-list">
-                      <li>
-                        <span>任务包</span>
-                        <span className={`badge ${taskPacket ? 'domain-badge-ok' : ''}`}>{taskPacket ? '已生成' : '未生成'}</span>
-                        <button type="button" className="btn link" onClick={() => chooseStage('handoff')}>查看</button>
-                      </li>
-                      <li>
-                        <span>访问凭证</span>
-                        <span className="badge">{activeTokenCount > 0 ? `有效 ${activeTokenCount} 个` : '未签发（可选）'}</span>
-                      </li>
-                      <li>
-                        <span>产物</span>
-                        <span className={`badge ${currentSeq ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{currentSeq ? `已收到第 ${currentSeq} 版` : '未收到'}</span>
-                        <button type="button" className="btn link" onClick={() => chooseStage('accept')}>
-                          去验收阶段{currentSeq ? '查看' : '提交'}
-                        </button>
-                      </li>
-                    </ul>
-                  </section>
-                </>
+                    </>
+                  ) : (
+                    <>
+                      <b>还没生成任务包</b>
+                      <span className="domain-echo-fact">—</span>
+                      <p>智能体还没有拿到任务包和项目令牌，这里暂时没有可等的东西。</p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn primary" onClick={() => chooseStage('handoff')}>去交接生成任务包</button>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
 
               {activeStage === 'accept' && (
                 <>
+                  <div className="domain-accept-guide" role="status">
+                    <b>{acceptGuide.lead}</b>
+                    <span>{acceptGuide.chain}</span>
+                  </div>
+
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
                       <h4>产物与自动检查</h4>
@@ -2484,18 +2714,27 @@ function ProjectDrawer({
                         自动检查（能否安装）
                       </button>
                     </div>
+                    <p className="domain-muted">每次提交生成新编号，只审最新一份；新提交会清掉上一份的批准，旧包只留档。</p>
                     {detail.artifacts.length === 0 ? (
                       <p className="domain-muted">暂无产物。</p>
                     ) : (
                       <ul className="domain-artifact-list">
-                        {detail.artifacts.map((art: DomainArtifact) => (
-                          <li key={art.artifact_seq}>
-                            <b>#{art.artifact_seq}</b>
-                            <span>{art.filename}</span>
-                            <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>
-                            <span className="domain-muted">{art.submitted_by} · {formatDate(art.submitted_at)}</span>
-                          </li>
-                        ))}
+                        {detail.artifacts.map((art: DomainArtifact) => {
+                          const isCurrent = art.artifact_seq === currentSeq;
+                          const statusText = isCurrent ? (approved ? '已批准' : '当前待审') : '历史留档';
+                          return (
+                            <li key={art.artifact_seq} className={isCurrent ? 'is-current' : 'is-history'}>
+                              <b>#{art.artifact_seq}</b>
+                              <span>{art.filename}</span>
+                              <span className={`badge${isCurrent && approved ? ' domain-badge-ok' : ''}`}>{statusText}</span>
+                              {isCurrent && <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>}
+                              <span className="domain-muted">
+                                {art.submitted_by} · {formatDate(art.submitted_at)}
+                                {isCurrent && art.source ? ` · 来源 ${artifactSourceLabel(art.source)}` : ''}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                     {validation && (
@@ -2526,61 +2765,99 @@ function ProjectDrawer({
                     )}
                   </section>
 
-                  <section className="domain-detail-section domain-gates-section">
-                    <div className="domain-card-head">
-                      <h4>交付前检查</h4>
-                      <span className="domain-audience domain-audience--result">你来处理结果</span>
-                    </div>
-                    <p className="domain-muted">
-                      检查能否进入发布：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流六件事。
-                      机器能判的自动判，需要人判断的标「待人工确认」。
-                    </p>
-                    <div className="domains-actions">
-                      <button type="button" className="btn secondary" disabled={busy !== '' || !detail.current_artifact_seq} onClick={() => void loadGates()}>
-                        运行交付前检查（只读）
-                      </button>
-                    </div>
-                    {gatesResult && (
-                      <>
-                        <p>
-                          <span className={`badge ${gatesResult.ready ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
-                            能否进入发布：{gatesResult.ready ? '是' : '否'}
-                          </span>
-                          {' '}自动通过 {gatesResult.summary.pass} · 不通过 {gatesResult.summary.fail} · 待人工确认 {gatesResult.summary.manual}
-                        </p>
-                        <ul className="domain-check-list">
-                          {gatesResult.tasks.map((task) => (
-                            <li key={task.task} className={task.result === 'pass' ? 'is-ok' : task.result === 'fail' ? 'is-bad' : ''}>
-                              <b>{task.task} · {task.result}</b>
-                              {task.gate ? <span>：{task.gate}</span> : null}
-                              {task.evidence ? <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(task.evidence, null, 2)}</pre></details> : null}
-                            </li>
-                          ))}
-                        </ul>
-                        <ul className="domain-check-list">
-                          {gatesResult.ready_conditions.map((cond) => (
-                            <li key={cond.key} className={cond.ok ? 'is-ok' : 'is-bad'}>
-                              <b>{cond.ok ? '✓' : '✗'} {cond.label}</b>
-                              <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(cond.evidence, null, 2)}</pre></details>
-                            </li>
-                          ))}
-                        </ul>
-                      </>
-                    )}
-                  </section>
+                  {currentSeq && (
+                    <section className="domain-detail-section domain-gates-section">
+                      <div className="domain-card-head">
+                        <h4>审核依据</h4>
+                        <span className="domain-audience domain-audience--result">你来处理结果</span>
+                      </div>
+                      <p className="domain-muted">
+                        这几项供你决定通过、退回或拒绝；不是发布结论。领域选型、结构设计、本体构建、推理验证、安装接入、总结回流六件事；机器能判的自动判，需要人判断的标「待人工确认」。
+                      </p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn secondary" disabled={busy !== '' || !currentSeq} onClick={() => void loadGates('审核依据')}>
+                          运行审核依据（只读）
+                        </button>
+                      </div>
+                      {gatesResult && (
+                        <>
+                          <p>
+                            {' '}自动通过 {gatesResult.summary.pass} · 不通过 {gatesResult.summary.fail} · 待人工确认 {gatesResult.summary.manual}
+                          </p>
+                          <ul className="domain-check-list">
+                            {gatesResult.tasks.map((task) => {
+                              const manual = ['T1', 'T4', 'T6'].includes(task.task);
+                              const points = task.task === 'T1'
+                                ? '概念边界、可推理规则密度、业务锚点，是否与示例领域同构'
+                                : task.task === 'T4'
+                                  ? '只对 human_review 条目裁定；可判项先看真实回归输出'
+                                  : '与示例领域的结构对照、偏差记录是否完整';
+                              const where = task.task === 'T1'
+                                ? '包内《领域规格书》：类清单 / 关系清单 / 拟验证规则 / 明确不建范围'
+                                : task.task === 'T4'
+                                  ? '包内题集与 checks.json 的正例 / 反例 / 边界例，含规则 ID 与预期结果'
+                                  : '包内结构对照表与偏差说明';
+                              return (
+                                <li key={task.task} className={task.result === 'pass' ? 'is-ok' : task.result === 'fail' ? 'is-bad' : ''}>
+                                  <b>{task.task} · {task.result}</b>
+                                  {task.gate ? <span>：{task.gate}</span> : null}
+                                  {manual ? (
+                                    <details className="domain-manual-detail">
+                                      <summary>判断材料</summary>
+                                      <div className="domain-manual-block">
+                                        <b>判断要点</b>
+                                        <p>{points}</p>
+                                      </div>
+                                      <div className="domain-manual-block">
+                                        <b>去哪看</b>
+                                        <p>{where}</p>
+                                      </div>
+                                      {task.task === 'T1' && manualFilesFor('spec')}
+                                      {task.task === 'T4' && (
+                                        <>
+                                          {manualFilesFor('cases')}
+                                          {manualFilesFor('checks')}
+                                          <div className="domain-manual-block">
+                                            <b>待裁定条目</b>
+                                            {t4HumanReviewRows(task.evidence).length === 0 ? (
+                                              <p className="domain-muted">当前没有待人工裁定条目。</p>
+                                            ) : (
+                                              <ul className="domain-t4-human">
+                                                {t4HumanReviewRows(task.evidence).map((row) => (
+                                                  <li key={row.id}><code>{row.id}</code> · 规则 {row.rule} · {row.reason}</li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </div>
+                                        </>
+                                      )}
+                                      {task.task === 'T6' && manualFilesFor('structure')}
+                                    </details>
+                                  ) : task.evidence ? (
+                                    <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(task.evidence, null, 2)}</pre></details>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </>
+                      )}
+                    </section>
+                  )}
 
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
-                      <h4>人工审核</h4>
+                      <h4>人工决定</h4>
                       <span className="domain-audience domain-audience--result">你来处理结果</span>
                     </div>
-                    <p className="domain-muted">只能审当前 artifact_seq；approve 要求校验 status=installable。</p>
+                    <p className="domain-muted">只能审当前 artifact_seq；人工审核通过要求校验 status=installable。</p>
                     <label className="field">
                       <span>审核意见</span>
-                      <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见会进入下一轮要求" />
+                      <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="退回时填写：告诉智能体要改什么。通过时填写只作记录。" />
                     </label>
-                    <div className="domain-evidence-builder">
-                      <b>资料证据（kind=material）</b>
+                    <p className="domain-muted">退回/拒绝时写入下一轮任务包；通过时只留审计记录。</p>
+                    <details className="domain-evidence-builder">
+                      <summary>补充证据（可选，用于说明判断依据）</summary>
                       {projectMaterials.length === 0 ? (
                         <p className="domain-muted">项目尚无资料；先到「资料」阶段上传或从当前领域引用后再添加证据。</p>
                       ) : (
@@ -2632,7 +2909,7 @@ function ProjectDrawer({
                         策略：require_citations={String(Boolean(policyObj.require_citations))}
                         {' '}· allow_supplement={String(policyObj.allow_supplement !== false)}
                       </p>
-                    </div>
+                    </details>
                     <div className="domains-actions">
                       {(['approve', 'return', 'reject'] as const).map((decision) => (
                         <button
@@ -2648,15 +2925,26 @@ function ProjectDrawer({
                             evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
                           }).then((res) => {
                             setReviewEvidence([]);
+                            if (decision === 'return' || decision === 'reject') {
+                              setLastFeedback({
+                                artifact_seq: Number(res.artifact_seq ?? currentSeq ?? 0),
+                                decision,
+                                comment: res.comment ?? comment,
+                                errors: validation?.artifact_seq === Number(currentSeq) ? (validation.errors || []) : [],
+                                fixes: validation?.artifact_seq === Number(currentSeq) ? (validation.fixes || []) : [],
+                              });
+                            } else {
+                              setLastFeedback(null);
+                            }
                             return res;
                           }))}
                         >
-                          {decision === 'approve' ? '批准 approve' : decision === 'return' ? '退回 return' : '拒绝 reject'}
+                          {decision === 'approve' ? '通过并进入发布' : decision === 'return' ? '退回修改' : '拒绝（终止项目）'}
                         </button>
                       ))}
                     </div>
                     {detail.reviews.length === 0 ? (
-                      <p className="domain-muted">暂无审核记录。</p>
+                      <p className="domain-muted">暂无人工审核记录。</p>
                     ) : (
                       <ul className="domain-review-list">
                         {detail.reviews.map((review) => (
@@ -2683,11 +2971,91 @@ function ProjectDrawer({
                       </ul>
                     )}
                   </section>
+
+                  {feedbackCard && (
+                    <div className="domain-feedback-card" role="status">
+                      <b>反馈已生成</b>
+                      <p className="domain-muted">
+                        产物 #{feedbackCard.artifact_seq} · 人工决定：{feedbackCard.decision === 'return' ? '退回修改' : '拒绝（终止项目）'}。
+                        这份反馈会进入下一轮任务包，也可以直接复制给智能体。
+                      </p>
+                      <div className="domains-actions">
+                        <button type="button" className="btn secondary" onClick={() => onCopy(feedbackCopyText)}>复制反馈给智能体</button>
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
               {activeStage === 'release' && (
                 <>
+                  <section className="domain-detail-section domain-release-precheck">
+                    <div className="domain-card-head">
+                      <h4>发布前检查</h4>
+                      <span className="domain-audience domain-audience--result">你来处理结果</span>
+                    </div>
+                    <p className="domain-muted">生成版本前最后一次确认，只读。</p>
+                    <div className="domains-actions">
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        disabled={busy !== '' || !currentSeq}
+                        onClick={() => void loadGates('发布前检查')}
+                      >
+                        运行发布前检查（只读）
+                      </button>
+                    </div>
+                    {gatesResult && (
+                      <>
+                        <div className="domain-release-checks">
+                          <div className="domain-release-check-group">
+                            <b>发布前</b>
+                            <p>
+                              <span className={`badge ${releasePreReady ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
+                                发布前就绪：{releasePreReady ? '是' : '否'}
+                              </span>
+                            </p>
+                            <ul className="domain-check-list">
+                              {preReleaseConditions.map((cond, index) => {
+                                const label = cond.key === 'contract_validation' ? '契约校验 installable'
+                                  : cond.key === 'materials_snapshot' ? '资料快照一致'
+                                    : cond.key === 'artifact_approved' ? '当前产物已批准'
+                                      : cond.key === 'gates' ? '六任务无 fail'
+                                        : cond.label;
+                                const isLast = index === preReleaseConditions.length - 1;
+                                return (
+                                  <li key={cond.key} className={cond.ok ? 'is-ok' : 'is-bad'}>
+                                    <b>{cond.ok ? '通过' : '不通过'} · {label}</b>
+                                    {cond.key === 'gates' && (
+                                      <span className="domain-muted">
+                                        回指验收阶段「审核依据」；
+                                        <button type="button" className="btn link" onClick={() => chooseStage('accept')}>查看审核依据</button>
+                                      </span>
+                                    )}
+                                    {isLast && cond.key !== 'gates' && <span className="domain-muted">以上为发布前全部机器可判条件。</span>}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                          {postReleaseConditions.length > 0 && (
+                            <div className="domain-release-check-group">
+                              <b>发布后</b>
+                              <ul className="domain-check-list">
+                                {postReleaseConditions.map((cond) => (
+                                  <li key={cond.key} className="domain-muted">
+                                    <b>{cond.key === 'release_created' ? '已创建 release' : cond.label}</b>
+                                    <span>：{cond.ok ? '通过' : '生成版本后自动成立'}（不计入发布前结论）</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </section>
+
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
                       <h4>发布版本与版本生命周期</h4>

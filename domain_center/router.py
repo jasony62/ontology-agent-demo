@@ -223,11 +223,21 @@ def create_project_from_imported(workspace_id: str, request: Request):
     return store.from_imported(workspace_id, actor=principal.actor)
 
 
+def _project_mcp_endpoint() -> str:
+    """#712：项目详情里的 MCP 端点，端口取运行态配置（与 _cowork_mcp_config 同源）。"""
+    port = 9000
+    try:
+        port = int(_main().DOMAINS.settings.server_port("mcp_port", 9000))
+    except Exception:  # noqa: BLE001 —— 装配异常不阻断项目详情
+        port = 9000
+    return f"http://127.0.0.1:{port}/mcp/project"
+
+
 @router.get("/api/domain-projects/{project_id}", tags=["领域包中心"], summary="项目详情")
 def domain_project_detail(project_id: str, request: Request):
     principal = require_principal(request)
     require_project_scope(principal, project_id)
-    return store.get_project(project_id)
+    return {**store.get_project(project_id), "mcp_endpoint": _project_mcp_endpoint()}
 
 
 @router.patch("/api/domain-projects/{project_id}", tags=["领域包中心"], summary="更新项目 brief / 名称")
@@ -272,6 +282,20 @@ def list_project_artifacts(project_id: str, request: Request):
     principal = require_principal(request)
     require_project_scope(principal, project_id)
     return {"artifacts": store.list_artifacts(project_id)}
+
+
+@router.get("/api/domain-projects/{project_id}/artifact-files", tags=["领域包中心"], summary="读取待审产物包内白名单判断材料（只读）")
+def read_project_artifact_files(
+    project_id: str,
+    request: Request,
+    artifact_seq: int | None = Query(None, description="产物编号；缺省取当前待审产物"),
+    kind: str = Query("", description="判断材料类型：spec / cases / checks / structure；留空返回全部白名单文件"),
+    name: str = Query("", description="可选：只读取指定白名单文件的包内相对路径"),
+    path: str = Query("", description="name 的兼容别名：指定白名单文件的包内相对路径"),
+):
+    principal = require_principal(request)
+    require_project_scope(principal, project_id)
+    return store.read_artifact_files(project_id, artifact_seq=artifact_seq, kind=kind, name=name or path)
 
 
 @router.post("/api/domain-projects/{project_id}/artifacts", tags=["领域包中心"], summary="提交产物 zip")

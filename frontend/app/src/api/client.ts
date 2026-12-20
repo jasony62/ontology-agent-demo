@@ -504,6 +504,20 @@ export interface DomainProjectDetail extends DomainProjectSummary {
   brief_locks?: string[];
   brief_sources?: Record<string, { kind?: string; material_ids?: string[]; actor?: string; at?: string }>;
   brief_backfill?: { applied?: string[]; skipped?: string[]; at?: string; actor?: string } | null;
+  /** #712：运行态配置的 MCP 端点（主机由前端按当前访问地址替换） */
+  mcp_endpoint?: string;
+  /** #713：上一轮退回 / 拒绝的反馈，用于回灌任务包与交接提示 */
+  review_feedback?: {
+    artifact_seq?: number;
+    decision?: string;
+    comment?: string;
+    reviewed_by?: string;
+    reviewed_at?: string;
+    errors?: string[];
+    fixes?: string[];
+    validation?: { status?: string | null; ok?: boolean | null; errors?: string[]; fixes?: string[] };
+    [key: string]: unknown;
+  } | null;
   task_packet: Record<string, unknown> | null;
   source_ref?: Record<string, unknown>;
   artifacts: DomainArtifact[];
@@ -3330,6 +3344,21 @@ export const api = {
       ready_conditions: Array<{ key: string; label: string; ok: boolean; evidence: unknown }>;
       note?: string;
     }>(`/api/domain-projects/${encodeURIComponent(id)}/gates`),
+  /** #713：待审产物包内白名单判断材料（只读；不解包执行、不改运行态） */
+  projectArtifactFiles: (id: string, params?: { artifact_seq?: number; kind?: string; name?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.artifact_seq != null) query.set('artifact_seq', String(params.artifact_seq));
+    if (params?.kind) query.set('kind', params.kind);
+    if (params?.name) query.set('name', params.name);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<{
+      project_id: string;
+      artifact_seq: number;
+      files: Array<{ kind: string; label: string; name: string; size: number; truncated?: boolean; content: string }>;
+      by_kind?: Record<string, Array<{ kind: string; label: string; name: string; size: number; truncated?: boolean; content: string }>>;
+      count: number;
+    }>(`/api/domain-projects/${encodeURIComponent(id)}/artifact-files${suffix}`);
+  },
   /** #691：团队设置（GET 只读；PATCH/POST 受控变更，仅 ADMIN_TOKEN） */
   projectTeam: (id: string) =>
     request<TeamView>(`/api/domain-projects/${encodeURIComponent(id)}/team`),

@@ -18,7 +18,7 @@
 | 当前领域使用视角（六问 + 示例题试跑） | `http://127.0.0.1:8000`（页头「当前领域」） | [03 前端与 MCP](03-前端与MCP.md) |
 | 语义抽取与原料评分（资料 → 待审原料 → 建议；五维评分与三级标签仅预填分流） | 页头「资料 → 原料审核」/ `ontologyctl extraction *` / MCP `ontology_extract` / `extraction_save` | [03 前端与 MCP](03-前端与MCP.md) / [附录 C](附录-速查表.md) |
 | 资料管理（领域包 `materials/` 资产：双轨转换 / 检索 / 台账） | 页头「资料」/ `ontologyctl materials *` / MCP `materials_list` / `materials_read` / `materials_search` | [03 前端与 MCP](03-前端与MCP.md) / [附录 C](附录-速查表.md) |
-| MCP Server（智能体接入） | `http://127.0.0.1:9000/mcp/ontology` / `/mcp/cq` | [03 前端与 MCP](03-前端与MCP.md) |
+| MCP Server（智能体接入） | `http://127.0.0.1:9000/mcp/ontology` / `/mcp/cq` / `/mcp/project` | [03 前端与 MCP](03-前端与MCP.md) |
 | 管线质量门禁（G1–G4 过闸） | MCP `pipeline_gate` | [03 前端与 MCP](03-前端与MCP.md) / [06 二次开发](06-二次开发指南.md) |
 | Agent 调用护栏（预算/循环/缓存/审计） | MCP `guard_status` + `guard_config.json` | [03 前端与 MCP](03-前端与MCP.md) / [04 运维](04-运维与本体管理.md) |
 | CQ 集管理与出题质检（LLM 出题闭环） | 页头「CQ 集」/ MCP `/mcp/cq`：`cq_author` / `cq_to_schema` / `cq_regression` | [09 CQ 集管理](09-CQ集管理.md) / [03 前端与 MCP](03-前端与MCP.md) |
@@ -38,7 +38,7 @@
 │   领域推理 R1–R4 · 通用查询 · 本体管理 · 托管前端图谱工作台    │
 ├─────────────────────────────────────────────────────────┤
 │  mcp  :9000   MCP Server（streamable-http / stdio）       │
-│   面向智能体：/mcp/ontology（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）+ /mcp/cq（CQ 18） │
+│   面向智能体：/mcp/ontology（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1）+ /mcp/cq（CQ 18）+ /mcp/project（项目管理 12） │
 │   调用护栏、CQ 出题质检；可经豆包连接器一行配置接入             │
 └─────────────────────────────────────────────────────────┘
 ```

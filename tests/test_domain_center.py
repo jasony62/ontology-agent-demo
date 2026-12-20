@@ -463,7 +463,7 @@ def test_mcp_four_tools_bound_to_project(isolated_api, monkeypatch):
     # 没有 install / delete 工具名
     source = (ROOT / "mcp" / "domain_project_tools.py").read_text(encoding="utf-8")
     assert 'name="domain_install"' not in source and 'name="domain_delete"' not in source
-    assert source.count('@server.tool(') == 4
+    assert source.count('@server.tool(') == 12
 
 
 def test_external_linked_source_snapshot_convert_and_safety(isolated_api, tmp_path, monkeypatch):

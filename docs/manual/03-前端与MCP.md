@@ -82,15 +82,16 @@ docker compose up -d mcp
 ### 接入豆包（连接器）
 
 1. 豆包电脑版 → 侧边栏「技能 / 连接器」→ 右上角「添加」→「新建自定义连接器」；
-2. 传输类型选 **HTTP**，MCP 服务器 URL 填 `http://127.0.0.1:9000/mcp/ontology`（本体推理）或 `http://127.0.0.1:9000/mcp/cq`（CQ 集管理）；旧地址 `/mcp` 仍指向本体推理；
+2. 传输类型选 **HTTP**，MCP 服务器 URL 填 `http://127.0.0.1:9000/mcp/ontology`（本体推理）或 `http://127.0.0.1:9000/mcp/cq`（CQ 集管理）或 `http://127.0.0.1:9000/mcp/project`（建域项目管理，调用时传项目级 `AGENT_TOKEN`）；旧地址 `/mcp` 仍指向本体推理；
 3. 保存后即可在对话中直接调用本体推理工具。
 
-### 工具清单（同进程双端点）
+### 工具清单（同进程三端点）
 
 | 端点 | 工具数 | 组成 |
 |---|---|---|
 | `/mcp/ontology` | 40（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；导入本体时为 30（无领域包，保留通用 + 建议 + 资料 + 抽取 + 能力卡） |
 | `/mcp/cq` | 18 | CQ 集管理 / 训练决策 / 现场 / 时间线 / 定位 / 质检 / 出题 / TBox 校验 / 回归 / 审计（不依赖领域包） |
+| `/mcp/project` | 12（项目管理 12） | 项目协作 4 + 只读 7 + authoring 契约 1；全部按项目级 `AGENT_TOKEN` 鉴权，不提供 install / delete；`/mcp/ontology` 不再挂这些工具（#702） |
 | `/mcp` | 同 `/mcp/ontology` | 旧路径别名，兼容既有客户端 |
 
 **通用工具**（`mcp/mcp_server.py`，与本体无关，任意 `.owl` 可用）：
@@ -190,6 +191,25 @@ docker compose up -d mcp
 | `cq_iteration_write(business_translation, ..., actor?, round_id?)` | 迭代档案 + 业务话翻译 / 闸门快照 / TTL，连带记 `iteration_*` 事件；`round_id` 同时写进档案与事件（#446） |
 
 `ontology_id` 缺省取当前本体身份（预置领域名 / 导入工作区 uuid，与 REST 一致）；显式覆盖只接受当前身份或已存在工作区。`actor` 是调用方自报的角色（如 `guanjia` / `chutiguan` / `lianluoguan`），只校验格式、不做白名单，不传回落 `mcp`；MCP 语义类固定为 `agent`，不开放 `actor_type`。CQ 字段规格、题型 / 状态 / 判分枚举与旧格式迁移见 [09 CQ 集管理](09-CQ集管理.md)。
+
+**项目管理工具**（`/mcp/project`，全部需项目级 `AGENT_TOKEN`；`token` 参数或环境变量 `ONTOLOGY_AGENT_TOKEN` / `AGENT_TOKEN`，不能跨项目，不接受 ADMIN_TOKEN 代执行；错误统一 `{ok: false, error: {code, message}}`，返回脱敏宿主路径；stdio 单通道下与 CQ 工具一并注册进本体 server）：
+
+| 工具 | 说明 |
+|---|---|
+| `domain_project_context(token?)` | 取绑定项目上下文（brief / 任务包 / 契约摘要）；只读 |
+| `domain_project_artifact_submit(package_base64, idempotency_key, filename?, token?, evidence_json?)` | 提交领域包产物 zip（必须带幂等键；重复键返回同一 artifact）；不安装 / 发布 |
+| `domain_project_validate(artifact_seq?, token?)` | 对绑定项目当前 / 指定产物跑契约校验，返回 installable / fix 与 fixes |
+| `domain_project_status(token?)` | 查看绑定项目当前阶段、产物、校验、审核、release 与最近时间线；只读 |
+| `domain_project_materials(token?)` | 列出绑定项目资料快照清单（与 `GET /api/domain-projects/{id}/materials` 同源，返回 `material_id`） |
+| `domain_project_material_read(material_id, format?, token?)` | 读取绑定项目资料正文（与 `GET .../materials/{id}/content` 同源；`format=raw` 取原件） |
+| `domain_project_validation(artifact_seq?, token?)` | 读取当前 / 指定 artifact_seq 的校验报告（与 `GET .../validation` 同源，不重新触发校验） |
+| `domain_project_reviews(token?)` | 读取人工审核意见（与 `GET .../reviews` 同源） |
+| `domain_project_timeline(token?)` | 读取完整项目时间线（与 `GET .../timeline` 同源；不受 context 前 20 条限制） |
+| `domain_project_releases(token?)` | 读取 release 列表与内容身份（与 `GET .../releases` 同源） |
+| `domain_project_team(token?)` | 读取团队视图与角色绑定（与 `GET .../team` 同源，AGENT 只读口径） |
+| `domain_authoring_contract(token?)` | 合并返回开发契约 / 最小模板 / 兼容矩阵（与 `/api/authoring/contract`、`templates`、`compat` 三读面同源；不绑定项目、需有效 AGENT_TOKEN；无写工具） |
+
+> 创建项目、签发 token、人工审核、发布 / 安装 / 激活 / 删除等领域包中心写动作仍由人在界面完成，`AGENT_TOKEN` 一律 403 并写 `auth.denied` 审计；`/mcp/project` 不提供 `domain_install` / `domain_delete`。
 
 **受控语义接口**：配置领域包 `access_policy.json` 语义白名单后，MCP 只暴露允许的类/谓词（含子类继承），白名单外查询被拒并返回诚实提示；策略激活时 `query_sparql` 禁用。
 

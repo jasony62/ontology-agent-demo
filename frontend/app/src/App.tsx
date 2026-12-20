@@ -15,6 +15,7 @@ import CqPage from './components/CqPage';
 import MaterialsPage from './components/MaterialsPage';
 import OverviewPage from './components/OverviewPage';
 import AgentsPage from './components/AgentsPage';
+import AgentIdentitiesPage from './components/AgentIdentitiesPage';
 import DomainsPage from './components/DomainsPage';
 import OverflowMenu from './components/OverflowMenu';
 import NewContentBanner from './components/NewContentBanner';
@@ -485,12 +486,12 @@ export default function App() {
   const accessSubtitle = route.name === 'access-roster'
     ? '谁在用'
     : route.name === 'access-roles'
-      ? '七席怎么分工'
+      ? '有哪些外部智能体、各自在哪个岗位'
       : route.name === 'access-mcp'
         ? (
           <span className="access-subtitle-mcp">
             把当前领域接进你的 MCP 客户端
-            <HelpTip text="完整 MCP 配置文本全站只在这里渲染一份；其他页面只保留指针与复制入口。" />
+            <HelpTip text="当前领域的完整 MCP 配置只在本页渲染一份；项目开发通道（/mcp/project）按项目配置，配置与 AGENT_TOKEN 在领域中心对应项目的交接里。" />
           </span>
         )
         : '接入';
@@ -654,13 +655,7 @@ export default function App() {
         <AgentsPage key={`roster-${domainEpoch}-${domainInfo?.current ?? ''}`} mode="roster" embedded />
       )}
       {route.name === 'access-roles' && (
-        <AgentsPage
-          key={`roles-${domainEpoch}-${domainInfo?.current ?? ''}`}
-          mode="roles"
-          embedded
-          roleFilter={route.params.get('role') || ''}
-          onNavigateRole={(code) => navigate(routeHash('/access/roles', { role: code || null }))}
-        />
+        <AgentIdentitiesPage key={`identities-${domainEpoch}-${domainInfo?.current ?? ''}`} />
       )}
       {route.name === 'access-mcp' && (
         <McpConfigPanel

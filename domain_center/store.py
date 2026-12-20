@@ -82,6 +82,12 @@ _MAX_UNCOMPRESSED = 150 * 1024 * 1024
 _IGNORE_SNAPSHOT = shutil.ignore_patterns(
     "__pycache__", "*.pyc", "*.pyo", ".git", ".DS_Store", "*.egg-info", "node_modules",
 )
+# #727：包内容来源维度（与项目来源登记 origin / origin_kind 分开，不得混用）。
+CONTENT_ORIGIN_LABELS = {
+    "agent_dev": "外部智能体开发",
+    "training_export": "训练成果固化",
+}
+_CONTENT_ORIGIN_KEYS = frozenset(CONTENT_ORIGIN_LABELS)
 
 
 class StoreError(Exception):
@@ -96,6 +102,23 @@ class StoreError(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _normalize_content_origin(value: Any, *, strict: bool = True) -> str:
+    origin = str(value if value is not None else "agent_dev").strip() or "agent_dev"
+    if origin in _CONTENT_ORIGIN_KEYS:
+        return origin
+    if strict:
+        raise StoreError(
+            400,
+            f"content_origin 不合法：{value!r}（可选：{' / '.join(sorted(_CONTENT_ORIGIN_KEYS))}）",
+            code="INVALID_CONTENT_ORIGIN",
+        )
+    return "agent_dev"
+
+
+def _artifact_content_origin(manifest: dict) -> str:
+    return _normalize_content_origin(manifest.get("content_origin"), strict=False)
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -812,6 +835,186 @@ def list_projects(*, include_archived: bool = True) -> list[dict]:
     return out
 
 
+def project_development_snapshot() -> dict:
+    """#725：名册 / 岗位页 / MCP 配置页共用的项目开发只读聚合。
+
+    只读 project.json、teams/<active_team_id>.json、artifacts/、timeline.jsonl；
+    不调用 ensure_team / team_view，不补建团队文件，不读写任何文件内容。
+    任何读取异常整体降级为 unavailable=true，名册其余部分不受影响。
+    """
+    from domain_center import team as team_mod
+
+    degraded = {
+        "unavailable": True,
+        "role_labels": {},
+        "projects": 0,
+        "active": 0,
+        "agents": 0,
+        "submissions": 0,
+        "recent_at": None,
+        "items": [],
+    }
+    try:
+        role_labels = dict(team_mod.ROLE_LABELS)
+        template_labels = dict(team_mod.TEMPLATE_LABELS)
+        root = projects_root()
+        items: list[dict] = []
+        total_projects = 0
+        active_count = 0
+        total_agents = 0
+        total_submissions = 0
+        all_activities: list[str] = []
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir() or not (entry / "project.json").is_file():
+                continue
+            project = _read_json(entry / "project.json", None)
+            if not isinstance(project, dict) or project.get("archived"):
+                continue
+            total_projects += 1
+            pid = str(project.get("id") or entry.name)
+            status = str(project.get("status") or "draft")
+            is_active = status not in {"installed", "active"}
+            if is_active:
+                active_count += 1
+            team_file = None
+            team_id = str(project.get("active_team_id") or "")
+            if team_id:
+                candidate = entry / "teams" / f"{team_id}.json"
+                if candidate.is_file():
+                    loaded = _read_json(candidate, None)
+                    if isinstance(loaded, dict):
+                        team_file = loaded
+            team = team_file or {}
+            roles_raw = team.get("roles") if isinstance(team.get("roles"), list) else []
+            roles: list[str] = []
+            agent_roles: dict[str, list[str]] = {}
+            agent_order: list[str] = []
+            agent_ids: set[str] = set()
+            for role in roles_raw:
+                if not isinstance(role, dict):
+                    continue
+                role_key = str(role.get("role") or role.get("key") or "").strip()
+                if role_key and role_key not in roles:
+                    roles.append(role_key)
+                aid = str(role.get("agent_id") or "").strip()
+                if not aid:
+                    continue
+                agent_ids.add(aid)
+                if aid not in agent_roles:
+                    agent_roles[aid] = []
+                    agent_order.append(aid)
+                if role_key and role_key not in agent_roles[aid]:
+                    agent_roles[aid].append(role_key)
+            team_agents = [
+                {"agent_id": aid, "roles": agent_roles[aid]} for aid in agent_order
+            ]
+            agents_count = len(team_agents)
+            roles_merged = bool(roles) and len(agent_ids) == 1
+            tokens = team.get("tokens") if isinstance(team.get("tokens"), list) else []
+            tokens_issued = len(tokens)
+
+            artifacts: list[tuple[str, int, dict]] = []
+            artifacts_dir = entry / "artifacts"
+            if artifacts_dir.is_dir():
+                for sub in artifacts_dir.iterdir():
+                    if not sub.is_dir() or not sub.name.isdigit():
+                        continue
+                    manifest = _read_json(sub / "manifest.json", None)
+                    if isinstance(manifest, dict):
+                        artifacts.append((
+                            str(manifest.get("submitted_at") or ""),
+                            int(manifest.get("artifact_seq") or sub.name),
+                            manifest,
+                        ))
+            artifacts.sort(key=lambda item: (item[0], item[1]))
+            submissions = len(artifacts)
+            latest_artifact = artifacts[-1][2] if artifacts else None
+            last_submission_at = str(latest_artifact.get("submitted_at") or "") if latest_artifact else None
+            submitter = str(latest_artifact.get("submitted_by") or "") if latest_artifact else ""
+            submitter_bound = False
+            if team and tokens and submitter:
+                match = re.match(r"^team:([^:]+):(.+)$", submitter)
+                if match and (not team.get("team_id") or str(team.get("team_id")) == match.group(1)):
+                    submitter_bound = True
+
+            last_validation = None
+            timeline = _read_timeline(entry, limit=2000)
+            for event in timeline:
+                if not isinstance(event, dict):
+                    continue
+                if str(event.get("action") or "") == "artifact.validated":
+                    errors = event.get("errors") if isinstance(event.get("errors"), list) else []
+                    message = str(errors[0]) if errors else None
+                    seq_val = event.get("artifact_seq")
+                    try:
+                        seq_int = int(seq_val) if seq_val is not None else None
+                    except (TypeError, ValueError):
+                        seq_int = None
+                    last_validation = {
+                        "at": event.get("ts"),
+                        "result": event.get("result"),
+                        "artifact_seq": seq_int,
+                        "message": message,
+                    }
+                    break
+            activity_candidates = [
+                str(event.get("ts") or "") for event in timeline if isinstance(event, dict) and event.get("ts")
+            ]
+            if last_submission_at:
+                activity_candidates.append(last_submission_at)
+            last_activity = max(activity_candidates) if activity_candidates else None
+            if last_activity:
+                all_activities.append(last_activity)
+            template = str(project.get("team_template") or team.get("team_template") or "light")
+            item = {
+                "id": pid,
+                "name": str(project.get("name") or ""),
+                "package_name": project.get("package_name"),
+                "status": status,
+                "team_template": template,
+                "team_template_label": template_labels.get(template, template),
+                "agents": agents_count,
+                "roles": roles,
+                "roles_merged": roles_merged,
+                "team_agents": team_agents,
+                "tokens_issued": tokens_issued,
+                "submissions": submissions,
+                "last_submission_at": last_submission_at,
+                "submitter": submitter or None,
+                "submitter_bound": submitter_bound,
+                "last_validation": last_validation,
+                "last_activity": last_activity,
+            }
+            total_agents += agents_count
+            total_submissions += submissions
+            items.append(item)
+        items.sort(key=lambda item: (
+            0 if str(item.get("status") or "") not in {"installed", "active"} else 1,
+            _desc_key(item.get("last_activity")),
+            str(item.get("name") or ""),
+        ))
+        return {
+            "unavailable": False,
+            "role_labels": role_labels,
+            "projects": total_projects,
+            "active": active_count,
+            "agents": total_agents,
+            "submissions": total_submissions,
+            "recent_at": max(all_activities) if all_activities else None,
+            "items": items[:20],
+        }
+    except Exception:  # noqa: BLE001 —— 只读投影失败整体降级，不影响名册其余部分
+        return degraded
+
+
+def _desc_key(value: Any) -> tuple[int, str]:
+    """倒序字符串键（None / 空串排最后），用于只读聚合的稳定排序。"""
+    text = str(value or "")
+    if not text:
+        return (1, "")
+    return (0, "".join(chr(0x10FFFF - ord(ch)) for ch in text))
+
+
 def _project_summary(directory: Path, project: dict) -> dict:
     status = project.get("status") or "draft"
     pending = status in {"submitted", "validating", "needs_fix", "ready_for_review", "approved"}
@@ -1257,7 +1460,9 @@ def submit_artifact(
     actor: str,
     source: str = "upload",
     evidence: Any = None,
+    content_origin: str = "agent_dev",
 ) -> dict:
+    origin = _normalize_content_origin(content_origin)
     directory, project = _load_project(project_id)
     if project.get("archived"):
         raise StoreError(409, "已归档项目不可提交产物")
@@ -1319,6 +1524,8 @@ def submit_artifact(
         "submitted_by": actor,
         "submitted_at": _now(),
         "source": source,
+        "content_origin": origin,
+        "content_origin_label": CONTENT_ORIGIN_LABELS[origin],
         "evidence": evidence_items,
     }
     _write_json(artifact_dir / "manifest.json", manifest)
@@ -1340,6 +1547,131 @@ def submit_artifact(
         "result": "ok",
     })
     return manifest
+
+def submit_training_export(project_id: str, *, actor: str) -> dict:
+    """#727：把训练后的源码（或运行副本）打成训练固化产物，仍走同一审核闸门。"""
+    directory, project = _load_project(project_id)
+    warnings: list[str] = []
+    fallback_runtime = False
+    package_name = str(project.get("package_name") or "").strip()
+    try:
+        if project.get("archived"):
+            raise StoreError(409, "已归档项目不可生成训练固化产物")
+        if not package_name:
+            raise StoreError(400, "项目缺少包名，无法生成训练固化产物", code="PACKAGE_NAME_REQUIRED")
+        source_ref = project.get("source_ref") or {}
+        kind = str(source_ref.get("kind") or "").strip()
+        if kind == "linked" and source_ref.get("path"):
+            source_dir = Path(str(source_ref["path"])).expanduser()
+            if not source_dir.is_dir():
+                raise StoreError(400, f"来源目录不存在：{source_dir}", code="SOURCE_UNREACHABLE")
+        else:
+            fallback_runtime = True
+            import importlib
+
+            main_mod = importlib.import_module("api.main")
+            source_dir = Path(main_mod.DOMAINS.settings.root).expanduser() / package_name
+            if not source_dir.is_dir():
+                raise StoreError(
+                    400,
+                    f"无法取源：没有可用的本地源码目录（{source_dir}）；请先登记 linked 来源或安装该领域包",
+                    code="SOURCE_UNAVAILABLE",
+                )
+        from domains import fixation
+        from domains.installer import check_rules_manifest, validate_package
+
+        pending = [
+            item for item in fixation.list_candidates(status="pending")
+            if str(item.get("source_domain") or "") == package_name
+        ]
+        if pending:
+            ids = ", ".join(str(item.get("id") or "") for item in pending if item.get("id"))
+            raise StoreError(
+                409,
+                f"训练成果还有待确认候选：{ids}；请先批准或拒绝后再生成训练固化产物",
+                code="PENDING_CANDIDATES",
+            )
+        from domain_center import materials as project_materials
+        from materials import store as material_store
+
+        project_manifest = project_materials.read_manifest(directory)
+        project_materials_id = project_manifest.get("materials_id")
+        package_materials_id = material_store.materials_fingerprint(source_dir)
+        if project_materials_id != package_materials_id:
+            warnings.append(
+                f"项目资料快照 materials_id（{project_materials_id or '无'}）与源码包 materials/（{package_materials_id or '无'}）不一致；"
+                "提交时按项目资料快照重新注入"
+            )
+        with tempfile.TemporaryDirectory(prefix="oa-training-export-") as tmp:
+            tmp_root = Path(tmp)
+            tmp_zip = tmp_root / "training-export.zip"
+            _zip_directory(source_dir, tmp_zip)
+            raw = tmp_zip.read_bytes()
+            errors: list[str] = []
+            try:
+                extracted = _safe_extract_zip(tmp_zip, tmp_root / "extract")
+                project_materials.inject_project_materials(directory, extracted)
+                try:
+                    info = validate_package(extracted, expect_name=package_name)
+                    declared = str(info.get("name") or package_name)
+                    try:
+                        check_domain_name(declared)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"包名不合法：{exc}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(str(exc))
+                rules = check_rules_manifest(extracted)
+                if not rules.get("ok"):
+                    detail = rules.get("error") or "；".join(
+                        f"{d.get('rule') or '-'}: {d.get('detail')}" for d in (rules.get("diffs") or [])
+                    ) or "规则清单与规则文件不一致"
+                    errors.append(f"规则清单不一致：{detail}")
+                mat_result = project_materials.validate_package_materials(extracted)
+                if not mat_result.get("ok") or mat_result.get("errors"):
+                    errors.extend(str(item) for item in (mat_result.get("errors") or []))
+            except StoreError as exc:
+                errors.append(exc.detail)
+            if errors:
+                raise StoreError(
+                    400,
+                    "训练固化产物契约校验未通过：" + "；".join(errors),
+                    code="VALIDATION_FAILED",
+                )
+    except StoreError as exc:
+        record_audit({
+            "action": "artifact.training_export", "project_id": project_id, "actor": actor,
+            "package": package_name or project.get("package_name"), "result": "failed",
+            "error": exc.detail, "code": exc.code,
+            "fallback_runtime": fallback_runtime, "warnings": list(warnings),
+        })
+        raise
+    try:
+        artifact = submit_artifact(
+            project_id,
+            filename=f"{package_name}.zip",
+            data=raw,
+            idempotency_key=None,
+            actor=actor,
+            source="admin_export",
+            content_origin="training_export",
+        )
+    except StoreError as exc:
+        record_audit({
+            "action": "artifact.training_export", "project_id": project_id, "actor": actor,
+            "package": package_name, "result": "failed",
+            "error": exc.detail, "code": exc.code,
+            "fallback_runtime": fallback_runtime, "warnings": list(warnings),
+        })
+        raise
+    result = {**artifact, "fallback_runtime": fallback_runtime, "warnings": list(warnings), "project_id": project_id}
+    record_audit({
+        "action": "artifact.training_export", "project_id": project_id, "actor": actor,
+        "package": package_name, "artifact_seq": artifact.get("artifact_seq"),
+        "checksum": artifact.get("checksum"), "content_origin": "training_export",
+        "fallback_runtime": fallback_runtime, "warnings": list(warnings), "result": "ok",
+    })
+    return result
+
 
 def _find_artifact_by_key(directory: Path, key: str) -> dict | None:
     artifacts_dir = directory / "artifacts"
@@ -1795,6 +2127,7 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
     if seq <= 0 or int(project.get("approved_artifact_seq") or 0) != seq:
         raise StoreError(400, "只能引用已 approve 的 artifact 创建 release", code="RELEASE_REQUIRES_APPROVAL")
     manifest, _ = _read_artifact(directory, seq)
+    content_origin = _artifact_content_origin(manifest)
     validation = _read_validation(directory, seq)
     if not validation or not validation.get("ok"):
         raise StoreError(400, "产物没有通过的契约校验，不能创建 release", code="VALIDATION_REQUIRED")
@@ -1862,6 +2195,8 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
         "content_id": f"sha256:{checksum}",
         "content_ids": {"domain": f"sha256:{checksum}"},
         "materials_id": materials_id,
+        "content_origin": content_origin,
+        "content_origin_label": CONTENT_ORIGIN_LABELS[content_origin],
         "package_zip": f"artifacts/{seq}/package.zip",
         "status": "active",
         "deprecated": False,
@@ -1880,6 +2215,8 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
         "checksum": checksum,
         "content_ids": entry["content_ids"],
         "materials_id": materials_id,
+        "content_origin": content_origin,
+        "content_origin_label": CONTENT_ORIGIN_LABELS[content_origin],
         "status": "active",
         "deprecated": False,
         "revoked": False,
@@ -1890,12 +2227,12 @@ def create_release(project_id: str, *, version: str, artifact_seq: int | None = 
     _save_project(directory, project)
     _timeline_append(directory, "release.created", actor=actor, detail={
         "version": version, "artifact_seq": seq, "checksum": checksum,
-        "materials_id": materials_id,
+        "materials_id": materials_id, "content_origin": content_origin,
     })
     record_audit({
         "action": "release.created", "project_id": project_id, "actor": actor,
         "package": package_name, "version": version, "artifact_seq": seq,
-        "checksum": checksum, "result": "ok",
+        "checksum": checksum, "content_origin": content_origin, "result": "ok",
     })
     return entry
 
@@ -1930,8 +2267,11 @@ def list_releases(project_id: str) -> list[dict]:
             status = "available"
         recorded = version in installed_recorded
         active = bool(installed and version == installed)
+        content_origin = _artifact_content_origin(release)
         out.append({
             **release,
+            "content_origin": content_origin,
+            "content_origin_label": CONTENT_ORIGIN_LABELS[content_origin],
             "status": status,
             "installed": active,
             "activated": active,
@@ -1940,6 +2280,15 @@ def list_releases(project_id: str) -> list[dict]:
             "package_zip_exists": (directory / "artifacts" / str(release.get("artifact_seq") or 0) / "package.zip").is_file(),
         })
     return out
+
+
+def get_release(project_id: str, version: str) -> dict:
+    """#727：按 (project_id, version) 取单条 release（与 list_releases 单条一致）。"""
+    version = str(version or "").strip()
+    for item in list_releases(project_id):
+        if str(item.get("version") or "") == version:
+            return item
+    raise StoreError(404, f"发布版本不存在：{version}", code="RELEASE_NOT_FOUND")
 
 
 def set_release_blocked(project_id: str, version: str, *, action: str, reason: str, actor: str) -> dict:
@@ -1984,10 +2333,12 @@ def _artifact_actors(directory: Path, seq: int | None) -> dict:
     submission = None
     validation = None
     approved = None
+    content_origin = None
     if seq:
         manifest = _read_json(_artifact_manifest_path(directory, int(seq)), None)
         if isinstance(manifest, dict):
             submission = manifest.get("submitted_by")
+            content_origin = _artifact_content_origin(manifest)
         validation_data = _read_validation(directory, int(seq))
         if isinstance(validation_data, dict):
             validation = validation_data.get("validated_by")
@@ -1999,6 +2350,7 @@ def _artifact_actors(directory: Path, seq: int | None) -> dict:
         "submitted_by": submission,
         "validated_by": validation,
         "approved_by": approved,
+        "content_origin": content_origin,
     }
 
 
@@ -2181,6 +2533,9 @@ def _record_install_internal(
         "content_id": release.get("content_id") or (f"sha256:{checksum}" if checksum else None),
         "materials_id": release.get("materials_id") or validation.get("materials_id"),
         "materials_count": int(validation.get("materials_count") or 0),
+        "content_origin": _normalize_content_origin(
+            release.get("content_origin") or actors.get("content_origin"), strict=False,
+        ),
         "submitted_by": actors.get("submitted_by"),
         "validated_by": actors.get("validated_by"),
         "approved_by": actors.get("approved_by"),
@@ -2217,6 +2572,7 @@ def _record_install_internal(
             "content_id": existing.get("content_id") or f"sha256:{checksum}",
             "materials_id": existing.get("materials_id") or base.get("materials_id"),
             "materials_count": existing.get("materials_count", base.get("materials_count")),
+            "content_origin": existing.get("content_origin") or base.get("content_origin"),
             "action": "install",
             "result": "success",
             "installed_by": existing.get("installed_by") or actor,
@@ -2269,6 +2625,7 @@ def _record_install_internal(
         "content_id": f"sha256:{checksum}",
         "materials_id": base.get("materials_id"),
         "materials_count": base.get("materials_count"),
+        "content_origin": base.get("content_origin"),
         "action": "install",
         "result": "success",
         "installed_by": actor,
@@ -2335,6 +2692,9 @@ def _activate_release_internal(
         "checksum": checksum,
         "content_id": release.get("content_id") or (f"sha256:{checksum}" if checksum else None),
         "materials_id": release.get("materials_id"),
+        "content_origin": _normalize_content_origin(
+            release.get("content_origin") or actors.get("content_origin"), strict=False,
+        ),
         "install_record_id": (install_record or {}).get("install_record_id") or (install_record or {}).get("record_id"),
         "submitted_by": actors.get("submitted_by"),
         "validated_by": actors.get("validated_by"),
@@ -3148,6 +3508,7 @@ def convert_source(project_id: str, *, actor: str) -> dict:
 
 
 __all__ = [
+    "project_development_snapshot",
     "StoreError",
     "activate_release",
     "archive_project",

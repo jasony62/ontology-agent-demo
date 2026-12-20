@@ -32,6 +32,7 @@ PROJECT_TOOL_NAMES = [
     "domain_project_context",
     "domain_project_material_read",
     "domain_project_materials",
+    "domain_project_release_download",
     "domain_project_releases",
     "domain_project_reviews",
     "domain_project_status",
@@ -238,6 +239,7 @@ def test_project_tools_missing_or_bad_token_return_structured_errors(project_env
         "domain_project_reviews": {},
         "domain_project_timeline": {},
         "domain_project_releases": {},
+        "domain_project_release_download": {"version": "1.0.0"},
         "domain_project_team": {},
         "domain_authoring_contract": {},
     }

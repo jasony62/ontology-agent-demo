@@ -900,13 +900,137 @@ def _make_metrics(
     }
     total = {
         "key": "trace_total",
-        "label": "留痕总数",
+        "label": "留痕（事件）",
         "value": int(trace_total),
         "display": str(int(trace_total)),
         "available": True,
         "source": "ledger",
     }
     return [recent, total, third], third
+
+
+def _reversed_key(value: Any) -> tuple[int, str]:
+    text = str(value or "")
+    return (0, "".join(chr(0x10FFFF - ord(ch)) for ch in text)) if text else (1, "")
+
+
+def _session_domain(session: dict, domain_name: str) -> str:
+    raw = _safe_str(session.get("domain"))
+    if raw:
+        return raw
+    endpoint = _safe_str(session.get("endpoint"))
+    if endpoint in {"/mcp/ontology", "/mcp/cq", "/mcp"} or endpoint.endswith(("/mcp/ontology", "/mcp/cq")):
+        return domain_name
+    if endpoint == "/mcp/project" or endpoint.endswith("/mcp/project"):
+        return "project"
+    if "/mcp/" in endpoint:
+        tail = endpoint.split("/mcp/", 1)[1].strip("/")
+        if tail:
+            return tail.split("/", 1)[0]
+    return "unknown"
+
+
+def _aggregate_clients(current_sessions: list[dict]) -> list[dict]:
+    """#725：把当前领域的连接按客户端名归并（空名一组，命中测试残留整组隐藏）。"""
+    groups: dict[str, dict] = {}
+    for session in current_sessions:
+        client_name = _safe_str(session.get("client_name"))
+        normalized = client_name.lower()
+        if normalized:
+            cid = f"client:{normalized}"
+            unsigned = False
+            display = client_name
+        else:
+            cid = "client:__unsigned__"
+            unsigned = True
+            display = "未署名客户端"
+        item = groups.get(cid)
+        if item is None:
+            role = _role_for(client_name) if client_name else None
+            item = {
+                "id": cid,
+                "name": display,
+                "unsigned": unsigned,
+                "raw_name": client_name,
+                "role": _role_view(role),
+                "role_label": role["name"] if role else "",
+                "sessions": [],
+            }
+            groups[cid] = item
+        s_init = _safe_str(session.get("initialized_at"))
+        s_last = _safe_str(session.get("last_seen_at") or s_init)
+        tool_calls = int(session.get("tool_calls") or 0)
+        write_actions = int(session.get("write_actions") or 0)
+        item["sessions"].append({
+            "session_id": _safe_str(session.get("session_id")),
+            "initialized_at": s_init,
+            "last_seen_at": s_last,
+            "tool_calls": tool_calls,
+            "write_actions": write_actions,
+            "last_tool": _safe_str(session.get("last_tool")),
+            "endpoint": _safe_str(session.get("endpoint")),
+            "domain": _safe_str(session.get("domain")),
+            "transport": _safe_str(session.get("transport")),
+            "client_version": _safe_str(session.get("client_version")),
+            "protocol_version": _safe_str(session.get("protocol_version")),
+        })
+    clients: list[dict] = []
+    for item in groups.values():
+        sessions = sorted(
+            item["sessions"],
+            key=lambda s: (_reversed_key(s.get("last_seen_at") or s.get("initialized_at")), s.get("session_id") or ""),
+        )
+        raw_name = item.pop("raw_name")
+        tool_calls = sum(int(s.get("tool_calls") or 0) for s in sessions)
+        write_actions = sum(int(s.get("write_actions") or 0) for s in sessions)
+        first_seen = min((s["initialized_at"] for s in sessions if s.get("initialized_at")), default="")
+        last_seen = max((s.get("last_seen_at") or s.get("initialized_at") or "" for s in sessions), default="")
+        endpoints = sorted({s["endpoint"] for s in sessions if s.get("endpoint")})
+        last_tool = next((s["last_tool"] for s in sessions if s.get("last_tool")), "")
+        hidden = is_test_residue(raw_name)
+        clients.append({
+            "id": item["id"],
+            "name": item["name"],
+            "unsigned": bool(item["unsigned"]),
+            "role": item["role"],
+            "role_label": item["role_label"],
+            "connections": len(sessions),
+            "tool_calls": tool_calls,
+            "write_actions": write_actions,
+            "production": write_actions > 0,
+            "last_tool": last_tool,
+            "first_seen_at": first_seen or None,
+            "last_seen_at": last_seen or None,
+            "endpoints": endpoints,
+            "sessions": sessions,
+            "hidden": bool(hidden),
+            "hidden_reason": "测试残留（verify-* / test* 等）" if hidden else "",
+            "hidden_group": "test" if hidden else "",
+        })
+    # 排序：production desc → write_actions desc → tool_calls desc → connections desc → last_seen_at desc → name
+    for key_fn, reverse in (
+        (lambda c: str(c.get("name") or ""), False),
+        (lambda c: str(c.get("last_seen_at") or ""), True),
+        (lambda c: int(c.get("connections") or 0), True),
+        (lambda c: int(c.get("tool_calls") or 0), True),
+        (lambda c: int(c.get("write_actions") or 0), True),
+        (lambda c: bool(c.get("production")), True),
+    ):
+        clients.sort(key=key_fn, reverse=reverse)
+    return clients
+
+
+def _degraded_project_development() -> dict:
+    return {
+        "unavailable": True,
+        "role_labels": {},
+        "projects": 0,
+        "active": 0,
+        "agents": 0,
+        "submissions": 0,
+        "recent_at": None,
+        "items": [],
+    }
 
 
 def build_agents(
@@ -922,11 +1046,64 @@ def build_agents(
     mcp_config: dict,
     sessions: list[dict] | None = None,
 ) -> dict:
-    """`GET /api/agents`：五类卡片投影（只读、可重算）。"""
+    """`GET /api/agents`（#725 version 2）：当前领域名册 + 客户端归并 + 项目开发维度。
+
+    四个维度各算各的，不相加：
+      - 账本事件（谁在写，summary.events）
+      - MCP 连接（当前领域通道，按客户端名归并，summary.connections）
+      - 其它通道（跨领域 / 项目通道，只给聚合计数，summary.other_channels）
+      - 项目开发（只读领域中心项目，不按当前领域过滤，project_development）
+    """
     events, _stats = _collect_events(cq_identity=cq_identity, advice_identity=advice_identity)
     session_items = list(sessions) if sessions is not None else mcp_sessions.list_sessions()
 
-    # 聚合事件归属
+    # ---------------------------------------------------------------- 连接：当前领域 / 其它通道
+    current_sessions: list[dict] = []
+    other_map: dict[str, dict] = {}
+    for session in session_items:
+        if not isinstance(session, dict):
+            continue
+        channel = _session_domain(session, domain_name)
+        if channel == domain_name:
+            current_sessions.append(session)
+            continue
+        agg = other_map.setdefault(channel, {"connections": 0, "tool_calls": 0, "write_actions": 0})
+        agg["connections"] += 1
+        agg["tool_calls"] += int(session.get("tool_calls") or 0)
+        agg["write_actions"] += int(session.get("write_actions") or 0)
+    clients = _aggregate_clients(current_sessions)
+    visible_clients = [c for c in clients if not c["hidden"]]
+    hidden_clients = [c for c in clients if c["hidden"]]
+    other_by_domain = [
+        {"domain": key, **counts}
+        for key, counts in sorted(
+            other_map.items(), key=lambda kv: (-int(kv[1]["connections"]), kv[0]),
+        )
+    ]
+    other_channels = {
+        "connections": sum(int(item["connections"]) for item in other_by_domain),
+        "tool_calls": sum(int(item["tool_calls"]) for item in other_by_domain),
+        "write_actions": sum(int(item["write_actions"]) for item in other_by_domain),
+        "by_domain": other_by_domain,
+    }
+    visible_connections = sum(int(c["connections"]) for c in visible_clients)
+    visible_tool_calls = sum(int(c["tool_calls"]) for c in visible_clients)
+    visible_write_actions = sum(int(c["write_actions"]) for c in visible_clients)
+    visible_recent_conn = _latest_ts([str(c.get("last_seen_at") or "") for c in visible_clients])
+    summary_connections = {
+        "clients": len(visible_clients),
+        "production_clients": sum(1 for c in visible_clients if c["production"]),
+        "idle_clients": sum(1 for c in visible_clients if not c["production"]),
+        "total": visible_connections,
+        "tool_calls": visible_tool_calls,
+        "write_actions": visible_write_actions,
+        "hidden_clients": len(hidden_clients),
+        "hidden_total": sum(int(c["connections"]) for c in hidden_clients),
+        "recent_at": visible_recent_conn,
+        "recent_at_display": visible_recent_conn or "—",
+    }
+
+    # ---------------------------------------------------------------- 事件身份（账本事件）
     buckets: dict[str, dict] = {}
     for event in events:
         bucket_kind, hidden, reason, hidden_group = classify_actor(
@@ -970,13 +1147,11 @@ def build_agents(
         if not bucket["actor_type"] and actor_type:
             bucket["actor_type"] = actor_type
 
-    # extraction provenance → 手工指令卡（未被具名智能体事件覆盖的 extractor）
     named_actors = {
         actor.lower()
         for item in buckets.values()
         if item["kind"] == "named" for actor in item.get("actors") or {item["actor"]}
     }
-    # 具名智能体 bucket 目前没填 actors 集合，补一次归一化收集
     for item in buckets.values():
         if item["kind"] == "named":
             actors = item.get("actors") or set()
@@ -1007,16 +1182,12 @@ def build_agents(
             continue
         if extractor.lower() in named_actors:
             continue
-        entry = manifest_map.get(extractor) or {
-            "count": 0,
-            "ts": [],
-        }
+        entry = manifest_map.get(extractor) or {"count": 0, "ts": []}
         entry["count"] += 1
         if ts:
             entry["ts"].append(ts)
         manifest_map[extractor] = entry
 
-    # 匿名桶若只有 provenance（无事件），补入占比统计
     anonymous_item = buckets.get("anonymous")
     if anonymous_item is None and anonymous_provenance["count"] > 0:
         anonymous_item = {
@@ -1036,7 +1207,6 @@ def build_agents(
         }
         buckets["anonymous"] = anonymous_item
     elif anonymous_item is not None and anonymous_provenance["count"] > 0:
-        # 已有事件时不再重复计入事件总数，只补时间锚点保证最新落账不丢。
         if anonymous_provenance["ts"]:
             anonymous_item["ts"].extend(anonymous_provenance["ts"])
 
@@ -1050,43 +1220,34 @@ def build_agents(
     except Exception:  # noqa: BLE001
         advice_counts = {}
     cq_facts = _cq_facts(engine, cq_identity, cq_seed)
-    session_count = len(session_items)
+    connection_count_for_third = visible_connections
 
     cards: list[dict] = []
-    total_agent_events = 0
-    anonymous_events = 0
-
-    # ① 具名智能体 / ③ 匿名通道桶 / 隐藏的 human/system/cli/test/other
+    named_events = 0
     for bucket in buckets.values():
         kind = bucket["kind"]
         if kind == "anonymous":
-            continue  # 稍后单独生成，保证排序与占比一致
+            continue
         recent = _latest_ts(bucket["ts"])
         trace_total = len(bucket["events"])
-        role = _role_for(bucket["actor"]) if kind != "named" else _role_for(bucket["actor"])
+        role = _role_for(bucket["actor"])
         third = _agent_third_metric(
             role,
             extraction_stats=extraction_stats,
             advice_counts=advice_counts,
             cq_facts=cq_facts,
-            session_count=session_count,
+            session_count=connection_count_for_third,
         )
         default_hidden = bool(bucket["default_hidden"])
         hidden_reason = bucket["hidden_reason"]
         hidden_group = bucket["hidden_group"]
-        # AU 没有智能体卡：自报裁定放行岗的 agent 卡默认隐藏。
         if kind == "named" and role and not role.get("has_agent_card", True):
             default_hidden = True
             hidden_reason = "裁定放行岗（AU）不可委托：无智能体卡，指标挂 human 留痕"
             hidden_group = "non_delegable"
-        metrics, _ = _make_metrics(
-            recent_at=recent, trace_total=trace_total, third=third,
-        )
-        card_kind = "agent" if kind == "named" else (
-            "hidden" if kind in {"human", "system", "cli", "test", "other"} else kind
-        )
+        metrics, _ = _make_metrics(recent_at=recent, trace_total=trace_total, third=third)
         card = {
-            "kind": "agent" if bucket is not None and bucket["kind"] == "named" else "hidden",
+            "kind": "agent" if kind == "named" else "hidden",
             "identity_kind": kind,
             "id": f"{kind}:{bucket['key']}",
             "name": bucket["name"],
@@ -1106,73 +1267,12 @@ def build_agents(
             "capability_cards": list(role.get("capability_cards") or []) if role else [],
         }
         if kind == "named":
-            total_agent_events += trace_total
+            named_events += trace_total
             if card["kind"] == "agent":
                 card["title"] = bucket["name"]
         cards.append(card)
 
-    # ② MCP 会话未投产 / 已投产
-    for session in session_items:
-        if not isinstance(session, dict):
-            continue
-        session_id = _safe_str(session.get("session_id"))
-        client_name = _safe_str(session.get("client_name"))
-        write_actions = int(session.get("write_actions") or 0)
-        tool_calls = int(session.get("tool_calls") or 0)
-        last_seen = _safe_str(session.get("last_seen_at") or session.get("initialized_at"))
-        hidden = is_test_residue(client_name) or is_test_residue(session_id)
-        role = _role_for(client_name)
-        third = _third_metric(
-            "write_actions",
-            "写入动作",
-            write_actions,
-            display=f"{write_actions}（{'未投产' if write_actions == 0 else '已投产'}）",
-            source="mcp_sessions.write_actions",
-            available=True,
-        )
-        metrics, _ = _make_metrics(
-            recent_at=last_seen or None,
-            trace_total=tool_calls,
-            third=third,
-        )
-        cards.append({
-            "kind": "session",
-            "identity_kind": "session",
-            "id": f"session:{session_id}",
-            "name": client_name or f"MCP 会话 {session_id[:8]}",
-            "actor": "",
-            "actor_type": "session",
-            "role": _role_view(role),
-            "role_label": role["name"] if role else "",
-            "default_hidden": bool(hidden),
-            "hidden_reason": "测试残留（verify-* / test* 等）" if hidden else "",
-            "hidden_group": "test" if hidden else "",
-            "metrics": metrics,
-            "recent_at": last_seen or None,
-            "trace_total": tool_calls,
-            "third_metric": third,
-            "sources": ["mcp_sessions"],
-            "capability_cards": list(role.get("capability_cards") or []) if role else [],
-            "status": "idle" if write_actions == 0 else "active",
-            "production": write_actions > 0,
-            "status_label": "未投产（initialize 登记、零写动作）" if write_actions == 0 else "已投产（已有写动作）",
-            "session": {
-                "session_id": session_id,
-                "client_name": client_name,
-                "client_version": _safe_str(session.get("client_version")),
-                "protocol_version": _safe_str(session.get("protocol_version")),
-                "endpoint": _safe_str(session.get("endpoint")),
-                "transport": _safe_str(session.get("transport")),
-                "domain": _safe_str(session.get("domain")),
-                "initialized_at": _safe_str(session.get("initialized_at")),
-                "last_seen_at": _safe_str(session.get("last_seen_at")),
-                "tool_calls": tool_calls,
-                "write_actions": write_actions,
-                "last_tool": _safe_str(session.get("last_tool")),
-            },
-        })
-
-    # ④ 手工指令（extraction provenance 留痕）
+    # 手工指令（extraction provenance 留痕）
     for extractor, info in sorted(manifest_map.items()):
         hidden = is_test_residue(extractor)
         role = _role_for(extractor)
@@ -1208,20 +1308,22 @@ def build_agents(
             "hint": "手工指令 / 脚本在抽取 provenance.extractor 留痕。",
         })
 
-    # ③ 匿名通道桶（存在即列出）
+    # 匿名通道桶（存在即列出）
+    anonymous_events = 0
+    anonymous_ratio = None
     if anonymous_item is not None:
         recent = _latest_ts(anonymous_item["ts"])
         trace_total = len(anonymous_item["events"])
         anonymous_events = trace_total
-        total_agent_events += trace_total
-        ratio = round(anonymous_events / total_agent_events, 4) if total_agent_events else None
+        agent_total = named_events + anonymous_events
+        anonymous_ratio = round(anonymous_events / agent_total, 4) if agent_total else None
         third = _third_metric(
             "anonymous_ratio",
             "未归因占比",
-            ratio,
-            display=_display_pct(ratio),
+            anonymous_ratio,
+            display=_display_pct(anonymous_ratio),
             source="anonymous_events / agent_events",
-            available=ratio is not None,
+            available=anonymous_ratio is not None,
         )
         metrics, _ = _make_metrics(recent_at=recent, trace_total=trace_total, third=third)
         cards.append({
@@ -1241,8 +1343,8 @@ def build_agents(
             "trace_total": trace_total,
             "third_metric": third,
             "anonymous_events": anonymous_events,
-            "anonymous_ratio": ratio,
-            "anonymous_ratio_display": _display_pct(ratio),
+            "anonymous_ratio": anonymous_ratio,
+            "anonymous_ratio_display": _display_pct(anonymous_ratio),
             "sources": sorted(anonymous_item["sources"]),
             "capability_cards": [],
             "hint": (
@@ -1252,12 +1354,12 @@ def build_agents(
             ),
         })
 
-    # ⑤ 空态引导（非身份卡）：没有任何可见身份卡时出现
-    visible_cards = [
+    visible_event_cards = [
         card for card in cards
         if not card.get("default_hidden") and card.get("kind") != "hidden"
     ]
-    if not visible_cards:
+    empty = not visible_event_cards and not visible_clients
+    if empty:
         third = _third_metric("third", "第三指标", None, source="尚未接入")
         metrics, _ = _make_metrics(recent_at=None, trace_total=0, third=third)
         cards.append({
@@ -1282,36 +1384,39 @@ def build_agents(
             "message": "尚无智能体连接或留痕：在接入向导复制 MCP 配置，或先把能力卡示例指令交给外部智能体。",
         })
 
-    # 排序：可见卡（agent → session → manual → anonymous）在前，空态最后，隐藏卡在后。
-    order = {"agent": 0, "session": 1, "manual": 2, "anonymous": 3, "empty": 4, "hidden": 5}
+    order = {"agent": 0, "manual": 1, "anonymous": 2, "empty": 3, "hidden": 4}
     cards.sort(key=lambda item: (
         order.get(item.get("kind"), 9),
         -int(item.get("trace_total") or 0),
         str(item.get("id") or ""),
     ))
 
-    # 过滤后可见/隐藏统计
-    hidden_cards = [card for card in cards if card.get("default_hidden")]
-    visible_ids = [card for card in cards if not card.get("default_hidden")]
-    recent_all = _latest_ts([
-        str(card.get("recent_at") or "") for card in cards if card.get("recent_at")
+    # 事件摘要（四个维度各算各的，不相加）
+    hidden_human_events = sum(len(item["events"]) for item in buckets.values() if item["kind"] == "human")
+    hidden_other_events = sum(
+        len(item["events"]) for item in buckets.values()
+        if item["kind"] in {"system", "cli", "test", "other"}
+    )
+    agent_total = named_events + anonymous_events
+    events_recent = _latest_ts([
+        ts for item in buckets.values() for ts in item["ts"]
     ])
-    trace_total_all = sum(int(card.get("trace_total") or 0) for card in cards if card.get("kind") != "empty")
-    trace_total_visible = sum(
-        int(card.get("trace_total") or 0) for card in cards
-        if card.get("kind") != "empty" and not card.get("default_hidden")
-    )
-    trace_total_hidden = sum(
-        int(card.get("trace_total") or 0) for card in cards
-        if card.get("kind") != "empty" and card.get("default_hidden")
-    )
-    if not cards or (len(cards) == 1 and cards[0].get("kind") == "empty"):
-        trace_total_all = 0
-        trace_total_visible = 0
-        trace_total_hidden = 0
-        recent_all = None
+    summary_events = {
+        "agent_total": agent_total,
+        "named": named_events,
+        "anonymous": anonymous_events,
+        "anonymous_ratio": (
+            round(anonymous_events / agent_total, 4) if agent_total else None
+        ),
+        "anonymous_ratio_display": _display_pct(
+            anonymous_events / agent_total if agent_total else None
+        ),
+        "hidden_human": hidden_human_events,
+        "hidden_other": hidden_other_events,
+        "recent_at": events_recent,
+        "recent_at_display": events_recent or "—",
+    }
 
-    # 只有 human/system 留痕时，human 指标（AU 的指标挂这里）
     human_buckets = [item for item in buckets.values() if item["kind"] == "human"]
     human_recent = _latest_ts([ts for item in human_buckets for ts in item["ts"]])
     human_total = sum(len(item["events"]) for item in human_buckets)
@@ -1328,11 +1433,17 @@ def build_agents(
             "responsibility": role["responsibility"],
         })
 
-    sessions_sorted = sorted(
-        session_items,
-        key=lambda item: str(item.get("initialized_at") or ""),
-        reverse=True,
-    )
+    # 向导「连接验证」：当前领域、排除测试残留后的可见连接
+    visible_sessions = [
+        dict(session)
+        for client in visible_clients
+        for session in client.get("sessions") or []
+    ]
+    visible_sessions.sort(key=lambda s: (
+        _reversed_key(s.get("last_seen_at") or s.get("initialized_at")),
+        s.get("session_id") or "",
+    ))
+
     actor_convention = (
         "写工具 actor 用小写字母开头、最长 32 位 [a-z0-9_-]，例如 guanjia / chutiguan / "
         "zhishihuoqu；留空回落 mcp（匿名通道桶）。"
@@ -1352,8 +1463,9 @@ def build_agents(
                 "order": 2,
                 "title": "连接验证",
                 "description": "启用 MCP 后客户端会发 initialize；会话登记亮灯即连接成功（不落任务台账）。",
-                "sessions": sessions_sorted,
-                "sessions_count": len(sessions_sorted),
+                "sessions": visible_sessions,
+                "sessions_count": len(visible_sessions),
+                "clients": visible_clients,
             },
             {
                 "id": "first_task",
@@ -1366,58 +1478,35 @@ def build_agents(
         ],
     }
 
+    try:
+        from domain_center import store as domain_store
+
+        project_development = domain_store.project_development_snapshot()
+    except Exception:  # noqa: BLE001 —— 项目读取异常只降级该维度
+        project_development = _degraded_project_development()
+
     return {
-        "version": 1,
+        "version": 2,
         "domain": domain_name,
         "display_name": display_name,
         "imported": bool(imported),
         "generated_at": _now(),
         "replayable": True,
-        "empty": not visible_cards or all(card.get("kind") == "empty" for card in visible_cards),
+        "empty": bool(empty),
         "summary": {
-            "total": len(cards),
-            "visible": len(visible_ids),
-            "hidden": len(hidden_cards),
-            "named_agents": sum(1 for card in cards if card.get("kind") == "agent"),
-            "sessions": len(session_items),
-            "idle_sessions": sum(
-                1 for card in cards
-                if card.get("kind") == "session" and not card.get("default_hidden")
-                and card.get("status") == "idle"
-            ),
-            "manual": sum(1 for card in cards if card.get("kind") == "manual"),
-            "anonymous": 1 if anonymous_item is not None else 0,
-            "anonymous_events": anonymous_events,
-            "agent_events": total_agent_events,
-            "anonymous_ratio": (
-                round(anonymous_events / total_agent_events, 4)
-                if total_agent_events else None
-            ),
-            "anonymous_ratio_display": _display_pct(
-                anonymous_events / total_agent_events if total_agent_events else None
-            ),
-            "recent_at": recent_all,
-            "recent_at_display": recent_all or "—",
-            "trace_total": trace_total_all,
-            "trace_total_display": str(trace_total_all),
-            # #639 P0-3：合计闭合口径——可见卡 + 默认隐藏卡，差额可在旁注说明。
-            "trace_total_visible": trace_total_visible,
-            "trace_total_hidden": trace_total_hidden,
-        },
-        "metrics": {
-            "recent_at": recent_all,
-            "recent_at_display": recent_all or "—",
-            "trace_total": trace_total_all,
-            "trace_total_display": str(trace_total_all),
+            "events": summary_events,
+            "connections": summary_connections,
+            "other_channels": other_channels,
         },
         "human": {
+            "events": human_total,
             "recent_at": human_recent,
             "recent_at_display": human_recent or "—",
-            "trace_total": human_total,
-            "trace_total_display": str(human_total),
             "note": "裁定放行岗（AU）没有智能体卡；裁定与放行指标挂在 human 留痕上。",
         },
         "cards": cards,
+        "clients": clients,
+        "project_development": project_development,
         "roles": roles_view,
         "actor_convention": actor_convention,
         "mcp": mcp_config,

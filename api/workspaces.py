@@ -115,7 +115,10 @@ def create(
     existing = find_by_hash(hash_value)
     if existing:
         # 同内容重导复用同一身份；展示名跟随用户这次给的文件名（不改 id / hash）。
+        # #726：仅删源文件后 meta.json 仍在，重导入同一内容会命中这里；若 source.owl
+        # 已被删除则把源文件放回原工作区，题集 / 跑分随原 id 一起恢复。
         wanted = os.path.basename(original_filename or "") or existing.get("original_filename")
+        changed = False
         if wanted and wanted != existing.get("original_filename"):
             existing = {
                 **existing,
@@ -123,6 +126,14 @@ def create(
                 "display_name": display_name(wanted),
                 "updated_at": _now(),
             }
+            changed = True
+        source = source_path(existing["id"])
+        if not source.is_file():
+            workspace_dir(existing["id"]).mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+            existing = {**existing, "current_content_hash": hash_value, "updated_at": _now()}
+            changed = True
+        if changed:
             _write_json(meta_path(existing["id"]), existing)
         return existing, False
 
@@ -171,9 +182,13 @@ def remove(workspace_id: str) -> None:
 
 
 def remove_source(workspace_id: str) -> None:
-    """#276：只删本体源文件与元数据，保留同目录的 CQ 题集 / 跑分 / 审计 / 训练日志。"""
+    """#276 / #726：只删本体源文件，保留 meta.json 与 CQ 题集 / 跑分 / 审计 / 训练日志。
+
+    meta.json 是内容哈希身份的载体：#726 之前一并删除会让同内容重导入新建空工作区，
+    旧题集再也无法经任何 API 找回。保留 meta 后工作区在列表中仍可见（标「源已删」），
+    重导入同一份字节回到原 id 并恢复 source.owl。
+    """
     source_path(workspace_id).unlink(missing_ok=True)
-    meta_path(workspace_id).unlink(missing_ok=True)
 
 
 def set_current(workspace_id: str, mode: str = "imported") -> None:

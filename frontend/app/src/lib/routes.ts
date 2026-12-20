@@ -131,7 +131,7 @@ export const DOMAINS_TABS = [
 
 export const ACCESS_TABS = [
   { key: 'access-roster', label: '名册', href: '#/access/roster' },
-  { key: 'access-roles', label: '岗位', href: '#/access/roles' },
+  { key: 'access-roles', label: '智能体与岗位', href: '#/access/roles' },
   { key: 'access-mcp', label: 'MCP 配置', href: '#/access/mcp' },
 ];
 
@@ -229,7 +229,7 @@ function makeRoute(
     'domains-imported': '导入本体',
     'domains-audit': '安装记录 / 审计',
     'access-roster': '名册',
-    'access-roles': '岗位',
+    'access-roles': '智能体与岗位',
     'access-mcp': 'MCP 配置',
     'not-found': '未找到页面',
   };

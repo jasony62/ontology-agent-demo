@@ -67,7 +67,7 @@ const GUIDE: DomainGuide = {
 };
 
 const AGENTS: AgentsResponse = {
-  version: 1,
+  version: 2,
   domain: 'agent_task',
   display_name: '智能体任务编排',
   imported: false,
@@ -75,37 +75,73 @@ const AGENTS: AgentsResponse = {
   replayable: true,
   empty: false,
   summary: {
-    total: 0,
-    visible: 0,
-    hidden: 0,
-    named_agents: 0,
-    sessions: 0,
-    idle_sessions: 0,
-    manual: 0,
-    anonymous: 0,
-    anonymous_events: 0,
-    agent_events: 0,
-    anonymous_ratio: null,
-    anonymous_ratio_display: '—',
-    recent_at: null,
-    recent_at_display: '—',
-    trace_total: 0,
-    trace_total_display: '0',
-  },
-  metrics: {
-    recent_at: null,
-    recent_at_display: '—',
-    trace_total: 0,
-    trace_total_display: '0',
+    events: {
+      agent_total: 0,
+      named: 0,
+      anonymous: 0,
+      anonymous_ratio: null,
+      anonymous_ratio_display: '—',
+      hidden_human: 0,
+      hidden_other: 0,
+      recent_at: null,
+      recent_at_display: '—',
+    },
+    connections: {
+      clients: 0,
+      production_clients: 0,
+      idle_clients: 0,
+      total: 0,
+      tool_calls: 0,
+      write_actions: 0,
+      hidden_clients: 0,
+      hidden_total: 0,
+      recent_at: null,
+      recent_at_display: '—',
+    },
+    other_channels: { connections: 0, tool_calls: 0, write_actions: 0, by_domain: [] },
   },
   human: {
+    events: 0,
     recent_at: null,
     recent_at_display: '—',
-    trace_total: 0,
-    trace_total_display: '0',
     note: 'human 留痕默认隐藏。',
   },
   cards: [],
+  clients: [],
+  project_development: {
+    unavailable: false,
+    role_labels: {
+      knowledge: '知识获取', modeling: '本体建模', evidence: '证据整理',
+      quality: '质检/复核', question: '出题官', training: '训练管家',
+    },
+    projects: 1,
+    active: 1,
+    agents: 1,
+    submissions: 18,
+    recent_at: '2026-12-20T01:10:00+00:00',
+    items: [{
+      id: 'proj_1',
+      name: '合同解析',
+      package_name: 'contract-parse',
+      status: 'needs_fix',
+      team_template: 'light',
+      team_template_label: '轻量',
+      agents: 1,
+      roles: ['knowledge', 'modeling', 'evidence', 'quality', 'question', 'training'],
+      roles_merged: true,
+      team_agents: [{
+        agent_id: 'team_9213b7c8-agent-1',
+        roles: ['knowledge', 'modeling', 'evidence', 'quality', 'question', 'training'],
+      }],
+      tokens_issued: 0,
+      submissions: 18,
+      last_submission_at: '2026-12-20T01:00:00+00:00',
+      submitter: 'agent:proj_fea3b17273',
+      submitter_bound: false,
+      last_validation: { at: '2026-12-20T01:05:00+00:00', result: 'failed', artifact_seq: 18, message: '包名不合法' },
+      last_activity: '2026-12-20T01:10:00+00:00',
+    }],
+  },
   roles: [],
   actor_convention: '写工具 actor 用小写字母开头。',
   mcp: {
@@ -221,6 +257,7 @@ describe('接入 › MCP 配置（#637 全站唯一完整配置）', () => {
     expect(fullBlock.querySelector('pre')?.textContent).toContain('ontology-agent-demo-cq');
     expect(fullBlock.querySelector('pre')?.textContent).toContain('/mcp/ontology');
     expect(fullBlock.querySelector('pre')?.textContent).toContain('/mcp/cq');
+    expect(fullBlock.querySelector('pre')?.textContent).not.toContain('/mcp/project');
     expect(container!.querySelector('button[aria-label="复制stdio 客户端配置"]')).toBeTruthy();
     expect(container!.querySelector('button[aria-label="复制MCP 启动命令"]')).toBeTruthy();
     expect(container!.querySelector('button[aria-label="复制stdio 启动命令"]')).toBeTruthy();
@@ -310,5 +347,77 @@ describe('接入 › MCP 配置（#637 全站唯一完整配置）', () => {
     expect(wizard.textContent).not.toContain('mcpServers');
     expect(wizard.querySelectorAll('.code-block')).toHaveLength(0);
     expect(wizard.textContent).toContain('actor 命名约定');
+  });
+});
+
+
+describe('#725 MCP 配置页项目开发通道只读区块', () => {
+  it('两张配置卡之后、工具清单之前渲染项目通道；只含地址、不签发不展示令牌', async () => {
+    renderPanel();
+    await flush();
+
+    const card = container!.querySelector('.mcp-config-card')!;
+    const section = card.querySelector('#project-channel')!;
+    expect(section).toBeTruthy();
+    expect(section.textContent).toContain('项目开发通道（/mcp/project）');
+    expect(section.textContent).toContain('上面的通用配置只覆盖当前领域的训练通道；项目开发通道按项目独立，按项目级 AGENT_TOKEN 鉴权，不在通用配置里。');
+    expect(section.textContent).toContain('http://localhost:9000/mcp/project');
+    expect(section.textContent).toContain('ontology-project');
+    expect(section.textContent).toContain('完整配置与 AGENT_TOKEN 签发在领域中心 → 项目 → 交接；本页不签发、不展示令牌');
+    expect(section.textContent).toContain('合同解析');
+    expect(section.textContent).toContain('待修复');
+    expect(section.textContent).toContain('项目 token 0 个');
+    expect(section.textContent).toContain('尚未签发项目 token，智能体还不能通过该通道写入');
+    expect(section.querySelector('a[href="#/domains/projects"]')?.textContent).toBe('打开项目');
+    // 位置：配置卡之后、工具清单之前
+    const toolsHead = [...card.querySelectorAll('h4')]
+      .find((head) => head.textContent === 'MCP 工具清单')!;
+    expect(section.compareDocumentPosition(toolsHead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 不出现 token 值；不提供签发 / 吊销按钮
+    expect(card.textContent).not.toContain('oa_agent_');
+    expect([...section.querySelectorAll('button')].map((btn) => btn.textContent?.trim()))
+      .not.toContain('签发 AGENT_TOKEN');
+    expect(section.querySelector('button[aria-label*="令牌"]')).toBeNull();
+    // 通用完整配置仍不含 /mcp/project
+    const fullButtons = [...card.querySelectorAll('button')]
+      .filter((button) => button.getAttribute('aria-label') === '复制MCP 客户端完整配置');
+    expect(fullButtons).toHaveLength(1);
+    expect(fullButtons[0].closest('.code-block')?.querySelector('pre')?.textContent)
+      .not.toContain('/mcp/project');
+  });
+
+  it('项目开发数据不可用时只降级该区块，上方配置与工具清单不受影响', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/agents')) {
+        return jsonRes({
+          ...AGENTS,
+          project_development: {
+            unavailable: true,
+            role_labels: {},
+            projects: 0,
+            active: 0,
+            agents: 0,
+            submissions: 0,
+            recent_at: null,
+            items: [],
+          },
+        });
+      }
+      if (url.includes('/api/domains/current/capability-cards')) {
+        return jsonRes({ version: 1, cards: [], count: 0 });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }));
+    renderPanel();
+    await flush();
+
+    const card = container!.querySelector('.mcp-config-card')!;
+    expect(card.querySelector('#project-channel')?.textContent).toContain('项目开发数据暂不可用');
+    expect(card.textContent).toContain('当前领域的 MCP 配置');
+    expect(card.textContent).toContain('MCP 工具清单');
+    const fullButtons = [...card.querySelectorAll('button')]
+      .filter((button) => button.getAttribute('aria-label') === '复制MCP 客户端完整配置');
+    expect(fullButtons).toHaveLength(1);
   });
 });

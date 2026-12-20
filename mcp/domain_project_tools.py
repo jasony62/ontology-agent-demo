@@ -1,6 +1,6 @@
 """建域项目管理 MCP 工具（#682 / #702 / #703 / #704）。
 
-工具面共 13 个，挂 `/mcp/project`（stdio 单通道时并入本体 server）：
+工具面共 14 个，挂 `/mcp/project`（stdio 单通道时并入本体 server）：
 
     - 项目协作四工具（#682）：`domain_project_context` /
       `domain_project_artifact_submit` / `domain_project_validate` /
@@ -12,7 +12,9 @@
       `domain_project_reviews` / `domain_project_timeline` /
       `domain_project_releases` / `domain_project_team`；
     - 开发契约一工具（#704）：`domain_authoring_contract`（合并
-      `/api/authoring/contract`、`templates`、`compat` 三读面）。
+      `/api/authoring/contract`、`templates`、`compat` 三读面）；
+    - release 包体下载一工具（#728）：`domain_project_release_download`
+      （base64 回传，meta_only 只取元信息；超 16MB 护栏提示改用 REST 流式端点）。
 
 全部按项目级 AGENT_TOKEN 绑定 project_id（authoring 只校验 token 有效性）；
 不提供 domain_install / domain_delete；不能跨项目，也不接受 ADMIN_TOKEN 代执行。
@@ -326,6 +328,53 @@ def domain_project_team(token: str | None = None) -> dict:
     return _sanitize({"ok": True, **data})
 
 
+# ---------------------------------------------------------------- release 包体下载（#728）
+
+_MAX_MCP_PACKAGE_BYTES = 16 * 1024 * 1024
+
+
+def domain_project_release_download(
+    version: str, token: str | None = None, meta_only: bool = False,
+) -> dict:
+    """下载绑定项目指定 release 的包体；meta_only=True 只取元信息不回包体。"""
+    principal = _bound_principal(token)
+    release = store.get_release(principal.project_id, version)
+    if release.get("revoked") or release.get("status") == "revoked":
+        raise store.StoreError(410, f"release {version} 已撤回，不可下载", code="RELEASE_REVOKED")
+    directory, _ = store._load_project(principal.project_id)
+    zip_path = directory / "artifacts" / str(int(release.get("artifact_seq") or 0)) / "package.zip"
+    if not zip_path.is_file():
+        raise store.StoreError(404, f"release {version} 的包体不存在", code="RELEASE_PACKAGE_MISSING")
+    size = zip_path.stat().st_size
+    rest_endpoint = (
+        f"/api/domain-projects/{principal.project_id}"
+        f"/releases/{str(release.get('version') or version)}/package"
+    )
+    meta = {
+        "ok": True,
+        "project_id": principal.project_id,
+        "version": str(release.get("version") or version),
+        "content_id": release.get("content_id"),
+        "materials_id": release.get("materials_id"),
+        "checksum": release.get("checksum"),
+        "content_origin": release.get("content_origin") or "agent_dev",
+        "content_origin_label": release.get("content_origin_label") or "外部智能体开发",
+        "size": size,
+        "rest_endpoint": rest_endpoint,
+    }
+    if meta_only:
+        return _sanitize(meta)
+    if size > _MAX_MCP_PACKAGE_BYTES:
+        raise store.StoreError(
+            413,
+            "请改用 REST 下载端点（流式）："
+            f"GET {rest_endpoint}（包体 {size} 字节超过 MCP 16MB 护栏）",
+            code="PACKAGE_TOO_LARGE_FOR_MCP",
+        )
+    package_base64 = base64.b64encode(zip_path.read_bytes()).decode("ascii")
+    return _sanitize({**meta, "package_base64": package_base64})
+
+
 # ---------------------------------------------------------------- Authoring 契约（#704）
 
 def domain_authoring_contract(token: str | None = None) -> dict:
@@ -343,7 +392,7 @@ _EXCEPTIONS = (ValueError, auth.AuthError, store.StoreError, MaterialError)
 
 
 def register_tools(server) -> None:
-    """注册 13 工具（只按 AGENT_TOKEN 绑定项目；不注册 install / delete）。"""
+    """注册 14 工具（只按 AGENT_TOKEN 绑定项目；不注册 install / delete）。"""
 
     @server.tool(
         name="domain_project_context",
@@ -552,6 +601,23 @@ def register_tools(server) -> None:
             return _error_payload(exc)
 
     @server.tool(
+        name="domain_project_release_download",
+        description=(
+            "下载本 token 绑定项目指定 release 的包体（base64；meta_only=True 只取元信息不回包体）。"
+            "只读；仅下载本 token 绑定项目的 release；超过 16MB 返回结构化错误并提示改用 REST 流式端点。"
+        ),
+    )
+    def release_download_tool(
+        version: str, token: str = "", meta_only: bool = False,
+    ) -> dict:
+        try:
+            return domain_project_release_download(
+                version=version, token=token or None, meta_only=meta_only,
+            )
+        except _EXCEPTIONS as exc:
+            return _error_payload(exc)
+
+    @server.tool(
         name="domain_authoring_contract",
         description=(
             "读取领域包开发契约、最小模板与兼容矩阵的合并视图（不绑定具体项目）；"
@@ -573,6 +639,7 @@ __all__ = [
     "domain_project_material_read",
     "domain_project_materials",
     "domain_project_releases",
+    "domain_project_release_download",
     "domain_project_reviews",
     "domain_project_status",
     "domain_project_team",

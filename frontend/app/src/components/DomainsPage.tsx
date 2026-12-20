@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { api } from '../api/client';
 import type {
   AuthoringCompat,
@@ -40,7 +41,7 @@ interface Props {
 
 const PROJECT_STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
-  brief_ready: 'Brief 就绪',
+  brief_ready: '目标已填写',
   planned: '已规划',
   building: '开发中',
   submitted: '已提交产物',
@@ -118,6 +119,77 @@ function actionLabel(action: string): string {
 
 function statusLabel(status: string): string {
   return PROJECT_STATUS_LABELS[status] ?? status;
+}
+
+// #706：项目详情六阶段信息分组（仅用于分组，不是权限门禁）
+type ProjectStageKey = 'prepare' | 'handoff' | 'develop' | 'accept' | 'release' | 'record';
+
+const PROJECT_STAGES: Array<{ key: ProjectStageKey; index: string; label: string }> = [
+  { key: 'prepare', index: '01', label: '准备' },
+  { key: 'handoff', index: '02', label: '交接' },
+  { key: 'develop', index: '03', label: '开发' },
+  { key: 'accept', index: '04', label: '验收' },
+  { key: 'release', index: '05', label: '发布' },
+  { key: 'record', index: '06', label: '记录' },
+];
+
+function defaultProjectStage(detail: DomainProjectDetail): ProjectStageKey {
+  const status = detail.status || '';
+  const briefGoal = String(((detail.brief || {}) as Record<string, unknown>).goal || '').trim();
+  const hasPacket = Boolean(detail.task_packet);
+  const hasArtifact = Boolean(detail.current_artifact_seq);
+  const hasActiveToken = (detail.tokens || []).some((token) => token.active);
+  if (status === 'archived' || detail.archived) return 'record';
+  if (['approved', 'installed', 'active', 'rolled_back'].includes(status)) return 'release';
+  if (['submitted', 'validating', 'needs_fix', 'ready_for_review', 'rejected'].includes(status)) return 'accept';
+  if (status === 'draft' || status === 'brief_ready') return 'prepare';
+  if (hasPacket && hasArtifact) return 'accept';
+  if (hasPacket && hasActiveToken) return 'develop';
+  if (status === 'planned' || hasPacket) return 'handoff';
+  if (status === 'building') return hasPacket && hasActiveToken ? 'develop' : 'handoff';
+  if (briefGoal) return 'handoff';
+  return 'prepare';
+}
+
+const STAGE_LEADS: Record<ProjectStageKey, { done: string; todo: string }> = {
+  prepare: {
+    done: '目标已填写。资料、项目目标、团队模式和项目来源都可以随时回来调整；接下来到「交接」生成任务包。',
+    todo: '先把资料和目标补齐，再生成任务包。除项目名外都可以先留空、之后再补；填了「这个包要解决什么问题」才算目标已填写。',
+  },
+  handoff: {
+    done: '任务包已生成。复制 Markdown 或开发提示交给开发智能体；需要凭证时签发访问凭证（可选项）。',
+    todo: '先生成任务包并复制给开发智能体；需要访问凭证时再签发（可选项）。',
+  },
+  develop: {
+    done: '已收到产物，不需要在这里填写；到「验收」查看自动检查与校验报告。',
+    todo: '现在轮到智能体开发。这里没有要填的表，只需确认交给了谁、何时交的、在等什么；产物到达后到「验收」提交。',
+  },
+  accept: {
+    done: '当前产物已批准。需要时运行交付前检查确认能否进入发布，然后到「发布」生成发布版本。',
+    todo: '上传或接收智能体交付的 zip，运行自动检查和交付前检查，确认后批准、退回或拒绝；审核证据可以跳回资料正文核对。',
+  },
+  release: {
+    done: '已激活发布版本。需要更新、回滚、弃用、撤回或对比版本时在这里处理。',
+    todo: '从已批准的产物生成发布版本，先安装生成记录，再激活替换运行态。',
+  },
+  record: {
+    done: '追溯项目做过的操作；归档和删除都在这里，删除仅对未安装的项目开放。',
+    todo: '追溯项目做过的操作；归档和删除都在这里，删除仅对未安装的项目开放。',
+  },
+};
+
+function timelineLabel(item: { action: string; fields?: unknown; label?: unknown }): string {
+  if (typeof item.label === 'string' && item.label) {
+    return item.label
+      .replace(/保存 Brief/g, '保存项目目标')
+      .replace(/Brief 就绪/g, '目标已填写')
+      .replace(/Brief/g, '项目目标');
+  }
+  if (item.action === 'project.updated' && Array.isArray(item.fields)
+    && (item.fields.includes('brief') || item.fields.includes('goal'))) {
+    return '保存项目目标，项目进入目标已填写';
+  }
+  return actionLabel(item.action);
 }
 
 function sourceKindLabel(kind?: string): string {
@@ -930,7 +1002,7 @@ function CreateProjectModal({
               <input value={packageName} onChange={(e) => setPackageName(e.target.value)} placeholder="如 customer_ops" />
             </label>
             <label className="field">
-              <span>Brief 目标</span>
+              <span>项目目标</span>
               <textarea rows={3} value={goal} onChange={(e) => setGoal(e.target.value)} />
             </label>
             <label className="field domain-field-wide">
@@ -1113,7 +1185,7 @@ function ProjectsTab({
           <h4>还没有领域包项目</h4>
           <p className="domain-muted">从下面四个入口开始。开始前先想清楚这个领域包要回答什么业务问题；有业务资料就准备好（创建时可上传，或从已有领域引用）。也可以先看「开发规范」，了解最终要交什么。</p>
           <div className="domains-empty-actions">
-            <button type="button" className="btn" onClick={() => openCreate({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写 brief 并生成任务包' })}>交给开发智能体</button>
+            <button type="button" className="btn" onClick={() => openCreate({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写项目目标并生成任务包' })}>交给开发智能体</button>
             <button type="button" className="btn" onClick={() => openCreate({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' })}>从模板新建</button>
             <button type="button" className="btn" onClick={onOpenInstall}>安装已有包</button>
             <button type="button" className="btn" onClick={() => (onOpenImport ? onOpenImport() : navigate('/domains/imported'))}>导入 OWL</button>
@@ -1215,8 +1287,13 @@ function ProjectDrawer({
   const [sourceCommit, setSourceCommit] = useState('');
   const [releaseReason, setReleaseReason] = useState('');
   const [snapshotOpen, setSnapshotOpen] = useState(false);
-  // #686：项目资料 Tab 与人工审核证据
-  const [drawerTab, setDrawerTab] = useState<'overview' | 'materials'>('overview');
+  // #706：项目详情六阶段导航；默认落点只影响首次打开，用户切换后在本次打开期间保持
+  const [stage, setStage] = useState<ProjectStageKey | ''>('');
+  const stageInitializedRef = useRef(false);
+  const stageContentRef = useRef<HTMLDivElement | null>(null);
+  const materialBlockRef = useRef<HTMLElement | null>(null);
+  const materialContentRef = useRef<HTMLElement | null>(null);
+  const [materialJumpTick, setMaterialJumpTick] = useState(0);
   const [selectedMaterialId, setSelectedMaterialId] = useState('');
   const [materialContent, setMaterialContent] = useState<ProjectMaterialContentResponse | null>(null);
   const [materialContentLoading, setMaterialContentLoading] = useState(false);
@@ -1249,6 +1326,10 @@ function ProjectDrawer({
     try {
       const data = await api.domainProject(projectId);
       setDetail(data);
+      if (!stageInitializedRef.current) {
+        stageInitializedRef.current = true;
+        setStage(defaultProjectStage(data));
+      }
       if (initialisedRef.current !== `${data.id}:${data.updated_at}`) {
         initialisedRef.current = `${data.id}:${data.updated_at}`;
         setName(data.name || '');
@@ -1281,6 +1362,12 @@ function ProjectDrawer({
   }, [projectId]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    // 切换项目时重新按状态计算默认落点；同一次打开内不因刷新回跳。
+    stageInitializedRef.current = false;
+    setStage('');
+  }, [projectId]);
 
   useEffect(() => {
     let alive = true;
@@ -1365,7 +1452,7 @@ function ProjectDrawer({
   };
 
   const saveBrief = async () => {
-    await run('保存 Brief', () => api.updateDomainProject(projectId, {
+    await run('保存项目目标', () => api.updateDomainProject(projectId, {
       name: name.trim(),
       dev_agent: devAgent.trim(),
       package_name: packageName.trim() || undefined,
@@ -1393,7 +1480,7 @@ function ProjectDrawer({
       const res = await api.uploadProjectMaterial(projectId, file, tags);
       setMaterialFile(null);
       setMaterialTags('');
-      setDrawerTab('materials');
+      setStage('prepare');
       setSelectedMaterialId(res.material.material_id);
       setMaterialRev((v) => v + 1);
       setNotice(`上传资料完成：${res.material.material_id}`);
@@ -1457,7 +1544,7 @@ function ProjectDrawer({
       const res = await api.copyProjectMaterialsFromDomain(projectId, currentDomainName, domainMaterialIds);
       setCopyDomainOpen(false);
       setDomainMaterialIds([]);
-      setDrawerTab('materials');
+      setStage('prepare');
       const firstCopied = res.copied?.[0]?.material_id;
       if (firstCopied) setSelectedMaterialId(firstCopied);
       setMaterialRev((v) => v + 1);
@@ -1482,15 +1569,16 @@ function ProjectDrawer({
     const next = currentRefs.includes(materialId)
       ? currentRefs.filter((id) => id !== materialId)
       : [...currentRefs, materialId];
-    await run('更新 Brief 资料引用', () => api.updateDomainProject(projectId, {
+    await run('更新资料引用', () => api.updateDomainProject(projectId, {
       brief: { materials: next },
     }));
   };
 
   const jumpToMaterial = (materialId: string) => {
-    setDrawerTab('materials');
+    setStage('prepare');
     setSelectedMaterialId(materialId);
     setMaterialRev((v) => v + 1);
+    setMaterialJumpTick((v) => v + 1);
   };
 
   const addReviewEvidence = () => {
@@ -1561,6 +1649,52 @@ function ProjectDrawer({
   const briefPolicy = ((detail?.brief || {}) as Record<string, unknown>).materials_policy;
   const policyObj = briefPolicy && typeof briefPolicy === 'object' ? briefPolicy as Record<string, unknown> : {};
 
+  const briefGoal = detail ? String(((detail.brief || {}) as Record<string, unknown>).goal || '').trim() : '';
+  const completedStages: Record<ProjectStageKey, boolean> = {
+    prepare: briefGoal !== '',
+    handoff: Boolean(taskPacket),
+    develop: Boolean(currentSeq),
+    accept: Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq),
+    release: Boolean(detail?.activated_version),
+    record: false,
+  };
+  const defaultStage = detail ? defaultProjectStage(detail) : 'prepare';
+  const activeStage: ProjectStageKey = stage || defaultStage;
+  const stageStates = PROJECT_STAGES.reduce((acc, item) => {
+    if (item.key === 'record') acc[item.key] = 'na';
+    else if (completedStages[item.key]) acc[item.key] = 'done';
+    else acc[item.key] = item.key === defaultStage ? 'doing' : 'todo';
+    return acc;
+  }, {} as Record<ProjectStageKey, 'done' | 'doing' | 'todo' | 'na'>);
+  const stageLead = STAGE_LEADS[activeStage][completedStages[activeStage] ? 'done' : 'todo'];
+  const activeTokenCount = (detail?.tokens || []).filter((token) => token.active).length;
+  const taskPacketAt = (detail?.timeline || []).find((item) => item.action === 'project.planned')?.ts;
+
+  const chooseStage = (next: ProjectStageKey) => {
+    stageInitializedRef.current = true;
+    setStage(next);
+    stageContentRef.current?.scrollTo?.({ top: 0 });
+  };
+
+  const handleStageKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = index;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') nextIndex = (index + 1) % PROJECT_STAGES.length;
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') nextIndex = (index - 1 + PROJECT_STAGES.length) % PROJECT_STAGES.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = PROJECT_STAGES.length - 1;
+    else return;
+    event.preventDefault();
+    const next = PROJECT_STAGES[nextIndex].key;
+    chooseStage(next);
+    window.setTimeout(() => document.getElementById(`project-stage-tab-${next}`)?.focus(), 0);
+  };
+
+  useEffect(() => {
+    if (!materialJumpTick || activeStage !== 'prepare') return;
+    const target = materialContentRef.current || materialBlockRef.current;
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [activeStage, materialJumpTick, selectedMaterialId]);
+
   return (
     <div className="domain-drawer-backdrop" role="presentation">
       <aside
@@ -1588,842 +1722,976 @@ function ProjectDrawer({
         {notice && <div className="domains-banner" role="status">{notice}</div>}
         {copied && <div className="domains-banner" role="status">{copied}</div>}
         {detail && (
-          <div className="domain-drawer-tabs" role="tablist" aria-label="项目详情视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={drawerTab === 'overview'}
-              className={`btn secondary${drawerTab === 'overview' ? ' active' : ''}`}
-              onClick={() => setDrawerTab('overview')}
-            >
-              项目详情
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={drawerTab === 'materials'}
-              className={`btn secondary${drawerTab === 'materials' ? ' active' : ''}`}
-              onClick={() => setDrawerTab('materials')}
-            >
-              资料（{projectMaterials.length}）
-            </button>
-          </div>
-        )}
-        {detail && drawerTab === 'overview' && (
-          <div className="domain-drawer-body">
-            <section className="domain-detail-section">
-              <h4>Brief</h4>
-              <p className="domain-muted">只有「项目名」必填，其余都可以先留空、之后再补。</p>
-              <div className="domain-form-grid">
-                <label className="field">
-                  <span title="name">项目名（必填）</span>
-                  <input value={name} onChange={(e) => setName(e.target.value)} />
-                  <span className="field-hint">给这个项目起个能认出来的名字。</span>
-                </label>
-                <label className="field">
-                  <span title="package_name">包名</span>
-                  <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
-                  <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
-                </label>
-                <label className="field">
-                  <span title="dev_agent">开发智能体</span>
-                  <input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} />
-                  <span className="field-hint">打算让哪个智能体来开发这个包，仅作记录写进任务包，不绑定账号或权限，可留空。</span>
-                </label>
-                <label className="field domain-field-wide">
-                  <span title="goal">这个包要解决什么问题</span>
-                  <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
-                  <span className="field-hint">一句话说清领域包要回答的业务问题。填了项目才算 Brief 就绪。</span>
-                </label>
-                <label className="field">
-                  <span title="scope">覆盖范围（每行一条）</span>
-                  <textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} />
-                  <span className="field-hint">这个包管哪些业务问题，一行一条。</span>
-                </label>
-                <label className="field">
-                  <span title="non_goals">不覆盖什么（每行一条）</span>
-                  <textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} />
-                  <span className="field-hint">明确不做什么，避免开发时越界。</span>
-                </label>
-                <label className="field">
-                  <span title="cqs">典型问题（每行一条）</span>
-                  <textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} />
-                  <span className="field-hint">用户会问这个包的代表性问题，是建模和验收的依据。</span>
-                </label>
-                <label className="field">
-                  <span title="terms">业务术语（每行一条）</span>
-                  <textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} />
-                  <span className="field-hint">业务专有名词，统一建类、属性时的用词。</span>
-                </label>
-                <label className="field">
-                  <span title="examples">输入输出示例（每行一条）</span>
-                  <textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} />
-                  <span className="field-hint">典型的提问与期望回答，帮助智能体理解边界。</span>
-                </label>
-                <label className="field domain-field-wide">
-                  <span title="rules_source">规则依据</span>
-                  <textarea rows={2} value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} />
-                  <span className="field-hint">业务规则出自哪份制度或文档，一行一条，可填文件名或链接。</span>
-                </label>
-                <label className="field domain-field-wide">
-                  <span title="acceptance">完成标准（每行一条）</span>
-                  <textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
-                  <span className="field-hint">怎样算做完，一行一条。</span>
-                </label>
-              </div>
-              <div className="domains-actions">
-                <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存 Brief</button>
-                <button
-                  type="button"
-                  className="btn secondary"
-                  onClick={() => void run('生成任务包', () => api.planDomainProject(projectId, {
-                    dev_agent: devAgent.trim(),
-                    package_name: packageName.trim() || undefined,
-                  }))}
-                  disabled={busy !== ''}
-                >
-                  生成任务包
-                </button>
-                <button type="button" className="btn secondary" onClick={() => setSpecOpen(true)}>开发规范</button>
-              </div>
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>任务包与开发提示</h4>
-              <p className="domain-muted">
-                这份内容随任务包复制给外部智能体，你不用逐字读。动作链：复制开发提示 → 交给智能体 → 拿到 zip → 回来提交。
-              </p>
-              {taskPacket ? (
-                <>
-                  <details className="domain-task-packet-fold">
-                    <summary>展开任务包 Markdown（给智能体看的完整文本）</summary>
-                    <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
-                  </details>
-                  <div className="domains-actions">
-                    <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
-                    <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
-                    <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制开发提示</button>
-                  </div>
-                </>
-              ) : (
-                <p className="domain-empty-inline">尚未生成任务包：填写 Brief 后点「生成任务包」。</p>
-              )}
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>AGENT_TOKEN</h4>
-              <p className="domain-muted">令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。</p>
-              <div className="domains-actions">
-                <label className="field">
-                  <span>有效期（秒）</span>
-                  <input type="number" min={60} value={tokenTtl} onChange={(e) => setTokenTtl(e.target.value)} aria-label="AGENT_TOKEN 有效期" />
-                </label>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy !== ''}
-                  onClick={() => {
-                    const seconds = Number(tokenTtl) || 86400;
-                    void run('签发 AGENT_TOKEN', async () => {
-                      const issued = await api.issueAgentToken(projectId, seconds);
-                      setIssuedToken(issued.token);
-                    });
-                  }}
-                >
-                  签发 AGENT_TOKEN
-                </button>
-              </div>
-              {issuedToken && (
-                <div className="domain-token-once" role="status">
-                  <b>明文只显示一次，请立即保存：</b>
-                  <code>{issuedToken}</code>
-                  <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
-                </div>
-              )}
-              {detail.tokens.length === 0 ? (
-                <p className="domain-muted">尚未签发 token。</p>
-              ) : (
-                <ul className="domain-token-list">
-                  {detail.tokens.map((token) => (
-                    <li key={token.token_id}>
-                      <code>{token.token_id}</code>
-                      <span>{token.agent_id || token.actor}</span>
-                      <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
-                      <span className="domain-muted">
-                        {token.agent_id ? `agent_id ${token.agent_id} · ` : ''}
-                        {token.role_group ? `角色组 ${token.role_group} · ` : ''}
-                        actor {token.actor} · 到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}
-                      </span>
-                      {token.active && (
-                        <button
-                          type="button"
-                          className="btn link"
-                          disabled={busy !== ''}
-                          onClick={() => void run('吊销 token', () => api.revokeAgentToken(token.token_id))}
-                        >
-                          吊销
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="domain-detail-section domain-team-card">
-              <div className="domain-team-card-head">
-                <h4>团队模式</h4>
-                <button type="button" className="btn link" onClick={() => setTeamOpen(true)}>团队设置 →</button>
-              </div>
-              <dl className="domain-kv domain-kv--compact">
-                <dt>当前模板</dt>
-                <dd>
-                  {teamTemplateLabel(team?.team_template || detail.team_template)}
-                  <span className="domain-muted">（{teamSourceLabel(team?.team_template_source || detail.team_template_source)}）</span>
-                </dd>
-                <dt>Agent 数</dt><dd>{team ? team.agent_count : '—'}</dd>
-                <dt>session 数</dt><dd>{team ? team.session_count : '—'}</dd>
-                <dt>自审</dt><dd>{team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</dd>
-                <dt>生效状态</dt>
-                <dd>
-                  {team?.team_template_locked_at || detail.team_template_locked_at
-                    ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
-                    : '未锁定：首个 RoleRun 前可受控变更'}
-                </dd>
-              </dl>
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>版本 / 产物</h4>
-              <div className="domains-actions">
-                <label className="field domain-artifact-upload">
-                  <span>上传开发智能体交付的领域包压缩包</span>
-                  <input type="file" accept=".zip,application/zip" onChange={(e) => {
-                    setArtifactFile(e.target.files?.[0] ?? null);
-                    setArtifactKey(`ui-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-                  }} />
-                  <span className="field-hint">
-                    包根目录（含 <code>__init__.py</code>、<code>guide.json</code>、本体文件）打成 zip，顶层不要多套一层目录。
-                    可先在「开发规范」下载 <code>_minimal</code> 模板对照。
-                  </span>
-                </label>
-                <details className="domain-idempotency-note">
-                  <summary>幂等键 {artifactKey ? '已生成' : '选文件后自动生成'}</summary>
-                  <p className="domain-muted">重复提交同一批内容时用同一个编号，系统不会重复建记录。</p>
-                </details>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!artifactFile || busy !== ''}
-                  onClick={() => artifactFile && void run('提交产物', () => api.submitDomainArtifact(projectId, artifactFile, artifactKey))}
-                >
-                  提交产物
-                </button>
-                <button
-                  type="button"
-                  className="btn secondary"
-                  disabled={!currentSeq || busy !== ''}
-                  onClick={() => void run('契约校验', () => api.validateDomainArtifact(projectId, currentSeq))}
-                >
-                  自动检查（能否安装）
-                </button>
-              </div>
-              {detail.artifacts.length === 0 ? (
-                <p className="domain-muted">暂无产物。</p>
-              ) : (
-                <ul className="domain-artifact-list">
-                  {detail.artifacts.map((art: DomainArtifact) => (
-                    <li key={art.artifact_seq}>
-                      <b>#{art.artifact_seq}</b>
-                      <span>{art.filename}</span>
-                      <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>
-                      <span className="domain-muted">{art.submitted_by} · {formatDate(art.submitted_at)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {validation && (
-                <div className="domain-validation-card" aria-label="校验报告">
-                  <p>
-                    <b>校验报告 #{validation.artifact_seq}</b>{' '}
-                    <span className={`badge ${validation.ok ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{validation.status}</span>
-                    <span className="domain-muted"> · {validation.validated_by} · {formatDate(validation.validated_at)}</span>
-                  </p>
-                  <ul className="domain-check-list">
-                    {validation.checks.map((check) => (
-                      <li key={check.name} className={check.ok ? 'is-ok' : 'is-bad'}>
-                        <b>{check.ok ? '✓' : '✗'} {check.name}</b>
-                        {check.detail ? <span>：{check.detail}</span> : null}
-                      </li>
-                    ))}
-                  </ul>
-                  {validation.errors.length > 0 && (
-                    <div className="domain-fix-box">
-                      <b>需要修复：</b>
-                      <ul>
-                        {validation.errors.map((item) => <li key={item}>{item}</li>)}
-                        {validation.fixes.map((item) => <li key={`fix-${item}`}>fix：{item}</li>)}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>人工审核</h4>
-              <p className="domain-muted">只能审当前 artifact_seq；approve 要求校验 status=installable。</p>
-              <label className="field">
-                <span>审核意见</span>
-                <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见会进入下一轮要求" />
-              </label>
-              <div className="domain-evidence-builder">
-                <b>资料证据（kind=material）</b>
-                {projectMaterials.length === 0 ? (
-                  <p className="domain-muted">项目尚无资料；先到「资料」Tab 上传或从当前领域引用后再添加证据。</p>
-                ) : (
-                  <div className="domains-actions">
-                    <label className="field">
-                      <span>证据资料</span>
-                      <select
-                        aria-label="证据资料"
-                        value={selectedMaterialForEvidence}
-                        onChange={(e) => setEvMaterialId(e.target.value)}
-                      >
-                        {projectMaterials.map((item) => (
-                          <option key={item.material_id} value={item.material_id}>
-                            {item.material_id} · {item.filename}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>定位 locator</span>
-                      <input value={evLocator} onChange={(e) => setEvLocator(e.target.value)} placeholder="第 3 节 / 表 2 / 第 12 段" />
-                    </label>
-                    <label className="field">
-                      <span>原文摘录 quote</span>
-                      <input value={evQuote} onChange={(e) => setEvQuote(e.target.value)} placeholder="原文摘录" />
-                    </label>
-                    <button type="button" className="btn secondary" onClick={addReviewEvidence}>添加证据</button>
-                  </div>
-                )}
-                {reviewEvidence.length > 0 && (
-                  <ul className="domain-evidence-list">
-                    {reviewEvidence.map((item, index) => (
-                      <li key={`${item.material_id}-${index}`}>
-                        <code>{item.material_id}</code>
-                        <span>{item.locator}</span>
-                        <span>“{item.quote}”</span>
-                        <button
-                          type="button"
-                          className="btn link"
-                          onClick={() => setReviewEvidence((items) => items.filter((_, idx) => idx !== index))}
-                        >
-                          移除
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <p className="domain-muted">
-                  策略：require_citations={String(Boolean(policyObj.require_citations))}
-                  {' '}· allow_supplement={String(policyObj.allow_supplement !== false)}
-                </p>
-              </div>
-              <div className="domains-actions">
-                {(['approve', 'return', 'reject'] as const).map((decision) => (
+          <div className="domain-project-layout">
+            <nav className="domain-stage-nav" role="tablist" aria-label="项目阶段" aria-orientation="vertical">
+              <div className="domain-stage-nav-label">项目阶段</div>
+              {PROJECT_STAGES.map((item, index) => {
+                const state = stageStates[item.key];
+                const stateText = state === 'done' ? '已完成' : state === 'doing' ? '进行中' : state === 'na' ? '—' : '未开始';
+                return (
                   <button
-                    key={decision}
+                    key={item.key}
+                    id={`project-stage-tab-${item.key}`}
                     type="button"
-                    className={`btn${decision === 'approve' ? ' primary' : ''}`}
-                    disabled={!currentSeq || busy !== '' || (decision === 'approve' && !artifactReady)}
-                    title={decision === 'approve' && !artifactReady ? '需先通过契约校验（installable）' : undefined}
-                    onClick={() => void run(decision === 'approve' ? '审核通过' : decision === 'return' ? '退回修改' : '拒绝', () => api.reviewDomainProject(projectId, {
-                      artifact_seq: Number(currentSeq),
-                      decision,
-                      comment,
-                      evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
-                    }).then((res) => {
-                      setReviewEvidence([]);
-                      return res;
-                    }))}
+                    role="tab"
+                    aria-selected={activeStage === item.key}
+                    aria-controls={activeStage === item.key ? `project-stage-panel-${item.key}` : undefined}
+                    tabIndex={activeStage === item.key ? 0 : -1}
+                    className={`domain-stage-tab${activeStage === item.key ? ' is-active' : ''}`}
+                    onClick={() => chooseStage(item.key)}
+                    onKeyDown={(event) => handleStageKeyDown(event, index)}
                   >
-                    {decision === 'approve' ? '批准 approve' : decision === 'return' ? '退回 return' : '拒绝 reject'}
+                    <span className="domain-stage-idx">{item.index}</span>
+                    <span className="domain-stage-name">{item.label}</span>
+                    <span className={`domain-stage-state is-${state}`}>{stateText}</span>
                   </button>
-                ))}
+                );
+              })}
+              <p className="domain-stage-nav-note">阶段只用于分组信息，不是权限门禁。任何阶段都可以点开查看。</p>
+            </nav>
+            <div
+              className="domain-stage-content domain-project-materials"
+              id={`project-stage-panel-${activeStage}`}
+              role="tabpanel"
+              aria-labelledby={`project-stage-tab-${activeStage}`}
+              ref={stageContentRef}
+            >
+              <div className="domain-stage-lead">
+                <b>你现在可以做什么</b>
+                <span>{stageLead}</span>
               </div>
-              {detail.reviews.length === 0 ? (
-                <p className="domain-muted">暂无审核记录。</p>
-              ) : (
-                <ul className="domain-review-list">
-                  {detail.reviews.map((review) => (
-                    <li key={review.review_id}>
-                      <b>#{review.artifact_seq} {review.decision}</b>
-                      <span className="domain-muted">{review.reviewed_by} · {formatDate(review.created_at)}</span>
-                      {review.comment && <span>{review.comment}</span>}
-                      {review.evidence && review.evidence.length > 0 && (
-                        <ul className="domain-review-evidence">
-                          {review.evidence.map((item, index) => (
+
+              {activeStage === 'prepare' && (
+                <>
+                  <section className="domain-detail-section" ref={materialBlockRef}>
+                    <div className="domain-card-head">
+                      <h4>资料快照（{projectMaterials.length}）</h4>
+                      <span className="domain-audience domain-audience--you">你准备</span>
+                    </div>
+                    <p className="domain-muted">
+                      项目资料是事实源（<code>input/materials/</code>）；提交 artifact 时会自动打入 <code>materials/</code> 与{' '}
+                      <code>materials_manifest.json</code>。当前 materials_id：<code>{projectMaterialsId || '—'}</code>。
+                    </p>
+                    <div className="domains-actions">
+                      <label className="field">
+                        <span>上传资料 {materialFile ? `：${materialFile.name}` : ''}</span>
+                        <input
+                          type="file"
+                          accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
+                          onChange={(e) => setMaterialFile(e.target.files?.[0] ?? null)}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>标签（逗号分隔）</span>
+                        <input value={materialTags} onChange={(e) => setMaterialTags(e.target.value)} placeholder="制度,术语" />
+                      </label>
+                      <button type="button" className="btn primary" disabled={!materialFile || busy !== ''} onClick={() => void uploadMaterial()}>
+                        上传资料
+                      </button>
+                      <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void openCopyDomainMaterials()}>
+                        从当前领域引用
+                      </button>
+                    </div>
+                    {copyDomainOpen && (
+                      <div className="domain-copy-domain">
+                        <b>从当前领域复制只读快照（domain: {currentDomainName || '—'}）</b>
+                        {domainMaterialsError && <div className="domain-error-text" role="alert">{domainMaterialsError}</div>}
+                        {domainMaterials.length === 0 ? (
+                          <p className="domain-muted">当前领域没有资料（或导入本体 / 通用模式无资料区）。</p>
+                        ) : (
+                          <ul className="domain-domain-materials">
+                            {domainMaterials.map((item) => (
+                              <li key={item.file_id}>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={domainMaterialIds.includes(item.file_id)}
+                                    onChange={(e) => setDomainMaterialIds((ids) => (
+                                      e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
+                                    ))}
+                                  />
+                                  {' '}
+                                  <code>{item.file_id}</code> {item.filename} · {item.format}
+                                </label>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <div className="domains-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busy !== '' || domainMaterialIds.length === 0}
+                            onClick={() => void copySelectedDomainMaterials()}
+                          >
+                            引用所选资料（{domainMaterialIds.length}）
+                          </button>
+                          <button type="button" className="btn secondary" onClick={() => setCopyDomainOpen(false)}>取消</button>
+                        </div>
+                      </div>
+                    )}
+                    {projectMaterials.length === 0 ? (
+                      <p className="domain-muted">暂无项目资料。上传新资料，或从当前领域引用只读快照。</p>
+                    ) : (
+                      <ul className="domain-project-material-list">
+                        {projectMaterials.map((item) => {
+                          const referenced = briefMaterialIds.includes(item.material_id);
+                          return (
+                            <li key={item.material_id} className={selectedMaterialId === item.material_id ? 'is-active' : ''}>
+                              <button type="button" className="btn link" onClick={() => setSelectedMaterialId(item.material_id)}>
+                                <b>{item.material_id}</b> · {item.filename}
+                              </button>
+                              <span className="domain-muted">
+                                {item.format} · {item.convert_status} · 来源{' '}
+                                {item.origin?.kind === 'domain'
+                                  ? `当前领域 ${item.origin.domain || ''} / ${item.origin.source_material_id || ''}`
+                                  : '上传'}
+                              </span>
+                              <code title={item.sha256}>{String(item.sha256 || '').slice(0, 16)}…</code>
+                              <span className="domain-muted">{item.snapshot_path}</span>
+                              <div className="domains-actions domains-actions--compact">
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  disabled={busy !== ''}
+                                  onClick={() => void toggleBriefMaterial(item.material_id)}
+                                >
+                                  {referenced ? '移出引用' : '加入引用'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn link domain-error-text"
+                                  disabled={busy !== ''}
+                                  onClick={() => void deleteMaterial(item.material_id)}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    <p className="domain-muted">
+                      引用：{briefMaterialIds.length > 0 ? briefMaterialIds.join('、') : '未引用'} · 建模结论必须能追溯到资料。
+                    </p>
+                  </section>
+
+                  <section className="domain-detail-section" ref={materialContentRef}>
+                    <div className="domain-card-head">
+                      <h4>资料正文{selectedMaterialId ? `：${selectedMaterialId}` : ''}</h4>
+                      <span className="domain-audience domain-audience--you">你准备</span>
+                    </div>
+                    {!selectedMaterialId && <p className="domain-muted">从上方清单选择一份资料查看正文。</p>}
+                    {selectedMaterial && (
+                      <p className="domain-muted">
+                        {selectedMaterial.filename} · {selectedMaterial.format} · sha256{' '}
+                        <code title={selectedMaterial.sha256}>{String(selectedMaterial.sha256 || '').slice(0, 16)}…</code>
+                        {selectedMaterial.snapshot_path ? ` · ${selectedMaterial.snapshot_path}` : ''}
+                      </p>
+                    )}
+                    {materialContentLoading && <p className="domain-muted">正在读取资料正文…</p>}
+                    {materialContentError && <div className="domain-error-text" role="alert">{materialContentError}</div>}
+                    {materialContent && (
+                      <pre className="domain-code domain-material-content">
+                        {materialContent.content_base64
+                          ? `（二进制原件 ${materialContent.format}，base64 内容 ${materialContent.content.slice(0, 120)}…）`
+                          : materialContent.content}
+                      </pre>
+                    )}
+                  </section>
+
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>项目目标 · 这个包要做什么</h4>
+                      <span className="domain-audience domain-audience--you">你准备</span>
+                    </div>
+                    <p className="domain-muted">只有「项目名」必填，其余都可以先留空、之后再补。</p>
+                    <div className="domain-form-grid">
+                      <label className="field">
+                        <span title="name">项目名（必填）</span>
+                        <input value={name} onChange={(e) => setName(e.target.value)} />
+                        <span className="field-hint">给这个项目起个能认出来的名字。</span>
+                      </label>
+                      <label className="field">
+                        <span title="package_name">包名</span>
+                        <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
+                        <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
+                      </label>
+                      <label className="field">
+                        <span title="dev_agent">开发智能体</span>
+                        <input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} />
+                        <span className="field-hint">打算让哪个智能体来开发这个包，仅作记录写进任务包，不绑定账号或权限，可留空。</span>
+                      </label>
+                      <label className="field domain-field-wide">
+                        <span title="goal">这个包要解决什么问题</span>
+                        <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
+                        <span className="field-hint">一句话说清领域包要回答的业务问题。填了项目才算目标已填写。</span>
+                      </label>
+                      <label className="field">
+                        <span title="scope">覆盖范围（每行一条）</span>
+                        <textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} />
+                        <span className="field-hint">这个包管哪些业务问题，一行一条。</span>
+                      </label>
+                      <label className="field">
+                        <span title="non_goals">不覆盖什么（每行一条）</span>
+                        <textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} />
+                        <span className="field-hint">明确不做什么，避免开发时越界。</span>
+                      </label>
+                      <label className="field">
+                        <span title="cqs">典型问题（每行一条）</span>
+                        <textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} />
+                        <span className="field-hint">用户会问这个包的代表性问题，是建模和验收的依据。</span>
+                      </label>
+                      <label className="field">
+                        <span title="terms">业务术语（每行一条）</span>
+                        <textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} />
+                        <span className="field-hint">业务专有名词，统一建类、属性时的用词。</span>
+                      </label>
+                      <label className="field">
+                        <span title="examples">输入输出示例（每行一条）</span>
+                        <textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} />
+                        <span className="field-hint">典型的提问与期望回答，帮助智能体理解边界。</span>
+                      </label>
+                      <label className="field domain-field-wide">
+                        <span title="rules_source">规则依据</span>
+                        <textarea rows={2} value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} />
+                        <span className="field-hint">业务规则出自哪份制度或文档，一行一条，可填文件名或链接。</span>
+                      </label>
+                      <label className="field domain-field-wide">
+                        <span title="acceptance">完成标准（每行一条）</span>
+                        <textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
+                        <span className="field-hint">怎样算做完，一行一条。</span>
+                      </label>
+                    </div>
+                    <div className="domains-actions">
+                      <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存项目目标</button>
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        onClick={() => void run('生成任务包', () => api.planDomainProject(projectId, {
+                          dev_agent: devAgent.trim(),
+                          package_name: packageName.trim() || undefined,
+                        }))}
+                        disabled={busy !== ''}
+                      >
+                        生成任务包
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="domain-detail-section domain-team-card">
+                    <div className="domain-team-card-head">
+                      <div className="domain-card-head">
+                        <h4>团队模式</h4>
+                        <span className="domain-audience domain-audience--agent">交给智能体</span>
+                      </div>
+                      <button type="button" className="btn link" onClick={() => setTeamOpen(true)}>团队设置 →</button>
+                    </div>
+                    <dl className="domain-kv domain-kv--compact">
+                      <dt>当前模板</dt>
+                      <dd>
+                        {teamTemplateLabel(team?.team_template || detail.team_template)}
+                        <span className="domain-muted">（{teamSourceLabel(team?.team_template_source || detail.team_template_source)}）</span>
+                      </dd>
+                      <dt>Agent 数</dt><dd>{team ? team.agent_count : '—'}</dd>
+                      <dt>session 数</dt><dd>{team ? team.session_count : '—'}</dd>
+                      <dt>自审</dt><dd>{team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</dd>
+                      <dt>生效状态</dt>
+                      <dd>
+                        {team?.team_template_locked_at || detail.team_template_locked_at
+                          ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
+                          : '未锁定：首个 RoleRun 前可受控变更'}
+                      </dd>
+                    </dl>
+                  </section>
+
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>项目来源</h4>
+                      <span className="domain-audience domain-audience--all">全程有效</span>
+                    </div>
+                    <p className="domain-muted">安装使用只读快照，不使用外部活目录；外部目录 / Git 仅 ADMIN 可登记与同步。</p>
+                    {source && (
+                      <dl className="domain-kv">
+                        <dt>类型</dt><dd>{sourceKindLabel(source.kind)}</dd>
+                        <dt>位置 / Commit</dt><dd>{source.kind === 'git' ? `${source.url || '—'} @ ${source.commit || source.checkout_commit || '—'}` : source.path || '—'}</dd>
+                        <dt>最后同步</dt><dd>{formatDate(source.last_sync_at)}</dd>
+                        <dt>checksum</dt><dd><code>{source.checksum || '—'}</code></dd>
+                        <dt>同步状态</dt>
+                        <dd>
+                          {source.has_unsynced_changes ? '有未同步改动（安装仍用旧快照）' : source.has_snapshot ? '快照可用' : '尚无快照'}
+                        </dd>
+                        {source.last_error && <><dt>最近错误</dt><dd className="domain-error-text">{source.last_error}</dd></>}
+                      </dl>
+                    )}
+                    {(source?.kind === 'linked' || source?.kind === 'git') && (
+                      <div className="domains-actions">
+                        <button type="button" className="btn" disabled={busy !== ''} onClick={() => void run('同步快照', () => api.syncDomainProjectSource(projectId))}>同步快照</button>
+                        <button type="button" className="btn secondary" disabled={busy !== '' || !source?.has_snapshot} onClick={() => void run('转系统托管', () => api.convertDomainProjectSource(projectId))}>转为系统托管</button>
+                        <button
+                          type="button"
+                          className="btn secondary"
+                          onClick={() => {
+                            setSnapshotOpen((open) => !open);
+                            onCopy(JSON.stringify({
+                              snapshot_dir: source?.snapshot_dir,
+                              checksum: source?.checksum,
+                              last_sync_at: source?.last_sync_at,
+                              files: source?.snapshot_files || [],
+                            }, null, 2));
+                          }}
+                        >
+                          {snapshotOpen ? '收起快照' : '查看快照'}
+                        </button>
+                      </div>
+                    )}
+                    {snapshotOpen && source?.has_snapshot && (
+                      <div className="domain-snapshot-box">
+                        <b>只读快照（{source.snapshot_files?.length || 0} 个文件，安装只用它，不读外部活目录）</b>
+                        <ul className="domain-file-list">
+                          {(source.snapshot_files || []).map((file) => <li key={file}><code>{file}</code></li>)}
+                        </ul>
+                      </div>
+                    )}
+                    <details className="domain-source-form">
+                      <summary>登记外部目录 / Git 来源</summary>
+                      <div className="domains-actions">
+                        <label className="field">
+                          <span>来源类型</span>
+                          <select value={sourceKind} onChange={(e) => setSourceKind(e.target.value)} aria-label="来源类型">
+                            <option value="linked">外部目录 linked</option>
+                            <option value="git">Git git</option>
+                          </select>
+                        </label>
+                        {sourceKind === 'linked' ? (
+                          <label className="field">
+                            <span>目录路径（需在授权根内）</span>
+                            <input value={sourcePath} onChange={(e) => setSourcePath(e.target.value)} placeholder="/allowed/root/pkg" />
+                          </label>
+                        ) : (
+                          <>
+                            <label className="field">
+                              <span>Git URL（只读远程）</span>
+                              <input value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://example.com/pkg.git" />
+                            </label>
+                            <label className="field">
+                              <span>Commit（可选）</span>
+                              <input value={sourceCommit} onChange={(e) => setSourceCommit(e.target.value)} />
+                            </label>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busy !== ''}
+                          onClick={() => void run('登记来源', () => api.setDomainProjectSource(projectId, sourceKind === 'linked'
+                            ? { kind: 'linked', path: sourcePath.trim() }
+                            : { kind: 'git', url: sourceUrl.trim(), commit: sourceCommit.trim() || undefined }))}
+                        >
+                          保存来源
+                        </button>
+                      </div>
+                    </details>
+                  </section>
+                </>
+              )}
+
+              {activeStage === 'handoff' && (
+                <>
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>访问凭证</h4>
+                      <span className="domain-audience domain-audience--agent">交给智能体</span>
+                    </div>
+                    <p className="domain-muted">令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。</p>
+                    <div className="domains-actions">
+                      <label className="field">
+                        <span>有效期（秒）</span>
+                        <input type="number" min={60} value={tokenTtl} onChange={(e) => setTokenTtl(e.target.value)} aria-label="AGENT_TOKEN 有效期" />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy !== ''}
+                        onClick={() => {
+                          const seconds = Number(tokenTtl) || 86400;
+                          void run('签发 AGENT_TOKEN', async () => {
+                            const issued = await api.issueAgentToken(projectId, seconds);
+                            setIssuedToken(issued.token);
+                          });
+                        }}
+                      >
+                        签发 AGENT_TOKEN
+                      </button>
+                    </div>
+                    {issuedToken && (
+                      <div className="domain-token-once" role="status">
+                        <b>明文只显示一次，请立即保存：</b>
+                        <code>{issuedToken}</code>
+                        <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
+                      </div>
+                    )}
+                    {detail.tokens.length === 0 ? (
+                      <p className="domain-muted">尚未签发 token。</p>
+                    ) : (
+                      <ul className="domain-token-list">
+                        {detail.tokens.map((token) => (
+                          <li key={token.token_id}>
+                            <code>{token.token_id}</code>
+                            <span>{token.agent_id || token.actor}</span>
+                            <span>{token.active ? '有效' : token.revoked ? '已吊销' : '已过期'}</span>
+                            <span className="domain-muted">
+                              {token.agent_id ? `agent_id ${token.agent_id} · ` : ''}
+                              {token.role_group ? `角色组 ${token.role_group} · ` : ''}
+                              actor {token.actor} · 到期 {formatDate(token.expires_at)} · 最近使用 {formatDate(token.last_used_at)}
+                            </span>
+                            {token.active && (
+                              <button
+                                type="button"
+                                className="btn link"
+                                disabled={busy !== ''}
+                                onClick={() => void run('吊销 token', () => api.revokeAgentToken(token.token_id))}
+                              >
+                                吊销
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>任务包与开发提示</h4>
+                      <span className="domain-audience domain-audience--agent">交给智能体</span>
+                      <div className="domain-card-actions">
+                        <button type="button" className="btn secondary" onClick={() => setSpecOpen(true)}>开发规范</button>
+                      </div>
+                    </div>
+                    <p className="domain-muted">
+                      这份内容随任务包复制给外部智能体，你不用逐字读。动作链：复制开发提示 → 交给智能体 → 拿到 zip → 回来提交。
+                    </p>
+                    {taskPacket ? (
+                      <>
+                        <details className="domain-task-packet-fold">
+                          <summary>展开任务包 Markdown（给智能体看的完整文本）</summary>
+                          <pre className="domain-code domain-task-packet">{taskMarkdown || JSON.stringify(taskPacket, null, 2)}</pre>
+                        </details>
+                        <div className="domains-actions">
+                          <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
+                          <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
+                          <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制开发提示</button>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="domain-empty-inline">尚未生成任务包：填写项目目标后点「生成任务包」。</p>
+                    )}
+                  </section>
+                </>
+              )}
+
+              {activeStage === 'develop' && (
+                <>
+                  <div className="domain-waiting-card" role="status">
+                    {currentSeq ? (
+                      <>
+                        <b>已收到第 {currentSeq} 版产物</b>
+                        <p>产物已进入「验收」阶段，请到那里查看自动检查、校验报告并提交人工审核。</p>
+                      </>
+                    ) : (
+                      <>
+                        <b>正在等待智能体交付产物</b>
+                        <p>尚未收到产物。产物到达后会出现在「验收」阶段，届时需要你检查并提交审核。</p>
+                      </>
+                    )}
+                  </div>
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>交接清单</h4>
+                      <span className="domain-audience domain-audience--agent">交给智能体</span>
+                      <div className="domain-card-actions">
+                        <button type="button" className="btn secondary" onClick={() => chooseStage('handoff')}>返回交接内容</button>
+                      </div>
+                    </div>
+                    <div className="domain-handoff-grid">
+                      <div>
+                        <b>交给谁</b>
+                        <span>{detail.dev_agent || '未指定（开发智能体可留空）'}</span>
+                      </div>
+                      <div>
+                        <b>何时交的</b>
+                        <span>{taskPacketAt ? `${formatDate(taskPacketAt)} 生成任务包` : '尚未生成任务包'}</span>
+                      </div>
+                      <div>
+                        <b>等什么</b>
+                        <span>{currentSeq ? `第 ${currentSeq} 版产物已收到` : '一份领域包 zip 产物'}</span>
+                      </div>
+                    </div>
+                    <ul className="domain-handoff-list">
+                      <li>
+                        <span>任务包</span>
+                        <span className={`badge ${taskPacket ? 'domain-badge-ok' : ''}`}>{taskPacket ? '已生成' : '未生成'}</span>
+                        <button type="button" className="btn link" onClick={() => chooseStage('handoff')}>查看</button>
+                      </li>
+                      <li>
+                        <span>访问凭证</span>
+                        <span className="badge">{activeTokenCount > 0 ? `有效 ${activeTokenCount} 个` : '未签发（可选）'}</span>
+                      </li>
+                      <li>
+                        <span>产物</span>
+                        <span className={`badge ${currentSeq ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{currentSeq ? `已收到第 ${currentSeq} 版` : '未收到'}</span>
+                        <button type="button" className="btn link" onClick={() => chooseStage('accept')}>
+                          去验收阶段{currentSeq ? '查看' : '提交'}
+                        </button>
+                      </li>
+                    </ul>
+                  </section>
+                </>
+              )}
+
+              {activeStage === 'accept' && (
+                <>
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>产物与自动检查</h4>
+                      <span className="domain-audience domain-audience--result">你来处理结果</span>
+                    </div>
+                    <div className="domains-actions">
+                      <label className="field domain-artifact-upload">
+                        <span>上传开发智能体交付的领域包压缩包</span>
+                        <input type="file" accept=".zip,application/zip" onChange={(e) => {
+                          setArtifactFile(e.target.files?.[0] ?? null);
+                          setArtifactKey(`ui-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+                        }} />
+                        <span className="field-hint">
+                          包根目录（含 <code>__init__.py</code>、<code>guide.json</code>、本体文件）打成 zip，顶层不要多套一层目录。
+                          可先在「开发规范」下载 <code>_minimal</code> 模板对照。
+                        </span>
+                      </label>
+                      <details className="domain-idempotency-note">
+                        <summary>幂等键 {artifactKey ? '已生成' : '选文件后自动生成'}</summary>
+                        <p className="domain-muted">重复提交同一批内容时用同一个编号，系统不会重复建记录。</p>
+                      </details>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={!artifactFile || busy !== ''}
+                        onClick={() => artifactFile && void run('提交产物', () => api.submitDomainArtifact(projectId, artifactFile, artifactKey))}
+                      >
+                        提交产物
+                      </button>
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        disabled={!currentSeq || busy !== ''}
+                        onClick={() => void run('契约校验', () => api.validateDomainArtifact(projectId, currentSeq))}
+                      >
+                        自动检查（能否安装）
+                      </button>
+                    </div>
+                    {detail.artifacts.length === 0 ? (
+                      <p className="domain-muted">暂无产物。</p>
+                    ) : (
+                      <ul className="domain-artifact-list">
+                        {detail.artifacts.map((art: DomainArtifact) => (
+                          <li key={art.artifact_seq}>
+                            <b>#{art.artifact_seq}</b>
+                            <span>{art.filename}</span>
+                            <code>{(art.content_id || art.checksum).slice(0, 22)}…</code>
+                            <span className="domain-muted">{art.submitted_by} · {formatDate(art.submitted_at)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {validation && (
+                      <div className="domain-validation-card" aria-label="校验报告">
+                        <p>
+                          <b>校验报告 #{validation.artifact_seq}</b>{' '}
+                          <span className={`badge ${validation.ok ? 'domain-badge-ok' : 'domain-badge-fix'}`}>{validation.status}</span>
+                          <span className="domain-muted"> · {validation.validated_by} · {formatDate(validation.validated_at)}</span>
+                        </p>
+                        <ul className="domain-check-list">
+                          {validation.checks.map((check) => (
+                            <li key={check.name} className={check.ok ? 'is-ok' : 'is-bad'}>
+                              <b>{check.ok ? '✓' : '✗'} {check.name}</b>
+                              {check.detail ? <span>：{check.detail}</span> : null}
+                            </li>
+                          ))}
+                        </ul>
+                        {validation.errors.length > 0 && (
+                          <div className="domain-fix-box">
+                            <b>需要修复：</b>
+                            <ul>
+                              {validation.errors.map((item) => <li key={item}>{item}</li>)}
+                              {validation.fixes.map((item) => <li key={`fix-${item}`}>fix：{item}</li>)}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="domain-detail-section domain-gates-section">
+                    <div className="domain-card-head">
+                      <h4>交付前检查</h4>
+                      <span className="domain-audience domain-audience--result">你来处理结果</span>
+                    </div>
+                    <p className="domain-muted">
+                      检查能否进入发布：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流六件事。
+                      机器能判的自动判，需要人判断的标「待人工确认」。
+                    </p>
+                    <div className="domains-actions">
+                      <button type="button" className="btn secondary" disabled={busy !== '' || !detail.current_artifact_seq} onClick={() => void loadGates()}>
+                        运行交付前检查（只读）
+                      </button>
+                    </div>
+                    {gatesResult && (
+                      <>
+                        <p>
+                          <span className={`badge ${gatesResult.ready ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
+                            能否进入发布：{gatesResult.ready ? '是' : '否'}
+                          </span>
+                          {' '}自动通过 {gatesResult.summary.pass} · 不通过 {gatesResult.summary.fail} · 待人工确认 {gatesResult.summary.manual}
+                        </p>
+                        <ul className="domain-check-list">
+                          {gatesResult.tasks.map((task) => (
+                            <li key={task.task} className={task.result === 'pass' ? 'is-ok' : task.result === 'fail' ? 'is-bad' : ''}>
+                              <b>{task.task} · {task.result}</b>
+                              {task.gate ? <span>：{task.gate}</span> : null}
+                              {task.evidence ? <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(task.evidence, null, 2)}</pre></details> : null}
+                            </li>
+                          ))}
+                        </ul>
+                        <ul className="domain-check-list">
+                          {gatesResult.ready_conditions.map((cond) => (
+                            <li key={cond.key} className={cond.ok ? 'is-ok' : 'is-bad'}>
+                              <b>{cond.ok ? '✓' : '✗'} {cond.label}</b>
+                              <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(cond.evidence, null, 2)}</pre></details>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </section>
+
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>人工审核</h4>
+                      <span className="domain-audience domain-audience--result">你来处理结果</span>
+                    </div>
+                    <p className="domain-muted">只能审当前 artifact_seq；approve 要求校验 status=installable。</p>
+                    <label className="field">
+                      <span>审核意见</span>
+                      <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="意见会进入下一轮要求" />
+                    </label>
+                    <div className="domain-evidence-builder">
+                      <b>资料证据（kind=material）</b>
+                      {projectMaterials.length === 0 ? (
+                        <p className="domain-muted">项目尚无资料；先到「准备」阶段上传或从当前领域引用后再添加证据。</p>
+                      ) : (
+                        <div className="domains-actions">
+                          <label className="field">
+                            <span>证据资料</span>
+                            <select
+                              aria-label="证据资料"
+                              value={selectedMaterialForEvidence}
+                              onChange={(e) => setEvMaterialId(e.target.value)}
+                            >
+                              {projectMaterials.map((item) => (
+                                <option key={item.material_id} value={item.material_id}>
+                                  {item.material_id} · {item.filename}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="field">
+                            <span>定位 locator</span>
+                            <input value={evLocator} onChange={(e) => setEvLocator(e.target.value)} placeholder="第 3 节 / 表 2 / 第 12 段" />
+                          </label>
+                          <label className="field">
+                            <span>原文摘录 quote</span>
+                            <input value={evQuote} onChange={(e) => setEvQuote(e.target.value)} placeholder="原文摘录" />
+                          </label>
+                          <button type="button" className="btn secondary" onClick={addReviewEvidence}>添加证据</button>
+                        </div>
+                      )}
+                      {reviewEvidence.length > 0 && (
+                        <ul className="domain-evidence-list">
+                          {reviewEvidence.map((item, index) => (
                             <li key={`${item.material_id}-${index}`}>
                               <code>{item.material_id}</code>
                               <span>{item.locator}</span>
                               <span>“{item.quote}”</span>
-                              <button type="button" className="btn link" onClick={() => jumpToMaterial(item.material_id)}>
-                                查看资料正文
+                              <button
+                                type="button"
+                                className="btn link"
+                                onClick={() => setReviewEvidence((items) => items.filter((_, idx) => idx !== index))}
+                              >
+                                移除
                               </button>
                             </li>
                           ))}
                         </ul>
                       )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>Release 与安装 / 版本生命周期</h4>
-              <div className="domains-actions">
-                <label className="field">
-                  <span>release 版本号</span>
-                  <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
-                </label>
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={!approved || busy !== ''}
-                  title={!approved ? '需先 approve 当前 artifact' : undefined}
-                  onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
-                >
-                  生成 release
-                </button>
-              </div>
-              {releases.length === 0 ? (
-                <p className="domain-muted">暂无 release。</p>
-              ) : (
-                <ul className="domain-release-list domain-release-list--actions">
-                  {releases.map((rel: DomainRelease) => {
-                    const recorded = Boolean(rel.install_recorded || rel.pending_activation);
-                    const isActivated = Boolean(rel.activated || rel.status === 'current');
-                    const pending = Boolean(rel.pending_activation || (recorded && !isActivated));
-                    return (
-                      <li key={rel.version}>
-                        <div>
-                          <b>{rel.version}</b>{' '}
-                          <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>{' '}
-                          {pending && <span className="badge domain-badge-fix">已安装待激活</span>}{' '}
-                          {isActivated && <span className="badge domain-badge-ok">已激活</span>}
-                          <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
-                        </div>
-                        <p className="domain-muted domain-release-hint">
-                          安装只创建安装记录（不改 domains/）；激活才会备份旧版、替换 domains/ 并全局切换。
-                        </p>
-                        <div className="domains-actions domains-actions--compact">
-                          <button
-                            type="button"
-                            className="btn link"
-                            disabled={busy !== ''}
-                            title="只创建安装记录，不替换运行态 domains/"
-                            onClick={() => void installRelease(rel)}
-                          >
-                            安装
-                          </button>
-                          <button
-                            type="button"
-                            className="btn link"
-                            disabled={busy !== '' || isActivated || !recorded}
-                            title={isActivated ? '该版本已激活' : !recorded ? '请先安装生成安装记录' : '备份旧版、替换 domains/ 并全局切换'}
-                            onClick={() => setActivateTarget(rel)}
-                          >
-                            激活
-                          </button>
-                          {detail.package_name && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn link"
-                                disabled={busy !== ''}
-                                onClick={() => void run('更新到该版本', () => api.updateDomainToRelease(String(detail.package_name), { project_id: projectId, version: rel.version }))}
-                              >
-                                更新到该版本
-                              </button>
-                              <button
-                                type="button"
-                                className="btn link"
-                                disabled={busy !== ''}
-                                onClick={() => void run('回滚到该版本', () => api.rollbackDomain(String(detail.package_name), rel.version))}
-                              >
-                                回滚到该版本
-                              </button>
-                            </>
-                          )}
-                          {rel.status !== 'revoked' && rel.status !== 'deprecated' && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn link"
-                                disabled={busy !== ''}
-                                onClick={() => void run('弃用 release', () => api.deprecateDomainRelease(projectId, rel.version, releaseReason || '手动弃用'))}
-                              >
-                                弃用
-                              </button>
-                              <button
-                                type="button"
-                                className="btn link"
-                                disabled={busy !== ''}
-                                onClick={() => void run('撤回 release', () => api.revokeDomainRelease(projectId, rel.version, releaseReason || '手动撤回'))}
-                              >
-                                撤回
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {releases.length > 0 && (
-                <>
-                  <div className="domains-actions">
-                    <label className="field">
-                      <span>弃用 / 撤回原因</span>
-                      <input value={releaseReason} onChange={(e) => setReleaseReason(e.target.value)} placeholder="可留空" />
-                    </label>
-                  </div>
-                  <div className="domain-diff-row">
-                    <label className="field">
-                      <span>对比旧版本</span>
-                      <select value={diffOld} onChange={(e) => setDiffOld(e.target.value)} aria-label="对比旧版本">
-                        <option value="">选择</option>
-                        {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>对比新版本</span>
-                      <select value={diffNew} onChange={(e) => setDiffNew(e.target.value)} aria-label="对比新版本">
-                        <option value="">选择</option>
-                        {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      className="btn secondary"
-                      disabled={!diffOld || !diffNew || diffOld === diffNew || busy !== ''}
-                      onClick={() => void run('版本对比', async () => {
-                        setDiffResult(await api.diffDomainReleases(projectId, diffOld, diffNew));
-                      })}
-                    >
-                      对比
-                    </button>
-                  </div>
-                  {diffResult && (
-                    <div className="domain-diff-result">
-                      <b>{diffResult.any_change ? '内容身份有差异' : '内容身份一致'}</b>
-                      <ul>
-                        {Object.entries(diffResult.changes).map(([kind, item]) => (
-                          <li key={kind}>
-                            <code>{kind}</code>：{item.changed ? '变化' : '一致'}{' '}
-                            <span className="domain-muted">{item.before || '—'} → {item.after || '—'}</span>
+                      <p className="domain-muted">
+                        策略：require_citations={String(Boolean(policyObj.require_citations))}
+                        {' '}· allow_supplement={String(policyObj.allow_supplement !== false)}
+                      </p>
+                    </div>
+                    <div className="domains-actions">
+                      {(['approve', 'return', 'reject'] as const).map((decision) => (
+                        <button
+                          key={decision}
+                          type="button"
+                          className={`btn${decision === 'approve' ? ' primary' : ''}`}
+                          disabled={!currentSeq || busy !== '' || (decision === 'approve' && !artifactReady)}
+                          title={decision === 'approve' && !artifactReady ? '需先通过契约校验（installable）' : undefined}
+                          onClick={() => void run(decision === 'approve' ? '审核通过' : decision === 'return' ? '退回修改' : '拒绝', () => api.reviewDomainProject(projectId, {
+                            artifact_seq: Number(currentSeq),
+                            decision,
+                            comment,
+                            evidence: reviewEvidence.length > 0 ? reviewEvidence : undefined,
+                          }).then((res) => {
+                            setReviewEvidence([]);
+                            return res;
+                          }))}
+                        >
+                          {decision === 'approve' ? '批准 approve' : decision === 'return' ? '退回 return' : '拒绝 reject'}
+                        </button>
+                      ))}
+                    </div>
+                    {detail.reviews.length === 0 ? (
+                      <p className="domain-muted">暂无审核记录。</p>
+                    ) : (
+                      <ul className="domain-review-list">
+                        {detail.reviews.map((review) => (
+                          <li key={review.review_id}>
+                            <b>#{review.artifact_seq} {review.decision}</b>
+                            <span className="domain-muted">{review.reviewed_by} · {formatDate(review.created_at)}</span>
+                            {review.comment && <span>{review.comment}</span>}
+                            {review.evidence && review.evidence.length > 0 && (
+                              <ul className="domain-review-evidence">
+                                {review.evidence.map((item, index) => (
+                                  <li key={`${item.material_id}-${index}`}>
+                                    <code>{item.material_id}</code>
+                                    <span>{item.locator}</span>
+                                    <span>“{item.quote}”</span>
+                                    <button type="button" className="btn link" onClick={() => jumpToMaterial(item.material_id)}>
+                                      查看资料正文
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </li>
                         ))}
                       </ul>
-                    </div>
-                  )}
-                  <p className="domain-warning-inline">全局动作，会影响所有使用者；失败时旧版本保留。</p>
+                    )}
+                  </section>
                 </>
               )}
-            </section>
 
-            <section className="domain-detail-section">
-              <h4>项目来源</h4>
-              <p className="domain-muted">安装使用只读快照，不使用外部活目录；外部目录 / Git 仅 ADMIN 可登记与同步。</p>
-              {source && (
-                <dl className="domain-kv">
-                  <dt>类型</dt><dd>{sourceKindLabel(source.kind)}</dd>
-                  <dt>位置 / Commit</dt><dd>{source.kind === 'git' ? `${source.url || '—'} @ ${source.commit || source.checkout_commit || '—'}` : source.path || '—'}</dd>
-                  <dt>最后同步</dt><dd>{formatDate(source.last_sync_at)}</dd>
-                  <dt>checksum</dt><dd><code>{source.checksum || '—'}</code></dd>
-                  <dt>同步状态</dt>
-                  <dd>
-                    {source.has_unsynced_changes ? '有未同步改动（安装仍用旧快照）' : source.has_snapshot ? '快照可用' : '尚无快照'}
-                  </dd>
-                  {source.last_error && <><dt>最近错误</dt><dd className="domain-error-text">{source.last_error}</dd></>}
-                </dl>
-              )}
-              {(source?.kind === 'linked' || source?.kind === 'git') && (
-                <div className="domains-actions">
-                  <button type="button" className="btn" disabled={busy !== ''} onClick={() => void run('同步快照', () => api.syncDomainProjectSource(projectId))}>同步快照</button>
-                  <button type="button" className="btn secondary" disabled={busy !== '' || !source?.has_snapshot} onClick={() => void run('转系统托管', () => api.convertDomainProjectSource(projectId))}>转为系统托管</button>
-                  <button
-                    type="button"
-                    className="btn secondary"
-                    onClick={() => {
-                      setSnapshotOpen((open) => !open);
-                      onCopy(JSON.stringify({
-                        snapshot_dir: source?.snapshot_dir,
-                        checksum: source?.checksum,
-                        last_sync_at: source?.last_sync_at,
-                        files: source?.snapshot_files || [],
-                      }, null, 2));
-                    }}
-                  >
-                    {snapshotOpen ? '收起快照' : '查看快照'}
-                  </button>
-                </div>
-              )}
-              {snapshotOpen && source?.has_snapshot && (
-                <div className="domain-snapshot-box">
-                  <b>只读快照（{source.snapshot_files?.length || 0} 个文件，安装只用它，不读外部活目录）</b>
-                  <ul className="domain-file-list">
-                    {(source.snapshot_files || []).map((file) => <li key={file}><code>{file}</code></li>)}
-                  </ul>
-                </div>
-              )}
-              <details className="domain-source-form">
-                <summary>登记外部目录 / Git 来源</summary>
-                <div className="domains-actions">
-                  <label className="field">
-                    <span>来源类型</span>
-                    <select value={sourceKind} onChange={(e) => setSourceKind(e.target.value)} aria-label="来源类型">
-                      <option value="linked">外部目录 linked</option>
-                      <option value="git">Git git</option>
-                    </select>
-                  </label>
-                  {sourceKind === 'linked' ? (
-                    <label className="field">
-                      <span>目录路径（需在授权根内）</span>
-                      <input value={sourcePath} onChange={(e) => setSourcePath(e.target.value)} placeholder="/allowed/root/pkg" />
-                    </label>
-                  ) : (
-                    <>
-                      <label className="field">
-                        <span>Git URL（只读远程）</span>
-                        <input value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://example.com/pkg.git" />
-                      </label>
-                      <label className="field">
-                        <span>Commit（可选）</span>
-                        <input value={sourceCommit} onChange={(e) => setSourceCommit(e.target.value)} />
-                      </label>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={busy !== ''}
-                    onClick={() => void run('登记来源', () => api.setDomainProjectSource(projectId, sourceKind === 'linked'
-                      ? { kind: 'linked', path: sourcePath.trim() }
-                      : { kind: 'git', url: sourceUrl.trim(), commit: sourceCommit.trim() || undefined }))}
-                  >
-                    保存来源
-                  </button>
-                </div>
-              </details>
-            </section>
-
-            <section className="domain-detail-section domain-gates-section">
-              <h4>交付前检查</h4>
-              <p className="domain-muted">
-                检查六件事：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流。
-                机器能判的自动判，需要人判断的标「待人工确认」。
-              </p>
-              <div className="domains-actions">
-                <button type="button" className="btn secondary" disabled={busy !== '' || !detail.current_artifact_seq} onClick={() => void loadGates()}>
-                  运行交付前检查（只读）
-                </button>
-              </div>
-              {gatesResult && (
+              {activeStage === 'release' && (
                 <>
-                  <p>
-                    <span className={`badge ${gatesResult.ready ? 'domain-badge-ok' : 'domain-badge-fix'}`}>
-                      是否满足进入人工审核的条件：{gatesResult.ready ? '是' : '否'}
-                    </span>
-                    {' '}自动通过 {gatesResult.summary.pass} · 不通过 {gatesResult.summary.fail} · 待人工确认 {gatesResult.summary.manual}
-                  </p>
-                  <ul className="domain-check-list">
-                    {gatesResult.tasks.map((task) => (
-                      <li key={task.task} className={task.result === 'pass' ? 'is-ok' : task.result === 'fail' ? 'is-bad' : ''}>
-                        <b>{task.task} · {task.result}</b>
-                        {task.gate ? <span>：{task.gate}</span> : null}
-                        {task.evidence ? <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(task.evidence, null, 2)}</pre></details> : null}
-                      </li>
-                    ))}
-                  </ul>
-                  <ul className="domain-check-list">
-                    {gatesResult.ready_conditions.map((cond) => (
-                      <li key={cond.key} className={cond.ok ? 'is-ok' : 'is-bad'}>
-                        <b>{cond.ok ? '✓' : '✗'} {cond.label}</b>
-                        <details><summary>证据</summary><pre className="domain-code">{JSON.stringify(cond.evidence, null, 2)}</pre></details>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </section>
-
-            <section className="domain-detail-section">
-              <h4>时间线</h4>
-              {detail.timeline.length === 0 ? (
-                <p className="domain-muted">暂无记录</p>
-              ) : (
-                <ul className="domain-timeline">
-                  {detail.timeline.map((item, index) => (
-                    <li key={`${item.ts}-${index}`}>
-                      <span>{formatDate(item.ts)}</span>
-                      <b>{actionLabel(item.action)}</b>
-                      <span>{item.actor}</span>
-                      {item.result && item.result !== 'ok' && item.result !== 'success' && (
-                        <span className="domain-error-text">{item.result}</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="domain-detail-section domain-danger-zone">
-              <h4>项目操作</h4>
-              <div className="domains-actions">
-                <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void run('归档项目', () => api.archiveDomainProject(projectId))}>归档项目</button>
-                <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void run('删除项目', () => api.deleteDomainProject(projectId))}>删除未安装项目</button>
-              </div>
-            </section>
-          </div>
-        )}
-        {detail && drawerTab === 'materials' && (
-          <div className="domain-drawer-body domain-project-materials" role="tabpanel" aria-label="项目资料">
-            <section className="domain-detail-section">
-              <h4>资料快照（{projectMaterials.length}）</h4>
-              <p className="domain-muted">
-                项目资料是事实源（<code>input/materials/</code>）；提交 artifact 时会自动打入 <code>materials/</code> 与{' '}
-                <code>materials_manifest.json</code>。当前 materials_id：<code>{projectMaterialsId || '—'}</code>。
-              </p>
-              <div className="domains-actions">
-                <label className="field">
-                  <span>上传资料 {materialFile ? `：${materialFile.name}` : ''}</span>
-                  <input
-                    type="file"
-                    accept=".txt,.md,.sql,.json,.docx,.html,.xlsx,.csv,.pdf"
-                    onChange={(e) => setMaterialFile(e.target.files?.[0] ?? null)}
-                  />
-                </label>
-                <label className="field">
-                  <span>标签（逗号分隔）</span>
-                  <input value={materialTags} onChange={(e) => setMaterialTags(e.target.value)} placeholder="制度,术语" />
-                </label>
-                <button type="button" className="btn primary" disabled={!materialFile || busy !== ''} onClick={() => void uploadMaterial()}>
-                  上传资料
-                </button>
-                <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void openCopyDomainMaterials()}>
-                  从当前领域引用
-                </button>
-              </div>
-              {copyDomainOpen && (
-                <div className="domain-copy-domain">
-                  <b>从当前领域复制只读快照（domain: {currentDomainName || '—'}）</b>
-                  {domainMaterialsError && <div className="domain-error-text" role="alert">{domainMaterialsError}</div>}
-                  {domainMaterials.length === 0 ? (
-                    <p className="domain-muted">当前领域没有资料（或导入本体 / 通用模式无资料区）。</p>
-                  ) : (
-                    <ul className="domain-domain-materials">
-                      {domainMaterials.map((item) => (
-                        <li key={item.file_id}>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={domainMaterialIds.includes(item.file_id)}
-                              onChange={(e) => setDomainMaterialIds((ids) => (
-                                e.target.checked ? [...ids, item.file_id] : ids.filter((id) => id !== item.file_id)
-                              ))}
-                            />
-                            {' '}
-                            <code>{item.file_id}</code> {item.filename} · {item.format}
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>发布版本与版本生命周期</h4>
+                      <span className="domain-audience domain-audience--result">你来处理结果</span>
+                    </div>
+                    <div className="domains-actions">
+                      <label className="field">
+                        <span>release 版本号</span>
+                        <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={!approved || busy !== ''}
+                        title={!approved ? '需先 approve 当前 artifact' : undefined}
+                        onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
+                      >
+                        生成 release
+                      </button>
+                    </div>
+                    {releases.length === 0 ? (
+                      <p className="domain-muted">暂无 release。</p>
+                    ) : (
+                      <ul className="domain-release-list domain-release-list--actions">
+                        {releases.map((rel: DomainRelease) => {
+                          const recorded = Boolean(rel.install_recorded || rel.pending_activation);
+                          const isActivated = Boolean(rel.activated || rel.status === 'current');
+                          const pending = Boolean(rel.pending_activation || (recorded && !isActivated));
+                          return (
+                            <li key={rel.version}>
+                              <div>
+                                <b>{rel.version}</b>{' '}
+                                <span className={`badge domain-release-${rel.status || 'available'}`}>{rel.status || 'available'}</span>{' '}
+                                {pending && <span className="badge domain-badge-fix">已安装待激活</span>}{' '}
+                                {isActivated && <span className="badge domain-badge-ok">已激活</span>}
+                                <span className="domain-muted"> · {formatDate(rel.created_at || rel.generated_at)} · {rel.package_zip_exists ? '包体已保留' : '包体缺失'}</span>
+                              </div>
+                              <p className="domain-muted domain-release-hint">
+                                安装只创建安装记录（不改 domains/）；激活才会备份旧版、替换 domains/ 并全局切换。
+                              </p>
+                              <div className="domains-actions domains-actions--compact">
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  disabled={busy !== ''}
+                                  title="只创建安装记录，不替换运行态 domains/"
+                                  onClick={() => void installRelease(rel)}
+                                >
+                                  安装
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  disabled={busy !== '' || isActivated || !recorded}
+                                  title={isActivated ? '该版本已激活' : !recorded ? '请先安装生成安装记录' : '备份旧版、替换 domains/ 并全局切换'}
+                                  onClick={() => setActivateTarget(rel)}
+                                >
+                                  激活
+                                </button>
+                                {detail.package_name && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn link"
+                                      disabled={busy !== ''}
+                                      onClick={() => void run('更新到该版本', () => api.updateDomainToRelease(String(detail.package_name), { project_id: projectId, version: rel.version }))}
+                                    >
+                                      更新到该版本
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn link"
+                                      disabled={busy !== ''}
+                                      onClick={() => void run('回滚到该版本', () => api.rollbackDomain(String(detail.package_name), rel.version))}
+                                    >
+                                      回滚到该版本
+                                    </button>
+                                  </>
+                                )}
+                                {rel.status !== 'revoked' && rel.status !== 'deprecated' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn link"
+                                      disabled={busy !== ''}
+                                      onClick={() => void run('弃用 release', () => api.deprecateDomainRelease(projectId, rel.version, releaseReason || '手动弃用'))}
+                                    >
+                                      弃用
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn link"
+                                      disabled={busy !== ''}
+                                      onClick={() => void run('撤回 release', () => api.revokeDomainRelease(projectId, rel.version, releaseReason || '手动撤回'))}
+                                    >
+                                      撤回
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {releases.length > 0 && (
+                      <>
+                        <div className="domains-actions">
+                          <label className="field">
+                            <span>弃用 / 撤回原因</span>
+                            <input value={releaseReason} onChange={(e) => setReleaseReason(e.target.value)} placeholder="可留空" />
                           </label>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="domains-actions">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={busy !== '' || domainMaterialIds.length === 0}
-                      onClick={() => void copySelectedDomainMaterials()}
-                    >
-                      引用所选资料（{domainMaterialIds.length}）
-                    </button>
-                    <button type="button" className="btn secondary" onClick={() => setCopyDomainOpen(false)}>取消</button>
-                  </div>
-                </div>
-              )}
-              {projectMaterials.length === 0 ? (
-                <p className="domain-muted">暂无项目资料。上传新资料，或从当前领域引用只读快照。</p>
-              ) : (
-                <ul className="domain-project-material-list">
-                  {projectMaterials.map((item) => {
-                    const referenced = briefMaterialIds.includes(item.material_id);
-                    return (
-                      <li key={item.material_id} className={selectedMaterialId === item.material_id ? 'is-active' : ''}>
-                        <button type="button" className="btn link" onClick={() => setSelectedMaterialId(item.material_id)}>
-                          <b>{item.material_id}</b> · {item.filename}
-                        </button>
-                        <span className="domain-muted">
-                          {item.format} · {item.convert_status} · 来源{' '}
-                          {item.origin?.kind === 'domain'
-                            ? `当前领域 ${item.origin.domain || ''} / ${item.origin.source_material_id || ''}`
-                            : '上传'}
-                        </span>
-                        <code title={item.sha256}>{String(item.sha256 || '').slice(0, 16)}…</code>
-                        <span className="domain-muted">{item.snapshot_path}</span>
-                        <div className="domains-actions domains-actions--compact">
+                        </div>
+                        <div className="domain-diff-row">
+                          <label className="field">
+                            <span>对比旧版本</span>
+                            <select value={diffOld} onChange={(e) => setDiffOld(e.target.value)} aria-label="对比旧版本">
+                              <option value="">选择</option>
+                              {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
+                            </select>
+                          </label>
+                          <label className="field">
+                            <span>对比新版本</span>
+                            <select value={diffNew} onChange={(e) => setDiffNew(e.target.value)} aria-label="对比新版本">
+                              <option value="">选择</option>
+                              {releases.map((rel) => <option key={rel.version} value={rel.version}>{rel.version}</option>)}
+                            </select>
+                          </label>
                           <button
                             type="button"
-                            className="btn link"
-                            disabled={busy !== ''}
-                            onClick={() => void toggleBriefMaterial(item.material_id)}
+                            className="btn secondary"
+                            disabled={!diffOld || !diffNew || diffOld === diffNew || busy !== ''}
+                            onClick={() => void run('版本对比', async () => {
+                              setDiffResult(await api.diffDomainReleases(projectId, diffOld, diffNew));
+                            })}
                           >
-                            {referenced ? '移出 Brief 引用' : '加入 Brief 引用'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn link domain-error-text"
-                            disabled={busy !== ''}
-                            onClick={() => void deleteMaterial(item.material_id)}
-                          >
-                            删除
+                            对比
                           </button>
                         </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                        {diffResult && (
+                          <div className="domain-diff-result">
+                            <b>{diffResult.any_change ? '内容身份有差异' : '内容身份一致'}</b>
+                            <ul>
+                              {Object.entries(diffResult.changes).map(([kind, item]) => (
+                                <li key={kind}>
+                                  <code>{kind}</code>：{item.changed ? '变化' : '一致'}{' '}
+                                  <span className="domain-muted">{item.before || '—'} → {item.after || '—'}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        <p className="domain-warning-inline">全局动作，会影响所有使用者；失败时旧版本保留。</p>
+                      </>
+                    )}
+                  </section>
+                </>
               )}
-              <p className="domain-muted">
-                Brief 引用：{briefMaterialIds.length > 0 ? briefMaterialIds.join('、') : '未引用'} · 建模结论必须能追溯到资料。
-              </p>
-            </section>
 
-            <section className="domain-detail-section">
-              <h4>资料正文{selectedMaterialId ? `：${selectedMaterialId}` : ''}</h4>
-              {!selectedMaterialId && <p className="domain-muted">从上方清单选择一份资料查看正文。</p>}
-              {selectedMaterial && (
-                <p className="domain-muted">
-                  {selectedMaterial.filename} · {selectedMaterial.format} · sha256{' '}
-                  <code title={selectedMaterial.sha256}>{String(selectedMaterial.sha256 || '').slice(0, 16)}…</code>
-                  {selectedMaterial.snapshot_path ? ` · ${selectedMaterial.snapshot_path}` : ''}
-                </p>
+              {activeStage === 'record' && (
+                <>
+                  <section className="domain-detail-section">
+                    <div className="domain-card-head">
+                      <h4>时间线</h4>
+                      <span className="domain-audience domain-audience--all">全程有效</span>
+                    </div>
+                    {detail.timeline.length === 0 ? (
+                      <p className="domain-muted">暂无记录</p>
+                    ) : (
+                      <ul className="domain-timeline">
+                        {detail.timeline.map((item, index) => (
+                          <li key={`${item.ts}-${index}`}>
+                            <span>{formatDate(item.ts)}</span>
+                            <b>{timelineLabel(item)}</b>
+                            <span>{item.actor}</span>
+                            {item.result && item.result !== 'ok' && item.result !== 'success' && (
+                              <span className="domain-error-text">{item.result}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  <section className="domain-detail-section domain-danger-zone">
+                    <div className="domain-card-head">
+                      <h4>项目操作</h4>
+                      <span className="domain-audience domain-audience--all">全程有效</span>
+                    </div>
+                    <div className="domains-actions">
+                      <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void run('归档项目', () => api.archiveDomainProject(projectId))}>归档项目</button>
+                      <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void run('删除项目', () => api.deleteDomainProject(projectId))}>删除未安装项目</button>
+                    </div>
+                  </section>
+                </>
               )}
-              {materialContentLoading && <p className="domain-muted">正在读取资料正文…</p>}
-              {materialContentError && <div className="domain-error-text" role="alert">{materialContentError}</div>}
-              {materialContent && (
-                <pre className="domain-code domain-material-content">
-                  {materialContent.content_base64
-                    ? `（二进制原件 ${materialContent.format}，base64 内容 ${materialContent.content.slice(0, 120)}…）`
-                    : materialContent.content}
-                </pre>
-              )}
-            </section>
+            </div>
           </div>
         )}
         {activateTarget && (

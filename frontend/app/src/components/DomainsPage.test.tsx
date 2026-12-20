@@ -72,6 +72,25 @@ async function render(props: Partial<ComponentProps<typeof DomainsPage>> = {}) {
   await flush();
 }
 
+// #706：六阶段导航辅助
+function stageTab(drawer: HTMLElement, label: string): HTMLButtonElement {
+  const tab = [...drawer.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    .find((b) => b.querySelector('.domain-stage-name')?.textContent === label);
+  if (!tab) throw new Error(`未找到阶段：${label}`);
+  return tab;
+}
+
+async function openStage(drawer: HTMLElement, label: string) {
+  const tab = stageTab(drawer, label);
+  await act(async () => { tab.click(); });
+  await flush();
+}
+
+function activeStageLabel(drawer: HTMLElement): string {
+  const selected = drawer.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+  return selected?.querySelector('.domain-stage-name')?.textContent || '';
+}
+
 const DOMAIN_INFO = {
   current: 'agent_task',
   display_name: '智能体任务编排',
@@ -261,11 +280,28 @@ describe('领域包中心页面（#679–#685）', () => {
     await flush();
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     expect(drawer).toBeTruthy();
-    for (const title of ['Brief', '任务包与开发提示', 'AGENT_TOKEN', '版本 / 产物', '人工审核', 'Release 与安装 / 版本生命周期', '项目来源', '时间线']) {
-      expect(drawer.textContent).toContain(title);
-    }
+    // #706：needs_fix 默认落在「验收」，六阶段导航为 tablist
+    expect([...drawer.querySelectorAll('[role="tablist"] [role="tab"] .domain-stage-name')].map((n) => n.textContent))
+      .toEqual(['准备', '交接', '开发', '验收', '发布', '记录']);
+    expect(activeStageLabel(drawer)).toBe('验收');
+    expect(drawer.textContent).toContain('产物与自动检查');
+    expect(drawer.textContent).toContain('交付前检查');
+    expect(drawer.textContent).toContain('人工审核');
     expect(drawer.textContent).toContain('缺少 __init__.py');
     expect(drawer.textContent).toContain('补 __init__.py');
+
+    // 准备阶段：资料快照 / 项目目标 / 团队模式 / 项目来源
+    await openStage(drawer, '准备');
+    for (const title of ['资料快照', '资料正文', '项目目标 · 这个包要做什么', '团队模式', '项目来源']) {
+      expect(drawer.textContent).toContain(title);
+    }
+    expect(drawer.textContent).not.toContain('缺少 __init__.py');
+
+    // 交接阶段：访问凭证（AGENT_TOKEN）与任务包
+    await openStage(drawer, '交接');
+    for (const title of ['访问凭证', 'AGENT_TOKEN', '任务包与开发提示']) {
+      expect(drawer.textContent).toContain(title);
+    }
     expect(drawer.textContent).toContain('P0 只做契约校验');
   });
 
@@ -482,7 +518,7 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(urls.some((u) => u.includes('/releases/1.0.0/install') && u.endsWith('POST'))).toBe(true);
   });
 
-  it('#686 新建项目向导可选择上传资料 / 从当前领域引用，项目详情「资料」Tab 支持正文 / 上传 / 引用 / Brief 引用 / 证据跳转', async () => {
+  it('#686 新建项目向导可选择上传资料 / 从当前领域引用，项目详情准备阶段支持正文 / 上传 / 引用 / 证据跳转', async () => {
     const material = {
       material_id: 'mat_0001', file_id: 'mat_0001', filename: '制度.docx', format: 'docx', ext: 'docx',
       track: 'convert', sha256: 'a'.repeat(64), size: 100, convert_status: 'converted', chars: 20,
@@ -570,26 +606,27 @@ describe('领域包中心页面（#679–#685）', () => {
     await render({ active: 'domains-projects', projectId: 'proj_mat' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     expect(drawer).toBeTruthy();
-    // 人工审核区显示证据并可跳到项目资料正文
+    // #706：approved 默认落在「发布」；切到「验收」人工审核区，证据可跳到项目资料正文
+    expect(activeStageLabel(drawer)).toBe('发布');
+    await openStage(drawer, '验收');
     const jump = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '查看资料正文')!;
     expect(jump).toBeTruthy();
     await act(async () => { jump.click(); });
     await flush();
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
+    // #706：跳转后切到「准备」阶段并选中资料正文
+    expect(activeStageLabel(drawer)).toBe('准备');
     expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
 
-    // 资料 Tab：清单 / 来源 / Brief 引用 / 正文
-    const materialsTab = [...drawer.querySelectorAll<HTMLButtonElement>('.domain-drawer-tabs button')]
-      .find((b) => b.textContent?.includes('资料（1）'))!;
-    expect(materialsTab.getAttribute('aria-selected')).toBe('true');
+    // 准备阶段：资料清单 / 来源 / 引用 / 正文
     expect(drawer.textContent).toContain('sha256:m1');
     expect(drawer.textContent).toContain('当前领域 agent_task / mat_0001');
-    expect(drawer.textContent).toContain('Brief 引用：mat_0001');
+    expect(drawer.textContent).toContain('引用：mat_0001');
 
-    // 移出 / 加入 Brief 引用 → PATCH brief.materials
+    // 移出 / 加入引用 → PATCH brief.materials
     const toggleRef = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => b.textContent?.trim() === '移出 Brief 引用')!;
+      .find((b) => b.textContent?.trim() === '移出引用')!;
     await act(async () => { toggleRef.click(); });
     await flush();
     const patchCall = fetchMock.mock.calls.find((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH')!;
@@ -917,6 +954,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    // #706：approved 默认落在「发布」，切到「准备」查看团队模式
+    expect(activeStageLabel(drawer)).toBe('发布');
+    await openStage(drawer, '准备');
     expect(drawer.textContent).toContain('团队模式');
     expect(drawer.textContent).toContain('当前模板');
     expect(drawer.textContent).toContain('轻量');
@@ -954,6 +994,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await openStage(drawer, '准备');
     await act(async () => {
       [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
     });
@@ -1004,6 +1045,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    await openStage(drawer, '准备');
     await act(async () => {
       [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
     });
@@ -1106,6 +1148,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    // #706：开发规范入口只在「交接」阶段的任务包卡片头部
+    expect([...drawer.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.trim() === '开发规范')).toBe(false);
+    await openStage(drawer, '交接');
     const projectSpecBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '开发规范')!;
     expect(projectSpecBtn).toBeTruthy();
     await act(async () => { projectSpecBtn.click(); });
@@ -1138,6 +1183,8 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    // #706：AGENT_TOKEN 列表位于「交接」阶段
+    await openStage(drawer, '交接');
     expect(drawer.textContent).toContain('team_1-agent-1');
     expect(drawer.textContent).toContain('agent_id team_1-agent-1');
     expect(drawer.textContent).toContain('角色组 knowledge');
@@ -1316,7 +1363,7 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     can_manage_reason: null,
   };
 
-  it('#700 项目详情：Brief 11 字段常驻说明与仅项目名必填，规则依据多行保存，任务包折叠/动作链与用户语言', async () => {
+  it('#700 项目详情：项目目标 11 字段常驻说明与仅项目名必填，规则依据多行保存，任务包折叠/动作链与用户语言', async () => {
     let detail = makeProject();
     let patchPayload: Record<string, unknown> | null = null;
     stubApi([
@@ -1361,12 +1408,13 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     firstScreen.querySelectorAll('details').forEach((node) => node.remove());
     expect(firstScreen.textContent || '').not.toMatch(/P0|P1|T1|T6|\bready\b/);
 
-    const sections = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')];
+    // #706：每次从当前阶段重新查询区块（只渲染当前阶段）
     const sectionByTitle = (title: string) =>
-      sections.find((s) => s.querySelector('h4')?.textContent === title)!;
+      [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')]
+        .find((s) => s.querySelector('h4')?.textContent === title)!;
 
-    // Brief：11 个字段都有常驻中文说明，仅项目名必填
-    const briefSection = sectionByTitle('Brief');
+    // 项目目标（原 Brief）：11 个字段都有常驻中文说明，仅项目名必填
+    const briefSection = sectionByTitle('项目目标 · 这个包要做什么');
     expect(briefSection.textContent).toContain('只有「项目名」必填');
     const fields = [...briefSection.querySelectorAll<HTMLElement>('.domain-form-grid > .field')];
     expect(fields).toHaveLength(11);
@@ -1399,12 +1447,13 @@ describe('#700 首次用户可读性与弹窗交互', () => {
       rulesArea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const saveBtn = [...briefSection.querySelectorAll<HTMLButtonElement>('button')]
-      .find((b) => b.textContent?.trim() === '保存 Brief')!;
+      .find((b) => b.textContent?.trim() === '保存项目目标')!;
     await act(async () => { saveBtn.click(); });
     await flush();
     expect(patchPayload).toMatchObject({ brief: { rules_source: '制度 A\n制度 B' } });
 
-    // 任务包：动作链、默认折叠、复制按钮在折叠外
+    // 任务包（交接阶段）：动作链、默认折叠、复制按钮在折叠外
+    await openStage(drawer, '交接');
     const taskSection = sectionByTitle('任务包与开发提示');
     expect(taskSection.textContent).toContain('复制开发提示 → 交给智能体 → 拿到 zip → 回来提交');
     const taskFold = taskSection.querySelector<HTMLDetailsElement>('details.domain-task-packet-fold')!;
@@ -1416,12 +1465,14 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown', '复制任务包 JSON', '复制开发提示']);
     for (const btn of copyBtns) expect(btn.closest('details')).toBeNull();
 
-    // token / 上传 / 自动检查的用户语言
-    const tokenSection = sectionByTitle('AGENT_TOKEN');
+    // token / 上传 / 自动检查的用户语言（#706：token 在交接阶段）
+    const tokenSection = sectionByTitle('访问凭证');
+    expect(tokenSection.textContent).toContain('AGENT_TOKEN');
     expect(tokenSection.textContent).toContain('令牌只对当前项目有效，明文只显示一次；不能安装、激活、审核或发布。');
     expect(tokenSection.textContent).not.toContain('project_id');
 
-    const artifactSection = sectionByTitle('版本 / 产物');
+    await openStage(drawer, '验收');
+    const artifactSection = sectionByTitle('产物与自动检查');
     expect(artifactSection.textContent).toContain('上传开发智能体交付的领域包压缩包');
     expect(artifactSection.textContent).toContain('顶层不要多套一层目录');
     expect(artifactSection.textContent).toContain('重复提交同一批内容时用同一个编号');
@@ -1431,12 +1482,13 @@ describe('#700 首次用户可读性与弹窗交互', () => {
 
     // 交付前检查：标题 / 说明 / 结果文案中文化
     const gatesSection = sectionByTitle('交付前检查');
-    expect(gatesSection.textContent).toContain('检查六件事：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流');
+    expect(gatesSection.textContent).toContain('检查能否进入发布：领域选型、结构设计、本体构建、推理验证、安装接入、总结回流六件事');
     const runGates = [...gatesSection.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '运行交付前检查（只读）')!;
     await act(async () => { runGates.click(); });
     await flush();
-    expect(gatesSection.textContent).toContain('是否满足进入人工审核的条件：是');
+    expect(gatesSection.textContent).toContain('能否进入发布：是');
+    expect(gatesSection.textContent).not.toContain('是否满足进入人工审核的条件');
     expect(gatesSection.textContent).toContain('自动通过 2 · 不通过 1 · 待人工确认 1');
     expect(drawer.textContent).toContain('交付前检查完成（需要人判断的项会标为「待人工确认」）');
   });
@@ -1460,5 +1512,393 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     const rulesArea = fields[9].querySelector<HTMLTextAreaElement>('textarea')!;
     expect(rulesArea.value).toBe('旧项目单行制度');
     expect(rulesArea.value).not.toContain('\n');
+  });
+});
+
+describe('#706 领域中心项目信息页六阶段重构', () => {
+  const base706 = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_706',
+    name: '六阶段项目',
+    status: 'draft',
+    archived: false,
+    dev_agent: '',
+    package_name: 'demo_706',
+    source_kind: 'managed',
+    updated_at: '2026-12-20T01:00:00+00:00',
+    pending_human: false,
+    artifact_seq: null,
+    current_artifact_seq: null,
+    approved_artifact_seq: null,
+    activated_version: null,
+    installed_version: null,
+    brief: { goal: '', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+    task_packet: null,
+    artifacts: [],
+    validation: null,
+    reviews: [],
+    releases: [],
+    timeline: [],
+    install_records: [],
+    activate_records: [],
+    tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    ...overrides,
+  });
+
+  const team706 = {
+    project_id: 'proj_706',
+    team_id: 'team_706',
+    team_template: 'light',
+    team_template_label: '轻量',
+    team_template_source: 'recommended',
+    team_template_locked_at: null,
+    compliance_required: false,
+    template_options: [],
+    roles: [],
+    sessions: [],
+    tokens: [],
+    tokens_masked: [],
+    agent_count: 0,
+    session_count: 0,
+    token_count: 0,
+    has_self_review: false,
+    isolation: { agent_count: 0, session_count: 0, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [],
+    can_edit: false,
+    can_edit_reason: null,
+    p1_can_edit: false,
+    p1_locked_reason: null,
+    p1_enabled: false,
+    can_manage_p1: false,
+    can_manage_reason: null,
+  };
+
+  const stubProject = (
+    detail: Record<string, unknown>,
+    extraRoutes: Parameters<typeof stubApi>[0] = [],
+  ) => stubApi([
+    { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+    ...extraRoutes,
+    { match: (url) => url.endsWith('/api/domain-projects/proj_706/team'), reply: () => team706 },
+    { match: (url) => url.endsWith('/api/domain-projects/proj_706'), reply: () => detail },
+  ]);
+
+  const openProject = async (
+    detail: Record<string, unknown>,
+    extraRoutes: Parameters<typeof stubApi>[0] = [],
+  ) => {
+    stubProject(detail, extraRoutes);
+    await render({ active: 'domains-projects', projectId: 'proj_706' });
+    return container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+  };
+
+  it('#706 六阶段默认落点按状态表计算：草稿/目标已填写→准备，已规划→交接，已交出→开发，审核/拒绝→验收，批准/安装/激活/回滚→发布，归档→记录', async () => {
+    const activeToken = {
+      token_id: 'tok_1', project_id: 'proj_706', actor: 'agent', agent_id: 'agent-1', role_group: null,
+      created_at: '2026-12-20T01:00:00+00:00', expires_at: '2027-01-01T00:00:00+00:00',
+      revoked: false, expired: false, active: true,
+    };
+    const packet = { markdown: '# 任务包\nbrief.json 已嵌入', dev_prompt: '开发提示' };
+    const cases: Array<{ name: string; overrides: Record<string, unknown>; stage: string; badge?: string }> = [
+      { name: 'draft', overrides: { status: 'draft', brief: { goal: '' } }, stage: '准备', badge: '草稿' },
+      { name: 'brief_ready', overrides: { status: 'brief_ready' }, stage: '准备', badge: '目标已填写' },
+      { name: 'planned 无任务包', overrides: { status: 'planned' }, stage: '交接', badge: '已规划' },
+      { name: 'planned + token + task_packet', overrides: { status: 'planned', task_packet: packet, tokens: [activeToken] }, stage: '开发' },
+      { name: 'planned 有任务包无 token', overrides: { status: 'planned', task_packet: packet }, stage: '交接' },
+      { name: 'submitted', overrides: { status: 'submitted' }, stage: '验收' },
+      { name: 'validating', overrides: { status: 'validating' }, stage: '验收' },
+      { name: 'needs_fix', overrides: { status: 'needs_fix' }, stage: '验收' },
+      { name: 'ready_for_review', overrides: { status: 'ready_for_review' }, stage: '验收' },
+      { name: 'rejected', overrides: { status: 'rejected' }, stage: '验收', badge: '已拒绝' },
+      { name: 'approved', overrides: { status: 'approved' }, stage: '发布', badge: '已批准' },
+      { name: 'installed', overrides: { status: 'installed' }, stage: '发布' },
+      { name: 'active', overrides: { status: 'active' }, stage: '发布' },
+      { name: 'rolled_back', overrides: { status: 'rolled_back' }, stage: '发布' },
+      { name: 'archived', overrides: { status: 'archived', archived: true }, stage: '记录', badge: '已归档' },
+    ];
+    for (const item of cases) {
+      act(() => root!.unmount());
+      root = createRoot(container!);
+      const drawer = await openProject(base706(item.overrides));
+      expect(activeStageLabel(drawer), item.name).toBe(item.stage);
+      if (item.badge) {
+        expect(drawer.querySelector('.domain-drawer-head .badge')?.textContent, item.name).toBe(item.badge);
+      }
+    }
+  });
+
+  it('#706 阶段导航是 tablist/tab/tabpanel，键盘可达；draft 默认只显示准备，后置阶段仍可点开查看', async () => {
+    const drawer = await openProject(base706({ status: 'draft', brief: { goal: '' } }));
+    const tablist = drawer.querySelector<HTMLElement>('[role="tablist"][aria-label="项目阶段"]')!;
+    expect(tablist).toBeTruthy();
+    const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs).toHaveLength(6);
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false']);
+    expect(tabs[0].getAttribute('aria-controls')).toBe('project-stage-panel-prepare');
+    const panel = drawer.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    expect(panel.getAttribute('aria-labelledby')).toBe('project-stage-tab-prepare');
+    expect(panel.textContent).toContain('你现在可以做什么');
+    // draft 默认不渲染后置操作
+    expect(drawer.textContent).not.toContain('人工审核');
+    expect(drawer.textContent).not.toContain('生成 release');
+    expect(drawer.textContent).not.toContain('回滚到该版本');
+    expect(drawer.textContent).not.toContain('删除未安装项目');
+
+    // 点击任何阶段都可以查看（非权限门禁）
+    await openStage(drawer, '验收');
+    expect(activeStageLabel(drawer)).toBe('验收');
+    expect(drawer.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('id')).toBe('project-stage-tab-accept');
+    expect(drawer.querySelector('[role="tabpanel"]')?.getAttribute('aria-labelledby')).toBe('project-stage-tab-accept');
+    expect(drawer.textContent).toContain('产物与自动检查');
+    expect(drawer.textContent).toContain('人工审核');
+    const approveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '批准 approve')!;
+    expect(approveBtn.disabled).toBe(true);
+
+    await openStage(drawer, '发布');
+    expect(drawer.textContent).toContain('发布版本与版本生命周期');
+    const createRelease = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '生成 release')!;
+    expect(createRelease.disabled).toBe(true);
+
+    await openStage(drawer, '记录');
+    expect(drawer.textContent).toContain('时间线');
+    expect(drawer.textContent).toContain('项目操作');
+    expect(drawer.textContent).toContain('删除未安装项目');
+
+    // 键盘方向键 / Home / End 切换
+    await openStage(drawer, '准备');
+    await act(async () => {
+      stageTab(drawer, '准备').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('交接');
+    await act(async () => {
+      stageTab(drawer, '交接').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('记录');
+    await act(async () => {
+      stageTab(drawer, '记录').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('准备');
+  });
+
+  it('#706 13 块信息按阶段各出现一次并标注面向对象，界面文案不再出现 Brief（任务包内的 brief.json 除外）', async () => {
+    const packet = { markdown: '# 任务包\nP0 只做契约校验\nbrief.json 已嵌入', dev_prompt: '开发提示' };
+    const detail = base706({
+      status: 'active',
+      activated_version: '1.0.0',
+      brief: { goal: '目标', scope: ['范围'], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '制度', acceptance: [] },
+      task_packet: packet,
+      tokens: [{
+        token_id: 'tok_1', project_id: 'proj_706', actor: 'agent', agent_id: 'agent-1', role_group: null,
+        created_at: '2026-12-20T01:00:00+00:00', expires_at: '2027-01-01T00:00:00+00:00',
+        revoked: false, expired: false, active: true,
+      }],
+      timeline: [
+        { ts: '2026-12-20T01:00:00+00:00', action: 'project.updated', fields: ['brief'], actor: 'local-admin', result: 'ok' },
+      ],
+    });
+    const drawer = await openProject(detail);
+    const headings: string[] = [];
+    const allText: string[] = [];
+    for (const stage of ['准备', '交接', '开发', '验收', '发布', '记录']) {
+      await openStage(drawer, stage);
+      const sections = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')];
+      headings.push(...sections.map((s) => s.querySelector('h4')?.textContent || ''));
+      for (const section of sections) {
+        if ((section.querySelector('h4')?.textContent || '') === '交接清单') continue;
+        expect(section.querySelector('.domain-audience')).toBeTruthy();
+      }
+      const clone = drawer.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll('.domain-task-packet-fold').forEach((node) => node.remove());
+      allText.push(clone.textContent || '');
+    }
+    const expectedBlocks = [
+      '资料快照', '资料正文', '项目目标 · 这个包要做什么', '团队模式', '项目来源',
+      '访问凭证', '任务包与开发提示', '产物与自动检查', '交付前检查', '人工审核',
+      '发布版本与版本生命周期', '时间线', '项目操作',
+    ];
+    for (const block of expectedBlocks) {
+      const count = headings.filter((h) =>
+        h === block
+        || h.startsWith(`${block}（`)
+        || (block === '资料正文' && h.startsWith('资料正文'))).length;
+      expect(count, block).toBe(1);
+    }
+    expect(allText.join('\n')).not.toMatch(/Brief|brief_ready/);
+
+    // 任务包 Markdown 保持默认折叠，内部原始 brief.json 仍保留
+    await openStage(drawer, '交接');
+    const fold = drawer.querySelector<HTMLDetailsElement>('details.domain-task-packet-fold')!;
+    expect(fold.open).toBe(false);
+    expect(fold.textContent).toContain('brief.json 已嵌入');
+
+    // 状态徽标：brief_ready 显示「目标已填写」
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const briefDrawer = await openProject(base706({ status: 'brief_ready' }));
+    expect(briefDrawer.querySelector('.domain-drawer-head .badge')?.textContent).toBe('目标已填写');
+    expect(briefDrawer.textContent).not.toContain('Brief 就绪');
+  });
+
+  it('#706 按钮启用条件保持：approve 要求 installable、激活要求先安装；关闭再打开按状态重新落点', async () => {
+    const artifact = {
+      artifact_seq: 1, filename: 'demo.zip', size: 100, sha256: 'x', checksum: 'cs',
+      content_id: 'sha256:cs', submitted_by: 'agent', submitted_at: '2026-12-20T01:00:00+00:00',
+    };
+    const validation = {
+      ok: true, status: 'installable', artifact_seq: 1, checksum: 'cs', content_id: 'sha256:cs',
+      checks: [{ name: 'contract', ok: true, detail: '契约校验通过' }],
+      errors: [], fixes: [], validated_by: 'admin', validated_at: '2026-12-20T01:01:00+00:00',
+    };
+    // 非 installable 时 approve 禁用
+    const fixDetail = base706({
+      status: 'needs_fix', artifact_seq: 1, current_artifact_seq: 1,
+      artifacts: [artifact], validation: { ...validation, ok: false, status: 'fix' },
+    });
+    const fixDrawer = await openProject(fixDetail);
+    expect(activeStageLabel(fixDrawer)).toBe('验收');
+    const fixApprove = [...fixDrawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '批准 approve')!;
+    expect(fixApprove.disabled).toBe(true);
+    act(() => root!.unmount());
+    root = createRoot(container!);
+
+    const detail = base706({
+      status: 'ready_for_review',
+      artifact_seq: 1,
+      current_artifact_seq: 1,
+      approved_artifact_seq: null,
+      artifacts: [artifact],
+      validation,
+      releases: [{
+        version: '1.0.0', domain: 'demo_706', status: 'available', installed: false,
+        activated: false, install_recorded: false, pending_activation: false,
+        package_zip_exists: true, created_at: '2026-12-20T01:00:00+00:00',
+      }],
+    });
+    let current = detail;
+    let patchCount = 0;
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [current], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_706') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          patchCount += 1;
+          const body = JSON.parse(String(init?.body || '{}'));
+          current = { ...current, brief: { ...current.brief, ...(body.brief || {}) } };
+          return current;
+        },
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_706/team'), reply: () => team706 },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_706'), reply: () => current },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_706' });
+    let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(activeStageLabel(drawer)).toBe('验收');
+    const approveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '批准 approve')!;
+    expect(approveBtn.disabled).toBe(false);
+
+    // 发布阶段：未安装时激活禁用、安装可点
+    await openStage(drawer, '发布');
+    expect(drawer.textContent).toContain('安装只创建安装记录（不改 domains/）；激活才会备份旧版、替换 domains/ 并全局切换。');
+    const activateRelease = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '激活')!;
+    expect(activateRelease.disabled).toBe(true);
+    const installBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '安装')!;
+    expect(installBtn.disabled).toBe(false);
+
+    // 同一次打开内手动切到准备后保存（触发 refresh），阶段不跳回
+    await openStage(drawer, '准备');
+    const saveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '保存项目目标')!;
+    await act(async () => { saveBtn.click(); });
+    await flush();
+    expect(patchCount).toBe(1);
+    expect(activeStageLabel(drawer)).toBe('准备');
+
+    // 关闭再打开：默认落点按状态重新计算（ready_for_review → 验收）
+    await act(async () => {
+      drawer.querySelector<HTMLButtonElement>('button[aria-label="关闭项目详情"]')!.click();
+    });
+    await flush();
+    expect(container!.querySelector('.domain-project-drawer')).toBeFalsy();
+    const reopen = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '进入项目')!;
+    await act(async () => { reopen.click(); });
+    await flush();
+    drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    expect(activeStageLabel(drawer)).toBe('验收');
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/domain-projects/proj_706'))).toBe(true);
+  });
+
+  it('#706 审核证据跳资料正文可定位，时间线历史 Brief 文案迁移为目标已填写', async () => {
+    const material = {
+      material_id: 'mat_0001', file_id: 'mat_0001', filename: '制度.docx', format: 'docx', ext: 'docx',
+      track: 'convert', sha256: 'a'.repeat(64), size: 100, convert_status: 'converted', chars: 20,
+      tags: ['制度'], referenced_by: [], origin: { kind: 'domain', domain: 'agent_task', source_material_id: 'mat_0001' },
+      snapshot_path: 'input/materials/raw/mat_0001.docx',
+    };
+    const detail = base706({
+      status: 'approved',
+      current_artifact_seq: 1,
+      approved_artifact_seq: 1,
+      brief: { goal: '资料驱动', materials: ['mat_0001'] },
+      materials: { project_id: 'proj_706', count: 1, total: 1, materials_id: 'sha256:m1', materials: [material] },
+      reviews: [{
+        review_id: 'rev_1', artifact_seq: 1, decision: 'approve', comment: '证据齐全',
+        evidence: [{ kind: 'material', material_id: 'mat_0001', sha256: 'a'.repeat(64), locator: '第 1 段', quote: '原文摘录' }],
+        reviewed_by: 'local-admin', created_at: '2026-12-20T02:00:00+00:00',
+      }],
+      timeline: [
+        { ts: '2026-12-20T01:00:00+00:00', action: 'project.updated', fields: ['brief'], actor: 'local-admin', result: 'ok' },
+        { ts: '2026-12-20T00:50:00+00:00', action: 'legacy.saved', label: '保存 Brief，项目进入 Brief 就绪', actor: 'local-admin', result: 'ok' },
+      ],
+    });
+    const originalScroll = Element.prototype.scrollIntoView;
+    const scrollMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollMock;
+    try {
+      const fetchMock = stubProject(detail, [
+        {
+          match: (url) => url.includes('/api/domain-projects/proj_706/materials/mat_0001/content'),
+          reply: () => ({
+            project_id: 'proj_706', material_id: 'mat_0001', file_id: 'mat_0001', format: 'docx',
+            track: 'convert', convert_status: 'converted', chars: 6, source: 'md',
+            content: '制度正文内容', material,
+          }),
+        },
+      ]);
+      await render({ active: 'domains-projects', projectId: 'proj_706' });
+      const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+      expect(activeStageLabel(drawer)).toBe('发布');
+      await openStage(drawer, '验收');
+      const jump = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.trim() === '查看资料正文')!;
+      expect(jump).toBeTruthy();
+      await act(async () => { jump.click(); });
+      await flush();
+      await flush();
+      expect(activeStageLabel(drawer)).toBe('准备');
+      expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
+      expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
+      expect(drawer.querySelector('.domain-project-material-list li.is-active')?.textContent).toContain('mat_0001');
+      expect(scrollMock).toHaveBeenCalled();
+
+      await openStage(drawer, '记录');
+      const timeline = drawer.querySelector('.domain-timeline')!;
+      expect(timeline.textContent).toContain('保存项目目标，项目进入目标已填写');
+      expect(timeline.textContent).not.toContain('Brief');
+    } finally {
+      Element.prototype.scrollIntoView = originalScroll;
+    }
   });
 });

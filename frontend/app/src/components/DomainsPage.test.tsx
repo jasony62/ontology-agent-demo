@@ -398,7 +398,7 @@ describe('领域包中心页面（#679–#685）', () => {
     const download = modal.querySelector<HTMLAnchorElement>('a[download="_minimal.zip"]')!;
     expect(download.getAttribute('href')).toBe('/api/authoring/templates/_minimal');
     expect(modal.textContent).toContain('领域包契约');
-    const copy = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制开发提示')!;
+    const copy = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制通用契约提示')!;
     await act(async () => { copy.click(); });
     await flush();
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('开发提示：P0 只做契约校验');
@@ -1277,7 +1277,9 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     expect(specClose.textContent).toBe('×');
     const toolbar = spec.querySelector('.domain-spec-panel > .domains-tab-toolbar')!.textContent || '';
     expect(toolbar).toContain('开发交给外部智能体');
-    expect(toolbar).toContain('这页给你三样东西');
+    expect(toolbar).toContain('这页给你通用契约：通用开发提示、最小模板、契约要求。它们不绑定项目，也不含凭证。');
+    expect(toolbar).toContain('要交给某个项目的智能体：新建项目 → 填项目目标与资料 → 在「交接」阶段生成任务包');
+    expect(toolbar).not.toContain('开发提示（复制给智能体）');
     // 首屏（折叠内容之外）不出现 P0 / P1 / T1–T6 / ready
     const firstScreen = spec.cloneNode(true) as HTMLElement;
     firstScreen.querySelectorAll('details').forEach((node) => node.remove());
@@ -1463,14 +1465,14 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     // 任务包（交接阶段）：动作链、默认折叠、复制按钮在折叠外
     await openStage(drawer, '交接');
     const taskSection = sectionByTitle('任务包与开发提示');
-    expect(taskSection.textContent).toContain('复制开发提示 → 交给智能体 → 拿到 zip → 回来提交');
+    expect(taskSection.textContent).toContain('任务包是该项目交给智能体的完整材料（含目标、资料、契约与项目开发提示）；只复制某一段可能缺少项目上下文。');
     const taskFold = taskSection.querySelector<HTMLDetailsElement>('details.domain-task-packet-fold')!;
     expect(taskFold).toBeTruthy();
     expect(taskFold.open).toBe(false);
     expect(taskFold.textContent).toContain('# 任务包');
     const copyBtns = [...taskSection.querySelectorAll<HTMLButtonElement>('button')]
       .filter((b) => b.textContent?.includes('复制'));
-    expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown', '复制任务包 JSON', '复制开发提示']);
+    expect(copyBtns.map((b) => b.textContent?.trim())).toEqual(['复制任务包 Markdown', '复制任务包 JSON', '复制项目开发提示']);
     for (const btn of copyBtns) expect(btn.closest('details')).toBeNull();
 
     // #712：接入设置常驻在抽屉顶部，不在阶段内单列签发入口
@@ -2062,7 +2064,8 @@ describe('#708 项目目标回填与七阶段（资料 / 目标拆分）', () =>
     await act(async () => { copyAll.click(); });
     const copied = (navigator.clipboard.writeText as unknown as { mock: { calls: string[][] } }).mock.calls.at(-1)?.[0] || '';
     expect(copied).toContain('domain_project_brief_update');
-    expect(copied).toContain('首次使用先到接入设置配一次');
+    expect(copied).toContain('凭证与端点由用户提供；先调用 domain_project_context 读取项目上下文，再按以上指令执行。');
+    expect(copied).not.toContain('接入设置');
     expect(copied).not.toContain('http://127.0.0.1:9000/mcp/project');
     expect(copied).not.toContain('oa_agent_plain_708');
     // 顶部接入设置签发凭证（常设区）
@@ -2257,6 +2260,8 @@ describe('#712 / #713 / #714 项目页接入引导、验收可理解性与开发
     const expectedConfig = JSON.stringify({ mcpServers: { 'ontology-project': { type: 'http', url: `http://${window.location.hostname}:9123/mcp/project` } } }, null, 2);
     expect(access.querySelector('.domain-mcp-config')?.textContent).toBe(expectedConfig);
     expect(access.textContent).toContain('首次使用时把这段加入智能体客户端的 MCP 配置，之后只需发送复制的指令');
+    expect(access.textContent).toContain('客户端配置只含地址；调用工具时把签发的 AGENT_TOKEN 作为 token 参数传给工具（服务端同机也可用环境变量 ONTOLOGY_AGENT_TOKEN）。');
+    expect(access.textContent).toContain('外部智能体运行在容器内时，把地址中的主机换成它能访问的地址（例如 host.docker.internal）。');
     const copyConfig = [...access.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '复制配置')!;
     await act(async () => { copyConfig.click(); });
     expect((navigator.clipboard.writeText as unknown as { mock: { calls: string[][] } }).mock.calls.at(-1)?.[0]).toBe(expectedConfig);

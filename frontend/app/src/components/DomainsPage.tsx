@@ -1788,7 +1788,7 @@ function ProjectDrawer({
     backfillInstruction,
     '',
     `MCP 工具：${PROJECT_MCP_TOOLS.join('、')}`,
-    '首次使用先到接入设置配一次（签发凭证并复制客户端配置），之后只需发送这段指令。',
+    '凭证与端点由用户提供；先调用 domain_project_context 读取项目上下文，再按以上指令执行。',
   ].join('\n');
   const backfillValues: Record<BriefBackfillKey, string> = {
     scope, non_goals: nonGoals, cqs, terms, examples, rules_source: rulesSource, acceptance,
@@ -1969,6 +1969,12 @@ function ProjectDrawer({
                   </div>
                 </div>
                 <p className="domain-muted">首次使用时把这段加入智能体客户端的 MCP 配置，之后只需发送复制的指令。</p>
+                <p className="domain-muted">
+                  客户端配置只含地址；调用工具时把签发的 AGENT_TOKEN 作为 <code>token</code> 参数传给工具（服务端同机也可用环境变量 <code>ONTOLOGY_AGENT_TOKEN</code>）。
+                </p>
+                <p className="domain-muted">
+                  外部智能体运行在容器内时，把地址中的主机换成它能访问的地址（例如 <code>host.docker.internal</code>）。
+                </p>
                 <pre className="domain-code domain-mcp-config">{projectMcpConfig}</pre>
               </div>
               <div className="domain-access-block">
@@ -2560,7 +2566,7 @@ function ProjectDrawer({
                       </div>
                     </div>
                     <p className="domain-muted">
-                      这份内容随任务包复制给外部智能体，你不用逐字读。动作链：复制开发提示 → 交给智能体 → 拿到 zip → 回来提交。
+                      任务包是该项目交给智能体的完整材料（含目标、资料、契约与项目开发提示）；只复制某一段可能缺少项目上下文。
                     </p>
                     {hasReviewFeedback && (
                       <div className="domain-feedback-hint" role="status">
@@ -2579,7 +2585,7 @@ function ProjectDrawer({
                         <div className="domains-actions">
                           <button type="button" className="btn secondary" onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2))}>复制任务包 Markdown</button>
                           <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(taskPacket, null, 2))}>复制任务包 JSON</button>
-                          <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制开发提示</button>
+                          <button type="button" className="btn secondary" onClick={() => onCopy(String(taskPacket.dev_prompt || ''))}>复制项目开发提示</button>
                         </div>
                       </>
                     ) : (
@@ -3818,7 +3824,10 @@ function DevelopmentSpecPanel() {
           <b>领域包开发规范</b>
           <p className="domain-muted">开发交给外部智能体，你在项目页提交它产出的 zip。</p>
           <p className="domain-muted">
-            这页给你三样东西：开发提示（复制给智能体）、最小模板（下载对照）、契约要求（哪些必须有、哪些禁止）。
+            这页给你通用契约：通用开发提示、最小模板、契约要求。它们不绑定项目，也不含凭证。
+          </p>
+          <p className="domain-muted">
+            要交给某个项目的智能体：新建项目 → 填项目目标与资料 → 在「交接」阶段生成任务包；任务包内已包含同一份契约、项目目标与资料清单。
           </p>
         </div>
         <div className="domains-actions">
@@ -3838,12 +3847,12 @@ function DevelopmentSpecPanel() {
             <p className="domain-muted">必须有：包内本体文件与说明文件（guide.json），并在包入口导出领域标识、一句话说明、两个文件路径和一个适配工厂。</p>
             <p className="domain-muted">禁止：引用宿主内部模块；文件路径越出包根或指向符号链接；同一能力重复注册或只声明不实现；zip 含绝对路径或 ..。</p>
             <div className="domains-actions">
-              <button type="button" className="btn primary" onClick={() => onCopy(String(contract.dev_prompt || ''))}>复制开发提示</button>
+              <button type="button" className="btn primary" onClick={() => onCopy(String(contract.dev_prompt || ''))}>复制通用契约提示</button>
               <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(contract, null, 2))}>复制契约 JSON</button>
               <a className="btn secondary" href={api.authoringTemplateDownloadUrl('_minimal')} download="_minimal.zip">下载 _minimal 模板</a>
             </div>
             <details className="domain-dev-prompt-fold">
-              <summary>展开开发提示（复制给外部智能体，不用逐字读）</summary>
+              <summary>展开通用契约提示（通用契约，不绑定项目，不用逐字读）</summary>
               <pre className="domain-code">{String(contract.dev_prompt || '')}</pre>
               {contract.validation_scope && (
                 <p className="domain-muted">{String(contract.validation_scope)}</p>

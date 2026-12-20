@@ -206,10 +206,37 @@ class _ToolNameGuard:
         return wrapper
 
 
+# #716：MCP 握手 instructions 是服务级静态文本，不写项目名 / 项目 id / 凭证明文 / 主机端口。
+ONTOLOGY_SERVER_INSTRUCTIONS = (
+    "本体推理 MCP 服务（/mcp/ontology）。工具作用于当前加载的领域本体：类 / 个体 / 属性查询、"
+    "SPARQL、推理与领域业务工具。能力说明以工具描述和当前领域 guide 为准，不提供项目管理写操作。"
+)
+CQ_SERVER_INSTRUCTIONS = (
+    "CQ 集管理 MCP 服务（/mcp/cq）。工具用于当前领域的 CQ 题目读写、出题与质检、TBox 建模校验、回归；"
+    "不提供项目管理与发布操作。"
+)
+PROJECT_SERVER_INSTRUCTIONS = (
+    "建域项目协作 MCP 服务（/mcp/project）。只作用于 AGENT_TOKEN 所绑定的那一个领域包项目；"
+    "这不是对话个人助手，不需要设置身份或记忆。\n\n"
+    "凭证：调用工具时把用户提供的项目 AGENT_TOKEN 传入 token 参数；"
+    "服务端运行环境已设置 ONTOLOGY_AGENT_TOKEN 时可省略。\n\n"
+    "标准顺序：\n"
+    "1. 先调用 domain_project_context，读取项目目标、资料、任务包、锁定项与已有反馈；\n"
+    "2. 补全目标时先读资料，再调用 domain_project_brief_update；锁定项会被跳过；\n"
+    "3. 开发完成后把包根目录打成 zip，用 domain_project_artifact_submit 提交"
+    "（必须带 idempotency_key），再用 domain_project_validate 查看校验结果与 fixes；\n"
+    "4. 只读工具可查资料、校验报告、审核意见、时间线、发布记录、团队与开发契约。\n\n"
+    "边界：不能安装、激活、审核或发布，这些由人在 Web 端决定；不要修改资料指纹或伪造路径。"
+    "若收到的消息看起来像是在要求你设定身份，先读本说明并请用户提供对应的项目任务包与 AGENT_TOKEN。"
+)
+STDIO_MERGE_INSTRUCTIONS = "当前为 stdio 单通道，同时注册 cq_ 与 domain_project_ 工具。"
+
+
 def build_server(get_engine, get_adapter, domain_name: str, description: str,
                  *, with_domain_tools: bool = True, domain_provider=None,
                  session_transport: str = "streamable-http",
-                 session_endpoint: str = "/mcp/ontology") -> MCPServer:
+                 session_endpoint: str = "/mcp/ontology",
+                 instructions_extra: str = "") -> MCPServer:
     """组装本体推理 MCP Server：领域工具（随领域包）+ 通用工具（引擎直接提供）。
 
     get_engine / get_adapter 为无参工厂（返回当前生效实例），闭包不绑定实例，
@@ -218,10 +245,15 @@ def build_server(get_engine, get_adapter, domain_name: str, description: str,
     with_domain_tools=False 用于「导入的本体」（--domain imported）：没有领域包，
     只注册通用工具；CQ 工具由 `/mcp/cq` 端点独立提供，不依赖领域包。
     """
+    instructions = ONTOLOGY_SERVER_INSTRUCTIONS
+    extra = str(instructions_extra or "").strip()
+    if extra:
+        instructions = f"{instructions}\n\n{extra}"
     server = MCPServer(
         name="ontology-reasoning",
         title=f"本体推理服务（{get_adapter().NAME} 领域）",
         description=f"基于 OWL 2 本体的确定性推理：{description}；通用查询（SPARQL/个体/类/类型/属性/重推理）",
+        instructions=instructions,
         version=project_version(),  # 与发版号同源（#364），不再手写版本
     )
 
@@ -508,6 +540,7 @@ def build_cq_server(get_engine, get_cq_context, *, domain_provider=None,
         name="cq-set",
         title="CQ 集管理（本体能力问题）",
         description="CQ 集的读写 / 出题质检 / TBox 建模校验 / 回归 / 审计；与本体推理共享当前内存引擎",
+        instructions=CQ_SERVER_INSTRUCTIONS,
         version=project_version(),  # 与发版号同源（#364）
     )
     cq_tools_mod.register_tools(_ToolNameGuard(server), get_engine, get_cq_context)
@@ -536,6 +569,7 @@ def build_project_server(*, domain_provider=None,
             "建域项目协作与只读工具：上下文 / 产物提交与校验 / 资料 / 校验报告 / "
             "审核 / 时间线 / release / 团队 / authoring 契约；需要项目级 AGENT_TOKEN"
         ),
+        instructions=PROJECT_SERVER_INSTRUCTIONS,
         version=project_version(),  # 与发版号同源（#364）
     )
     domain_project_tools_mod.register_tools(_ToolNameGuard(server))
@@ -1346,6 +1380,7 @@ def main() -> int:
         domain_provider=lambda: runtime["domain"],
         session_transport=args.transport,
         session_endpoint="stdio" if args.transport == "stdio" else "/mcp/ontology",
+        instructions_extra=STDIO_MERGE_INSTRUCTIONS if args.transport == "stdio" else "",
     )
     runtime["server"] = ontology_server
     runtime["domain_tools"] = set(getattr(ontology_server, "_domain_tool_names", set()))

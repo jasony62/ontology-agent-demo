@@ -60,6 +60,8 @@ docker compose up -d mcp    # 容器内启动 MCP Server（:9000）
 - **CQ 工具 18 个**——框架级 `/mcp/cq`，不依赖领域包，导入裸 OWL 也可用（集读写 / 单题增删 / 依据定位 / 批量质检 / 出题 / TBox 校验 / 回归 / 审计 / 题干覆盖 / 决策议程）；
 - **项目管理工具 13 个**——框架级 `/mcp/project`（#702–#704 / #708），全部需项目级 `AGENT_TOKEN` 并绑定项目：协作 5（`domain_project_context` / `domain_project_brief_update` / `artifact_submit` / `validate` / `status`）+ 只读 7（`materials` / `material_read` / `validation` / `reviews` / `timeline` / `releases` / `team`）+ 开发契约 1（`domain_authoring_contract`）；不提供 install / delete，`/mcp/ontology` 不再挂这些工具（旧客户端需改用 `/mcp/project`）。
 
+> **握手即知用途（#716）**：三个 MCP server 的 `initialize` 响应都带 `instructions`。`/mcp/project` 的说明强调「只作用于 `AGENT_TOKEN` 绑定的单个项目、不是对话个人助手、不需要设定身份」，并写明凭证传法（工具参数 `token`，或服务端同机环境变量 `ONTOLOGY_AGENT_TOKEN`）与标准顺序：`domain_project_context` 读上下文 → 读资料后 `domain_project_brief_update` 补全（锁定项跳过）→ `domain_project_artifact_submit`（带 `idempotency_key`）提交 → `domain_project_validate` 看校验与 fixes → 只读工具查资料 / 校验 / 审核 / 时间线 / 发布 / 团队 / 契约；安装、激活、审核、发布仍由人在 Web 端决定。`/mcp/ontology` 与 `/mcp/cq` 也有各自简短说明；stdio 单通道会追加「同时注册 cq_ 与 domain_project_ 工具」。客户端不展示 `instructions` 时，以工具描述与 `domain_project_context` 返回为准。
+
 入门只需掌握 **3 个核心工具**（完整 71 个清单与参数见文末《附录-速查表》§C）：
 
 | 工具 | 说明 |

@@ -35,6 +35,26 @@ docker compose up -d mcp    # 容器内启动 MCP Server（:9000）
 - 端口默认 **9000**——特意避开推理 API 的 8000，两者可同时运行；
 - **内嵌引擎，零服务依赖**：MCP Server 自带引擎与本体，不需要先启动 REST API。
 
+### 跨主机名访问（Host / Origin 白名单，#718）
+
+HTTP 传输层显式启用 DNS rebinding 防护：默认只放行本机回环三项 `127.0.0.1:*` / `localhost:*` / `[::1]:*`（Origin 为 `http://127.0.0.1:*` / `http://localhost:*` / `http://[::1]:*`），**与 `--host` 绑定地址解耦**——即使 `--host 0.0.0.0` 也照样校验，不再静默关闭防护。需要从其他主机名访问时，用启动参数**追加**白名单（默认回环项始终保留、不替换）：
+
+```bash
+# 容器内智能体经 host.docker.internal 访问（客户端地址主机换成 host.docker.internal，服务端放行）
+.venv/bin/python mcp/mcp_server.py --allowed-hosts "host.docker.internal:*"
+# 局域网 IP 访问
+.venv/bin/python mcp/mcp_server.py --allowed-hosts "192.168.1.10:*"
+# 反向代理场景：让代理保留 Host，或把代理转发后的 Host 加入白名单（精确端口 example.com:9000 只放行该端口）
+.venv/bin/python mcp/mcp_server.py --allowed-hosts "mcp.example.com:*"
+# 浏览器类客户端会带 Origin：再把 Origin 加入白名单
+.venv/bin/python mcp/mcp_server.py --allowed-origins "https://mcp.example.com:*"
+```
+
+- 两个参数都可重复传或逗号分隔，逐项去空白、保序去重并追加在默认值之后；非法值（host 含 `://` 或 `/`、origin 无 `http://` / `https://` scheme）启动即报错退出 2。
+- 匹配语义沿用 SDK：精确匹配，或 `主机:*` 前缀匹配任意端口；裸主机只匹配不带端口的 Host 头，按实际 Host 头选择 `example.com` 或 `example.com:*`。
+- 不提供 `*` 全放行或关闭开关；放行某主机是传输层门槛，不替代项目 `AGENT_TOKEN` 与工具级权限。
+- 排查：启动日志的 `[info] MCP HTTP Host 白名单：...` 会打印实际生效列表。握手前返回 **421 Invalid Host header** = Host 不在白名单（追加 `--allowed-hosts`）；带 Origin 的请求返回 **403** = Origin 不在白名单（追加 `--allowed-origins`）；客户端伪造 `Host: localhost:9000` 只是绕过，不推荐。
+
 ## 第 2 步：接入豆包（连接器）
 
 豆包电脑版侧边栏操作：

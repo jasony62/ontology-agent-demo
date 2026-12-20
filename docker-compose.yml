@@ -11,4 +11,9 @@ services:
       - "9000:9000"
     # 容器内须绑定 0.0.0.0（默认 127.0.0.1 仅容器内可达，端口映射会拒连）
     # 领域由配置决定（镜像内已 ensure 安装 agent_task）；需要换领域时覆盖 --domain。
+    # 传输安全：Host/Origin 白名单默认只放行本机回环（127.0.0.1:* / localhost:* / [::1]:*），
+    # 与 --host 绑定地址解耦（--host 0.0.0.0 同样校验）。容器主机名 / 局域网访问需在 command
+    # 追加 --allowed-hosts "host.docker.internal:*" 等；浏览器类客户端带 Origin 时再补
+    # --allowed-origins "http://host.docker.internal:*"。默认 docker compose up 经宿主机
+    # 127.0.0.1:9000 访问不受影响。
     command: python mcp/mcp_server.py --host 0.0.0.0 --port 9000

@@ -70,8 +70,13 @@ docker compose up -d mcp
 .venv/bin/python mcp/mcp_server.py --domain agent_task --port 9000    # streamable-http
 .venv/bin/python mcp/mcp_server.py --domain imported --port 9000      # 当前导入的本体
 .venv/bin/python mcp/mcp_server.py --transport stdio                  # stdio（本地 Client / Claude Desktop）
+# 跨主机名访问：追加 Host / Origin 白名单（默认只放行 127.0.0.1:* / localhost:* / [::1]:*）
+.venv/bin/python mcp/mcp_server.py --allowed-hosts "host.docker.internal:*" --allowed-hosts "192.168.1.10:*"
+.venv/bin/python mcp/mcp_server.py --allowed-origins "https://mcp.example.com:*"
 # --watch 参数可开启文件监听热重载
 ```
+
+> **HTTP 传输安全白名单（#718）**：三端点显式启用 DNS rebinding 防护，Host 白名单默认 `127.0.0.1:*` / `localhost:*` / `[::1]:*`、Origin 默认 `http://127.0.0.1:*` / `http://localhost:*` / `http://[::1]:*`，与 `--host` 解耦（`--host 0.0.0.0` 也校验，非回环绑定不再静默关闭防护）。`--allowed-hosts` / `--allowed-origins` 可重复或逗号分隔，追加在默认项之后（不替换默认值）；host 不得含协议头或路径，origin 必须以 `http://` / `https://` 开头，非法值退出码 2。精确匹配或 `主机:*` 任意端口；裸主机只匹配无端口 Host 头。启动日志打印实际生效的 Host 白名单。握手前 421 = Host 不在白名单（追加 `--allowed-hosts`，如容器内用 `host.docker.internal:*`）；带 Origin 的请求 403 = Origin 不在白名单（追加 `--allowed-origins`）；反向代理需保留 Host 或把代理后的 Host 加入白名单。不提供 `*` 全放行；stdio 不受影响。
 
 > **删除导入工作区后的 MCP 跟随（#424）**：删除当前导入工作区时，API 会先切回默认领域并通知 MCP；响应带 `mcp_synced` / `mcp_error`，失败时删除仍成功，界面会在成功提示里补一行未同步告警。以 `--domain W` **固定启动**的 stdio / HTTP MCP 不会跟随自动切换，删除后需要重启 MCP，或改用不带 `--domain` 的动态加载方式。
 >

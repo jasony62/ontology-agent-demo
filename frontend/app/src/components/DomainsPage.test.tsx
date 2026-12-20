@@ -1269,12 +1269,13 @@ describe('#700 首次用户可读性与弹窗交互', () => {
     const specClose = spec.querySelector<HTMLButtonElement>('.modal-header button[aria-label="关闭开发规范"]')!;
     expect(specClose.textContent).toBe('×');
     const toolbar = spec.querySelector('.domain-spec-panel > .domains-tab-toolbar')!.textContent || '';
-    expect(toolbar).toContain('最终要交付一个符合契约的领域包 zip 文件');
+    expect(toolbar).toContain('开发交给外部智能体');
     expect(toolbar).toContain('这页给你三样东西');
-    expect(toolbar).toContain('不用在线写代码');
     // 首屏（折叠内容之外）不出现 P0 / P1 / T1–T6 / ready
     const firstScreen = spec.cloneNode(true) as HTMLElement;
     firstScreen.querySelectorAll('details').forEach((node) => node.remove());
+    expect(firstScreen.textContent || '').toContain('必须有：包内本体文件');
+    expect(firstScreen.textContent || '').toContain('禁止：引用宿主内部模块');
     expect(firstScreen.textContent || '').not.toMatch(/P0|P1|T1|T6|\bready\b/);
     // 折叠区保留完整开发提示与契约说明
     const promptFold = spec.querySelector<HTMLDetailsElement>('.domain-dev-prompt-fold')!;

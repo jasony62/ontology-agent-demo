@@ -3255,11 +3255,10 @@ function DevelopmentSpecPanel() {
       <div className="domains-tab-toolbar">
         <div>
           <b>领域包开发规范</b>
-          <p className="domain-muted">最终要交付一个符合契约的领域包 zip 文件。</p>
+          <p className="domain-muted">开发交给外部智能体，你在项目页提交它产出的 zip。</p>
           <p className="domain-muted">
             这页给你三样东西：开发提示（复制给智能体）、最小模板（下载对照）、契约要求（哪些必须有、哪些禁止）。
           </p>
-          <p className="domain-muted">不用在线写代码：交给外部智能体开发，完成后回到项目页提交 zip 即可。</p>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
@@ -3275,6 +3274,8 @@ function DevelopmentSpecPanel() {
             <p className="domain-muted">
               提交后先做一次自动检查：结构是否符合契约、能不能被系统安装。有问题会列出需修复项。
             </p>
+            <p className="domain-muted">必须有：包内本体文件与说明文件（guide.json），并在包入口导出领域标识、一句话说明、两个文件路径和一个适配工厂。</p>
+            <p className="domain-muted">禁止：引用宿主内部模块；文件路径越出包根或指向符号链接；同一能力重复注册或只声明不实现；zip 含绝对路径或 ..。</p>
             <div className="domains-actions">
               <button type="button" className="btn primary" onClick={() => onCopy(String(contract.dev_prompt || ''))}>复制开发提示</button>
               <button type="button" className="btn secondary" onClick={() => onCopy(JSON.stringify(contract, null, 2))}>复制契约 JSON</button>

@@ -7,6 +7,7 @@
 
 ### Changed
 
+- **开发规范弹窗用户可见文案收尾（#709）**：顶部三句说明合并为两句（「开发交给外部智能体，你在项目页提交它产出的 zip。」+「这页给你三样东西…」），保留交付 zip / 交给智能体 / 不用在线写代码 / 回项目页提交四个信息点，去掉重复的 zip 交付说明；首屏在自动检查说明与按钮之间补两行契约摘要——「必须有：包内本体文件与说明文件（guide.json），并在包入口导出领域标识、一句话说明、两个文件路径和一个适配工厂」与「禁止：引用宿主内部模块；文件路径越出包根或指向符号链接；同一能力重复注册或只声明不实现；zip 含绝对路径或 ..」，覆盖后端契约全部必备导出与禁止项。完整契约 JSON、开发提示与兼容矩阵仍在折叠区且默认关闭；不改后端契约字段、`dev_prompt` / `validation_scope` 原文、MCP 输出与按钮行为。同步更新 `DomainsPage.test.tsx` 首屏断言。
 - **项目管理 MCP 工具迁出 `/mcp/ontology`，改挂独立端点 `/mcp/project`（#702，破坏性变更）**：`/mcp/ontology` 不再注册 `domain_project_context` / `domain_project_artifact_submit` / `domain_project_validate` / `domain_project_status`，旧客户端连 `/mcp/ontology` 调用这四个工具会失败，须改连 `http://127.0.0.1:9000/mcp/project`（`/mcp/project` 不设 `/mcp` 别名）；stdio 单通道下项目管理工具与 CQ 工具仍一并并入本体 server。权限矩阵不变（`auth.py` 零改动）：`AGENT_TOKEN` 越权写仍 403 并落 `auth.denied` 审计，不接受 ADMIN_TOKEN 代执行；MCP 会话登记按端点 `endpoint=/mcp/project` 分组。
 
 ### Fixed

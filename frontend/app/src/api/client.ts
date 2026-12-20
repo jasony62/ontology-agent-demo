@@ -500,6 +500,10 @@ export interface DomainProjectSummary {
 export interface DomainProjectDetail extends DomainProjectSummary {
   goal?: string;
   brief: Record<string, unknown>;
+  // #708：7 项可回填字段的锁定 / 来源与最近一次回填结果（均落在项目顶层）
+  brief_locks?: string[];
+  brief_sources?: Record<string, { kind?: string; material_ids?: string[]; actor?: string; at?: string }>;
+  brief_backfill?: { applied?: string[]; skipped?: string[]; at?: string; actor?: string } | null;
   task_packet: Record<string, unknown> | null;
   source_ref?: Record<string, unknown>;
   artifacts: DomainArtifact[];

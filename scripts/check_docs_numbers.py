@@ -111,7 +111,7 @@ def _mcp_tool_counts() -> dict[str, int]:
       - `ontology`：`/mcp/ontology` 全部工具（领域 10 + 通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1 = 40）；
       - `generic`：引擎通用工具（不含领域包、建议 / 资料 / 抽取 / 能力卡工具，16）；
       - `cq`：`/mcp/cq`（18）；
-      - `project`：`/mcp/project`（协作 4 + 只读 7 + authoring 1 = 12，#702/#703/#704）；
+      - `project`：`/mcp/project`（协作 5 + 只读 7 + authoring 1 = 13，#702/#703/#704/#708）；
       - `imported`：导入态 `/mcp/ontology`（通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1 = 30）。
     """
     import asyncio

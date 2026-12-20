@@ -42,6 +42,9 @@ DEFAULT_BRIEF = {
 _LIST_BRIEF_KEYS = ("scope", "non_goals", "cqs", "terms", "examples", "acceptance")
 _TRIMMED_KEYS = ("goal", "rules_source")
 _BRIEF_EXTRA_KEYS = ("materials", "materials_policy", "compliance_required")
+# #708：7 项说明性字段可由智能体读资料后回填；goal 不在其中（必须由人填写）。
+BACKFILL_BRIEF_KEYS = ("scope", "non_goals", "cqs", "terms", "examples", "rules_source", "acceptance")
+_BACKFILL_KEY_SET = frozenset(BACKFILL_BRIEF_KEYS)
 
 
 def _default_brief() -> dict:
@@ -148,6 +151,15 @@ def _load_project(project_id: str) -> tuple[Path, dict]:
     data.setdefault("team_template_source", "recommended")
     data.setdefault("team_template_locked_at", None)
     data.setdefault("active_team_id", None)
+    # #708：锁 / 来源 / 最近一次回填结果都是项目顶层字段，不放进 brief。
+    locks = data.get("brief_locks")
+    data["brief_locks"] = (
+        [key for key in BACKFILL_BRIEF_KEYS if key in {str(item) for item in locks}]
+        if isinstance(locks, (list, tuple)) else []
+    )
+    if not isinstance(data.get("brief_sources"), dict):
+        data["brief_sources"] = {}
+    data.setdefault("brief_backfill", None)
     return directory, data
 
 
@@ -571,6 +583,70 @@ def _normalize_brief(raw: dict | None) -> dict:
     return out
 
 
+def _normalize_brief_locks(value: Any) -> list[str]:
+    """#708：brief_locks 只接受 7 个可回填字段名组成的数组（去重、保序）。"""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        raise StoreError(400, "brief_locks 必须是字段名数组")
+    out: list[str] = []
+    for item in raw:
+        key = str(item or "").strip()
+        if not key:
+            continue
+        if key not in _BACKFILL_KEY_SET:
+            raise StoreError(400, f"brief_locks 不支持字段：{key}")
+        if key not in out:
+            out.append(key)
+    return [key for key in BACKFILL_BRIEF_KEYS if key in out]
+
+
+def _brief_material_ids(brief: dict) -> list[str]:
+    out: list[str] = []
+    for ref in brief.get("materials") or []:
+        if isinstance(ref, dict):
+            mid = str(ref.get("material_id") or ref.get("id") or "").strip()
+        else:
+            mid = str(ref).strip()
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def brief_locks(project_id: str) -> list[str]:
+    """#708：读取项目当前锁定字段（供路由层 / MCP 共享）。"""
+    _, project = _load_project(project_id)
+    return list(project.get("brief_locks") or [])
+
+
+def filter_locked_brief_patch(patch: dict, locks: list[str] | tuple[str, ...]) -> tuple[dict, list[str]]:
+    """#708：从更新载荷剔除锁定字段；同时覆盖 `brief` 字典与顶层散键两条写入路径。"""
+    locked = {str(item) for item in (locks or []) if str(item)}
+    source = dict(patch) if isinstance(patch, dict) else {}
+    out = dict(source)
+    skipped: set[str] = set()
+    brief = out.get("brief")
+    if isinstance(brief, dict):
+        filtered: dict = {}
+        for key, value in brief.items():
+            if key in locked:
+                skipped.add(str(key))
+                continue
+            filtered[key] = value
+        if filtered:
+            out["brief"] = filtered
+        else:
+            out.pop("brief", None)
+    for key in BACKFILL_BRIEF_KEYS:
+        if key in out and key in locked:
+            skipped.add(key)
+            out.pop(key, None)
+    ordered = [key for key in BACKFILL_BRIEF_KEYS if key in skipped]
+    return out, ordered
+
+
 def _project_dirs(directory: Path) -> None:
     for rel in (
         "input", "artifacts", "staging", "validation", "reviews",
@@ -629,6 +705,10 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
         "origin": origin,
         "status": "brief_ready" if brief.get("goal") else "draft",
         "brief": brief,
+        # #708：默认不锁定任何字段（7 项全部可回填）。
+        "brief_locks": _normalize_brief_locks(payload.get("brief_locks")),
+        "brief_sources": {},
+        "brief_backfill": None,
         "task_packet": None,
         "archived": False,
         "artifact_seq": 0,
@@ -779,11 +859,26 @@ def _project_detail(directory: Path, project: dict) -> dict:
     }
 
 
-def update_project(project_id: str, patch: dict, *, actor: str) -> dict:
+def update_project(
+    project_id: str,
+    patch: dict,
+    *,
+    actor: str,
+    actor_role: str = "admin",
+    material_ids: list[str] | None = None,
+    backfill_result: dict | None = None,
+) -> dict:
     directory, project = _load_project(project_id)
     if project.get("archived") and patch.get("archived") is not False:
         raise StoreError(409, "已归档项目不可修改")
     patch = patch if isinstance(patch, dict) else {}
+    old_brief = dict(project.get("brief") or _default_brief())
+    lock_before = list(project.get("brief_locks") or [])
+    lock_changed = False
+    if "brief_locks" in patch:
+        lock_after = _normalize_brief_locks(patch.get("brief_locks"))
+        project["brief_locks"] = lock_after
+        lock_changed = True
     if "name" in patch and str(patch.get("name") or "").strip():
         project["name"] = str(patch["name"]).strip()[:120]
     if "dev_agent" in patch:
@@ -800,13 +895,102 @@ def update_project(project_id: str, patch: dict, *, actor: str) -> dict:
         incoming = {key: patch[key] for key in (*_LIST_BRIEF_KEYS, *_TRIMMED_KEYS, *_BRIEF_EXTRA_KEYS) if key in patch}
         project["brief"] = _normalize_brief({**(project.get("brief") or {}), **incoming})
         project["goal"] = project["brief"].get("goal") or project.get("goal") or ""
+    new_brief = project.get("brief") or _default_brief()
+    # #708：只有值真正变化的可回填字段才更新来源；人保存未改动的智能体回填值不会覆盖来源标记。
+    changed_backfill = [
+        key for key in BACKFILL_BRIEF_KEYS
+        if old_brief.get(key) != new_brief.get(key)
+    ]
+    if changed_backfill:
+        now = _now()
+        sources = dict(project.get("brief_sources") or {})
+        ref_ids = list(material_ids) if material_ids is not None else _brief_material_ids(new_brief)
+        for key in changed_backfill:
+            if actor_role == "agent":
+                sources[key] = {
+                    "kind": "agent",
+                    "actor": actor,
+                    "at": now,
+                    "material_ids": ref_ids,
+                }
+            else:
+                sources[key] = {"kind": "human", "actor": actor, "at": now}
+        project["brief_sources"] = sources
+    if backfill_result is not None:
+        project["brief_backfill"] = {
+            "applied": list(backfill_result.get("applied") or []),
+            "skipped": list(backfill_result.get("skipped") or []),
+            "at": _now(),
+            "actor": actor,
+        }
     if project.get("status") == "draft" and (project.get("brief") or {}).get("goal"):
         project["status"] = "brief_ready"
     _write_json(directory / "brief.json", project.get("brief") or DEFAULT_BRIEF)
     _save_project(directory, project)
+    if lock_changed:
+        _timeline_append(directory, "brief.lock_changed", actor=actor, detail={
+            "before": lock_before,
+            "after": list(project.get("brief_locks") or []),
+        })
+    if backfill_result is not None:
+        _timeline_append(directory, "brief.backfilled", actor=actor, detail={
+            "applied": list(backfill_result.get("applied") or []),
+            "skipped": list(backfill_result.get("skipped") or []),
+        })
     _timeline_append(directory, "project.updated", actor=actor, detail={"fields": sorted(patch.keys())})
     record_audit({"action": "project.updated", "project_id": project_id, "actor": actor, "package": project.get("package_name")})
     return get_project(project_id)
+
+
+def update_agent_brief(
+    project_id: str,
+    updates: dict,
+    *,
+    actor: str,
+    material_ids: list[str] | None = None,
+) -> dict:
+    """#708：MCP 回填 7 项说明字段；按 brief_locks 过滤并返回 applied / skipped。"""
+    directory, project = _load_project(project_id)
+    if project.get("archived"):
+        raise StoreError(409, "已归档项目不可修改")
+    raw = updates if isinstance(updates, dict) else {}
+    unknown = sorted(key for key in raw if key not in _BACKFILL_KEY_SET)
+    if unknown:
+        raise StoreError(400, f"只允许回填 7 项说明字段，不支持：{', '.join(unknown)}")
+    locks = list(project.get("brief_locks") or [])
+    filtered, skipped = filter_locked_brief_patch(raw, locks)
+    applied = [key for key in BACKFILL_BRIEF_KEYS if key in filtered]
+    if filtered:
+        detail = update_project(
+            project_id,
+            filtered,
+            actor=actor,
+            actor_role="agent",
+            material_ids=material_ids,
+            backfill_result={"applied": applied, "skipped": skipped},
+        )
+    else:
+        now = _now()
+        project["brief_backfill"] = {
+            "applied": [],
+            "skipped": skipped,
+            "at": now,
+            "actor": actor,
+        }
+        _save_project(directory, project)
+        _timeline_append(directory, "brief.backfilled", actor=actor, detail={
+            "applied": [],
+            "skipped": skipped,
+        })
+        detail = get_project(project_id)
+    return {
+        "applied": applied,
+        "skipped": skipped,
+        "brief": detail.get("brief") or {},
+        "brief_locks": detail.get("brief_locks") or [],
+        "brief_sources": detail.get("brief_sources") or {},
+        "brief_backfill": detail.get("brief_backfill"),
+    }
 
 
 def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:

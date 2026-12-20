@@ -284,6 +284,7 @@ def test_combined_http_app_exposes_all_endpoints_with_alias():
 PROJECT_TOOL_NAMES = [
     "domain_authoring_contract",
     "domain_project_artifact_submit",
+    "domain_project_brief_update",
     "domain_project_context",
     "domain_project_material_read",
     "domain_project_materials",
@@ -298,7 +299,7 @@ PROJECT_TOOL_NAMES = [
 
 
 def test_build_project_server_tool_surface_and_version():
-    """#702/#703/#704：/mcp/project 12 工具（4 协作 + 7 只读 + 1 authoring），版本同源。"""
+    """#702/#703/#704/#708：/mcp/project 13 工具（协作 4 + 只读 7 + authoring 1 + 回填 1），版本同源。"""
     from config.version import project_version
 
     server = mcp_server.build_project_server()
@@ -328,13 +329,13 @@ def test_ontology_extra_registrars_exclude_project_tools():
 
 
 def test_stdio_merge_registers_cq_and_project_tools_without_conflicts():
-    """#702 决策点 3：stdio 单通道把 CQ 18 + 项目管理 12 一并注册且无重名。"""
+    """#702 决策点 3：stdio 单通道把 CQ 18 + 项目管理 13 一并注册且无重名。"""
     server = mcp_server.MCPServer(name="stdio-merge", title="t", description="d", version="0")
     guard = mcp_server._ToolNameGuard(server)
     mcp_server.cq_tools_mod.register_tools(guard, lambda: None, lambda: ("agent_task", None))
     mcp_server.domain_project_tools_mod.register_tools(guard)
     names = mcp_server._tool_names(server)
-    assert len(names) == 18 + 12
+    assert len(names) == 18 + 13
     assert {"cq_set_read", "cq_validate"} <= names
     assert set(PROJECT_TOOL_NAMES) <= names
 

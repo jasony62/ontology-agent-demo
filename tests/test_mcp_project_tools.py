@@ -28,6 +28,7 @@ tools_mod = mcp_server.domain_project_tools_mod
 PROJECT_TOOL_NAMES = [
     "domain_authoring_contract",
     "domain_project_artifact_submit",
+    "domain_project_brief_update",
     "domain_project_context",
     "domain_project_material_read",
     "domain_project_materials",
@@ -228,6 +229,7 @@ def test_project_tools_missing_or_bad_token_return_structured_errors(project_env
     base_args = {
         "domain_project_context": {},
         "domain_project_artifact_submit": {"package_base64": "", "idempotency_key": "k"},
+        "domain_project_brief_update": {"updates_json": "{}"},
         "domain_project_validate": {},
         "domain_project_status": {},
         "domain_project_materials": {},
@@ -294,3 +296,35 @@ def test_agent_writes_still_forbidden_and_audited(project_env):
     assert any(entry.get("path") == "/api/domain-projects" for entry in denied)
     assert any(f"/api/domain-projects/{pid}/reviews" in str(entry.get("path") or "") for entry in denied)
     assert all(entry.get("result") == "denied" for entry in denied)
+
+
+def test_project_brief_update_tool_filters_locks(project_env):
+    """#708：domain_project_brief_update MCP 工具按锁过滤并返回 applied / skipped。"""
+    env = project_env
+    locked = env.client.patch(
+        f"/api/domain-projects/{env.pid}", headers=env.admin,
+        json={"brief_locks": ["cqs"]},
+    )
+    assert locked.status_code == 200, locked.text
+    server = mcp_server.build_project_server()
+    # 直接字段参数
+    result = _call(server, "domain_project_brief_update", {
+        "token": env.token,
+        "scope": ["范围一"],
+        "cqs": ["不应写入"],
+    })
+    assert result["ok"] is True
+    assert result["applied"] == ["scope"]
+    assert result["skipped"] == ["cqs"]
+    assert result["brief"]["scope"] == ["范围一"]
+    assert result["brief"]["cqs"] == []
+    _assert_no_host_path(result)
+    # updates_json 参数
+    result2 = _call(server, "domain_project_brief_update", {
+        "token": env.token,
+        "updates_json": json.dumps({"terms": ["术语"], "cqs": ["仍不写"]}, ensure_ascii=False),
+    })
+    assert result2["ok"] is True
+    assert result2["applied"] == ["terms"]
+    assert result2["skipped"] == ["cqs"]
+    assert result2["brief"]["terms"] == ["术语"]

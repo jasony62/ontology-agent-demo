@@ -91,7 +91,7 @@ docker compose up -d mcp
 |---|---|---|
 | `/mcp/ontology` | 40（agent_task） | 领域业务 10 + 引擎通用 16 + 建议 8 + 资料 3 + 抽取 2 + 能力卡 1；导入本体时为 30（无领域包，保留通用 + 建议 + 资料 + 抽取 + 能力卡） |
 | `/mcp/cq` | 18 | CQ 集管理 / 训练决策 / 现场 / 时间线 / 定位 / 质检 / 出题 / TBox 校验 / 回归 / 审计（不依赖领域包） |
-| `/mcp/project` | 12（项目管理 12） | 项目协作 4 + 只读 7 + authoring 契约 1；全部按项目级 `AGENT_TOKEN` 鉴权，不提供 install / delete；`/mcp/ontology` 不再挂这些工具（#702） |
+| `/mcp/project` | 13（项目管理 13） | 项目协作 5 + 只读 7 + authoring 契约 1；全部按项目级 `AGENT_TOKEN` 鉴权，不提供 install / delete；`/mcp/ontology` 不再挂这些工具（#702） |
 | `/mcp` | 同 `/mcp/ontology` | 旧路径别名，兼容既有客户端 |
 
 **通用工具**（`mcp/mcp_server.py`，与本体无关，任意 `.owl` 可用）：
@@ -196,7 +196,8 @@ docker compose up -d mcp
 
 | 工具 | 说明 |
 |---|---|
-| `domain_project_context(token?)` | 取绑定项目上下文（brief / 任务包 / 契约摘要）；只读 |
+| `domain_project_context(token?)` | 取绑定项目上下文（brief / brief_locks / 任务包 / 契约摘要）；只读 |
+| `domain_project_brief_update(updates_json 或字段参数, material_ids?, token?)` | 回填 7 项说明字段（goal 不参与）；按 `brief_locks` 过滤锁定项，返回 `applied` / `skipped`（#708） |
 | `domain_project_artifact_submit(package_base64, idempotency_key, filename?, token?, evidence_json?)` | 提交领域包产物 zip（必须带幂等键；重复键返回同一 artifact）；不安装 / 发布 |
 | `domain_project_validate(artifact_seq?, token?)` | 对绑定项目当前 / 指定产物跑契约校验，返回 installable / fix 与 fixes |
 | `domain_project_status(token?)` | 查看绑定项目当前阶段、产物、校验、审核、release 与最近时间线；只读 |

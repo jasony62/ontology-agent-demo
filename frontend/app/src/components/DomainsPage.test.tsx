@@ -72,7 +72,7 @@ async function render(props: Partial<ComponentProps<typeof DomainsPage>> = {}) {
   await flush();
 }
 
-// #706：六阶段导航辅助
+// #706 / #708：七阶段导航辅助
 function stageTab(drawer: HTMLElement, label: string): HTMLButtonElement {
   const tab = [...drawer.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
     .find((b) => b.querySelector('.domain-stage-name')?.textContent === label);
@@ -280,9 +280,9 @@ describe('领域包中心页面（#679–#685）', () => {
     await flush();
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     expect(drawer).toBeTruthy();
-    // #706：needs_fix 默认落在「验收」，六阶段导航为 tablist
+    // #706 / #708：needs_fix 默认落在「验收」，七阶段导航为 tablist
     expect([...drawer.querySelectorAll('[role="tablist"] [role="tab"] .domain-stage-name')].map((n) => n.textContent))
-      .toEqual(['准备', '交接', '开发', '验收', '发布', '记录']);
+      .toEqual(['资料', '目标', '交接', '开发', '验收', '发布', '记录']);
     expect(activeStageLabel(drawer)).toBe('验收');
     expect(drawer.textContent).toContain('产物与自动检查');
     expect(drawer.textContent).toContain('交付前检查');
@@ -290,11 +290,18 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(drawer.textContent).toContain('缺少 __init__.py');
     expect(drawer.textContent).toContain('补 __init__.py');
 
-    // 准备阶段：资料快照 / 项目目标 / 团队模式 / 项目来源
-    await openStage(drawer, '准备');
-    for (const title of ['资料快照', '资料正文', '项目目标 · 这个包要做什么', '团队模式', '项目来源']) {
+    // #708：「资料」与「目标」是两个独立阶段
+    await openStage(drawer, '资料');
+    for (const title of ['资料快照', '资料正文']) {
       expect(drawer.textContent).toContain(title);
     }
+    expect(drawer.textContent).not.toContain('项目目标 · 这个包要做什么');
+    expect(drawer.textContent).not.toContain('缺少 __init__.py');
+    await openStage(drawer, '目标');
+    for (const title of ['项目目标 · 这个包要做什么', '团队模式', '项目来源']) {
+      expect(drawer.textContent).toContain(title);
+    }
+    expect(drawer.textContent).not.toContain('资料快照');
     expect(drawer.textContent).not.toContain('缺少 __init__.py');
 
     // 交接阶段：访问凭证（AGENT_TOKEN）与任务包
@@ -518,7 +525,7 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(urls.some((u) => u.includes('/releases/1.0.0/install') && u.endsWith('POST'))).toBe(true);
   });
 
-  it('#686 新建项目向导可选择上传资料 / 从当前领域引用，项目详情准备阶段支持正文 / 上传 / 引用 / 证据跳转', async () => {
+  it('#686 新建项目向导可选择上传资料 / 从当前领域引用，项目详情资料阶段支持正文 / 上传 / 引用 / 证据跳转', async () => {
     const material = {
       material_id: 'mat_0001', file_id: 'mat_0001', filename: '制度.docx', format: 'docx', ext: 'docx',
       track: 'convert', sha256: 'a'.repeat(64), size: 100, convert_status: 'converted', chars: 20,
@@ -615,11 +622,11 @@ describe('领域包中心页面（#679–#685）', () => {
     await act(async () => { jump.click(); });
     await flush();
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
-    // #706：跳转后切到「准备」阶段并选中资料正文
-    expect(activeStageLabel(drawer)).toBe('准备');
+    // #706 / #708：跳转后切到「资料」阶段并选中资料正文
+    expect(activeStageLabel(drawer)).toBe('资料');
     expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
 
-    // 准备阶段：资料清单 / 来源 / 引用 / 正文
+    // 资料阶段：资料清单 / 来源 / 引用 / 正文
     expect(drawer.textContent).toContain('sha256:m1');
     expect(drawer.textContent).toContain('当前领域 agent_task / mat_0001');
     expect(drawer.textContent).toContain('引用：mat_0001');
@@ -954,9 +961,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
-    // #706：approved 默认落在「发布」，切到「准备」查看团队模式
+    // #706 / #708：approved 默认落在「发布」，切到「目标」查看团队模式
     expect(activeStageLabel(drawer)).toBe('发布');
-    await openStage(drawer, '准备');
+    await openStage(drawer, '目标');
     expect(drawer.textContent).toContain('团队模式');
     expect(drawer.textContent).toContain('当前模板');
     expect(drawer.textContent).toContain('轻量');
@@ -994,7 +1001,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
-    await openStage(drawer, '准备');
+    await openStage(drawer, '目标');
     await act(async () => {
       [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
     });
@@ -1045,7 +1052,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     ]);
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
-    await openStage(drawer, '准备');
+    await openStage(drawer, '目标');
     await act(async () => {
       [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
     });
@@ -1516,7 +1523,7 @@ describe('#700 首次用户可读性与弹窗交互', () => {
   });
 });
 
-describe('#706 领域中心项目信息页六阶段重构', () => {
+describe('#706 / #708 领域中心项目信息页七阶段重构', () => {
   const base706 = (overrides: Record<string, unknown> = {}) => ({
     id: 'proj_706',
     name: '六阶段项目',
@@ -1596,7 +1603,7 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     return container!.querySelector<HTMLElement>('.domain-project-drawer')!;
   };
 
-  it('#706 六阶段默认落点按状态表计算：草稿/目标已填写→准备，已规划→交接，已交出→开发，审核/拒绝→验收，批准/安装/激活/回滚→发布，归档→记录', async () => {
+  it('#706 / #708 七阶段默认落点按状态表计算：草稿→资料，目标已填写→目标，已规划→交接，已交出→开发，审核/拒绝→验收，批准/安装/激活/回滚→发布，归档→记录', async () => {
     const activeToken = {
       token_id: 'tok_1', project_id: 'proj_706', actor: 'agent', agent_id: 'agent-1', role_group: null,
       created_at: '2026-12-20T01:00:00+00:00', expires_at: '2027-01-01T00:00:00+00:00',
@@ -1604,8 +1611,8 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     };
     const packet = { markdown: '# 任务包\nbrief.json 已嵌入', dev_prompt: '开发提示' };
     const cases: Array<{ name: string; overrides: Record<string, unknown>; stage: string; badge?: string }> = [
-      { name: 'draft', overrides: { status: 'draft', brief: { goal: '' } }, stage: '准备', badge: '草稿' },
-      { name: 'brief_ready', overrides: { status: 'brief_ready' }, stage: '准备', badge: '目标已填写' },
+      { name: 'draft', overrides: { status: 'draft', brief: { goal: '' } }, stage: '资料', badge: '草稿' },
+      { name: 'brief_ready', overrides: { status: 'brief_ready' }, stage: '目标', badge: '目标已填写' },
       { name: 'planned 无任务包', overrides: { status: 'planned' }, stage: '交接', badge: '已规划' },
       { name: 'planned + token + task_packet', overrides: { status: 'planned', task_packet: packet, tokens: [activeToken] }, stage: '开发' },
       { name: 'planned 有任务包无 token', overrides: { status: 'planned', task_packet: packet }, stage: '交接' },
@@ -1631,16 +1638,16 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     }
   });
 
-  it('#706 阶段导航是 tablist/tab/tabpanel，键盘可达；draft 默认只显示准备，后置阶段仍可点开查看', async () => {
+  it('#706 / #708 阶段导航是 tablist/tab/tabpanel，键盘可达；draft 默认只显示资料，后置阶段仍可点开查看', async () => {
     const drawer = await openProject(base706({ status: 'draft', brief: { goal: '' } }));
     const tablist = drawer.querySelector<HTMLElement>('[role="tablist"][aria-label="项目阶段"]')!;
     expect(tablist).toBeTruthy();
     const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs).toHaveLength(6);
-    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false']);
-    expect(tabs[0].getAttribute('aria-controls')).toBe('project-stage-panel-prepare');
+    expect(tabs).toHaveLength(7);
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false', 'false']);
+    expect(tabs[0].getAttribute('aria-controls')).toBe('project-stage-panel-materials');
     const panel = drawer.querySelector<HTMLElement>('[role="tabpanel"]')!;
-    expect(panel.getAttribute('aria-labelledby')).toBe('project-stage-tab-prepare');
+    expect(panel.getAttribute('aria-labelledby')).toBe('project-stage-tab-materials');
     expect(panel.textContent).toContain('你现在可以做什么');
     // draft 默认不渲染后置操作
     expect(drawer.textContent).not.toContain('人工审核');
@@ -1671,14 +1678,14 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     expect(drawer.textContent).toContain('删除未安装项目');
 
     // 键盘方向键 / Home / End 切换
-    await openStage(drawer, '准备');
+    await openStage(drawer, '资料');
     await act(async () => {
-      stageTab(drawer, '准备').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      stageTab(drawer, '资料').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
     await flush();
-    expect(activeStageLabel(drawer)).toBe('交接');
+    expect(activeStageLabel(drawer)).toBe('目标');
     await act(async () => {
-      stageTab(drawer, '交接').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      stageTab(drawer, '目标').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     });
     await flush();
     expect(activeStageLabel(drawer)).toBe('记录');
@@ -1686,10 +1693,10 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
       stageTab(drawer, '记录').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     });
     await flush();
-    expect(activeStageLabel(drawer)).toBe('准备');
+    expect(activeStageLabel(drawer)).toBe('资料');
   });
 
-  it('#706 13 块信息按阶段各出现一次并标注面向对象，界面文案不再出现 Brief（任务包内的 brief.json 除外）', async () => {
+  it('#706 / #708 13 块信息按阶段各出现一次并标注面向对象，界面文案不再出现 Brief（任务包内的 brief.json 除外）', async () => {
     const packet = { markdown: '# 任务包\nP0 只做契约校验\nbrief.json 已嵌入', dev_prompt: '开发提示' };
     const detail = base706({
       status: 'active',
@@ -1708,7 +1715,7 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     const drawer = await openProject(detail);
     const headings: string[] = [];
     const allText: string[] = [];
-    for (const stage of ['准备', '交接', '开发', '验收', '发布', '记录']) {
+    for (const stage of ['资料', '目标', '交接', '开发', '验收', '发布', '记录']) {
       await openStage(drawer, stage);
       const sections = [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')];
       headings.push(...sections.map((s) => s.querySelector('h4')?.textContent || ''));
@@ -1817,14 +1824,14 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
       .find((b) => b.textContent?.trim() === '安装')!;
     expect(installBtn.disabled).toBe(false);
 
-    // 同一次打开内手动切到准备后保存（触发 refresh），阶段不跳回
-    await openStage(drawer, '准备');
+    // 同一次打开内手动切到目标后保存（触发 refresh），阶段不跳回
+    await openStage(drawer, '目标');
     const saveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '保存项目目标')!;
     await act(async () => { saveBtn.click(); });
     await flush();
     expect(patchCount).toBe(1);
-    expect(activeStageLabel(drawer)).toBe('准备');
+    expect(activeStageLabel(drawer)).toBe('目标');
 
     // 关闭再打开：默认落点按状态重新计算（ready_for_review → 验收）
     await act(async () => {
@@ -1888,7 +1895,7 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
       await act(async () => { jump.click(); });
       await flush();
       await flush();
-      expect(activeStageLabel(drawer)).toBe('准备');
+      expect(activeStageLabel(drawer)).toBe('资料');
       expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
       expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
       expect(drawer.querySelector('.domain-project-material-list li.is-active')?.textContent).toContain('mat_0001');
@@ -1901,5 +1908,200 @@ describe('#706 领域中心项目信息页六阶段重构', () => {
     } finally {
       Element.prototype.scrollIntoView = originalScroll;
     }
+  });
+});
+
+describe('#708 项目目标回填与七阶段（资料 / 目标拆分）', () => {
+  const material708 = {
+    material_id: 'mat_0001', file_id: 'mat_0001', filename: '制度.docx', format: 'docx', ext: 'docx',
+    track: 'convert', sha256: 'a'.repeat(64), size: 100, convert_status: 'converted', chars: 20,
+    tags: ['制度'], referenced_by: [], origin: { kind: 'domain', domain: 'agent_task', source_material_id: 'mat_0001' },
+    snapshot_path: 'input/materials/raw/mat_0001.docx',
+  };
+  const team708 = {
+    project_id: 'proj_708', team_id: 'team_708', team_template: 'light', team_template_label: '轻量',
+    team_template_source: 'recommended', team_template_locked_at: null, compliance_required: false,
+    template_options: [], roles: [], sessions: [], tokens: [], tokens_masked: [],
+    agent_count: 0, session_count: 0, token_count: 0, has_self_review: false,
+    isolation: { agent_count: 0, session_count: 0, token_count: 0, token_granularity: '项目级（共享）', workspace: '共享项目工作区', concurrency: 1 },
+    role_runs: [], can_edit: false, can_edit_reason: null, p1_can_edit: false, p1_locked_reason: null,
+    p1_enabled: false, can_manage_p1: false, can_manage_reason: null,
+  };
+  const base708 = (overrides: Record<string, unknown> = {}) => ({
+    id: 'proj_708', name: '回填项目', status: 'brief_ready', archived: false, dev_agent: '',
+    package_name: 'demo_708', source_kind: 'managed', updated_at: '2026-12-20T01:00:00+00:00',
+    pending_human: false, artifact_seq: null, current_artifact_seq: null, approved_artifact_seq: null,
+    activated_version: null, installed_version: null,
+    brief: {
+      goal: '目标', scope: ['原范围'], non_goals: ['不做'], cqs: [], terms: ['人工术语'],
+      examples: [], rules_source: '制度 A', acceptance: [],
+    },
+    brief_locks: ['scope'],
+    brief_sources: {
+      non_goals: { kind: 'agent', material_ids: ['mat_0001'], actor: 'agent:proj_708', at: '2026-12-20T01:02:00+00:00' },
+      terms: { kind: 'human', actor: 'local-admin', at: '2026-12-20T01:03:00+00:00' },
+    },
+    brief_backfill: { applied: ['non_goals', 'terms'], skipped: ['scope'], actor: 'agent:proj_708', at: '2026-12-20T01:02:00+00:00' },
+    task_packet: null, artifacts: [], validation: null, reviews: [], releases: [], timeline: [],
+    install_records: [], activate_records: [], tokens: [],
+    source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+    team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null,
+    materials: { project_id: 'proj_708', count: 1, total: 1, materials_id: 'sha256:m1', materials: [material708] },
+    ...overrides,
+  });
+
+  it('#708 目标阶段 7 项显性回填 / 锁定 / 来源标记，首屏无内部代号', async () => {
+    let detail: Record<string, unknown> = base708();
+    const lockBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_708') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          if ('brief_locks' in body) lockBodies.push(body);
+          detail = {
+            ...detail,
+            ...(body.name ? { name: body.name } : {}),
+            ...(body.dev_agent !== undefined ? { dev_agent: body.dev_agent } : {}),
+            ...(body.package_name !== undefined ? { package_name: body.package_name } : {}),
+            ...(body.brief_locks !== undefined ? { brief_locks: body.brief_locks } : {}),
+            ...(body.brief ? { brief: { ...(detail.brief as Record<string, unknown>), ...(body.brief as Record<string, unknown>) } } : {}),
+            updated_at: '2026-12-20T01:05:00+00:00',
+          };
+          return detail;
+        },
+      },
+      {
+        match: (url, init) => url.endsWith('/api/admin/agent-tokens') && init?.method === 'POST',
+        reply: () => ({
+          token: 'oa_agent_plain_708', token_id: 'tok_708', project_id: 'proj_708',
+          expires_at: '2027-01-01T00:00:00+00:00', actor: 'agent:proj_708',
+        }),
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_708/team'), reply: () => team708 },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_708'), reply: () => detail },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_708' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    // 目标已填写 → 目标阶段；首屏不出现内部代号
+    expect(activeStageLabel(drawer)).toBe('目标');
+    const firstScreen = drawer.cloneNode(true) as HTMLElement;
+    firstScreen.querySelectorAll('details').forEach((node) => node.remove());
+    expect(firstScreen.textContent || '').not.toMatch(/brief|P0|P1|T1|T6|\bready\b/i);
+
+    // 分组与 7 项徽标 / 锁定状态 / 来源
+    expect(drawer.textContent).toContain('你决定');
+    expect(drawer.textContent).toContain('智能体补全 · 可回填');
+    expect(drawer.textContent).toContain('以下 7 项由智能体读资料后补全；你可以逐项锁定，不让智能体改');
+    expect(drawer.textContent).toContain('7 项中 2 项已回填，1 项已锁定跳过');
+    const fields = [...drawer.querySelectorAll<HTMLLabelElement>('.domain-form-grid > .field[data-backfill-key]')];
+    expect(fields).toHaveLength(7);
+    for (const field of fields) expect(field.querySelector('.domain-backfill-badge')?.textContent).toBe('由智能体补全');
+    const fieldByKey = (key: string) => drawer.querySelector<HTMLLabelElement>(`.field[data-backfill-key="${key}"]`)!;
+    expect(fieldByKey('scope').querySelector('.domain-lock-state')?.textContent).toBe('已锁定 · 智能体不会改');
+    expect(fieldByKey('scope').querySelector<HTMLTextAreaElement>('textarea')!.readOnly).toBe(true);
+    expect(fieldByKey('scope').querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('原范围');
+    expect(fieldByKey('non_goals').querySelector('.domain-lock-state')?.textContent).toBe('可回填');
+    expect(fieldByKey('non_goals').querySelector<HTMLTextAreaElement>('textarea')!.readOnly).toBe(false);
+    expect(fieldByKey('non_goals').textContent).toContain('由智能体依据资料 mat_0001 回填');
+    expect(fieldByKey('terms').textContent).toContain('人工确认');
+
+    // 切换锁：cqs 锁定 → PATCH brief_locks；scope 解除锁定 → PATCH brief_locks
+    const clickFieldButton = async (key: string, text: string) => {
+      const btn = [...fieldByKey(key).querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.textContent?.trim() === text)!;
+      expect(btn).toBeTruthy();
+      await act(async () => { btn.click(); });
+      await flush();
+    };
+    await clickFieldButton('cqs', '锁定');
+    expect(lockBodies[0]).toEqual({ brief_locks: ['scope', 'cqs'] });
+    expect(fieldByKey('cqs').querySelector('.domain-lock-state')?.textContent).toBe('已锁定 · 智能体不会改');
+    expect(fieldByKey('cqs').querySelector<HTMLTextAreaElement>('textarea')!.readOnly).toBe(true);
+    await clickFieldButton('scope', '解除锁定');
+    expect(lockBodies[1]).toEqual({ brief_locks: ['cqs'] });
+    expect(fieldByKey('scope').querySelector('.domain-lock-state')?.textContent).toBe('可回填');
+
+    // 「让智能体补全项目目标」产出短指令 / 凭证复用交接阶段 / MCP 端点与工具名
+    const backfillBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '让智能体补全项目目标')!;
+    await act(async () => { backfillBtn.click(); });
+    const panel = drawer.querySelector<HTMLElement>('.domain-backfill-panel')!;
+    expect(panel).toBeTruthy();
+    expect(panel.getAttribute('aria-label')).toBe('让智能体补全项目目标');
+    expect(panel.textContent).toContain('短指令');
+    expect(panel.textContent).toContain('读资料要有出处');
+    expect(panel.textContent).toContain('domain_project_brief_update');
+    expect(panel.textContent).toContain('http://127.0.0.1:9000/mcp/project');
+    for (const tool of ['domain_project_context', 'domain_project_materials', 'domain_project_material_read', 'domain_project_brief_update']) {
+      expect(panel.textContent).toContain(tool);
+    }
+    expect(panel.textContent).toContain('尚未签发 AGENT_TOKEN');
+    // 不在补全动作里嵌入 ADMIN 签发：没有签发按钮
+    expect([...panel.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.includes('签发'))).toBe(false);
+
+    // 去交接阶段用现有入口签发，再回目标阶段看到明文
+    await act(async () => {
+      [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '去交接阶段')!.click();
+    });
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('交接');
+    const issueBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '签发 AGENT_TOKEN')!;
+    await act(async () => { issueBtn.click(); });
+    await flush();
+    expect(drawer.textContent).toContain('oa_agent_plain_708');
+    await openStage(drawer, '目标');
+    expect(drawer.querySelector('.domain-backfill-panel')?.textContent).toContain('oa_agent_plain_708');
+    const copyAll = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '复制交给智能体的内容')!;
+    await act(async () => { copyAll.click(); });
+    const copied = (navigator.clipboard.writeText as unknown as { mock: { calls: string[][] } }).mock.calls.at(-1)?.[0] || '';
+    expect(copied).toContain('oa_agent_plain_708');
+    expect(copied).toContain('domain_project_brief_update');
+    expect(copied).toContain('http://127.0.0.1:9000/mcp/project');
+    expect(copied).toContain('已锁定、不要修改：典型问题');
+    expect(fetchMock.mock.calls.some((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH')).toBe(true);
+  });
+
+  it('#708 资料正文默认折叠；目标阶段顶部可跳回资料正文并展开定位', async () => {
+    const detail = base708({ status: 'draft' });
+    const fetchMock = stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      {
+        match: (url) => url.includes('/api/domain-projects/proj_708/materials/mat_0001/content'),
+        reply: () => ({
+          project_id: 'proj_708', material_id: 'mat_0001', file_id: 'mat_0001', format: 'docx',
+          track: 'convert', convert_status: 'converted', chars: 6, source: 'md',
+          content: '制度正文内容', material: material708,
+        }),
+      },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_708/team'), reply: () => team708 },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_708'), reply: () => detail },
+    ]);
+    await render({ active: 'domains-projects', projectId: 'proj_708' });
+    const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    // 草稿默认落「资料」，资料正文折叠
+    expect(activeStageLabel(drawer)).toBe('资料');
+    const preview = drawer.querySelector<HTMLDetailsElement>('details.domain-material-preview')!;
+    expect(preview).toBeTruthy();
+    expect(preview.open).toBe(false);
+    // 资料阶段不含项目目标；切到目标阶段不含资料快照
+    expect(drawer.textContent).not.toContain('项目目标 · 这个包要做什么');
+    await openStage(drawer, '目标');
+    expect(drawer.textContent).not.toContain('资料快照');
+    expect(drawer.textContent).toContain('项目目标 · 这个包要做什么');
+    // 目标阶段顶部跳回资料正文：切阶段、展开预览并拉正文
+    const jump = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '查看资料正文')!;
+    expect(jump).toBeTruthy();
+    await act(async () => { jump.click(); });
+    await flush();
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('资料');
+    expect(drawer.querySelector<HTMLDetailsElement>('details.domain-material-preview')!.open).toBe(true);
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/materials/mat_0001/content'))).toBe(true);
+    expect(drawer.querySelector('.domain-material-content')?.textContent).toContain('制度正文内容');
   });
 });

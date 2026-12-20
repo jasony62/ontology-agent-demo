@@ -145,7 +145,7 @@ _cards_mod = importlib.util.module_from_spec(_cards_spec)
 _cards_spec.loader.exec_module(_cards_mod)
 capability_cards_tools_mod = _cards_mod
 
-# 建域项目管理 12 工具（#682 / #702 / #703 / #704）：按项目级 AGENT_TOKEN 鉴权，
+# 建域项目管理 13 工具（#682 / #702 / #703 / #704 / #708）：按项目级 AGENT_TOKEN 鉴权，
 # 独立挂 /mcp/project；stdio 单通道时并入本体 server。
 _domain_project_spec = importlib.util.spec_from_file_location(
     "_mcp_domain_project_tools", os.path.join(os.path.dirname(os.path.abspath(__file__)), "domain_project_tools.py"))

@@ -69,6 +69,8 @@ const ACTION_LABELS: Record<string, string> = {
   'project.created': '创建项目',
   'project.updated': '更新项目',
   'project.planned': '生成任务包',
+  'brief.lock_changed': '调整回填锁',
+  'brief.backfilled': '智能体回填项目目标',
   'project.archived': '归档项目',
   'project.deleted': '删除项目',
   'project.from_imported': '从导入本体创建项目',
@@ -121,16 +123,37 @@ function statusLabel(status: string): string {
   return PROJECT_STATUS_LABELS[status] ?? status;
 }
 
-// #706：项目详情六阶段信息分组（仅用于分组，不是权限门禁）
-type ProjectStageKey = 'prepare' | 'handoff' | 'develop' | 'accept' | 'release' | 'record';
+// #706 / #708：项目详情七阶段信息分组（仅用于分组，不是权限门禁）
+type ProjectStageKey = 'materials' | 'goal' | 'handoff' | 'develop' | 'accept' | 'release' | 'record';
 
 const PROJECT_STAGES: Array<{ key: ProjectStageKey; index: string; label: string }> = [
-  { key: 'prepare', index: '01', label: '准备' },
-  { key: 'handoff', index: '02', label: '交接' },
-  { key: 'develop', index: '03', label: '开发' },
-  { key: 'accept', index: '04', label: '验收' },
-  { key: 'release', index: '05', label: '发布' },
-  { key: 'record', index: '06', label: '记录' },
+  { key: 'materials', index: '01', label: '资料' },
+  { key: 'goal', index: '02', label: '目标' },
+  { key: 'handoff', index: '03', label: '交接' },
+  { key: 'develop', index: '04', label: '开发' },
+  { key: 'accept', index: '05', label: '验收' },
+  { key: 'release', index: '06', label: '发布' },
+  { key: 'record', index: '07', label: '记录' },
+];
+
+// #708：7 项可由智能体读资料后补全的说明字段（goal 由人填写，不在回填范围）。
+type BriefBackfillKey = 'scope' | 'non_goals' | 'cqs' | 'terms' | 'examples' | 'rules_source' | 'acceptance';
+const BRIEF_BACKFILL_KEYS: BriefBackfillKey[] = ['scope', 'non_goals', 'cqs', 'terms', 'examples', 'rules_source', 'acceptance'];
+const BRIEF_BACKFILL_LABELS: Record<BriefBackfillKey, string> = {
+  scope: '覆盖范围',
+  non_goals: '不覆盖什么',
+  cqs: '典型问题',
+  terms: '业务术语',
+  examples: '输入输出示例',
+  rules_source: '规则依据',
+  acceptance: '完成标准',
+};
+const PROJECT_MCP_ENDPOINT = 'http://127.0.0.1:9000/mcp/project';
+const PROJECT_MCP_TOOLS = [
+  'domain_project_context',
+  'domain_project_materials',
+  'domain_project_material_read',
+  'domain_project_brief_update',
 ];
 
 function defaultProjectStage(detail: DomainProjectDetail): ProjectStageKey {
@@ -142,19 +165,23 @@ function defaultProjectStage(detail: DomainProjectDetail): ProjectStageKey {
   if (status === 'archived' || detail.archived) return 'record';
   if (['approved', 'installed', 'active', 'rolled_back'].includes(status)) return 'release';
   if (['submitted', 'validating', 'needs_fix', 'ready_for_review', 'rejected'].includes(status)) return 'accept';
-  if (status === 'draft' || status === 'brief_ready') return 'prepare';
+  if (status === 'draft') return 'materials';
+  if (status === 'brief_ready') return 'goal';
   if (hasPacket && hasArtifact) return 'accept';
-  if (hasPacket && hasActiveToken) return 'develop';
+  if (status === 'building' || hasActiveToken) return 'develop';
   if (status === 'planned' || hasPacket) return 'handoff';
-  if (status === 'building') return hasPacket && hasActiveToken ? 'develop' : 'handoff';
-  if (briefGoal) return 'handoff';
-  return 'prepare';
+  if (briefGoal) return 'goal';
+  return 'materials';
 }
 
 const STAGE_LEADS: Record<ProjectStageKey, { done: string; todo: string }> = {
-  prepare: {
-    done: '目标已填写。资料、项目目标、团队模式和项目来源都可以随时回来调整；接下来到「交接」生成任务包。',
-    todo: '先把资料和目标补齐，再生成任务包。除项目名外都可以先留空、之后再补；填了「这个包要解决什么问题」才算目标已填写。',
+  materials: {
+    done: '已有项目资料。资料是事实源，可继续上传、引用或查看正文；接下来到「目标」确认项目目标。',
+    todo: '先上传或从当前领域引用项目资料；资料正文默认折叠，点开即可核对。没有资料也可以先到「目标」填写。',
+  },
+  goal: {
+    done: '目标已填写。7 项说明可以由智能体读资料后补全或手动填写；确认后到「交接」生成任务包。',
+    todo: '先填写「这个包要解决什么问题」，填了才算目标已填写；其余 7 项可手动补，也可以逐项锁定后交给智能体补全。',
   },
   handoff: {
     done: '任务包已生成。复制 Markdown 或开发提示交给开发智能体；需要凭证时签发访问凭证（可选项）。',
@@ -1287,13 +1314,15 @@ function ProjectDrawer({
   const [sourceCommit, setSourceCommit] = useState('');
   const [releaseReason, setReleaseReason] = useState('');
   const [snapshotOpen, setSnapshotOpen] = useState(false);
-  // #706：项目详情六阶段导航；默认落点只影响首次打开，用户切换后在本次打开期间保持
+  // #706 / #708：项目详情七阶段导航；默认落点只影响首次打开，用户切换后在本次打开期间保持
   const [stage, setStage] = useState<ProjectStageKey | ''>('');
   const stageInitializedRef = useRef(false);
   const stageContentRef = useRef<HTMLDivElement | null>(null);
   const materialBlockRef = useRef<HTMLElement | null>(null);
   const materialContentRef = useRef<HTMLElement | null>(null);
   const [materialJumpTick, setMaterialJumpTick] = useState(0);
+  const [materialPreviewOpen, setMaterialPreviewOpen] = useState(false);
+  const [backfillOpen, setBackfillOpen] = useState(false);
   const [selectedMaterialId, setSelectedMaterialId] = useState('');
   const [materialContent, setMaterialContent] = useState<ProjectMaterialContentResponse | null>(null);
   const [materialContentLoading, setMaterialContentLoading] = useState(false);
@@ -1469,6 +1498,14 @@ function ProjectDrawer({
     }));
   };
 
+  const toggleBriefLock = async (key: BriefBackfillKey) => {
+    const current = new Set(((detail?.brief_locks || []) as string[]));
+    if (current.has(key)) current.delete(key);
+    else current.add(key);
+    const next = BRIEF_BACKFILL_KEYS.filter((item) => current.has(item));
+    await run('调整回填锁', () => api.updateDomainProject(projectId, { brief_locks: next }));
+  };
+
   const uploadMaterial = async () => {
     if (!materialFile) return;
     const file = materialFile;
@@ -1480,7 +1517,7 @@ function ProjectDrawer({
       const res = await api.uploadProjectMaterial(projectId, file, tags);
       setMaterialFile(null);
       setMaterialTags('');
-      setStage('prepare');
+      setStage('materials');
       setSelectedMaterialId(res.material.material_id);
       setMaterialRev((v) => v + 1);
       setNotice(`上传资料完成：${res.material.material_id}`);
@@ -1544,7 +1581,7 @@ function ProjectDrawer({
       const res = await api.copyProjectMaterialsFromDomain(projectId, currentDomainName, domainMaterialIds);
       setCopyDomainOpen(false);
       setDomainMaterialIds([]);
-      setStage('prepare');
+      setStage('materials');
       const firstCopied = res.copied?.[0]?.material_id;
       if (firstCopied) setSelectedMaterialId(firstCopied);
       setMaterialRev((v) => v + 1);
@@ -1575,8 +1612,9 @@ function ProjectDrawer({
   };
 
   const jumpToMaterial = (materialId: string) => {
-    setStage('prepare');
+    setStage('materials');
     setSelectedMaterialId(materialId);
+    setMaterialPreviewOpen(true);
     setMaterialRev((v) => v + 1);
     setMaterialJumpTick((v) => v + 1);
   };
@@ -1650,15 +1688,39 @@ function ProjectDrawer({
   const policyObj = briefPolicy && typeof briefPolicy === 'object' ? briefPolicy as Record<string, unknown> : {};
 
   const briefGoal = detail ? String(((detail.brief || {}) as Record<string, unknown>).goal || '').trim() : '';
+  const briefLocks = ((detail?.brief_locks || []) as string[]).filter((key): key is BriefBackfillKey => (BRIEF_BACKFILL_KEYS as string[]).includes(key));
+  const briefSources = (detail?.brief_sources || {}) as Record<string, { kind?: string; material_ids?: string[]; actor?: string; at?: string }>;
+  const briefBackfill = detail?.brief_backfill || null;
+  const backfillApplied = Array.isArray(briefBackfill?.applied)
+    ? briefBackfill!.applied as string[]
+    : BRIEF_BACKFILL_KEYS.filter((key) => briefSources[key]?.kind === 'agent');
+  const backfillSkipped = Array.isArray(briefBackfill?.skipped)
+    ? briefBackfill!.skipped as string[]
+    : briefLocks;
+  const backfillInstruction = [
+    `请先调用 MCP 工具 domain_project_context 读取完整项目目标、锁定状态、资料编号与证据格式；再读资料补全未锁定的 7 项：${BRIEF_BACKFILL_KEYS.map((key) => BRIEF_BACKFILL_LABELS[key]).join('、')}。`,
+    briefLocks.length > 0
+      ? `已锁定、不要修改：${briefLocks.map((key) => BRIEF_BACKFILL_LABELS[key]).join('、')}。`
+      : '当前没有锁定项，7 项都可以补全。',
+    '读资料要有出处（资料编号、位置、原文摘录）；写完后调用 domain_project_brief_update 回写，锁定项会被跳过。',
+  ].join('\n');
+  const backfillBundle = [
+    backfillInstruction,
+    '',
+    `MCP 端点：${PROJECT_MCP_ENDPOINT}`,
+    `MCP 工具：${PROJECT_MCP_TOOLS.join('、')}`,
+    issuedToken ? `访问凭证（AGENT_TOKEN）：${issuedToken}` : '访问凭证：尚未签发，请到「交接」阶段签发后回来查看。',
+  ].join('\n');
   const completedStages: Record<ProjectStageKey, boolean> = {
-    prepare: briefGoal !== '',
+    materials: projectMaterials.length > 0,
+    goal: briefGoal !== '',
     handoff: Boolean(taskPacket),
     develop: Boolean(currentSeq),
     accept: Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq),
     release: Boolean(detail?.activated_version),
     record: false,
   };
-  const defaultStage = detail ? defaultProjectStage(detail) : 'prepare';
+  const defaultStage = detail ? defaultProjectStage(detail) : 'materials';
   const activeStage: ProjectStageKey = stage || defaultStage;
   const stageStates = PROJECT_STAGES.reduce((acc, item) => {
     if (item.key === 'record') acc[item.key] = 'na';
@@ -1690,10 +1752,27 @@ function ProjectDrawer({
   };
 
   useEffect(() => {
-    if (!materialJumpTick || activeStage !== 'prepare') return;
+    if (!materialJumpTick || activeStage !== 'materials') return;
     const target = materialContentRef.current || materialBlockRef.current;
     target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-  }, [activeStage, materialJumpTick, selectedMaterialId]);
+  }, [activeStage, materialJumpTick, selectedMaterialId, materialPreviewOpen]);
+
+  const backfillFieldRows: Array<{
+    key: BriefBackfillKey;
+    title: string;
+    label: string;
+    hint: string;
+    value: string;
+    onChange: (value: string) => void;
+  }> = [
+    { key: 'scope', title: 'scope', label: '覆盖范围（每行一条）', hint: '这个包管哪些业务问题，一行一条。', value: scope, onChange: setScope },
+    { key: 'non_goals', title: 'non_goals', label: '不覆盖什么（每行一条）', hint: '明确不做什么，避免开发时越界。', value: nonGoals, onChange: setNonGoals },
+    { key: 'cqs', title: 'cqs', label: '典型问题（每行一条）', hint: '用户会问这个包的代表性问题，是建模和验收的依据。', value: cqs, onChange: setCqs },
+    { key: 'terms', title: 'terms', label: '业务术语（每行一条）', hint: '业务专有名词，统一建类、属性时的用词。', value: terms, onChange: setTerms },
+    { key: 'examples', title: 'examples', label: '输入输出示例（每行一条）', hint: '典型的提问与期望回答，帮助智能体理解边界。', value: examples, onChange: setExamples },
+    { key: 'rules_source', title: 'rules_source', label: '规则依据', hint: '业务规则出自哪份制度或文档，一行一条，可填文件名或链接。', value: rulesSource, onChange: setRulesSource },
+    { key: 'acceptance', title: 'acceptance', label: '完成标准（每行一条）', hint: '怎样算做完，一行一条。', value: acceptance, onChange: setAcceptance },
+  ];
 
   return (
     <div className="domain-drawer-backdrop" role="presentation">
@@ -1761,7 +1840,7 @@ function ProjectDrawer({
                 <span>{stageLead}</span>
               </div>
 
-              {activeStage === 'prepare' && (
+              {activeStage === 'materials' && (
                 <>
                   <section className="domain-detail-section" ref={materialBlockRef}>
                     <div className="domain-card-head">
@@ -1838,7 +1917,14 @@ function ProjectDrawer({
                           const referenced = briefMaterialIds.includes(item.material_id);
                           return (
                             <li key={item.material_id} className={selectedMaterialId === item.material_id ? 'is-active' : ''}>
-                              <button type="button" className="btn link" onClick={() => setSelectedMaterialId(item.material_id)}>
+                              <button
+                                type="button"
+                                className="btn link"
+                                onClick={() => {
+                                  setSelectedMaterialId(item.material_id);
+                                  setMaterialPreviewOpen(true);
+                                }}
+                              >
                                 <b>{item.material_id}</b> · {item.filename}
                               </button>
                               <span className="domain-muted">
@@ -1882,88 +1968,151 @@ function ProjectDrawer({
                       <h4>资料正文{selectedMaterialId ? `：${selectedMaterialId}` : ''}</h4>
                       <span className="domain-audience domain-audience--you">你准备</span>
                     </div>
-                    {!selectedMaterialId && <p className="domain-muted">从上方清单选择一份资料查看正文。</p>}
-                    {selectedMaterial && (
-                      <p className="domain-muted">
-                        {selectedMaterial.filename} · {selectedMaterial.format} · sha256{' '}
-                        <code title={selectedMaterial.sha256}>{String(selectedMaterial.sha256 || '').slice(0, 16)}…</code>
-                        {selectedMaterial.snapshot_path ? ` · ${selectedMaterial.snapshot_path}` : ''}
-                      </p>
-                    )}
-                    {materialContentLoading && <p className="domain-muted">正在读取资料正文…</p>}
-                    {materialContentError && <div className="domain-error-text" role="alert">{materialContentError}</div>}
-                    {materialContent && (
-                      <pre className="domain-code domain-material-content">
-                        {materialContent.content_base64
-                          ? `（二进制原件 ${materialContent.format}，base64 内容 ${materialContent.content.slice(0, 120)}…）`
-                          : materialContent.content}
-                      </pre>
-                    )}
+                    <details
+                      className="domain-material-preview"
+                      open={materialPreviewOpen}
+                      onToggle={(e) => setMaterialPreviewOpen(e.currentTarget.open)}
+                    >
+                      <summary>
+                        {materialPreviewOpen ? '收起资料正文预览' : '展开资料正文预览'}
+                        {selectedMaterialId ? `（${selectedMaterialId}）` : ''}
+                      </summary>
+                      {!selectedMaterialId && <p className="domain-muted">从上方清单选择一份资料查看正文。</p>}
+                      {selectedMaterial && (
+                        <p className="domain-muted">
+                          {selectedMaterial.filename} · {selectedMaterial.format} · sha256{' '}
+                          <code title={selectedMaterial.sha256}>{String(selectedMaterial.sha256 || '').slice(0, 16)}…</code>
+                          {selectedMaterial.snapshot_path ? ` · ${selectedMaterial.snapshot_path}` : ''}
+                        </p>
+                      )}
+                      {materialContentLoading && <p className="domain-muted">正在读取资料正文…</p>}
+                      {materialContentError && <div className="domain-error-text" role="alert">{materialContentError}</div>}
+                      {materialContent && (
+                        <pre className="domain-code domain-material-content">
+                          {materialContent.content_base64
+                            ? `（二进制原件 ${materialContent.format}，base64 内容 ${materialContent.content.slice(0, 120)}…）`
+                            : materialContent.content}
+                        </pre>
+                      )}
+                    </details>
                   </section>
+                </>
+              )}
+
+              {activeStage === 'goal' && (
+                <>
+                  <div className="domain-stage-jump">
+                    <span className="domain-muted">项目资料与证据在「资料」阶段，可随时跳回核对。</span>
+                    <button
+                      type="button"
+                      className="btn link"
+                      onClick={() => {
+                        const targetId = selectedMaterialId || projectMaterials[0]?.material_id || '';
+                        if (targetId) jumpToMaterial(targetId);
+                        else chooseStage('materials');
+                      }}
+                    >
+                      查看资料正文
+                    </button>
+                  </div>
+
+                  <div className="domain-backfill-summary" role="status">
+                    7 项中 {backfillApplied.length} 项已回填，{backfillSkipped.length} 项已锁定跳过
+                  </div>
 
                   <section className="domain-detail-section">
                     <div className="domain-card-head">
                       <h4>项目目标 · 这个包要做什么</h4>
                       <span className="domain-audience domain-audience--you">你准备</span>
                     </div>
-                    <p className="domain-muted">只有「项目名」必填，其余都可以先留空、之后再补。</p>
-                    <div className="domain-form-grid">
-                      <label className="field">
-                        <span title="name">项目名（必填）</span>
-                        <input value={name} onChange={(e) => setName(e.target.value)} />
-                        <span className="field-hint">给这个项目起个能认出来的名字。</span>
-                      </label>
-                      <label className="field">
-                        <span title="package_name">包名</span>
-                        <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
-                        <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
-                      </label>
-                      <label className="field">
-                        <span title="dev_agent">开发智能体</span>
-                        <input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} />
-                        <span className="field-hint">打算让哪个智能体来开发这个包，仅作记录写进任务包，不绑定账号或权限，可留空。</span>
-                      </label>
-                      <label className="field domain-field-wide">
-                        <span title="goal">这个包要解决什么问题</span>
-                        <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
-                        <span className="field-hint">一句话说清领域包要回答的业务问题。填了项目才算目标已填写。</span>
-                      </label>
-                      <label className="field">
-                        <span title="scope">覆盖范围（每行一条）</span>
-                        <textarea rows={2} value={scope} onChange={(e) => setScope(e.target.value)} />
-                        <span className="field-hint">这个包管哪些业务问题，一行一条。</span>
-                      </label>
-                      <label className="field">
-                        <span title="non_goals">不覆盖什么（每行一条）</span>
-                        <textarea rows={2} value={nonGoals} onChange={(e) => setNonGoals(e.target.value)} />
-                        <span className="field-hint">明确不做什么，避免开发时越界。</span>
-                      </label>
-                      <label className="field">
-                        <span title="cqs">典型问题（每行一条）</span>
-                        <textarea rows={2} value={cqs} onChange={(e) => setCqs(e.target.value)} />
-                        <span className="field-hint">用户会问这个包的代表性问题，是建模和验收的依据。</span>
-                      </label>
-                      <label className="field">
-                        <span title="terms">业务术语（每行一条）</span>
-                        <textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} />
-                        <span className="field-hint">业务专有名词，统一建类、属性时的用词。</span>
-                      </label>
-                      <label className="field">
-                        <span title="examples">输入输出示例（每行一条）</span>
-                        <textarea rows={2} value={examples} onChange={(e) => setExamples(e.target.value)} />
-                        <span className="field-hint">典型的提问与期望回答，帮助智能体理解边界。</span>
-                      </label>
-                      <label className="field domain-field-wide">
-                        <span title="rules_source">规则依据</span>
-                        <textarea rows={2} value={rulesSource} onChange={(e) => setRulesSource(e.target.value)} />
-                        <span className="field-hint">业务规则出自哪份制度或文档，一行一条，可填文件名或链接。</span>
-                      </label>
-                      <label className="field domain-field-wide">
-                        <span title="acceptance">完成标准（每行一条）</span>
-                        <textarea rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
-                        <span className="field-hint">怎样算做完，一行一条。</span>
-                      </label>
+                    <p className="domain-muted">只有「项目名」必填，其余都可以先留空、之后再补；填了「这个包要解决什么问题」才算目标已填写。</p>
+
+                    <div className="domain-goal-group">
+                      <div className="domain-goal-group-head">
+                        <b>你决定</b>
+                        <span className="domain-muted">项目名、包名、开发智能体与目标由你填写；智能体不会改这几项，目标填了才算目标已填写。</span>
+                      </div>
+                      <div className="domain-form-grid">
+                        <label className="field">
+                          <span title="name">项目名（必填）</span>
+                          <input value={name} onChange={(e) => setName(e.target.value)} />
+                          <span className="field-hint">给这个项目起个能认出来的名字。</span>
+                        </label>
+                        <label className="field">
+                          <span title="package_name">包名</span>
+                          <input value={packageName} onChange={(e) => setPackageName(e.target.value)} />
+                          <span className="field-hint">领域包的代码标识，合法英文标识符，如 <code>customer_ops</code>。留空则生成任务包时标为待填写。</span>
+                        </label>
+                        <label className="field">
+                          <span title="dev_agent">开发智能体</span>
+                          <input value={devAgent} onChange={(e) => setDevAgent(e.target.value)} />
+                          <span className="field-hint">打算让哪个智能体来开发这个包，仅作记录写进任务包，不绑定账号或权限，可留空。</span>
+                        </label>
+                        <label className="field domain-field-wide">
+                          <span title="goal">这个包要解决什么问题</span>
+                          <textarea rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} />
+                          <span className="field-hint">一句话说清领域包要回答的业务问题。填了项目才算目标已填写。</span>
+                        </label>
+                      </div>
                     </div>
+
+                    <div className="domain-goal-group">
+                      <div className="domain-goal-group-head">
+                        <b>智能体补全 · 可回填</b>
+                        <span className="domain-muted">以下 7 项由智能体读资料后补全；你可以逐项锁定，不让智能体改。</span>
+                      </div>
+                      <div className="domain-form-grid">
+                        {backfillFieldRows.map((row) => {
+                          const locked = briefLocks.includes(row.key);
+                          const source = briefSources[row.key];
+                          const sourceText = source
+                            ? (source.kind === 'agent'
+                              ? (Array.isArray(source.material_ids) && source.material_ids.length > 0
+                                ? `由智能体依据资料 ${source.material_ids.join('、')} 回填`
+                                : '由智能体依据项目资料回填')
+                              : '人工确认')
+                            : '';
+                          return (
+                            <label
+                              key={row.key}
+                              className={`field${row.key === 'rules_source' || row.key === 'acceptance' ? ' domain-field-wide' : ''}${locked ? ' is-locked' : ''}`}
+                              data-backfill-key={row.key}
+                            >
+                              <span title={row.title}>{row.label}</span>
+                              <div className="domain-field-meta">
+                                <span className="domain-backfill-badge">由智能体补全</span>
+                                <span className={`domain-lock-state${locked ? ' is-locked' : ''}`}>
+                                  {locked ? '已锁定 · 智能体不会改' : '可回填'}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn link domain-lock-toggle"
+                                  aria-pressed={locked}
+                                  disabled={busy !== ''}
+                                  onClick={() => void toggleBriefLock(row.key)}
+                                >
+                                  {locked ? '解除锁定' : '锁定'}
+                                </button>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={row.value}
+                                readOnly={locked}
+                                aria-readonly={locked || undefined}
+                                onChange={(e) => row.onChange(e.target.value)}
+                              />
+                              <span className="field-hint">{row.hint}</span>
+                              {sourceText && (
+                                <span className={`domain-field-source${source?.kind === 'agent' ? ' is-agent' : ''}`}>
+                                  {sourceText}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="domains-actions">
                       <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== ''}>保存项目目标</button>
                       <button
@@ -1977,7 +2126,51 @@ function ProjectDrawer({
                       >
                         生成任务包
                       </button>
+                      <button
+                        type="button"
+                        className="btn secondary"
+                        aria-expanded={backfillOpen}
+                        onClick={() => setBackfillOpen((open) => !open)}
+                      >
+                        让智能体补全项目目标
+                      </button>
                     </div>
+
+                    {backfillOpen && (
+                      <div className="domain-backfill-panel" role="region" aria-label="让智能体补全项目目标">
+                        <div className="domain-card-head">
+                          <b>交给智能体的补全要求</b>
+                          <div className="domain-card-actions">
+                            <button type="button" className="btn secondary" onClick={() => onCopy(backfillBundle)}>复制交给智能体的内容</button>
+                          </div>
+                        </div>
+                        <div className="domain-backfill-block">
+                          <b>短指令</b>
+                          <pre className="domain-code">{backfillInstruction}</pre>
+                        </div>
+                        <div className="domain-backfill-block">
+                          <b>访问凭证（AGENT_TOKEN 明文）</b>
+                          {issuedToken ? (
+                            <div className="domain-token-once" role="status">
+                              <code>{issuedToken}</code>
+                              <button type="button" className="btn link" onClick={() => onCopy(issuedToken)}>复制</button>
+                            </div>
+                          ) : (
+                            <p className="domain-muted">
+                              尚未签发 AGENT_TOKEN，请到「交接」阶段用现有签发入口生成后回来查看。
+                              <button type="button" className="btn link" onClick={() => chooseStage('handoff')}>去交接阶段</button>
+                            </p>
+                          )}
+                        </div>
+                        <div className="domain-backfill-block">
+                          <b>MCP 端点与工具名</b>
+                          <p className="domain-muted">端点：<code>{PROJECT_MCP_ENDPOINT}</code></p>
+                          <ul className="domain-tool-chip-list">
+                            {PROJECT_MCP_TOOLS.map((toolName) => <li key={toolName}><code>{toolName}</code></li>)}
+                          </ul>
+                        </div>
+                      </div>
+                    )}
                   </section>
 
                   <section className="domain-detail-section domain-team-card">
@@ -2389,7 +2582,7 @@ function ProjectDrawer({
                     <div className="domain-evidence-builder">
                       <b>资料证据（kind=material）</b>
                       {projectMaterials.length === 0 ? (
-                        <p className="domain-muted">项目尚无资料；先到「准备」阶段上传或从当前领域引用后再添加证据。</p>
+                        <p className="domain-muted">项目尚无资料；先到「资料」阶段上传或从当前领域引用后再添加证据。</p>
                       ) : (
                         <div className="domains-actions">
                           <label className="field">

@@ -235,13 +235,18 @@ def patch_domain_project(project_id: str, request: Request, payload: dict = Body
     principal = require_principal(request)
     require_project_scope(principal, project_id)
     if principal.role == "agent":
-        allowed = {"brief", "goal", "scope", "non_goals", "cqs", "terms", "examples", "rules_source", "acceptance", "dev_agent"}
+        # #708：goal 必须由人填写；agent 只能更新 7 项可回填字段（及 brief / dev_agent）。
+        allowed = {"brief", *store.BACKFILL_BRIEF_KEYS, "dev_agent"}
         forbidden = sorted(key for key in payload if key not in allowed)
         if forbidden:
-            raise AuthError(403, f"AGENT_TOKEN 只能更新 brief，不能修改：{', '.join(forbidden)}", code="FORBIDDEN")
+            raise AuthError(403, f"AGENT_TOKEN 只能更新项目目标的补全项，不能修改：{', '.join(forbidden)}", code="FORBIDDEN")
+        brief_payload = payload.get("brief")
+        if isinstance(brief_payload, dict) and "goal" in brief_payload:
+            raise AuthError(403, "AGENT_TOKEN 不能修改 goal", code="FORBIDDEN")
         payload = {key: value for key, value in payload.items() if key in allowed}
-        # agent 不能改 dev_agent 之外的元数据；dev_agent 可以保留。
-    return store.update_project(project_id, payload, actor=principal.actor)
+        # #708 双层过滤（服务端写路径）：两条写入路径都按 brief_locks 剔除锁定键。
+        payload, _skipped = store.filter_locked_brief_patch(payload, store.brief_locks(project_id))
+    return store.update_project(project_id, payload, actor=principal.actor, actor_role=principal.role)
 
 
 @router.post("/api/domain-projects/{project_id}/plan", tags=["领域包中心"], summary="人工/管理员填写 plan 并生成任务包")

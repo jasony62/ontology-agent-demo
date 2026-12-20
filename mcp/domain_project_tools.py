@@ -1,10 +1,12 @@
 """建域项目管理 MCP 工具（#682 / #702 / #703 / #704）。
 
-工具面共 12 个，挂 `/mcp/project`（stdio 单通道时并入本体 server）：
+工具面共 13 个，挂 `/mcp/project`（stdio 单通道时并入本体 server）：
 
     - 项目协作四工具（#682）：`domain_project_context` /
       `domain_project_artifact_submit` / `domain_project_validate` /
       `domain_project_status`；
+    - 项目目标回填一工具（#708）：`domain_project_brief_update`
+      （仅写 7 项说明字段，按 brief_locks 过滤并返回 applied / skipped）；
     - 只读七工具（#703）：`domain_project_materials` /
       `domain_project_material_read` / `domain_project_validation` /
       `domain_project_reviews` / `domain_project_timeline` /
@@ -93,6 +95,8 @@ def _project_view(project_id: str, principal: auth.Principal) -> dict:
         "dev_agent": detail.get("dev_agent"),
         "package_name": detail.get("package_name"),
         "brief": detail.get("brief"),
+        "brief_locks": detail.get("brief_locks") or [],
+        "brief_sources": detail.get("brief_sources") or {},
         "task_packet": detail.get("task_packet"),
         "source": safe_source,
         "artifact_seq": detail.get("artifact_seq"),
@@ -119,6 +123,8 @@ def domain_project_context(token: str | None = None) -> dict:
             "dev_agent": detail["dev_agent"],
         },
         "brief": detail["brief"],
+        "brief_locks": detail["brief_locks"],
+        "brief_sources": detail["brief_sources"],
         "task_packet": detail["task_packet"],
         "materials": detail["materials"],
         "materials_id": detail["materials_id"],
@@ -137,6 +143,51 @@ def domain_project_context(token: str | None = None) -> dict:
             ],
             "template": "_minimal",
         },
+    })
+
+
+def domain_project_brief_update(
+    updates: dict[str, Any] | None = None,
+    token: str | None = None,
+    material_ids: list[str] | None = None,
+    **fields: Any,
+) -> dict:
+    """#708：智能体回填 7 项说明字段；锁定项跳过，返回 applied / skipped。"""
+    principal = _bound_principal(token)
+    payload: dict[str, Any] = {}
+    if updates is not None:
+        if not isinstance(updates, dict):
+            raise ValueError("updates 必须是 JSON 对象")
+        payload.update(updates)
+    for alias in ("brief", "payload"):
+        value = fields.pop(alias, None)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ValueError(f"{alias} 必须是 JSON 对象")
+        payload.update(value)
+    evidence = fields.pop("evidence", None)
+    if material_ids is None and isinstance(evidence, list):
+        material_ids = [
+            str(item.get("material_id") or item.get("id") or "").strip()
+            for item in evidence
+            if isinstance(item, dict) and str(item.get("material_id") or item.get("id") or "").strip()
+        ] or None
+    for key in list(fields):
+        if key in store._BACKFILL_KEY_SET:
+            payload[key] = fields.pop(key)
+    if fields:
+        raise ValueError(f"不支持的参数：{', '.join(sorted(fields))}")
+    result = store.update_agent_brief(
+        principal.project_id,
+        payload,
+        actor=principal.actor,
+        material_ids=material_ids,
+    )
+    return _sanitize({
+        "ok": True,
+        **result,
+        "project_id": principal.project_id,
     })
 
 
@@ -292,7 +343,7 @@ _EXCEPTIONS = (ValueError, auth.AuthError, store.StoreError, MaterialError)
 
 
 def register_tools(server) -> None:
-    """注册 12 工具（只按 AGENT_TOKEN 绑定项目；不注册 install / delete）。"""
+    """注册 13 工具（只按 AGENT_TOKEN 绑定项目；不注册 install / delete）。"""
 
     @server.tool(
         name="domain_project_context",
@@ -305,6 +356,68 @@ def register_tools(server) -> None:
     def context_tool(token: str = "") -> dict:
         try:
             return domain_project_context(token=token or None)
+        except _EXCEPTIONS as exc:
+            return _error_payload(exc)
+
+    @server.tool(
+        name="domain_project_brief_update",
+        description=(
+            "回填绑定项目的 7 项说明字段（scope / non_goals / cqs / terms / examples / "
+            "rules_source / acceptance）；goal 由人填写，不在回填范围。"
+            "按项目锁定开关过滤：已锁定项不写入，返回 applied / skipped。"
+            "可传 updates_json 或直接传字段参数；只写 token 绑定项目。"
+        ),
+    )
+    def brief_update_tool(
+        updates: dict[str, Any] | None = None,
+        updates_json: str = "",
+        scope: list[str] | None = None,
+        non_goals: list[str] | None = None,
+        cqs: list[str] | None = None,
+        terms: list[str] | None = None,
+        examples: list[str] | None = None,
+        rules_source: str | None = None,
+        acceptance: list[str] | None = None,
+        material_ids: list[str] | None = None,
+        evidence_json: str = "",
+        token: str = "",
+    ) -> dict:
+        try:
+            import json as _json
+
+            evidence = None
+            if evidence_json.strip():
+                evidence = _json.loads(evidence_json)
+                if not isinstance(evidence, list):
+                    raise ValueError("evidence_json 必须是证据数组 JSON")
+            merged: dict[str, Any] = {}
+            if updates is not None:
+                if not isinstance(updates, dict):
+                    raise ValueError("updates 必须是 JSON 对象")
+                merged.update(updates)
+            if updates_json.strip():
+                parsed = _json.loads(updates_json)
+                if not isinstance(parsed, dict):
+                    raise ValueError("updates_json 必须是 JSON 对象")
+                merged.update(parsed)
+            direct = {
+                "scope": scope,
+                "non_goals": non_goals,
+                "cqs": cqs,
+                "terms": terms,
+                "examples": examples,
+                "rules_source": rules_source,
+                "acceptance": acceptance,
+            }
+            for key, value in direct.items():
+                if value is not None:
+                    merged[key] = value
+            return domain_project_brief_update(
+                updates=merged,
+                token=token or None,
+                material_ids=material_ids,
+                evidence=evidence,
+            )
         except _EXCEPTIONS as exc:
             return _error_payload(exc)
 
@@ -455,6 +568,7 @@ def register_tools(server) -> None:
 __all__ = [
     "domain_authoring_contract",
     "domain_project_artifact_submit",
+    "domain_project_brief_update",
     "domain_project_context",
     "domain_project_material_read",
     "domain_project_materials",

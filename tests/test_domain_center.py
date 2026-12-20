@@ -372,10 +372,13 @@ def test_dual_token_permissions_and_audit(isolated_api, monkeypatch):
     assert token not in stored and token_id in stored
 
     agent = {"Authorization": f"Bearer {token}"}
-    # 本项目的 get / update brief / artifact / validate 可用
+    # 本项目的 get / update 7 项可回填字段 / artifact / validate 可用；goal 必须由人填写（#708）
     assert client.get(f"/api/domain-projects/{p1['id']}", headers=agent).status_code == 200
-    patch = client.patch(f"/api/domain-projects/{p1['id']}", headers=agent, json={"brief": {"goal": "智能体更新 brief"}})
+    patch = client.patch(f"/api/domain-projects/{p1['id']}", headers=agent, json={"brief": {"scope": ["智能体更新范围"]}})
     assert patch.status_code == 200
+    assert patch.json()["brief"]["scope"] == ["智能体更新范围"]
+    assert client.patch(f"/api/domain-projects/{p1['id']}", headers=agent, json={"brief": {"goal": "智能体越权"}}).status_code == 403
+    assert client.patch(f"/api/domain-projects/{p1['id']}", headers=agent, json={"goal": "智能体越权"}).status_code == 403
     assert client.patch(f"/api/domain-projects/{p1['id']}", headers=agent, json={"package_name": "hack"}).status_code == 403
     # 跨项目访问拒绝
     assert client.get(f"/api/domain-projects/{p2['id']}", headers=agent).status_code == 403
@@ -463,7 +466,7 @@ def test_mcp_four_tools_bound_to_project(isolated_api, monkeypatch):
     # 没有 install / delete 工具名
     source = (ROOT / "mcp" / "domain_project_tools.py").read_text(encoding="utf-8")
     assert 'name="domain_install"' not in source and 'name="domain_delete"' not in source
-    assert source.count('@server.tool(') == 12
+    assert source.count('@server.tool(') == 13
 
 
 def test_external_linked_source_snapshot_convert_and_safety(isolated_api, tmp_path, monkeypatch):

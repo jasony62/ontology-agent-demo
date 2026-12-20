@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from config import check_domain_name
+from config import ConfigError, check_domain_name
 from domain_center import auth
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -656,6 +656,30 @@ def _project_dirs(directory: Path) -> None:
         (directory / rel).mkdir(parents=True, exist_ok=True)
 
 
+def _normalize_package_name(value: Any) -> str | None:
+    """#720：统一包名校验；空值返回 None，非法值 400 INVALID_PACKAGE_NAME。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return check_domain_name(text)
+    except ConfigError as exc:
+        raise StoreError(400, f"包名不合法：{exc}", code="INVALID_PACKAGE_NAME") from exc
+
+
+def _project_package_locked(directory: Path, project: dict) -> bool:
+    """#720：存在 release 或安装 / 激活记录时包名锁定。"""
+    try:
+        manifest = _load_releases_manifest(directory, str(project.get("package_name") or ""))
+    except Exception:  # noqa: BLE001 —— 清单损坏不掩盖锁定判断
+        manifest = {}
+    if manifest.get("releases"):
+        return True
+    return bool(project.get("installed_version") or project.get("activated_version"))
+
+
 def create_project(payload: dict, *, actor: str, source_ref: dict | None = None) -> dict:
     payload = payload if isinstance(payload, dict) else {}
     name = str(payload.get("name") or payload.get("project_name") or "").strip()
@@ -678,6 +702,7 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
             if not ref.get("url"):
                 raise StoreError(400, "git 来源必须提供 url")
     origin = dict(payload.get("origin") or {})
+    package_name = _normalize_package_name(payload.get("package_name"))
     project_id = f"proj_{uuid.uuid4().hex[:10]}"
     directory = projects_root() / project_id
     directory.mkdir(parents=True, exist_ok=False)
@@ -698,7 +723,7 @@ def create_project(payload: dict, *, actor: str, source_ref: dict | None = None)
         "name": name,
         "goal": brief.get("goal") or "",
         "dev_agent": str(payload.get("dev_agent") or "").strip(),
-        "package_name": payload.get("package_name"),
+        "package_name": package_name,
         "source_ref": {
             "kind": kind,
             **{k: v for k, v in ref.items() if k != "kind"},
@@ -875,6 +900,28 @@ def update_project(
         raise StoreError(409, "已归档项目不可修改")
     patch = patch if isinstance(patch, dict) else {}
     old_brief = dict(project.get("brief") or _default_brief())
+    package_lock_error: StoreError | None = None
+    package_changed = False
+    if "package_name" in patch:
+        normalized_package = _normalize_package_name(patch.get("package_name"))
+        if normalized_package is not None:
+            old_package = str(project.get("package_name") or "").strip()
+            if normalized_package != old_package:
+                if _project_package_locked(directory, project):
+                    package_lock_error = StoreError(
+                        409,
+                        "包名已锁定：项目已有发布或安装记录，版本清单与安装登记按包名落盘，改后历史版本会读不到",
+                        code="PACKAGE_NAME_LOCKED",
+                    )
+                else:
+                    project["package_name"] = normalized_package
+                    package_changed = True
+    # 仅提交包名时：非法/锁定直接报错；未变化（或空值）不写盘、不追加时间线。
+    if set(patch.keys()) == {"package_name"}:
+        if package_lock_error is not None:
+            raise package_lock_error
+        if not package_changed:
+            return get_project(project_id)
     lock_before = list(project.get("brief_locks") or [])
     lock_changed = False
     if "brief_locks" in patch:
@@ -941,6 +988,8 @@ def update_project(
         })
     _timeline_append(directory, "project.updated", actor=actor, detail={"fields": sorted(patch.keys())})
     record_audit({"action": "project.updated", "project_id": project_id, "actor": actor, "package": project.get("package_name")})
+    if package_lock_error is not None:
+        raise package_lock_error
     return get_project(project_id)
 
 
@@ -1007,8 +1056,10 @@ def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:
         project["goal"] = project["brief"].get("goal") or ""
     if payload.get("dev_agent"):
         project["dev_agent"] = str(payload["dev_agent"]).strip()
-    if payload.get("package_name"):
-        project["package_name"] = str(payload["package_name"]).strip()
+    if "package_name" in payload:
+        normalized_package = _normalize_package_name(payload.get("package_name"))
+        if normalized_package is not None:
+            project["package_name"] = normalized_package
     brief = project.get("brief") or _default_brief()
     from domain_center import authoring, materials as project_materials
 
@@ -1513,8 +1564,13 @@ def submit_review(
     if decision not in {"approve", "return", "reject"}:
         raise StoreError(400, "审核结论必须是 approve / return / reject")
     seq = int(artifact_seq or project.get("current_artifact_seq") or 0)
-    if seq != int(project.get("current_artifact_seq") or 0):
-        raise StoreError(409, "只能审核当前 artifact_seq 对应的产物", code="STALE_ARTIFACT")
+    current_seq = int(project.get("current_artifact_seq") or 0)
+    if seq != current_seq:
+        raise StoreError(
+            409,
+            f"产物已有更新：当前最新是第 {current_seq} 版，你审核的是第 {seq} 版，请刷新核对后再审核",
+            code="STALE_ARTIFACT",
+        )
     artifact_manifest, _ = _read_artifact(directory, seq)
     if decision == "approve":
         validation = _read_validation(directory, seq)

@@ -252,3 +252,18 @@ describe('画布缩放控件与图例浮层（#676）', () => {
     expect(indexCss).not.toContain('.overview-help summary');
   });
 });
+
+describe('领域中心审计表排版守卫（#722）', () => {
+  it('不再用通配末列 nowrap 误伤长文本列，操作列专用 class 生效', () => {
+    expect(indexCss).not.toMatch(/\.domains-table td:last-child\s*\{[^}]*white-space:\s*nowrap/);
+    expect(indexCss).toMatch(/\.domain-cell-actions\s*\{[^}]*white-space:\s*nowrap/);
+    expect(indexCss).toMatch(/\.domains-table \.badge\s*\{[^}]*white-space:\s*nowrap/);
+  });
+
+  it('审计表最小宽 1360px、短列不折行、中长列省略、失败原因限宽换行', () => {
+    expect(indexCss).toMatch(/\.domains-audit-table\s*\{[^}]*min-width:\s*1360px/);
+    expect(indexCss).toMatch(/\.domains-audit-table td\.audit-cell-nowrap\s*\{[^}]*white-space:\s*nowrap/);
+    expect(indexCss).toMatch(/\.domains-audit-table td\.audit-cell-error\s*\{[^}]*min-width:\s*280px;[^}]*max-width:\s*420px/);
+    expect(indexCss).toMatch(/\.audit-cell-ellipsis\s*\{[^}]*max-width:\s*160px;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis/);
+  });
+});

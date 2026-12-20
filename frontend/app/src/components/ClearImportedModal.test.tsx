@@ -215,3 +215,129 @@ describe('管理导入数据（#276 / #354）', () => {
     expect(notice).toContain('连接拒绝');
   });
 });
+
+describe('行级删除导入本体包（#723）', () => {
+  const TARGET = {
+    ...WORKSPACE,
+    id: 'ws-row',
+    display_name: '行级删除本体',
+    original_filename: 'row.owl',
+    current: false,
+  };
+
+  it('传入目标工作区时不读 list.current；默认仅删源文件，两段确认与勾选知晓', async () => {
+    const onSynced = vi.fn(async () => undefined);
+    const onClose = vi.fn();
+    const onResult = vi.fn();
+    vi.mocked(api.deleteWorkspaceSource).mockResolvedValue({
+      status: 'ok', exited: false, workspace: 'ws-row',
+    } as never);
+    act(() => root!.render(
+      <ClearImportedModal workspace={TARGET} onClose={onClose} onSynced={onSynced} onResult={onResult} />,
+    ));
+    await flush();
+
+    expect(api.listOntologyWorkspaces).not.toHaveBeenCalled();
+    expect(api.ontologyWorkspace).not.toHaveBeenCalled();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('删除导入本体包');
+    expect(text).not.toContain('管理导入数据');
+    expect(text).toContain('行级删除本体');
+    expect(text).toContain('row.owl');
+    expect(text).toContain('2.0 KB');
+    expect(text).toContain('8 道题');
+    expect(text).toContain('3 次');
+    expect(text).not.toContain('当前正在使用此工作区');
+    expect(text).not.toContain('退出导入并切回默认领域');
+    const radios = [...container!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    expect(radios).toHaveLength(2);
+    expect(radios[0].checked).toBe(true);
+
+    const remove = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((btn) => btn.textContent?.trim() === '删除…')!;
+    expect(remove).toBeTruthy();
+    await act(async () => { remove.click(); });
+    expect(api.deleteWorkspaceSource).not.toHaveBeenCalled();
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent?.trim() === '确认删除')!;
+    expect(confirm.disabled).toBe(true);
+    // 确认态取消：退回并清空勾选
+    const ack = container!.querySelector<HTMLInputElement>('.clear-import-ack input')!;
+    await act(async () => { ack.click(); });
+    expect(ack.checked).toBe(true);
+    const cancelConfirm = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent?.trim() === '取消')!;
+    await act(async () => { cancelConfirm.click(); });
+    expect(container!.querySelector('.cq-decision-confirm')).toBeNull();
+    // 再次删除并勾选确认
+    await act(async () => {
+      [...container!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.trim() === '删除…')!.click();
+    });
+    const ack2 = container!.querySelector<HTMLInputElement>('.clear-import-ack input')!;
+    expect(ack2.checked).toBe(false);
+    await act(async () => { ack2.click(); });
+    const confirm2 = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent?.trim() === '确认删除')!;
+    await act(async () => { confirm2.click(); });
+    await flush();
+    expect(api.deleteWorkspaceSource).toHaveBeenCalledWith('ws-row');
+    expect(api.deleteWorkspace).not.toHaveBeenCalled();
+    expect(onResult).toHaveBeenCalledWith(expect.stringContaining('CQ 题集 8 道、跑分记录 3 次'));
+    expect(onSynced).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const notice = useAppStore.getState().notice ?? '';
+    expect(notice).toContain('已删除「行级删除本体」的本体源文件');
+    expect(notice).toContain('再次看到');
+  });
+
+  it('当前激活行显示切回默认领域提示；全部删除走 cascade_cq=true 并带 MCP 告警', async () => {
+    const currentTarget = { ...TARGET, current: true, id: 'ws-row-current' };
+    vi.mocked(api.deleteWorkspace).mockResolvedValue({
+      status: 'ok', exited: true, workspace: 'ws-row-current', domain: 'agent_task',
+      mcp_synced: false, mcp_error: 'MCP 未同步：连接拒绝',
+    } as never);
+    act(() => root!.render(<ClearImportedModal workspace={currentTarget} onClose={() => undefined} />));
+    await flush();
+    expect(container!.textContent).toContain('当前正在使用此工作区；删除会先切回默认领域并同步 MCP');
+    const radios = [...container!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    await act(async () => { radios[1].click(); });
+    await act(async () => {
+      [...container!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.trim() === '删除…')!.click();
+    });
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent?.trim() === '确认删除') as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    await act(async () => { confirm.click(); });
+    await flush();
+    expect(api.deleteWorkspace).toHaveBeenCalledWith('ws-row-current', true);
+    const notice = useAppStore.getState().notice ?? '';
+    expect(notice).toContain('整个工作区');
+    expect(notice).toContain('重新导入不会恢复');
+    expect(notice).toContain('MCP 未同步到「agent_task」');
+    expect(notice).toContain('连接拒绝');
+  });
+
+  it('失败时弹窗保持打开并显示可读错误，不触发同步回调', async () => {
+    const onSynced = vi.fn();
+    const onClose = vi.fn();
+    vi.mocked(api.deleteWorkspaceSource).mockRejectedValue(new Error('工作区被占用'));
+    act(() => root!.render(<ClearImportedModal workspace={TARGET} onClose={onClose} onSynced={onSynced} />));
+    await flush();
+    await act(async () => {
+      [...container!.querySelectorAll<HTMLButtonElement>('button')]
+        .find((btn) => btn.textContent?.trim() === '删除…')!.click();
+    });
+    const ack = container!.querySelector<HTMLInputElement>('.clear-import-ack input')!;
+    await act(async () => { ack.click(); });
+    const confirm = [...container!.querySelectorAll<HTMLButtonElement>('.cq-decision-confirm button')]
+      .find((btn) => btn.textContent?.trim() === '确认删除')!;
+    await act(async () => { confirm.click(); });
+    await flush();
+    expect(container!.querySelector('[aria-label="删除导入本体包"]')).toBeTruthy();
+    expect(container!.textContent).toContain('工作区被占用');
+    expect(onSynced).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

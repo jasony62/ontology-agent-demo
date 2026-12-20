@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -81,28 +82,25 @@ class ConfigError(RuntimeError):
 RESERVED_DOMAIN_NAMES = frozenset({"current", "imported"})
 
 
-def check_domain_name(name: Any) -> str:
-    """校验领域标识：必须是合法 Python 标识符。
+_DOMAIN_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_DOMAIN_NAME_RULE = (
+    "须小写字母或下划线开头，只含小写字母、数字、下划线；不能含横线、点、空格、中文；"
+    "不能用 current / imported"
+)
 
-    为什么要求标识符：安装名会成为模块全名的一部分（`domains.<name>`），
-    `my-domain` 这类名字在 sys.modules 里能凑合，但包内相对导入、
-    `import domains.my-domain` 等路径都会失效，问题会延后到运行期才暴露。
+
+def check_domain_name(name: Any) -> str:
+    """校验领域标识（#720）：`^[a-z_][a-z0-9_]*$`，且不得为保留字。
+
+    安装名会成为模块全名的一部分（`domains.<name>`），也会成为目录名；
+    统一收紧为小写 ASCII 标识符，避免横线 / 点 / 大写 / 中文在运行期才暴露问题。
+    只抛规则句本身，业务前缀（如 `包名不合法：`）由调用方拼接。
     """
     if not isinstance(name, str):
-        raise ConfigError(f"领域名必须是字符串，实际为 {type(name).__name__}")
+        raise ConfigError(_DOMAIN_NAME_RULE)
     name = name.strip()
-    if not name:
-        raise ConfigError("领域名不能为空")
-    if not name.isidentifier():
-        raise ConfigError(
-            f"非法领域名 {name!r}：必须是合法 Python 标识符"
-            "（字母或下划线开头，只含字母、数字、下划线；不能有路径分隔符、横线、点）"
-        )
-    if name in RESERVED_DOMAIN_NAMES:
-        raise ConfigError(
-            f"领域名 {name!r} 为保留字：API 用 /api/domains/{name}/... 表示当前运行态领域，"
-            "同名领域包会让路径产生歧义，请换一个名字"
-        )
+    if len(name) > 64 or not name or name in RESERVED_DOMAIN_NAMES or not _DOMAIN_NAME_RE.fullmatch(name):
+        raise ConfigError(_DOMAIN_NAME_RULE)
     return name
 
 

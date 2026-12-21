@@ -3,7 +3,6 @@ import { api } from '../api/client';
 import type { AgentCard, AgentClient, AgentsResponse, CapabilityCard } from '../api/client';
 import CapabilityCardDrawer from './CapabilityCardDrawer';
 import CopyBlock from './CopyBlock';
-import AgentProjectDevelopmentSection from './AgentProjectDevelopmentSection';
 import { displayDomain, formatTime } from '../lib/format';
 import { TERM_ALIASES } from '../lib/copy';
 
@@ -13,9 +12,9 @@ import { TERM_ALIASES } from '../lib/copy';
  * 四个维度各算各的、不相加：
  *  - 账本事件（谁在写，事件身份卡 / 匿名通道 / 隐藏留痕）；
  *  - MCP 连接（当前领域通道，按客户端名归并，客户端表格 + 会话明细）；
- *  - 其它通道（跨领域 / 项目通道，只给按通道聚合计数）；
- *  - 项目开发（领域中心在建项目，只读聚合，不按当前领域过滤）。
+ *  - 其它通道（跨领域 / 项目通道，只给按通道聚合计数）。
  * 名册不是权限系统、不做配额，也不托管智能体进程。
+ * #742：项目开发只在「领域包 > 开发中」，名册仅保留一句说明与链接。
  */
 
 const HIDDEN_GROUPS_KEY = 'oa.agents.hidden.v1';
@@ -30,7 +29,7 @@ const HIDDEN_GROUP_LABELS: Record<string, string> = {
 };
 
 const OTHER_CHANNEL_LABELS: Record<string, string> = {
-  project: '领域中心项目管理',
+  project: '领域包项目管理',
 };
 
 /** 来源标识 → 中文名（#648 P1-9）：页面不出现 training_log / mcp 等源码标识。 */
@@ -566,7 +565,12 @@ export default function AgentsPage({
           )}
 
           {(mode === 'full' || mode === 'roster') && (
-            <AgentProjectDevelopmentSection data={data.project_development} />
+            <section className="agents-project-channel panel" aria-label="项目开发通道">
+              <p className="agents-muted">
+                项目开发通道的令牌与连接见领域包项目。
+                <a className="btn link" href="#/domains/projects">前往领域包项目</a>
+              </p>
+            </section>
           )}
 
           {(mode === 'full' || mode === 'roster') && (

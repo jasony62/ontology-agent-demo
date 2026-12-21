@@ -1,55 +1,38 @@
 {
   "version": 1,
   "categories": [
-    {"category": "modeling", "label": "建模与建议", "card_id": "modeling-advice"},
-    {"category": "materials", "label": "资料与原料", "card_id": "materials-extracts"},
-    {"category": "extraction", "label": "抽取与评分", "card_id": "extraction-scoring"},
-    {"category": "cq", "label": "题库与训练", "card_id": "cq-training"},
-    {"category": "quality", "label": "质量与门禁", "card_id": "quality-gates"},
-    {"category": "service", "label": "服务与开放", "card_id": "service-open"}
+    {
+      "category": "materials",
+      "label": "资料与原料",
+      "card_id": "materials-extracts"
+    },
+    {
+      "category": "extraction",
+      "label": "抽取与评分",
+      "card_id": "extraction-scoring"
+    },
+    {
+      "category": "cq",
+      "label": "题库与训练",
+      "card_id": "cq-training"
+    },
+    {
+      "category": "modeling",
+      "label": "建模与建议",
+      "card_id": "modeling-advice"
+    },
+    {
+      "category": "quality",
+      "label": "质量与门禁",
+      "card_id": "quality-gates"
+    },
+    {
+      "category": "service",
+      "label": "服务与开放",
+      "card_id": "service-open"
+    }
   ],
   "cards": [
-    {
-      "id": "modeling-advice",
-      "name": "建模与建议",
-      "category": "modeling",
-      "category_label": "建模与建议",
-      "title": "把本体改进整理成可审核的建议",
-      "definition": "把资料、访谈或建模判断转成结构化的本体改进建议（补公理、术语层级、实例数据、命名注释等）。建议只是待审草稿，不直接修改活图；由人审核后决定是否采纳写入。",
-      "inputs": [
-        "当前本体上下文（ontology_advice_context / ontology_advice_shape）",
-        "可核验的来源引用（IRI、资料编号或原文摘录）",
-        "结构化的 diff（字段形状以 ontology_advice_shape 为准）"
-      ],
-      "outputs": [
-        "一条待审改进建议（P编号，review=pending、status=draft）",
-        "预检结果与可追溯的来源引用",
-        "采纳并应用后的本体变更与备份记录"
-      ],
-      "acceptance": [
-        "建议必须通过 ontology_advice_validate / 预检：diff 能转成编辑模型且 source 引用真实存在",
-        "不把实测字段（gates / preflight / business_inferred / approved / applied）写进提交体",
-        "不调用 infer() 污染活图；提交只落草稿，不碰活图",
-        "采纳写入必须过四道闸门 G1–G4（DL 格式 / 一致性 / 物化冒烟 / SHACL + 测试）",
-        "建议链路不新增任务状态机或派发回执：审核与裁定始终由人完成"
-      ],
-      "responsibility": {
-        "human": "提出建模目标、审核建议、裁定采纳或驳回、确认写入",
-        "agent": "阅读上下文与形状、构造并校验 diff、提交待审草稿、跟踪回执"
-      },
-      "entrance": {
-        "human": "图谱工作台右侧「改进建议」面板；接口 GET /api/domains/current/advice",
-        "agent": "MCP 工具 ontology_advice_context / ontology_advice_shape / ontology_advice_validate / ontology_advice_submit"
-      },
-      "example_prompt": "请先调用 ontology_advice_context 和 ontology_advice_shape 了解当前本体与可提交的建议形状，再阅读 materials_read 中的资料；基于真实来源构造一条补公理或术语层级的改进建议，先用 ontology_advice_validate 校验，通过后以 actor=jianmoguan 调用 ontology_advice_submit 提交，并回报建议编号与校验结果。",
-      "minimal_sequence": [
-        "ontology_advice_context",
-        "ontology_advice_shape",
-        "ontology_advice_validate",
-        "ontology_advice_submit"
-      ],
-      "roles": ["jianmoguan"]
-    },
     {
       "id": "materials-extracts",
       "name": "资料与原料",
@@ -87,7 +70,9 @@
         "materials_search",
         "materials_read"
       ],
-      "roles": ["zhishihuoqu"]
+      "roles": [
+        "zhishihuoqu"
+      ]
     },
     {
       "id": "extraction-scoring",
@@ -126,7 +111,10 @@
         "ontology_extract",
         "extraction_save"
       ],
-      "roles": ["zhishihuoqu", "duanyanguan"]
+      "roles": [
+        "zhishihuoqu",
+        "duanyanguan"
+      ]
     },
     {
       "id": "cq-training",
@@ -167,7 +155,53 @@
         "cq_validate",
         "cq_case_upsert"
       ],
-      "roles": ["guanjia", "chutiguan"]
+      "roles": [
+        "guanjia",
+        "chutiguan"
+      ]
+    },
+    {
+      "id": "modeling-advice",
+      "name": "建模与建议",
+      "category": "modeling",
+      "category_label": "建模与建议",
+      "title": "把本体改进整理成可审核的建议",
+      "definition": "把资料、访谈或建模判断转成结构化的本体改进建议（补公理、术语层级、实例数据、命名注释等）。建议只是待审草稿，不直接修改活图；由人审核后决定是否采纳写入。",
+      "inputs": [
+        "当前本体上下文（ontology_advice_context / ontology_advice_shape）",
+        "可核验的来源引用（IRI、资料编号或原文摘录）",
+        "结构化的 diff（字段形状以 ontology_advice_shape 为准）"
+      ],
+      "outputs": [
+        "一条待审改进建议（P编号，review=pending、status=draft）",
+        "预检结果与可追溯的来源引用",
+        "采纳并应用后的本体变更与备份记录"
+      ],
+      "acceptance": [
+        "建议必须通过 ontology_advice_validate / 预检：diff 能转成编辑模型且 source 引用真实存在",
+        "不把实测字段（gates / preflight / business_inferred / approved / applied）写进提交体",
+        "不调用 infer() 污染活图；提交只落草稿，不碰活图",
+        "采纳写入必须过四道闸门 G1–G4（DL 格式 / 一致性 / 物化冒烟 / SHACL + 测试）",
+        "建议链路不新增任务状态机或派发回执：审核与裁定始终由人完成"
+      ],
+      "responsibility": {
+        "human": "提出建模目标、审核建议、裁定采纳或驳回、确认写入",
+        "agent": "阅读上下文与形状、构造并校验 diff、提交待审草稿、跟踪回执"
+      },
+      "entrance": {
+        "human": "图谱工作台右侧「改进建议」面板；接口 GET /api/domains/current/advice",
+        "agent": "MCP 工具 ontology_advice_context / ontology_advice_shape / ontology_advice_validate / ontology_advice_submit"
+      },
+      "example_prompt": "请先调用 ontology_advice_context 和 ontology_advice_shape 了解当前本体与可提交的建议形状，再阅读 materials_read 中的资料；基于真实来源构造一条补公理或术语层级的改进建议，先用 ontology_advice_validate 校验，通过后以 actor=jianmoguan 调用 ontology_advice_submit 提交，并回报建议编号与校验结果。",
+      "minimal_sequence": [
+        "ontology_advice_context",
+        "ontology_advice_shape",
+        "ontology_advice_validate",
+        "ontology_advice_submit"
+      ],
+      "roles": [
+        "jianmoguan"
+      ]
     },
     {
       "id": "quality-gates",
@@ -207,7 +241,10 @@
         "validate_shapes",
         "guard_status"
       ],
-      "roles": ["duanyanguan", "zhengjuguan"]
+      "roles": [
+        "duanyanguan",
+        "zhengjuguan"
+      ]
     },
     {
       "id": "service-open",
@@ -247,7 +284,9 @@
         "mcp_status",
         "query_sparql"
       ],
-      "roles": ["lianluoguan"]
+      "roles": [
+        "lianluoguan"
+      ]
     }
   ]
 }

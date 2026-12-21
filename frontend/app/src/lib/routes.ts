@@ -66,6 +66,7 @@ export interface PrimaryNavItem {
   title?: string;
 }
 
+// #738：按真实主线排序——概览 / 领域包 / 资料 / CQ / 本体 / 接入（入口仍 6 个）。
 export const PRIMARY_NAV: PrimaryNavItem[] = [
   {
     object: 'overview',
@@ -74,10 +75,11 @@ export const PRIMARY_NAV: PrimaryNavItem[] = [
     match: ['overview', 'capability'],
   },
   {
-    object: 'ontology',
-    label: '本体',
-    href: '#/ontology/graph',
-    match: ['ontology-graph', 'ontology-edit', 'ontology-advice', 'ontology-quality', 'ontology-guide'],
+    object: 'domains',
+    label: '领域包',
+    href: '#/domains/installed',
+    match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-audit'],
+    title: '领域包（管理面）：已安装 / 开发中 / 导入本体 / 安装记录；切换生效的领域包在页头「当前领域包」',
   },
   {
     object: 'materials',
@@ -92,11 +94,10 @@ export const PRIMARY_NAV: PrimaryNavItem[] = [
     match: ['cq-overview', 'cq-cases', 'cq-training'],
   },
   {
-    object: 'domains',
-    label: '领域中心',
-    href: '#/domains/installed',
-    match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-audit'],
-    title: '领域中心（管理面）：已安装 / 开发中 / 导入本体 / 安装记录；切换生效的领域包在页头「当前领域包」',
+    object: 'ontology',
+    label: '本体',
+    href: '#/ontology/graph',
+    match: ['ontology-graph', 'ontology-edit', 'ontology-advice', 'ontology-quality', 'ontology-guide'],
   },
   {
     object: 'access',
@@ -260,7 +261,7 @@ function makeRoute(
     ];
   } else if (name.startsWith('domains-')) {
     breadcrumbs = [
-      { label: '领域中心', hash: '#/domains/installed' },
+      { label: '领域包', hash: '#/domains/installed' },
       { label: title },
     ];
   } else if (name.startsWith('access-')) {
@@ -484,7 +485,13 @@ export function resolveDomainDisplayName(
   guide: { display_name?: string; profile?: { display_name?: string } } | null | undefined,
   domainInfo: { display_name?: string; current?: string } | null | undefined,
 ): string {
-  return guide?.display_name || guide?.profile?.display_name || domainInfo?.display_name || domainInfo?.current || '—';
+  // #737：当前领域以服务端 /api/domains（domainInfo）为单一事实源，避免页头
+  // 选择器已切换而 guide 仍停留在上一个领域时出现两套“当前领域”。
+  return domainInfo?.display_name
+    || guide?.display_name
+    || guide?.profile?.display_name
+    || domainInfo?.current
+    || '—';
 }
 
 /** 把 full IRI / 短名编进 `#/ontology/graph?focus=`。 */

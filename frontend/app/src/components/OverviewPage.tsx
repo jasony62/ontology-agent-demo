@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type {
   CapabilityCard,
+  DomainProjectSummary,
   HomeActivityItem,
   HomeActivityResponse,
   HomeBadge,
@@ -14,6 +15,7 @@ import AsyncSection from './AsyncSection';
 import ValueOrUnknown from './ValueOrUnknown';
 import { navigate, resolveDomainDisplayName, routeHash, type Breadcrumb } from '../lib/routes';
 import { displayDomain, formatTime } from '../lib/format';
+import { projectNextAction } from '../lib/projectLabels';
 
 /**
  * 概览（#637，由 #632 首页改写；#646 / #647 二轮验收重排；#650 P1-5 / P2 再排）：
@@ -34,6 +36,8 @@ interface Props {
   domainName?: string;
   summaryLine?: string;
   breadcrumbs?: Breadcrumb[];
+  /** #736：清理示例数据出口（复用导入数据管理弹层）。 */
+  onClearSample?: () => void;
 }
 
 const CATEGORY_ROUTES: Record<string, string> = {
@@ -84,19 +88,31 @@ function clockText(ts: string): string {
   return formatTime(ts).match(/\d{2}:\d{2}/)?.[0] ?? formatTime(ts);
 }
 
-type StatusTone = 'ok' | 'pending';
+type StatusTone = 'ok' | 'pending' | 'neutral' | 'bad';
 
 interface CapabilityState {
   tone: StatusTone;
-  label: '正常' | '异常';
+  /** #739：健康只用于真实故障；其余用工作状态（未开始 / 进行中 / 待你处理 / 已完成 / 未运行 / 已通过 / 未通过 / 已跳过） */
+  label: '未开始' | '进行中' | '待你处理' | '已完成' | '未运行' | '已通过' | '未通过' | '已跳过' | '正常' | '异常' | string;
   /** 主指标（值 + 单位），只放可计量的规模；没有就显示 — */
   primary: string | null;
   /** 待办 / 说明文案，与主指标分列，不再混写 */
   todo: string | null;
 }
 
-/** 能力地图四维拆列（#650 P2-2）：状态只放正常/异常，主指标与待办各占一列。 */
-function capabilityState(
+/** 质量工作状态 → 文案与色调（#739）：未运行中性、通过绿色、失败红色。 */
+export function qualityStatusView(
+  quality: HomeStatusResponse['quality'] | undefined | null,
+): Pick<CapabilityState, 'tone' | 'label'> {
+  const state = quality?.state || 'not_run';
+  if (state === 'pass' || state === 'passed') return { tone: 'ok', label: '已通过' };
+  if (state === 'fail' || state === 'failed') return { tone: 'bad', label: '未通过' };
+  if (state === 'pending' || state === 'running') return { tone: 'pending', label: '进行中' };
+  return { tone: 'neutral', label: '未运行' };
+}
+
+/** 能力地图四维拆列（#650 P2-2 / #739）：健康异常与工作状态分开，主指标与待办各占一列。 */
+export function capabilityState(
   card: CapabilityCard,
   status: HomeStatusResponse | null,
   mcp: McpSyncStatus | null,
@@ -104,32 +120,45 @@ function capabilityState(
   const category = card.category;
   const counts = status?.counts ?? {};
   const refs = status?.references ?? {};
+  const state = (
+    tone: StatusTone,
+    label: CapabilityState['label'],
+    primary: string | null,
+    todo: string | null,
+  ): CapabilityState => ({ tone, label, primary, todo });
   const ok = (primary: string | null, todo: string | null): CapabilityState =>
-    ({ tone: 'ok', label: '正常', primary, todo });
+    state('ok', '已完成', primary, todo);
   const bad = (primary: string | null, todo: string | null): CapabilityState =>
-    ({ tone: 'pending', label: '异常', primary, todo });
+    state('bad', '异常', primary, todo);
   if (category === 'materials') {
     const total = refs.materials_total;
     const failed = counts.materials_failed ?? 0;
     const primary = typeof total === 'number' ? `${total} 份` : null;
-    return failed > 0 ? bad(primary, `转换失败 ${failed} 份`) : ok(primary, '转换失败 0 份');
+    if (failed > 0) return bad(primary, `转换失败 ${failed} 份`);
+    if (total === 0) return state('neutral', '未开始', primary, '还没有资料');
+    return ok(primary, '转换失败 0 份');
   }
   if (category === 'extraction') {
     const total = refs.extracts_total;
     const pending = counts.extracts_pending;
     const primary = typeof total === 'number' ? `${total} 条` : null;
     if (typeof pending !== 'number') return bad(primary, '未取得待审数');
-    return pending > 0 ? bad(primary, `待审 ${pending} 条`) : ok(primary, '无待审');
+    if (pending > 0) return state('pending', `待你处理 ${pending}`, primary, `待审 ${pending} 条`);
+    if (total === 0) return state('neutral', '未开始', primary, '还没有原料');
+    return ok(primary, '无待审');
   }
   if (category === 'cq') {
     const total = refs.cq_total;
     const pending = counts.cq_pending;
     const primary = typeof total === 'number' ? `${total} 题` : null;
     if (typeof pending !== 'number') return bad(primary, '未取得待裁定数');
-    return pending > 0 ? bad(primary, `待裁定 ${pending} 条`) : ok(primary, '无待裁定');
+    if (pending > 0) return state('pending', `待你处理 ${pending}`, primary, `待裁定 ${pending} 条`);
+    if (total === 0) return state('neutral', '未开始', primary, '还没有题');
+    return ok(primary, '无待裁定');
   }
   if (category === 'quality') {
-    return bad(null, '闸门已接入，暂无历史结果');
+    const view = qualityStatusView(status?.quality);
+    return state(view.tone, view.label, null, status?.quality?.label || '未运行');
   }
   if (category === 'service') {
     if (!mcp || typeof mcp.tools !== 'number') {
@@ -138,17 +167,21 @@ function capabilityState(
     const primary = `${mcp.tools} 个工具`;
     if (mcp.running === false) return bad(primary, 'MCP 未运行');
     if (mcp.synced === false) return bad(primary, 'MCP 未同步');
-    return ok(primary, '已同步');
+    return state('ok', '正常', primary, '已同步');
   }
   if (category === 'modeling') {
     const total = refs.advice_total;
     const pending = counts.advice_pending;
     const primary = typeof total === 'number' ? `${total} 条` : null;
     if (typeof pending !== 'number') return bad(primary, '未取得待决数');
-    return pending > 0 ? bad(primary, `待决 ${pending} 条`) : ok(primary, '无待决');
+    if (pending > 0) return state('pending', `待你处理 ${pending}`, primary, `待决 ${pending} 条`);
+    if (total === 0) return state('neutral', '未开始', primary, '还没有建议');
+    return ok(primary, '无待决');
   }
-  return bad(null, null);
+  return state('neutral', '未开始', null, null);
 }
+
+
 
 type ActivityEntry =
   | { kind: 'event'; ts: string; item: HomeActivityItem }
@@ -225,9 +258,11 @@ export default function OverviewPage({
   domainName,
   summaryLine,
   breadcrumbs,
+  onClearSample,
 }: Props) {
   const [status, setStatus] = useState<HomeStatusResponse | null>(null);
   const [cards, setCards] = useState<CapabilityCard[]>([]);
+  const [projects, setProjects] = useState<DomainProjectSummary[]>([]);
   const [activity, setActivity] = useState<HomeActivityResponse | null>(null);
   const [activityError, setActivityError] = useState<string | null>(null);
   const [activityLoading, setActivityLoading] = useState(true);
@@ -270,13 +305,16 @@ export default function OverviewPage({
     } finally {
       setLoading(false);
     }
-    // 最近活动与 MCP 状态是补充信息：失败不遮住主内容，独立给出可重试错误。
-    const [actResult, mcpResult] = await Promise.allSettled([
+    // 最近活动 / MCP 状态 / 项目列表是补充信息：失败不遮住主内容。
+    const [actResult, mcpResult, projectResult] = await Promise.allSettled([
       loadActivity(),
       api.mcpSyncStatus(),
+      api.domainProjects(true),
     ]);
     if (mcpResult.status === 'fulfilled') setMcp(mcpResult.value);
     else setMcp(null);
+    if (projectResult.status === 'fulfilled') setProjects(projectResult.value.projects ?? []);
+    else setProjects([]);
     void actResult;
   }, [loadActivity]);
 
@@ -309,12 +347,21 @@ export default function OverviewPage({
   };
 
   const badges: HomeBadge[] = status?.badges ?? [];
-  const todoCount = badges.filter((badge) => typeof badge.count === 'number' && badge.count > 0).length;
+  const pendingBadges = badges.filter((badge) => typeof badge.count === 'number' && badge.count > 0);
+  const todoCount = pendingBadges.length;
+  const totalPending = pendingBadges.reduce((sum, badge) => sum + Number(badge.count || 0), 0);
   const displayName = domainName || resolveDomainDisplayName(null, status ? {
     display_name: status.display_name || status.domain,
   } : null);
   const domainWithId = displayDomain(status?.domain, displayName);
+  const domainEmpty = status?.domain_empty ?? status?.empty ?? false;
   const visibleCards = mapExpanded ? cards : cards.slice(0, 3);
+  const activeProject = [...projects]
+    .filter((project) => !project.archived && project.status !== 'archived')
+    .sort((a, b) => String(b.last_activity || b.updated_at || '').localeCompare(String(a.last_activity || a.updated_at || '')))[0] ?? null;
+  const activeHref = activeProject
+    ? routeHash('/domains/projects', { project: activeProject.id })
+    : '#/domains/projects';
 
   const onCopyTool = async (card: CapabilityCard) => {
     const ok = await copyText(toolNameOf(card));
@@ -357,6 +404,72 @@ export default function OverviewPage({
       )}
 
       {status && (
+        <section className="home-begin panel" aria-label="开始与继续">
+          <div className="home-section-head">
+            <h3>
+              开始 / 继续
+              {status.sample && <span className="badge home-sample-badge">示例</span>}
+            </h3>
+            <span className="home-muted home-begin-model">一个领域包 = 本体 + 资料 + CQ + 能力/工具</span>
+          </div>
+          {status.sample && (
+            <p className="home-begin-sample-note">
+              当前是内置示例领域，示例待办不是你的任务。
+              <a className="btn link" href="#/domains/projects?new=1">从空白开始</a>
+              {onClearSample && (
+                <button type="button" className="btn link" onClick={() => onClearSample()}>
+                  清空示例
+                </button>
+              )}
+            </p>
+          )}
+          <div className="home-begin-actions">
+            {activeProject ? (
+              <>
+                <a className="btn primary" href={activeHref}>
+                  继续上次：{activeProject.name} · 下一步：{projectNextAction(activeProject)}
+                </a>
+                <a className="btn secondary" href="#/domains/projects?new=1">新建领域包</a>
+              </>
+            ) : (
+              <>
+                <a className="btn primary" href="#/domains/projects?new=1">新建领域包</a>
+                <button type="button" className="btn secondary" onClick={() => onImport?.()}>
+                  导入已有 OWL
+                </button>
+                <a className="btn link" href="#/domains/installed">查看示例领域</a>
+              </>
+            )}
+          </div>
+          {domainEmpty && (
+            <p className="home-begin-empty-hint">当前领域还没有内容：按下面四步主线开始，不用从能力地图里推断顺序。</p>
+          )}
+          <ol className="home-mainline" aria-label="主线四步">
+            <li>
+              <span className="home-mainline-step">1</span>
+              <b>选择/新建领域包</b>
+              <a className="btn link" href="#/domains/projects?new=1">新建领域包 →</a>
+            </li>
+            <li>
+              <span className="home-mainline-step">2</span>
+              <b>资料入库并抽取</b>
+              <a className="btn link" href="#/materials">上传资料 →</a>
+            </li>
+            <li>
+              <span className="home-mainline-step">3</span>
+              <b>建 CQ 并训练</b>
+              <a className="btn link" href="#/cq">去建 CQ →</a>
+            </li>
+            <li>
+              <span className="home-mainline-step">4</span>
+              <b>本体打磨与质量</b>
+              <a className="btn link" href="#/ontology/quality">去质量 →</a>
+            </li>
+          </ol>
+        </section>
+      )}
+
+      {status && (
         <section
           className="home-status"
           aria-label="待办"
@@ -364,7 +477,7 @@ export default function OverviewPage({
         >
           <div className="home-section-head">
             <h3>
-              待办 {todoCount} 项
+              {todoCount} 类待办 · {totalPending} 个待处理项
               <span
                 className="home-period-note"
                 title="第 1 期：本期先展示这些待办信号，不代表其它质量问题不存在"
@@ -395,41 +508,6 @@ export default function OverviewPage({
                 </a>
               );
             })}
-          </div>
-        </section>
-      )}
-
-      {status?.empty && (
-        <section className="home-start" aria-label="起步说明">
-          <div className="home-section-head">
-            <h3>空系统起步</h3>
-            <span className="home-muted">
-              三条路径平级并列：上传资料、导入 OWL，或直接接入外部智能体；任一内容生成后本指引自动退场。
-            </span>
-          </div>
-          <div className="home-start-grid">
-            <a className="home-start-item panel" href="#/materials">
-              <span className="home-start-step">路径一</span>
-              <h4>上传第一份资料</h4>
-              <p>把业务文档放进「资料」页，供外部智能体检索、抽取与引用。</p>
-              <span className="home-start-link">前往资料页 →</span>
-            </a>
-            <button
-              type="button"
-              className="home-start-item panel"
-              onClick={() => onImport?.()}
-            >
-              <span className="home-start-step">路径二</span>
-              <h4>导入一份 OWL 本体</h4>
-              <p>导入即成为「导入的本体」领域，本体结构与通用查询立即一等可用。</p>
-              <span className="home-start-link">打开导入 →</span>
-            </button>
-            <a className="home-start-item panel" href="#/access/roster">
-              <span className="home-start-step">路径三</span>
-              <h4>接入外部智能体</h4>
-              <p>在「接入」复制 MCP 双端点配置，按岗位命名 actor 并连接验证。</p>
-              <span className="home-start-link">前往接入 →</span>
-            </a>
           </div>
         </section>
       )}
@@ -591,15 +669,19 @@ export default function OverviewPage({
                 {visibleCards.map((card) => {
                   const href = CATEGORY_ROUTES[card.category] || '#/overview';
                   const state = capabilityState(card, status, mcp);
+                  const cardIndex = cards.findIndex((item) => item.id === card.id);
+                  const phase = cardIndex < 3 ? '主线' : '进阶';
                   return (
                     <tr
                       key={card.id}
                       className="home-map-row"
                       data-card-id={card.id}
                       data-category={card.category}
+                      data-phase={phase}
                       onClick={() => navigate(href)}
                     >
                       <th scope="row">
+                        <span className={`home-map-phase is-${cardIndex < 3 ? 'main' : 'advanced'}`}>{phase}</span>
                         <a href={href} onClick={(event) => event.stopPropagation()}>{card.name}</a>
                         <span className="home-map-title">{card.title}</span>
                       </th>

@@ -941,6 +941,7 @@ def _domain_detail(name: str) -> dict:
         "identity": {
             "name": name,
             "display_name": detail.get("display_name") or name,
+            "sample": detail.get("sample") is True,
             "version": detail.get("version"),
             "source": detail.get("source"),
             "checksum": detail.get("checksum"),

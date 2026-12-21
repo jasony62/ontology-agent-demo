@@ -294,9 +294,10 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
 
     const nav = container!.querySelector('.app-nav')!;
     const links = [...nav.querySelectorAll('a')];
-    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
+    // #738 / #737：按生命周期重排并统一称「领域包」
+    expect(links.map((link) => link.textContent)).toEqual(['概览', '领域包', '资料', 'CQ', '本体', '接入']);
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
+      '#/overview', '#/domains/installed', '#/materials', '#/cq', '#/ontology/graph', '#/access/roster',
     ]);
     expect(nav.querySelector('a.active')?.textContent).toBe('概览');
     expect(nav.querySelector('a.active')?.getAttribute('aria-current')).toBe('page');
@@ -326,11 +327,11 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     ['#/ontology/guide', '本体', '说明', '.ontology-guide-view', '说明 · — · 本体工作台'],
     ['#/materials/extracts?status=raw', '资料', '原料审核', '.materials-page', '原料审核 · — · 本体工作台'],
     ['#/cq/cases', 'CQ', '题目', '.cq-page', '题目 · — · 本体工作台'],
-    ['#/domains/installed', '领域中心', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
-    ['#/domains/projects', '领域中心', '开发中', '.domains-page', '开发中 · — · 本体工作台'],
-    ['#/domains/imported', '领域中心', '导入本体', '.domains-page', '导入本体 · — · 本体工作台'],
-    ['#/domains/contracts', '领域中心', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
-    ['#/domains/audit', '领域中心', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体工作台'],
+    ['#/domains/installed', '领域包', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
+    ['#/domains/projects', '领域包', '开发中', '.domains-page', '开发中 · — · 本体工作台'],
+    ['#/domains/imported', '领域包', '导入本体', '.domains-page', '导入本体 · — · 本体工作台'],
+    ['#/domains/contracts', '领域包', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
+    ['#/domains/audit', '领域包', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体工作台'],
     ['#/access/roles', '接入', '智能体与岗位', '.agents-identity-page', '智能体与岗位 · — · 本体工作台'],
     ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体工作台'],
   ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
@@ -360,7 +361,7 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
 
     expect(window.location.hash).toBe('#/domains/installed');
     expect(container!.querySelector('.domains-page')).toBeTruthy();
-    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域中心');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域包');
     expect(container!.querySelector('.view-tab.active')?.textContent).toBe('已安装');
   });
 
@@ -469,41 +470,31 @@ describe('页头分层（#640 P1-1）', () => {
     const toggle = actions.querySelector<HTMLButtonElement>('.overflow-toggle')!;
     act(() => toggle.click());
     const groups = [...actions.querySelectorAll('.overflow-group-label')];
-    expect(groups.map((node) => node.textContent)).toEqual(['页面导航', '本体文件', '系统']);
+    // #741：更多只放系统动作，不再承担页面导航
+    expect(groups.map((node) => node.textContent)).toEqual(['本体文件', '系统']);
     const labels = [...actions.querySelectorAll('.overflow-panel button, .overflow-panel a')]
       .map((node) => node.textContent);
     for (const label of ['导入', '导出', 'OWL 源码', '重载', 'API 文档', '关于本系统']) {
       expect(labels).toContain(label);
     }
-
-    // #653 A-1：窄屏「更多」内补六对象导航入口，复用 PRIMARY_NAV 并标记当前页
-    const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
-    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
-    expect(navItems.map((node) => node.getAttribute('href'))).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
-    ]);
-    expect(navItems.filter((node) => node.getAttribute('aria-current') === 'page')
-      .map((node) => node.textContent)).toEqual(['概览']);
+    expect(actions.querySelectorAll('.overflow-panel .menu-nav-item')).toHaveLength(0);
+    expect(actions.querySelectorAll('.overflow-panel .menu-nav-label')).toHaveLength(0);
   });
 
-  it('#653 A-1 点击「更多」里的导航项可切页，收起菜单后当前页标记同步', async () => {
+  it('#741 一级导航常驻可横向滚动（≤900px 不再隐藏），当前页高亮与 aria-current 保留', async () => {
     stubHeaderCalls();
-    await renderAt('#/overview');
+    await renderAt('#/cq');
+
+    const nav = container!.querySelector('.app-nav')!;
+    const links = [...nav.querySelectorAll('a')];
+    expect(links.map((node) => node.textContent)).toEqual(['概览', '领域包', '资料', 'CQ', '本体', '接入']);
+    expect(nav.querySelector('a.active')?.textContent).toBe('CQ');
+    expect(nav.querySelector('a.active')?.getAttribute('aria-current')).toBe('page');
 
     const actions = container!.querySelector('.app-header-actions-layer')!;
     act(() => actions.querySelector<HTMLButtonElement>('.overflow-toggle')!.click());
-    const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
-    const cqLink = navItems.find((node) => node.textContent === 'CQ')!;
-    expect(cqLink.getAttribute('aria-current')).toBeNull();
-    await act(async () => { cqLink.click(); });
-    await flush();
-
-    expect(window.location.hash).toBe('#/cq');
-    expect(actions.querySelector('.overflow-panel')).toBeNull();
-    act(() => actions.querySelector<HTMLButtonElement>('.overflow-toggle')!.click());
-    expect([...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')]
-      .filter((node) => node.getAttribute('aria-current') === 'page')
-      .map((node) => node.textContent)).toEqual(['CQ']);
+    expect([...actions.querySelectorAll('.overflow-panel button, .overflow-panel a')]
+      .map((node) => node.textContent)).not.toContain('概览');
   });
 
   it('#654 B-3 启动失败提示 8001 端口，完整启动命令收进 ? 详情且不出现 8000', async () => {
@@ -560,7 +551,7 @@ describe('页头分层（#640 P1-1）', () => {
     await flush();
     expect(window.location.hash).toBe('#/domains/installed');
     expect(container!.querySelector('.domains-page')).toBeTruthy();
-    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域中心');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域包');
   });
 
   it('#732 页头品牌名、副标题、主导航与当前领域包标签不重名', async () => {
@@ -570,7 +561,7 @@ describe('页头分层（#640 P1-1）', () => {
     expect(container!.querySelector('.app-brand h1')?.textContent).toBe('本体工作台');
     expect(container!.querySelector('.app-sub')?.textContent).toBe('本体推理 · OWL 2 RL 推理');
     const navLabels = [...container!.querySelectorAll('.app-nav a')].map((a) => a.textContent);
-    expect(navLabels).toContain('领域中心');
+    expect(navLabels).toContain('领域包');
     expect(navLabels).not.toContain('领域');
     expect(container!.querySelector('.domain-label')?.textContent).toBe('当前领域包');
     expect(container!.querySelector('.domain-switch')?.getAttribute('title')).toContain('运行态选择器');
@@ -578,5 +569,58 @@ describe('页头分层（#640 P1-1）', () => {
     // 页头文字中不存在两个同名相邻的「领域」
     const headerText = container!.querySelector('.app-header')?.textContent ?? '';
     expect(headerText).not.toContain('本体图谱工作台');
+  });
+});
+
+describe('#737 当前领域包单一事实源与同步状态', () => {
+  const okJson = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+
+  it('domainInfo 未加载时选择器禁用并显示「同步中」', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return okJson({ system_version: '0.15.2' });
+      throw new Error('offline');
+    }));
+    await renderAt('/');
+    await flush();
+    const select = container!.querySelector<HTMLSelectElement>('.domain-switch select')!;
+    expect(select.disabled).toBe(true);
+    expect(select.options[0]?.textContent).toContain('同步中');
+  });
+
+  it('domainInfo 与 guide 不一致时主动校正并提示，不静默保留旧值', async () => {
+    let domainsCalls = 0;
+    const oldInfo = {
+      current: 'contract_parse', display_name: '合同解析（contract_parse）', root: '/tmp/domains',
+      installed: ['contract_parse', 'agent_task'], installed_details: [], mode: 'domain', name: 'contract_parse',
+    };
+    const newInfo = {
+      current: 'agent_task', display_name: '智能体任务编排', root: '/tmp/domains',
+      installed: ['contract_parse', 'agent_task'], installed_details: [], mode: 'domain', name: 'agent_task',
+    };
+    const guide = {
+      domain: 'agent_task', display_name: '智能体任务编排', imported: false, mode: 'domain',
+      guide_version: '1', runtime: { health: {}, counts: {}, query_kinds: [], apply_kinds: [], declared_capabilities: [] },
+      profile: { display_name: '智能体任务编排' }, examples: [], reconcile: {},
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return okJson({ system_version: '0.15.2' });
+      if (url.endsWith('/api/domains')) {
+        domainsCalls += 1;
+        return okJson(domainsCalls === 1 ? oldInfo : newInfo);
+      }
+      if (url.endsWith('/api/domains/current/guide')) return okJson(guide);
+      throw new Error('offline');
+    }));
+    await renderAt('/');
+    await flush();
+    await flush();
+    expect(domainsCalls).toBe(2);
+    const select = container!.querySelector<HTMLSelectElement>('.domain-switch select')!;
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe('agent_task');
+    expect(container!.querySelector('.domain-note')?.textContent)
+      .toContain('已按服务端校正当前领域包为 智能体任务编排');
   });
 });

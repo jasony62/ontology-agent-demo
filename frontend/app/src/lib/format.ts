@@ -38,7 +38,11 @@ export function formatTime(value?: string | null, now: number = Date.now()): str
 export function displayDomain(id?: string | null, displayName?: string | null): string {
   const rawId = String(id ?? '').trim();
   const name = String(displayName ?? '').trim();
-  if (name && rawId && name !== rawId) return `${name}（${rawId}）`;
+  if (name && rawId && name !== rawId) {
+    // #737：显示名已经包含 ID 时不再重复追加「（id）」。
+    if (name.includes(rawId)) return name;
+    return `${name}（${rawId}）`;
+  }
   return name || rawId || '—';
 }
 

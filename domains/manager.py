@@ -57,6 +57,18 @@ __all__ = ["DomainHandle", "DomainManager", "DomainSnapshot", "IMPORTED_DOMAIN_N
 IMPORTED_DOMAIN_NAME = "imported"
 
 
+def _is_sample_domain(name: str) -> bool:
+    """内置示例领域（#736）：与仓库 examples/ 下随版本发布的包同名。"""
+    try:
+        examples_root = Path(__file__).resolve().parent.parent / "examples"
+        return any(
+            entry.is_dir() and not entry.name.startswith("_") and entry.name == name
+            for entry in examples_root.iterdir()
+        )
+    except OSError:
+        return False
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -332,6 +344,7 @@ class DomainManager:
             out.append({
                 "name": name,
                 "display_name": display,
+                "sample": _is_sample_domain(name),
                 "version": record.get("version"),
                 "guide_version": guide_version,
                 "source": record.get("source"),
@@ -476,6 +489,7 @@ class DomainManager:
             # #640 P1-1：领域下拉用后端 display_name（原始 ID 放 title），
             # 不能只给内部标识。轻量读 guide.json，不加载引擎。
             "installed_details": self.installed_details(),
+            "sample": _is_sample_domain(self.name),
             "mode": "domain" if self.in_domain_mode() else "generic",
         }
         out.update(cur.info())

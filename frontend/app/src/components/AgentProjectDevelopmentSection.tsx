@@ -100,7 +100,7 @@ export default function AgentProjectDevelopmentSection({
       {data.projects === 0 || items.length === 0 ? (
         <p className="agents-muted">
           还没有开发中的领域包项目。
-          <a className="btn link" href="#/domains/projects">去领域中心</a>
+          <a className="btn link" href="#/domains/projects">去领域包</a>
         </p>
       ) : (
         <>

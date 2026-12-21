@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type {
@@ -27,7 +27,7 @@ import DomainInstallModal from './DomainInstallModal';
 import ClearImportedModal from './ClearImportedModal';
 import { DOMAINS_TABS, navigate, routeHash } from '../lib/routes';
 import { formatTime } from '../lib/format';
-import { PROJECT_STATUS_LABELS } from '../lib/projectLabels';
+import { PROJECT_STATUS_LABELS, projectNextAction } from '../lib/projectLabels';
 import { useDialogA11y } from '../lib/useDialogA11y';
 
 interface Props {
@@ -36,6 +36,8 @@ interface Props {
   projectId?: string;
   /** #695：旧深链 #/domains/contracts 规范化到已安装并自动打开「开发规范」 */
   initialDevSpecOpen?: boolean;
+  /** #736：空态「新建领域包」深链直接打开新建项目弹窗 */
+  initialNewProject?: boolean;
   authNotice?: string | null;
   onWorkspaceChanged?: () => void | Promise<void>;
   onOpenImport?: () => void;
@@ -122,6 +124,20 @@ const PROJECT_STAGES: Array<{ key: ProjectStageKey; index: string; label: string
   { key: 'release', index: '06', label: '发布' },
   { key: 'record', index: '07', label: '记录' },
 ];
+
+const PROJECT_STAGE_LABELS: Record<ProjectStageKey, string> = {
+  materials: '资料',
+  goal: '目标',
+  handoff: '交接',
+  develop: '开发',
+  accept: '验收',
+  release: '发布',
+  record: '记录',
+};
+
+function labelForStage(stage: ProjectStageKey): string {
+  return `去${PROJECT_STAGE_LABELS[stage]}`;
+}
 
 // #708：7 项可由智能体读资料后补全的说明字段（goal 由人填写，不在回填范围）。
 type BriefBackfillKey = 'scope' | 'non_goals' | 'cqs' | 'terms' | 'examples' | 'rules_source' | 'acceptance';
@@ -443,8 +459,12 @@ function useCopy(label: string): [string, (text: string, typeLabel?: string) => 
 
 function InstalledTab({
   onWorkspaceChanged,
+  onOpenInstall,
+  onOpenImport,
 }: {
   onWorkspaceChanged?: () => void | Promise<void>;
+  onOpenInstall: () => void;
+  onOpenImport: () => void;
 }) {
   const [info, setInfo] = useState<DomainInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -461,6 +481,8 @@ function InstalledTab({
   const [actionMsg, setActionMsg] = useState('');
   const [busy, setBusy] = useState('');
   const [confirmName, setConfirmName] = useState('');
+  const [uninstallSwitchTarget, setUninstallSwitchTarget] = useState('');
+  const [uninstallPending, setUninstallPending] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState('');
   const [updateTarget, setUpdateTarget] = useState('');
   // #690 / #689：legacy 认领与安装/激活态
@@ -493,6 +515,8 @@ function InstalledTab({
     setDetailError('');
     setDetail(null);
     setConfirmName('');
+    setUninstallSwitchTarget('');
+    setUninstallPending(false);
     setRollbackTarget('');
     setUpdateTarget('');
     setClaimOpen(false);
@@ -582,6 +606,70 @@ function InstalledTab({
   const detailReleases = detail?.releases ?? [];
   const installedVersions = detailReleases.filter((item) => item.status !== 'revoked' && item.status !== 'deprecated');
   const ownerProjectId = detail?.identity.owner_project_id || undefined;
+  const isCurrentDomain = Boolean(detail && detail.name === info?.current);
+  const hasActivateRecords = Boolean(detail && (detail.activate_records || []).length > 0);
+  const hasInstallState = Boolean(detail && (
+    (detail.install_records || []).length > 0
+    || detail.installed_version
+    || detail.current_release
+    || detail.identity.current_release
+  ));
+  const currentStatusLabel = isCurrentDomain
+    ? '当前生效'
+    : hasActivateRecords
+      ? '历史激活过'
+      : hasInstallState
+        ? '已安装，未生效'
+        : '未激活';
+  const otherInstalled = (info?.installed || []).filter((name) => name !== detail?.name);
+  const uninstallErrorMessage = (e: unknown): string => {
+    if (e instanceof ApiError && e.code === 'DOMAIN_ACTIVE') {
+      return '这是当前运行领域。卸载会让系统没有领域可服务，需要先切换到其他领域再卸载。';
+    }
+    return e instanceof Error ? e.message : String(e);
+  };
+  const switchAndUninstall = async () => {
+    if (!detail || !uninstallSwitchTarget) return;
+    setBusy('切换并卸载');
+    setActionMsg('');
+    try {
+      await api.activateDomain(uninstallSwitchTarget);
+    } catch (e) {
+      setActionMsg(`切换失败（当前领域保持不变）：${e instanceof Error ? e.message : String(e)}`);
+      setBusy('');
+      return;
+    }
+    try {
+      await api.uninstallDomain(detail.name);
+      setActionMsg('切换并卸载完成');
+      setSelected(null);
+      await refresh();
+      await onWorkspaceChanged?.();
+    } catch (e) {
+      setActionMsg(`已切换到 ${uninstallSwitchTarget}，但卸载失败：${uninstallErrorMessage(e)}`);
+      await refresh();
+      await onWorkspaceChanged?.();
+    } finally {
+      setBusy('');
+    }
+  };
+  const doUninstallNonCurrent = async () => {
+    if (!detail) return;
+    setUninstallPending(false);
+    setBusy('卸载');
+    setActionMsg('');
+    try {
+      await api.uninstallDomain(detail.name);
+      setActionMsg('卸载完成');
+      setSelected(null);
+      await refresh();
+      await onWorkspaceChanged?.();
+    } catch (e) {
+      setActionMsg(`卸载失败：${uninstallErrorMessage(e)}`);
+    } finally {
+      setBusy('');
+    }
+  };
 
   return (
     <div className="domains-tab domains-installed">
@@ -674,7 +762,10 @@ function InstalledTab({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="domain-drawer-head">
-              <h3>{detail?.display_name || selected}</h3>
+              <h3>
+                {detail?.display_name || selected}
+                {detail?.identity.sample && <span className="badge home-sample-badge">示例</span>}
+              </h3>
               <button type="button" className="btn link" onClick={() => setSelected(null)} aria-label="关闭详情">×</button>
             </div>
             {detailLoading && <div className="domains-state">正在读取详情…</div>}
@@ -806,10 +897,9 @@ function InstalledTab({
                     <dd>{detail.current_release || detail.identity.current_release || '—'}</dd>
                     <dt>当前状态</dt>
                     <dd>
-                      {detail.install_records && detail.install_records.length > 0
-                        && String(detail.install_records[0].version || '') !== String(detail.current_release || detail.identity.current_release || '')
-                        ? <span className="badge domain-badge-fix">已安装待激活</span>
-                        : <span className="badge domain-badge-ok">已激活</span>}
+                      <span className={`badge ${isCurrentDomain ? 'domain-badge-ok' : hasActivateRecords ? 'domain-badge-fix' : ''}`}>
+                        {currentStatusLabel}
+                      </span>
                     </dd>
                   </dl>
                   <div className="domain-record-grid">
@@ -934,8 +1024,8 @@ function InstalledTab({
                     )}
                     <a className="btn secondary" href={api.domainExportUrl(detail.name)} download={`${detail.name}.zip`}>导出</a>
                   </div>
-                  {detail.name === info?.current && (
-                    <p className="domain-muted">当前生效领域可导出；卸载前请先切换到其他领域。</p>
+                  {isCurrentDomain && (
+                    <p className="domain-muted">当前生效领域可导出；卸载需要先切换到其他领域。</p>
                   )}
                   <div className="domain-lifecycle-grid">
                     <label className="field">
@@ -976,30 +1066,92 @@ function InstalledTab({
                       回滚
                     </button>
                   </div>
-                  <div className="domain-uninstall">
-                    <label className="field">
-                      <span>卸载确认：输入包名 <code>{detail.name}</code></span>
-                      <input
-                        type="text"
-                        value={confirmName}
-                        onChange={(e) => setConfirmName(e.target.value)}
-                        placeholder={detail.name}
-                        aria-label="卸载确认包名"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn danger"
-                      disabled={confirmName !== detail.name || busy !== '' || detail.name === info?.current}
-                      title={detail.name === info?.current ? '当前生效领域需先切换' : '卸载前会先整体备份'}
-                      onClick={() => void runAction('卸载', async () => {
-                        await api.uninstallDomain(detail.name);
-                        setSelected(null);
-                      })}
-                    >
-                      卸载
-                    </button>
-                  </div>
+                  {isCurrentDomain ? (
+                    <div className="domain-uninstall domain-uninstall-current">
+                      <p className="domain-warning-inline" role="status">
+                        这是当前运行领域。卸载会让系统没有领域可服务，需要先切换。
+                      </p>
+                      {otherInstalled.length > 0 ? (
+                        <div className="domains-actions">
+                          <label className="field">
+                            <span>切换到</span>
+                            <select
+                              value={uninstallSwitchTarget}
+                              onChange={(e) => setUninstallSwitchTarget(e.target.value)}
+                              aria-label="切换到其他已安装领域"
+                            >
+                              <option value="">选择其他已安装领域</option>
+                              {otherInstalled.map((name) => {
+                                const item = info?.installed_details?.find((d) => d.name === name);
+                                return <option key={name} value={name}>{item?.display_name || name}</option>;
+                              })}
+                            </select>
+                          </label>
+                          <button
+                            type="button"
+                            className="btn danger"
+                            disabled={!uninstallSwitchTarget || busy !== ''}
+                            onClick={() => void switchAndUninstall()}
+                          >
+                            {busy === '切换并卸载' ? '切换并卸载中…' : '切换并卸载'}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="domain-muted">唯一的已安装领域，不能卸载；请先安装/导入另一个领域。</p>
+                          <div className="domains-actions">
+                            <button type="button" className="btn secondary" onClick={onOpenInstall}>安装领域包</button>
+                            <button type="button" className="btn secondary" onClick={onOpenImport}>导入本体</button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="domain-uninstall">
+                      <p className="domain-muted domain-uninstall-hint">输入完整包名后可卸载</p>
+                      <label className="field">
+                        <span>卸载确认：输入包名 <code>{detail.name}</code></span>
+                        <input
+                          type="text"
+                          value={confirmName}
+                          onChange={(e) => {
+                            setConfirmName(e.target.value);
+                            setUninstallPending(false);
+                          }}
+                          placeholder={detail.name}
+                          aria-label="卸载确认包名"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        disabled={confirmName !== detail.name || busy !== ''}
+                        onClick={() => setUninstallPending(true)}
+                      >
+                        {confirmName === detail.name ? '卸载（会先备份）' : '输入包名后可卸载'}
+                      </button>
+                      {uninstallPending && confirmName === detail.name && (
+                        <div className="domain-uninstall-confirm" role="alertdialog" aria-label="卸载确认摘要">
+                          <b>确认卸载领域包？</b>
+                          <ul>
+                            <li>包名：<code>{detail.name}</code></li>
+                            <li>版本：{detail.identity.version || detail.installed_version || detail.current_release || '未声明版本'}</li>
+                            <li>备份位置：卸载前自动整体备份到 backups/（备份 id 写入安装记录）</li>
+                            <li>资料会保留（materials_kept）</li>
+                            <li>影响所有使用者；失败时旧领域继续服务</li>
+                          </ul>
+                          <div className="domains-actions">
+                            <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void doUninstallNonCurrent()}>
+                              {busy === '卸载' ? '卸载中…' : '确认卸载'}
+                            </button>
+                            <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => setUninstallPending(false)}>
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <p className="domain-warning-inline">全局动作，会影响所有使用者；失败时旧领域继续服务。</p>
                 </section>
               </div>
@@ -1024,7 +1176,10 @@ function InstalledRow({ item, onOpen }: { item: InstalledDomainDetail; onOpen: (
     >
       <td>
         <div className="domain-name-cell">
-          <b>{item.display_name || item.name}</b>
+          <b>
+            {item.display_name || item.name}
+            {item.sample && <span className="badge home-sample-badge">示例</span>}
+          </b>
           <code>{item.name}</code>
         </div>
       </td>
@@ -1245,11 +1400,13 @@ function CreateProjectModal({
 
 function ProjectsTab({
   initialProjectId,
+  initialNewProject,
   onOpenInstall,
   onOpenImport,
   onWorkspaceChanged,
 }: {
   initialProjectId?: string;
+  initialNewProject?: boolean;
   onOpenInstall: () => void;
   onOpenImport?: () => void;
   onWorkspaceChanged?: () => void | Promise<void>;
@@ -1258,7 +1415,7 @@ function ProjectsTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<string>(initialProjectId || '');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(Boolean(initialNewProject));
   const [createDefaults, setCreateDefaults] = useState({ name: '', packageName: '', goal: '' });
 
   const refresh = useCallback(async () => {
@@ -1331,11 +1488,11 @@ function ProjectsTab({
           <p className="domain-muted">Web 不做 IDE：这里给外部智能体项目上下文、任务包与项目级 AGENT_TOKEN，人工审核后进入安装闭环。</p>
         </div>
         <div className="domains-actions">
-          <button type="button" className="btn secondary" onClick={() => openCreate({ name: '', packageName: '', goal: '' })}>
+          <button type="button" className="btn primary" onClick={() => openCreate({ name: '', packageName: '', goal: '' })}>
             新建项目
           </button>
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
-          <button type="button" className="btn primary" onClick={onOpenInstall}>安装已有包</button>
+          <button type="button" className="btn secondary" onClick={onOpenInstall}>安装已有包</button>
         </div>
       </div>
 
@@ -1353,7 +1510,7 @@ function ProjectsTab({
           <p className="domain-muted">从下面四个入口开始。开始前先想清楚这个领域包要回答什么业务问题；有业务资料就准备好（创建时可上传，或从已有领域引用）。也可以先看「开发规范」，了解最终要交什么。</p>
           <div className="domains-empty-actions">
             <button type="button" className="btn" onClick={() => openCreate({ name: '交给开发智能体', packageName: '', goal: '由外部开发智能体完成领域包，请填写项目目标并生成任务包' })}>交给开发智能体</button>
-            <button type="button" className="btn" onClick={() => openCreate({ name: '模板新建领域包', packageName: '', goal: '基于 _minimal 模板从零创建领域包' })}>从模板新建</button>
+            <button type="button" className="btn" onClick={() => openCreate({ name: '从领域包模板新建', packageName: '', goal: '基于 _minimal 模板从零创建领域包' })}>从领域包模板新建</button>
             <button type="button" className="btn" onClick={onOpenInstall}>安装已有包</button>
             <button type="button" className="btn" onClick={() => (onOpenImport ? onOpenImport() : navigate('/domains/imported'))}>导入 OWL</button>
           </div>
@@ -1372,7 +1529,8 @@ function ProjectsTab({
                 包名 {project.package_name || '—'} · 来源 {sourceKindLabel(project.source_kind)}
               </p>
               <dl className="domain-kv domain-kv--compact">
-                <dt>开发智能体</dt><dd>{project.dev_agent || '—'}</dd>
+                <dt>下一步</dt><dd>下一步：{projectNextAction(project)}</dd>
+                <dt>开发智能体</dt><dd>{project.dev_agent || '尚未分配开发智能体'}</dd>
                 <dt>最近活动</dt><dd>{formatDate(project.last_activity || project.updated_at)}</dd>
                 <dt>待人工处理</dt><dd>{project.pending_human ? '是' : '否'}</dd>
                 <dt>已装版本</dt><dd>{project.installed_version || '—'}</dd>
@@ -2105,25 +2263,33 @@ function ProjectDrawer({
     return tb - ta || sb - sa;
   });
   const visibleArtifacts = artifactListExpanded ? sortedArtifacts : sortedArtifacts.slice(0, 5);
+  const hasArtifact = Boolean(currentSeq);
   const completedStages: Record<ProjectStageKey, boolean> = {
     materials: projectMaterials.length > 0,
     goal: briefGoal !== '',
     handoff: Boolean(taskPacket),
-    develop: Boolean(taskPacket) && Boolean(currentSeq),
+    // #740：只要已有产物，开发阶段就是已完成（不能因没有交接任务包误判为未开发）。
+    develop: hasArtifact,
     accept: Boolean(currentSeq && detail?.approved_artifact_seq === currentSeq),
     release: Boolean(detail?.activated_version),
     record: false,
   };
+  const handoffSkipped = !taskPacket && hasArtifact;
   const defaultStage = detail ? defaultProjectStage(detail) : 'materials';
   const activeStage: ProjectStageKey = stage || defaultStage;
   const stageStates = PROJECT_STAGES.reduce((acc, item) => {
     if (item.key === 'record') acc[item.key] = 'na';
     else if (completedStages[item.key]) acc[item.key] = 'done';
+    else if (item.key === 'handoff' && handoffSkipped) acc[item.key] = 'skipped';
     else acc[item.key] = item.key === defaultStage ? 'doing' : 'todo';
     return acc;
-  }, {} as Record<ProjectStageKey, 'done' | 'doing' | 'todo' | 'na'>);
+  }, {} as Record<ProjectStageKey, 'done' | 'doing' | 'todo' | 'na' | 'skipped'>);
   const stageLead = STAGE_LEADS[activeStage][completedStages[activeStage] ? 'done' : 'todo'];
   const taskPacketAt = (detail?.timeline || []).find((item) => item.action === 'project.planned')?.ts;
+  const statusNow = String(detail?.status || '');
+  const isActiveProject = statusNow === 'active';
+  const canGeneratePacket = ['draft', 'brief_ready', 'planned'].includes(statusNow)
+    || (['needs_fix', 'rejected'].includes(statusNow) && hasReviewFeedback);
 
   const generateTaskPacket = async (label = '生成任务包') => {
     if (!goal.trim()) {
@@ -2137,6 +2303,7 @@ function ProjectDrawer({
       const updated = await api.planDomainProject(projectId, {
         dev_agent: devAgent.trim(),
         package_name: packageName.trim() || undefined,
+        reason: label,
       });
       const filledCount = BRIEF_BACKFILL_KEYS.filter((key) => {
         const value = {
@@ -2151,11 +2318,55 @@ function ProjectDrawer({
       await refresh();
       await onChanged?.();
     } catch (e) {
-      setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+      if (e instanceof ApiError && e.code === 'TASK_PACKET_STATE_CONFLICT') {
+        setError(`当前状态不能重生成任务包：${e.message}`);
+        // 后端拒绝时不改项目状态；重新读取一次保证界面与磁盘一致。
+        void refresh();
+      } else {
+        setError(`${label}失败：${e instanceof Error ? e.message : String(e)}`);
+      }
     } finally {
       setBusy('');
     }
   };
+
+  // #740：顶部固定「下一步」卡——只给一个 primary 动作 + 一句为什么现在做这个。
+  const nextStep = (() => {
+    if (!detail) return null;
+    if (isActiveProject) {
+      return {
+        summary: '已激活 / 无待办',
+        reason: '已激活版本正在运行；需要更新、回滚或查看版本历史时到「发布」。',
+        label: '',
+        stage: null as ProjectStageKey | null,
+      };
+    }
+    if (statusNow === 'archived' || detail.archived) {
+      return { summary: '项目已归档', reason: '归档项目只读留档，不再有下一步动作。', label: '', stage: null };
+    }
+    if (['submitted', 'validating', 'needs_fix', 'ready_for_review', 'rejected'].includes(statusNow) || (hasArtifact && !approved)) {
+      return { summary: '', reason: '产物已提交，下一步查看自动校验并做人工决定。', label: '去验收', stage: 'accept' as ProjectStageKey };
+    }
+    if (approved && !releases.length) {
+      return { summary: '', reason: '当前产物已批准，下一步生成发布版本。', label: '去发布', stage: 'release' as ProjectStageKey };
+    }
+    if (statusNow === 'approved' || (completedStages.accept && !completedStages.release)) {
+      return { summary: '', reason: '当前产物已批准，下一步生成发布版本并激活。', label: '去发布', stage: 'release' as ProjectStageKey };
+    }
+    if (!completedStages.goal) {
+      return { summary: '', reason: '先确认这个领域包要解决什么问题，再进入交接。', label: '去填目标', stage: 'goal' as ProjectStageKey };
+    }
+    if (!taskPacket) {
+      return { summary: '', reason: '目标已填写；到「交接」生成任务包并复制给开发智能体。', label: '去交接', stage: 'handoff' as ProjectStageKey };
+    }
+    if (hasReviewFeedback) {
+      return { summary: '', reason: '上一轮有退回/拒绝反馈，下一步回灌到任务包再交给智能体。', label: '去交接', stage: 'handoff' as ProjectStageKey };
+    }
+    if (taskPacket && !hasArtifact) {
+      return { summary: '', reason: '任务包已生成，下一步复制给开发智能体并等待产物交回。', label: '去交接', stage: 'handoff' as ProjectStageKey };
+    }
+    return { summary: '', reason: '继续推进当前阶段。', label: labelForStage(activeStage), stage: activeStage };
+  })();
 
   const submitReview = async (decision: 'approve' | 'return' | 'reject') => {
     if (!currentSeq || busy !== '') return;
@@ -2391,13 +2602,42 @@ function ProjectDrawer({
             </div>
           </details>
         )}
+        {detail && nextStep && (
+          <section className="domain-next-step panel" aria-label="下一步">
+            {nextStep.summary ? (
+              <>
+                <div className="domain-next-step-body">
+                  <b>{nextStep.summary}</b>
+                  <span className="domain-muted">{nextStep.reason}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="domain-next-step-body">
+                  <b>下一步</b>
+                  <span className="domain-muted">{nextStep.reason}</span>
+                </div>
+                {nextStep.stage ? (
+                  <button type="button" className="btn primary" onClick={() => chooseStage(nextStep.stage!)}>
+                    {nextStep.label}
+                  </button>
+                ) : (
+                  <span className="domain-next-step-current">当前阶段</span>
+                )}
+              </>
+            )}
+          </section>
+        )}
         {detail && (
           <div className="domain-project-layout">
             <nav className="domain-stage-nav" role="tablist" aria-label="项目阶段" aria-orientation="vertical">
               <div className="domain-stage-nav-label">项目阶段</div>
               {PROJECT_STAGES.map((item, index) => {
                 const state = stageStates[item.key];
-                const stateText = state === 'done' ? '已完成' : state === 'doing' ? '进行中' : state === 'na' ? '—' : '未开始';
+                const stateText = state === 'done' ? '已完成'
+                  : state === 'doing' ? '进行中'
+                    : state === 'skipped' ? '已跳过（直接提交）'
+                      : state === 'na' ? '—' : '未开始';
                 return (
                   <button
                     key={item.key}
@@ -2408,7 +2648,11 @@ function ProjectDrawer({
                     aria-controls={activeStage === item.key ? `project-stage-panel-${item.key}` : undefined}
                     tabIndex={activeStage === item.key ? 0 : -1}
                     className={`domain-stage-tab${activeStage === item.key ? ' is-active' : ''}`}
-                    title={item.key === 'develop' && currentSeq && !taskPacket ? '这份产物是直接提交的，没有经过交接任务包' : undefined}
+                    title={item.key === 'develop' && currentSeq && !taskPacket
+                      ? '这份产物是直接提交的，没有经过交接任务包'
+                      : item.key === 'handoff' && handoffSkipped
+                        ? '这份产物是直接提交的，已跳过交接任务包'
+                        : undefined}
                     onClick={() => chooseStage(item.key)}
                     onKeyDown={(event) => handleStageKeyDown(event, index)}
                   >
@@ -2792,15 +3036,14 @@ function ProjectDrawer({
                       )}
                       <button
                         type="button"
-                        className="btn secondary"
-                        onClick={() => void generateTaskPacket()}
-                        disabled={busy !== ''}
+                        className="btn link"
+                        onClick={() => chooseStage('handoff')}
                       >
-                        生成任务包
+                        到交接生成任务包 →
                       </button>
                     </div>
                     <p className="domain-muted domain-task-packet-explain">
-                      把当前项目目标、7 项说明、资料清单和开发契约打包给智能体；只生成材料，不改代码、不安装、不发布；可重复生成，覆盖上一份任务包，不影响已提交产物与已批准结论。
+                      确认项目目标后，到「交接」阶段生成任务包（唯一入口）。
                     </p>
                   </section>
 
@@ -2987,11 +3230,25 @@ function ProjectDrawer({
                         <div className="domains-actions">
                           <button
                             type="button"
-                            className="btn primary"
+                            className={`btn${hasReviewFeedback ? ' secondary' : ' primary'}`}
                             onClick={() => onCopy(taskMarkdown || JSON.stringify(taskPacket, null, 2), '任务包 Markdown')}
                           >
-                            复制任务包 Markdown（推荐）
+                            复制任务包
                           </button>
+                          {canGeneratePacket && !hasReviewFeedback && (
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy !== ''}
+                              onClick={() => {
+                                if (window.confirm('旧任务包会被覆盖，可在时间线查看历史。确认重新生成？')) {
+                                  void generateTaskPacket('重新生成任务包');
+                                }
+                              }}
+                            >
+                              重新生成
+                            </button>
+                          )}
                         </div>
                         <details className="domain-copy-other-fold">
                           <summary>其他复制方式</summary>
@@ -3020,24 +3277,53 @@ function ProjectDrawer({
                         </details>
                       </>
                     ) : (
-                      <p className="domain-empty-inline">尚未生成任务包：填写项目目标后点「生成任务包」。</p>
+                      <p className="domain-empty-inline">
+                        {isActiveProject
+                          ? '已激活，无待办。'
+                          : canGeneratePacket
+                            ? '尚未生成任务包：填写项目目标后点下方「生成任务包」。'
+                            : '当前状态不能重生成任务包；如需下一轮请创建新项目或先退回。'}
+                      </p>
                     )}
-                    {(!taskPacket || hasReviewFeedback) && (
+                    {canGeneratePacket && (
                       <>
                         <div className="domains-actions">
-                          <button
-                            type="button"
-                            className={`btn${taskPacket ? ' secondary' : ' primary'}`}
-                            disabled={busy !== ''}
-                            onClick={() => void generateTaskPacket(hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包')}
-                          >
-                            {hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包'}
-                          </button>
+                          {!taskPacket && (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              disabled={busy !== ''}
+                              onClick={() => void generateTaskPacket(
+                                hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包',
+                              )}
+                            >
+                              {hasReviewFeedback ? '按上一轮反馈重新生成任务包' : '生成任务包'}
+                            </button>
+                          )}
+                          {taskPacket && hasReviewFeedback && (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              disabled={busy !== ''}
+                              onClick={() => void generateTaskPacket('按上一轮反馈重新生成任务包')}
+                            >
+                              按上一轮反馈重新生成任务包
+                            </button>
+                          )}
                         </div>
-                        <p className="domain-muted domain-task-packet-explain">
-                          把当前项目目标、7 项说明、资料清单和开发契约打包给智能体；只生成材料，不改代码、不安装、不发布；可重复生成，覆盖上一份任务包，不影响已提交产物与已批准结论。
-                        </p>
                       </>
+                    )}
+                    {!canGeneratePacket && !isActiveProject && (
+                      <p className="domain-muted">当前状态不能重生成任务包；如需下一轮请创建新项目或先退回。</p>
+                    )}
+                    {isActiveProject && (
+                      <p className="domain-muted" role="status">已激活，无待办。</p>
+                    )}
+                    {canGeneratePacket && (
+                      <p className="domain-muted domain-task-packet-explain">
+                        会重新打包目标、7 项说明、资料与契约；不改变已提交产物和已批准结论。
+                        {taskPacket ? ' 旧任务包会被覆盖，可在时间线查看历史。' : ''}
+                      </p>
                     )}
                   </section>
                 </>
@@ -3422,6 +3708,14 @@ function ProjectDrawer({
 
               {activeStage === 'release' && (
                 <>
+                  {isActiveProject && (
+                    <div className="domain-active-summary panel" role="status">
+                      <b>已激活，无待办</b>
+                      <span className="domain-muted">
+                        当前版本 {detail.activated_version || '—'} 正在运行；需要更新、回滚、弃用或对比版本时在下方版本历史操作。
+                      </span>
+                    </div>
+                  )}
                   <section className="domain-detail-section domain-release-precheck">
                     <div className="domain-card-head">
                       <h4>发布前检查</h4>
@@ -3494,47 +3788,51 @@ function ProjectDrawer({
                       <h4>发布版本与版本生命周期</h4>
                       <span className="domain-audience domain-audience--result">你来处理结果</span>
                     </div>
-                    <p className="domain-muted domain-generate-explain">
-                      把当前已验收通过的产物冻结为一个发布版本。填版本号（如 1.0.0）后生成；之后在「已安装」里安装并激活，才会替换当前运行的领域包。
-                    </p>
-                    <div className="domains-actions">
-                      <label className="field">
-                        <span>release 版本号</span>
-                        <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
-                        <span className="field-hint">同项目内版本号不可重复</span>
-                      </label>
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={!approved || !version.trim() || busy !== ''}
-                        title={!approved ? '需先 approve 当前 artifact' : !version.trim() ? '请先填写版本号' : undefined}
-                        onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
-                      >
-                        生成 release
-                      </button>
-                    </div>
-                    <p className={`domain-generate-state ${approved ? 'is-ok' : 'is-bad'}`} role="status">
-                      {approved ? '当前产物已通过审核，可生成版本' : '需先在「验收」阶段通过当前产物'}
-                    </p>
-                    {approved && !version.trim() && (
-                      <p className="domain-generate-reason domain-muted" role="status">版本号为空：请先填写版本号再生成 release。</p>
-                    )}
-                    {canAdmin && (
+                    {!isActiveProject && (
                       <>
                         <p className="domain-muted domain-generate-explain">
-                          把项目当前源码导出为一份新产物（内容来源标记为训练固化导出），用于把训练成果固化留档。生成的产物仍需人工审核通过才能发布。
+                          把当前已验收通过的产物冻结为一个发布版本。填版本号（如 1.0.0）后生成；之后在「已安装」里安装并激活，才会替换当前运行的领域包。
                         </p>
                         <div className="domains-actions">
+                          <label className="field">
+                            <span>release 版本号</span>
+                            <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
+                            <span className="field-hint">同项目内版本号不可重复</span>
+                          </label>
                           <button
                             type="button"
-                            className="btn secondary"
-                            disabled={busy !== ''}
-                            onClick={() => void runTrainingExport()}
+                            className="btn primary"
+                            disabled={!approved || !version.trim() || busy !== ''}
+                            title={!approved ? '需先 approve 当前 artifact' : !version.trim() ? '请先填写版本号' : undefined}
+                            onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
                           >
-                            生成训练固化产物
+                            生成 release
                           </button>
-                          <span className="domain-muted">仅管理员可见</span>
                         </div>
+                        <p className={`domain-generate-state ${approved ? 'is-ok' : 'is-bad'}`} role="status">
+                          {approved ? '当前产物已通过审核，可生成版本' : '需先在「验收」阶段通过当前产物'}
+                        </p>
+                        {approved && !version.trim() && (
+                          <p className="domain-generate-reason domain-muted" role="status">版本号为空：请先填写版本号再生成 release。</p>
+                        )}
+                        {canAdmin && (
+                          <>
+                            <p className="domain-muted domain-generate-explain">
+                              把项目当前源码导出为一份新产物（内容来源标记为训练固化导出），用于把训练成果固化留档。生成的产物仍需人工审核通过才能发布。
+                            </p>
+                            <div className="domains-actions">
+                              <button
+                                type="button"
+                                className="btn secondary"
+                                disabled={busy !== ''}
+                                onClick={() => void runTrainingExport()}
+                              >
+                                生成训练固化产物
+                              </button>
+                              <span className="domain-muted">仅管理员可见</span>
+                            </div>
+                          </>
+                        )}
                       </>
                     )}
                     {releases.length === 0 ? (
@@ -4127,6 +4425,24 @@ function TeamDrawer({
 
 // ============================================================ 导入本体
 
+const WORKSPACE_CATEGORY_LABELS: Record<string, string> = {
+  example: '示例',
+  test: '测试',
+  business: '业务',
+};
+
+function workspaceCategoryLabel(ws: OntologyWorkspaceSummary): string {
+  return WORKSPACE_CATEGORY_LABELS[ws.source_category || 'business'] || ws.source_category || '业务';
+}
+
+function workspaceHash(ws: OntologyWorkspaceSummary): string {
+  return String(ws.content_hash || ws.current_content_hash || ws.id);
+}
+
+function workspaceTime(ws: OntologyWorkspaceSummary): string {
+  return String(ws.imported_at || ws.updated_at || '');
+}
+
 function ImportedTab({
   onOpenImport,
   onWorkspaceChanged,
@@ -4140,6 +4456,11 @@ function ImportedTab({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [showAllGroups, setShowAllGroups] = useState(false);
+  const [showTestResidues, setShowTestResidues] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   // #686：导入 OWL 创建项目时允许同时选择资料快照（可选）
   const [importTarget, setImportTarget] = useState<OntologyWorkspaceSummary | null>(null);
   // #723：行级删除目标工作区（确认弹窗复用 ClearImportedModal）
@@ -4200,17 +4521,157 @@ function ImportedTab({
     }
   };
 
+  const groups = useMemo(() => {
+    const map = new Map<string, OntologyWorkspaceSummary[]>();
+    for (const ws of workspaces) {
+      const key = `${ws.display_name}::${workspaceHash(ws)}`;
+      const list = map.get(key) || [];
+      list.push(ws);
+      map.set(key, list);
+    }
+    return Array.from(map.entries()).map(([key, items]) => {
+      const sorted = [...items].sort((a, b) => workspaceTime(b).localeCompare(workspaceTime(a)));
+      return {
+        key,
+        primary: sorted[0],
+        duplicates: sorted.slice(1),
+        category: sorted[0].source_category || 'business',
+      };
+    }).sort((a, b) => workspaceTime(b.primary).localeCompare(workspaceTime(a.primary)));
+  }, [workspaces]);
+
+  const searchedGroups = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return groups.filter((group) => {
+      const ws = group.primary;
+      const haystack = `${ws.display_name} ${ws.original_filename || ''} ${ws.package_name || ''} ${ws.id}`.toLowerCase();
+      if (needle && !haystack.includes(needle)) return false;
+      if (categoryFilter && group.category !== categoryFilter) return false;
+      return true;
+    });
+  }, [groups, search, categoryFilter]);
+
+  const testResidueCount = searchedGroups.filter((group) => group.category === 'test').length;
+  const filteredGroups = useMemo(() => {
+    if (categoryFilter === 'test') return searchedGroups;
+    if (categoryFilter) return searchedGroups;
+    if (showTestResidues) return searchedGroups;
+    return searchedGroups.filter((group) => group.category !== 'test');
+  }, [searchedGroups, categoryFilter, showTestResidues]);
+  const visibleGroups = showAllGroups ? filteredGroups : filteredGroups.slice(0, 5);
+
+  const renderRow = (ws: OntologyWorkspaceSummary, duplicateOf?: OntologyWorkspaceSummary) => (
+    <tr key={ws.id} data-workspace-id={ws.id}>
+      <td>
+        <div className="domain-name-cell">
+          <b>
+            {ws.display_name}
+            <span className={`badge domain-source-tag is-${ws.source_category || 'business'}`}>
+              {workspaceCategoryLabel(ws)}
+            </span>
+            {duplicateOf && <span className="badge">副本</span>}
+          </b>
+          <code>{ws.original_filename || ws.id}</code>
+          {duplicateOf && (
+            <span className="domain-muted domain-duplicate-note">同名同内容副本 · 主记录 {duplicateOf.id}</span>
+          )}
+        </div>
+      </td>
+      <td>
+        <span className="badge">只读副本</span>
+        {ws.source_deleted && <span className="badge domain-badge-fix" title="仅删源文件后工作区仍保留；重新导入同一份本体可恢复">源已删</span>}
+      </td>
+      <td>{formatDate(ws.imported_at)}</td>
+      <td>{currentId === ws.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
+      <td>{ws.cq_cases} 题 / {ws.runs} 次</td>
+      <td className="domain-cell-actions">
+        <div className="domains-actions domains-actions--compact">
+          <button
+            type="button"
+            className="btn link"
+            disabled={busy !== '' || currentId === ws.id || Boolean(ws.source_deleted)}
+            title={ws.source_deleted ? '源文件已删除，重新导入同一份本体可恢复后再切换' : undefined}
+            onClick={() => void run('切换导入本体', () => api.activateWorkspace(ws.id))}
+          >
+            查看 / 切换
+          </button>
+          <details className="domain-row-more">
+            <summary>更多</summary>
+            <div className="domain-row-more-menu">
+              {!ws.source_deleted && <a className="btn link" href={api.workspaceSourceUrl(ws.id)} download>导出源文件</a>}
+              <button
+                type="button"
+                className="btn link"
+                disabled={busy !== ''}
+                onClick={() => {
+                  setImportTarget(ws);
+                  setImportFiles([]);
+                  setImportError('');
+                }}
+              >
+                以此为起点创建领域包项目
+              </button>
+              <button
+                type="button"
+                className="btn link domain-danger-link"
+                disabled={busy !== ''}
+                onClick={() => setDeleteTarget({ ...ws, current: currentId === ws.id })}
+              >
+                删除
+              </button>
+            </div>
+          </details>
+        </div>
+      </td>
+    </tr>
+  );
+
   return (
     <div className="domains-tab domains-imported">
       <div className="domains-tab-toolbar">
         <div>
           <b>导入本体（只读副本，独立分组）</b>
-          <p className="domain-muted">导入的 OWL 不混入「已安装领域包」；可查看 / 切换、导出源文件，或以此为起点创建领域包项目（CQ 迁移属 P1）。</p>
+          <p className="domain-muted">导入的 OWL 不混入「已安装领域包」；默认按最近导入排序，同名同内容只显示最新一条；可展开全部、搜索与筛选来源。</p>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
           {onOpenImport && <button type="button" className="btn primary" onClick={onOpenImport}>导入 OWL</button>}
         </div>
+      </div>
+      <div className="domains-filters domains-imported-filters">
+        <label className="field domains-search">
+          <span className="sr-only">搜索导入本体</span>
+          <input
+            type="search"
+            placeholder="搜索名称 / 文件名"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setShowAllGroups(false); }}
+            aria-label="搜索导入本体"
+          />
+        </label>
+        <label className="field">
+          <span>来源</span>
+          <select
+            value={categoryFilter}
+            onChange={(e) => { setCategoryFilter(e.target.value); setShowAllGroups(false); }}
+            aria-label="来源筛选"
+          >
+            <option value="">全部来源</option>
+            <option value="example">示例</option>
+            <option value="test">测试</option>
+            <option value="business">业务</option>
+          </select>
+        </label>
+        {testResidueCount > 0 && !categoryFilter && (
+          <button
+            type="button"
+            className="btn link"
+            aria-expanded={showTestResidues}
+            onClick={() => setShowTestResidues((value) => !value)}
+          >
+            {showTestResidues ? '收起测试残留' : `测试残留 ${testResidueCount} 条（默认折叠）`}
+          </button>
+        )}
       </div>
       {message && <div className="domains-banner" role="status">{message}</div>}
       {error && <div className="domains-state domains-state--error" role="alert">读取导入本体失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
@@ -4218,74 +4679,120 @@ function ImportedTab({
       {!loading && !error && workspaces.length === 0 && (
         <div className="domains-state domains-empty">还没有导入本体。可从页头「导入」上传 OWL，或点右上角「导入 OWL」。</div>
       )}
-      {workspaces.length > 0 && (
-        <div className="domains-table-wrap">
-          <table className="domains-table">
-            <thead>
-              <tr>
-                <th>名称 / 原始文件名</th>
-                <th>只读标识</th>
-                <th>导入时间</th>
-                <th>当前</th>
-                <th>CQ 题数 / 跑分次数</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {workspaces.map((ws) => (
-                <tr key={ws.id}>
-                  <td>
-                    <div className="domain-name-cell">
-                      <b>{ws.display_name}</b>
-                      <code>{ws.original_filename || ws.id}</code>
-                    </div>
-                  </td>
-                  <td>
-                    <span className="badge">只读副本</span>
-                    {ws.source_deleted && <span className="badge domain-badge-fix" title="仅删源文件后工作区仍保留；重新导入同一份本体可恢复">源已删</span>}
-                  </td>
-                  <td>{formatDate(ws.imported_at)}</td>
-                  <td>{currentId === ws.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
-                  <td>{ws.cq_cases} 题 / {ws.runs} 次</td>
-                  <td className="domain-cell-actions">
-                    <div className="domains-actions domains-actions--compact">
-                      <button
-                        type="button"
-                        className="btn link"
-                        disabled={busy !== '' || currentId === ws.id || Boolean(ws.source_deleted)}
-                        title={ws.source_deleted ? '源文件已删除，重新导入同一份本体可恢复后再切换' : undefined}
-                        onClick={() => void run('切换导入本体', () => api.activateWorkspace(ws.id))}
-                      >
-                        查看 / 切换
-                      </button>
-                      {!ws.source_deleted && <a className="btn link" href={api.workspaceSourceUrl(ws.id)} download>导出源文件</a>}
-                      <button
-                        type="button"
-                        className="btn link"
-                        disabled={busy !== ''}
-                        onClick={() => {
-                          setImportTarget(ws);
-                          setImportFiles([]);
-                          setImportError('');
-                        }}
-                      >
-                        以此为起点创建领域包项目
-                      </button>
-                      <button
-                        type="button"
-                        className="btn link domain-danger-link"
-                        disabled={busy !== ''}
-                        onClick={() => setDeleteTarget({ ...ws, current: currentId === ws.id })}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </td>
+      {workspaces.length > 0 && filteredGroups.length === 0 && (
+        <div className="domains-state domains-empty">没有符合筛选条件的导入本体。</div>
+      )}
+      {workspaces.length > 0 && filteredGroups.length > 0 && (
+        <>
+          <div className="domains-table-wrap">
+            <table className="domains-table">
+              <thead>
+                <tr>
+                  <th>名称 / 原始文件名</th>
+                  <th>只读标识</th>
+                  <th>导入时间</th>
+                  <th>当前</th>
+                  <th>CQ 题数 / 跑分次数</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {visibleGroups.map((group) => {
+                  const expanded = Boolean(expandedGroups[group.key]);
+                  return (
+                    <Fragment key={group.key}>
+                      <tr key={group.primary.id} data-workspace-id={group.primary.id} data-primary="true">
+                        <td>
+                          <div className="domain-name-cell">
+                            <b>
+                              {group.primary.display_name}
+                              <span className={`badge domain-source-tag is-${group.category}`}>
+                                {WORKSPACE_CATEGORY_LABELS[group.category] || group.category}
+                              </span>
+                            </b>
+                            <code>{group.primary.original_filename || group.primary.id}</code>
+                            {group.duplicates.length > 0 && (
+                              <button
+                                type="button"
+                                className="btn link domain-duplicate-toggle"
+                                aria-expanded={expanded}
+                                onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.key]: !expanded }))}
+                              >
+                                {expanded ? '收起副本' : `另有 ${group.duplicates.length} 个副本`}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="badge">只读副本</span>
+                          {group.primary.source_deleted && <span className="badge domain-badge-fix" title="仅删源文件后工作区仍保留；重新导入同一份本体可恢复">源已删</span>}
+                        </td>
+                        <td>{formatDate(group.primary.imported_at)}</td>
+                        <td>{currentId === group.primary.id ? <span className="badge domain-badge-ok">当前</span> : '—'}</td>
+                        <td>{group.primary.cq_cases} 题 / {group.primary.runs} 次</td>
+                        <td className="domain-cell-actions">
+                          <div className="domains-actions domains-actions--compact">
+                            <button
+                              type="button"
+                              className="btn link"
+                              disabled={busy !== '' || currentId === group.primary.id || Boolean(group.primary.source_deleted)}
+                              title={group.primary.source_deleted ? '源文件已删除，重新导入同一份本体可恢复后再切换' : undefined}
+                              onClick={() => void run('切换导入本体', () => api.activateWorkspace(group.primary.id))}
+                            >
+                              查看 / 切换
+                            </button>
+                            <details className="domain-row-more">
+                              <summary>更多</summary>
+                              <div className="domain-row-more-menu">
+                                {!group.primary.source_deleted && (
+                                  <a className="btn link" href={api.workspaceSourceUrl(group.primary.id)} download>导出源文件</a>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  disabled={busy !== ''}
+                                  onClick={() => {
+                                    setImportTarget(group.primary);
+                                    setImportFiles([]);
+                                    setImportError('');
+                                  }}
+                                >
+                                  以此为起点创建领域包项目
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn link domain-danger-link"
+                                  disabled={busy !== ''}
+                                  onClick={() => setDeleteTarget({ ...group.primary, current: currentId === group.primary.id })}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </details>
+                          </div>
+                        </td>
+                      </tr>
+                      {expanded && group.duplicates.map((ws) => renderRow(ws, group.primary))}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {filteredGroups.length > 5 && (
+            <div className="domains-actions domains-imported-more">
+              <button
+                type="button"
+                className="btn link"
+                aria-expanded={showAllGroups}
+                onClick={() => setShowAllGroups((value) => !value)}
+              >
+                {showAllGroups ? '收起' : `展开全部（${filteredGroups.length} 条）`}
+              </button>
+              <span className="domain-muted">默认显示最近 5 条</span>
+            </div>
+          )}
+        </>
       )}
       {importTarget && (
         <div className="modal-backdrop" role="presentation">
@@ -4612,6 +5119,7 @@ export default function DomainsPage({
   domainName,
   projectId,
   initialDevSpecOpen,
+  initialNewProject,
   authNotice,
   onWorkspaceChanged,
   onOpenImport,
@@ -4624,9 +5132,9 @@ export default function DomainsPage({
   return (
     <>
       <PageHeader
-        title="领域"
+        title="领域包"
         domainName={domainName}
-        subtitle="领域包中心：已安装 / 开发中 / 导入本体 / 安装记录与审计"
+        subtitle="已安装 / 开发中 / 导入本体 / 安装记录"
         actions={
           <div className="domains-header-actions">
             <button type="button" className="btn secondary" aria-label="开发规范" onClick={() => setSpecOpen(true)}>开发规范</button>
@@ -4637,7 +5145,7 @@ export default function DomainsPage({
       <ViewTabs
         className="domains-tabs"
         idPrefix="domains-view"
-        ariaLabel="领域包中心视图切换"
+        ariaLabel="领域包视图切换"
         active={activeTab}
         items={DOMAINS_TABS}
       />
@@ -4646,11 +5154,14 @@ export default function DomainsPage({
         {activeTab === 'domains-installed' && (
           <InstalledTab
             onWorkspaceChanged={onWorkspaceChanged}
+            onOpenInstall={() => setInstallOpen(true)}
+            onOpenImport={onOpenImport ?? (() => navigate('/domains/imported'))}
           />
         )}
         {activeTab === 'domains-projects' && (
           <ProjectsTab
             initialProjectId={projectId}
+            initialNewProject={initialNewProject}
             onOpenInstall={() => setInstallOpen(true)}
             onOpenImport={onOpenImport}
             onWorkspaceChanged={onWorkspaceChanged}

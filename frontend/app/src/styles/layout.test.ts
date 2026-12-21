@@ -275,3 +275,23 @@ describe('接入区与 MCP 项目通道样式守卫（#725）', () => {
     expect(indexCss).toMatch(/@media \(max-width:\s*900px\)[\s\S]*\.agents-overview\s*\{\s*grid-template-columns:\s*1fr/);
   });
 });
+
+describe('编辑页视口滚动守卫（#753）', () => {
+  const desktopBlock = [...indexCss.matchAll(
+    /@media \(min-width: 901px\) \{([\s\S]*?)\n\}/g,
+  )].map((match) => match[1]).find((block) => block.includes('.app--edit-viewport')) ?? '';
+
+  it('桌面编辑页锁定视口，面板占满剩余高度', () => {
+    expect(desktopBlock).toContain('.app.app--edit-viewport { height: 100vh; height: 100dvh; overflow: hidden; }');
+    expect(desktopBlock).toContain('.app--edit-viewport .app-main { min-height: 0; overflow: hidden; }');
+    expect(desktopBlock).toContain('.app--edit-viewport .ontology-edit-view { flex: 1 1 auto; min-height: 0; }');
+    expect(desktopBlock).toContain('.app--edit-viewport .ontology-edit-view > .async-section { flex: 1 1 auto; min-height: 0; }');
+    expect(desktopBlock).toContain('.app--edit-viewport .editor-panel { flex: 1 1 auto; min-height: 0; }');
+  });
+
+  it('中间工作区保留独立纵向滚动，窄屏仍放开整页滚动', () => {
+    expect(indexCss).toMatch(/\.ef-workspace \{[^}]*overflow-y: auto; overflow-x: hidden/);
+    const narrow = mediaBlocks(indexCss, 900);
+    expect(narrow).toMatch(/\.ef-workspace \{[^}]*overflow: visible; overscroll-behavior: auto;/);
+  });
+});

@@ -4344,6 +4344,18 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .app .app-main--scroll { overflow-y: auto; overscroll-behavior: contain; }
 .app-main--scroll > * { flex: 0 0 auto; }
 
+/* #753：编辑页在桌面端锁定视口，只有中间 .ef-workspace 纵向滚动。
+   编辑页不再走 .app-main--scroll，否则 > * { flex: 0 0 auto } 会把面板撑成内容高度，
+   .ef-workspace 的 overflow-y 没有可约束高度，最终退化为整页滚动。
+   窄屏仍保留整页滚动，避免三栏纵向堆叠时被锁死。 */
+@media (min-width: 901px) {
+  .app.app--edit-viewport { height: 100vh; height: 100dvh; overflow: hidden; }
+  .app--edit-viewport .app-main { min-height: 0; overflow: hidden; }
+  .app--edit-viewport .ontology-edit-view { flex: 1 1 auto; min-height: 0; }
+  .app--edit-viewport .ontology-edit-view > .async-section { flex: 1 1 auto; min-height: 0; }
+  .app--edit-viewport .editor-panel { flex: 1 1 auto; min-height: 0; }
+}
+
 /* ============================================================
    #637：五对象信息架构（概览 / 本体 / 资料 / CQ / 接入）
    ------------------------------------------------------------

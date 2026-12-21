@@ -510,7 +510,10 @@ export default function App() {
         )
         : '接入';
 
+  // #753：编辑页自己锁定视口，由中间 .ef-workspace 滚动；不能挂 app-main--scroll，
+  // 否则 > * { flex: 0 0 auto } 会把编辑面板撑成内容高度，内部滚动失效。
   const mainScroll = route.name !== 'ontology-graph'
+    && route.name !== 'ontology-edit'
     && !route.name.startsWith('cq-')
     && route.name !== 'materials'
     && route.name !== 'materials-extracts';
@@ -689,7 +692,7 @@ export default function App() {
   );
 
   return (
-    <div className="app">
+    <div className={`app${route.name === 'ontology-edit' ? ' app--edit-viewport' : ''}`}>
       <header className="app-header app-header-ia">
         {/* #637 页头三层：导航层 / 状态层 / 动作层 */}
         <div className="app-header-layer app-header-nav-layer">

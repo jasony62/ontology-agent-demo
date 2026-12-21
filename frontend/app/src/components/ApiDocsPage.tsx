@@ -11,7 +11,7 @@ import ApiDocsPanel from './ApiDocsPanel';
 export default function ApiDocsPage() {
   useEffect(() => {
     const previous = document.title;
-    document.title = 'OpenAPI 接口文档 · 本体图谱工作台';
+    document.title = 'OpenAPI 接口文档 · 本体工作台';
     return () => {
       document.title = previous;
     };

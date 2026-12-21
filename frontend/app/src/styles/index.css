@@ -3535,6 +3535,24 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .about-list dd code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
 .about-note { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
 .about-unknown { color: var(--muted); }
+/* #733：关于本系统 · 运行开关区（只报状态，不报值） */
+.about-section { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+.about-section h3 { margin: 0 0 8px; font-size: var(--fs-sm); color: var(--heading); }
+.about-flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.about-flag {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2);
+}
+.about-flag-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--heading); }
+.about-flag-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid currentColor; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+}
+.about-flag-badge.is-on { color: var(--ok); }
+.about-flag-badge.is-warn { color: var(--warning); }
+.about-flag-badge.is-unknown { color: var(--muted); }
+.about-flag-body { font-size: var(--fs-xs); color: var(--muted); line-height: 1.65; }
+.about-flag-body code { background: var(--panel); padding: 1px 4px; border-radius: 4px; }
 
 /* 概览首屏骨架：加载中不渲染 0，避免被读成「没有问题」 */
 .cq-overview-loading {
@@ -5470,6 +5488,35 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domain-empty-inline { color: var(--muted); font-size: var(--fs-sm); }
 .domain-source-form summary { cursor: pointer; color: var(--link); font-size: var(--fs-sm); }
 .domain-source-form .domains-actions { margin-top: var(--sp-2); }
+/* #731 D5：项目来源降级为一行 / 可折叠摘要 */
+.domain-source-summary-line {
+  margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); color: var(--heading); font-size: var(--fs-sm);
+}
+.domain-source-collapse {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel);
+  padding: 8px 10px; min-width: 0;
+}
+.domain-source-collapse > summary {
+  cursor: pointer; color: var(--heading); font-size: var(--fs-sm); line-height: 1.6; overflow-wrap: anywhere;
+}
+.domain-source-collapse[open] > summary { margin-bottom: var(--sp-2); }
+.domain-source-collapse > .domain-kv { margin-bottom: var(--sp-2); }
+/* #731 D6：团队模式可折叠块 + 说明 */
+.domain-team-collapse {
+  margin-top: var(--sp-2); padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--panel-2); min-width: 0;
+}
+.domain-team-collapse > summary { cursor: pointer; color: var(--heading); font-size: var(--fs-sm); line-height: 1.7; }
+.domain-team-collapse[open] > summary { margin-bottom: var(--sp-2); }
+/* #731 D4：两个生成按钮的说明与前置条件 */
+.domain-generate-explain { margin: 0 0 var(--sp-2); line-height: 1.65; }
+.domain-generate-explain + .domains-actions { margin-bottom: var(--sp-1); }
+.domain-generate-state { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--heading); }
+.domain-generate-state.is-ok { color: var(--ok); }
+.domain-generate-state.is-bad { color: var(--warning); }
+.domain-generate-reason { margin: 4px 0 0; font-size: var(--fs-xs); }
+.domain-delete-modal { width: min(560px, calc(100vw - 24px)); }
 .domain-diff-result {
   padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel-2); border: 1px solid var(--border);
   font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 4px;
@@ -5620,17 +5667,18 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* #706：项目详情六阶段布局（身份条 + 左侧阶段导航 + 右侧阶段内容） */
 .domain-project-layout { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
 .domain-stage-nav {
-  width: 160px; flex: 0 0 160px; display: flex; flex-direction: column; gap: 3px;
+  width: 180px; flex: 0 0 180px; display: flex; flex-direction: column; gap: 3px;
   padding: var(--sp-3) var(--sp-2); border-right: 1px solid var(--border);
   background: var(--panel-2); overflow-y: auto; min-width: 0;
 }
 .domain-stage-nav-label { padding: 0 10px var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
 .domain-stage-tab {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
-  padding: 9px 8px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%; min-width: 0;
+  padding: 8px; border: 1px solid transparent; border-radius: var(--radius-sm);
   background: transparent; color: var(--heading); font-family: inherit; font-size: var(--fs-sm2);
   text-align: left; cursor: pointer;
 }
+.domain-stage-tab-row { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; white-space: nowrap; }
 .domain-stage-tab:hover { background: var(--surface-hover); }
 .domain-stage-tab.is-active {
   background: var(--panel); border-color: var(--border-strong); color: var(--link);
@@ -5639,11 +5687,15 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domain-stage-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .domain-stage-idx { flex: none; width: 16px; color: var(--muted); font-size: var(--fs-xs); }
 .domain-stage-tab.is-active .domain-stage-idx { color: var(--link); }
-.domain-stage-name { white-space: nowrap; }
-.domain-stage-state { margin-left: auto; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+.domain-stage-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.domain-stage-state { margin-left: auto; flex: none; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
 .domain-stage-state.is-done { color: var(--ok); }
 .domain-stage-state.is-doing { color: var(--link); }
 .domain-stage-state.is-na { color: var(--muted); }
+.domain-stage-sub {
+  padding-left: 24px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.35;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .domain-stage-nav-note {
   margin: var(--sp-3) 8px 0; padding-top: var(--sp-3); border-top: 1px solid var(--border);
   color: var(--muted); font-size: var(--fs-xs); line-height: 1.6;
@@ -5682,10 +5734,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domain-backfill-details > summary { cursor: pointer; color: var(--link); font-size: var(--fs-sm2); }
 .domain-backfill-details[open] > summary { color: var(--heading); margin-bottom: var(--sp-2); }
 .domain-backfill-details { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
-.domain-stage-tab:has(.domain-stage-tip) { flex-wrap: wrap; row-gap: 2px; }
-.domain-stage-tip {
-  flex: 0 0 100%; padding-left: 24px; color: var(--warning); font-size: 10px; line-height: 1.3;
-}
+/* #731 D3：tab 改为两行结构，第一行序号 + 名称 + 状态，第二行仅在需要时显示补充说明 */
+.domain-stage-tab-row { line-height: 1.35; }
 .domain-echo-card .domain-echo-fact { color: var(--heading); font-size: var(--fs-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .domain-echo-card .domains-actions { margin-top: 4px; }
 .domain-accept-guide {
@@ -5805,6 +5855,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   }
   .domain-stage-nav-label, .domain-stage-nav-note { display: none; }
   .domain-stage-tab { width: auto; flex: 0 0 auto; }
+  .domain-stage-sub { display: none; }
   .domain-handoff-grid { grid-template-columns: minmax(0, 1fr); }
   .domain-stage-content { padding: var(--sp-3) var(--sp-3) var(--sp-6); }
 }

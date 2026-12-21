@@ -17,8 +17,8 @@ import {
 } from './routes';
 
 describe('五对象路由解析（#637）', () => {
-  it('一级导航固定为 概览 / 本体 / 资料 / CQ / 领域 / 接入，每个对象使用同一套 Tab 列表', () => {
-    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
+  it('一级导航固定为 概览 / 本体 / 资料 / CQ / 领域中心 / 接入，每个对象使用同一套 Tab 列表', () => {
+    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
     expect(PRIMARY_NAV.map((item) => item.href)).toEqual([
       '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
@@ -87,7 +87,7 @@ describe('五对象路由解析（#637）', () => {
     expect(oldContracts.name).toBe('domains-installed');
     expect(oldContracts.hash).toBe('#/domains/installed?devdocs=1');
     expect(oldContracts.params.get('devdocs')).toBe('1');
-    expect(oldContracts.breadcrumbs[0]).toMatchObject({ label: '领域', hash: '#/domains/installed' });
+    expect(oldContracts.breadcrumbs[0]).toMatchObject({ label: '领域中心', hash: '#/domains/installed' });
     expect(resolveLegacyRoute('#/domains/contracts')).toBe('#/domains/installed?devdocs=1');
     expect(parseRoute('#/domains/audit')).toMatchObject({ name: 'domains-audit', title: '安装记录 / 审计' });
 
@@ -155,12 +155,12 @@ describe('旧地址兼容层（至少保留两个发布版本）', () => {
 });
 
 describe('标题、领域展示名与 hash 构造', () => {
-  it('页面标题格式为「视图 · 领域 · 本体图谱工作台」', () => {
+  it('页面标题格式为「视图 · 领域 · 本体工作台」', () => {
     expect(routeTitle(parseRoute('#/overview'), '智能体任务领域'))
-      .toBe('概览 · 智能体任务领域 · 本体图谱工作台');
+      .toBe('概览 · 智能体任务领域 · 本体工作台');
     expect(routeTitle(parseRoute('#/ontology/quality'), '导入的本体'))
-      .toBe('质量 · 导入的本体 · 本体图谱工作台');
-    expect(routeTitle(parseRoute('#/unknown'), '')).toBe('未找到页面 · — · 本体图谱工作台');
+      .toBe('质量 · 导入的本体 · 本体工作台');
+    expect(routeTitle(parseRoute('#/unknown'), '')).toBe('未找到页面 · — · 本体工作台');
   });
 
   it('领域展示名优先 guide.display_name，其次 domains.display_name，再回退 current / —', () => {

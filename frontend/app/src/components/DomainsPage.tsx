@@ -366,6 +366,64 @@ function splitLines(value: string): string[] {
   return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
+// #731 D2：保存项目目标的脏检查。多行字段先按 splitLines 归一，避免行尾空白造成假差异。
+interface FormComparable {
+  name: string;
+  dev_agent: string;
+  package_name: string;
+  brief: {
+    goal: string;
+    scope: string[];
+    non_goals: string[];
+    cqs: string[];
+    terms: string[];
+    examples: string[];
+    rules_source: string;
+    acceptance: string[];
+  };
+}
+
+function buildFormComparable(values: {
+  name: string;
+  devAgent: string;
+  packageName: string;
+  goal: string;
+  scope: string;
+  nonGoals: string;
+  cqs: string;
+  terms: string;
+  examples: string;
+  rulesSource: string;
+  acceptance: string;
+}): FormComparable {
+  return {
+    name: values.name.trim(),
+    dev_agent: values.devAgent.trim(),
+    package_name: values.packageName.trim(),
+    brief: {
+      goal: values.goal.trim(),
+      scope: splitLines(values.scope),
+      non_goals: splitLines(values.nonGoals),
+      cqs: splitLines(values.cqs),
+      terms: splitLines(values.terms),
+      examples: splitLines(values.examples),
+      rules_source: values.rulesSource.trim(),
+      acceptance: splitLines(values.acceptance),
+    },
+  };
+}
+
+function countFormChanges(current: FormComparable, baseline: FormComparable): number {
+  let count = 0;
+  if (current.name !== baseline.name) count += 1;
+  if (current.dev_agent !== baseline.dev_agent) count += 1;
+  if (current.package_name !== baseline.package_name) count += 1;
+  for (const key of ['goal', 'scope', 'non_goals', 'cqs', 'terms', 'examples', 'rules_source', 'acceptance'] as const) {
+    if (JSON.stringify(current.brief[key]) !== JSON.stringify(baseline.brief[key])) count += 1;
+  }
+  return count;
+}
+
 function formatDate(value?: string | null): string {
   return value ? formatTime(value) : '—';
 }
@@ -1342,7 +1400,7 @@ function ProjectsTab({
           onDeleted={async (id) => {
             setSelectedId('');
             setProjects((items) => items.filter((item) => item.id !== id));
-            navigate('/domains/installed');
+            navigate('/domains/projects');
             await refresh();
             await onWorkspaceChanged?.();
           }}
@@ -1448,6 +1506,15 @@ function ProjectDrawer({
   const activateDialogRef = useDialogA11y(() => { if (busy === '') setActivateTarget(null); }, Boolean(activateTarget));
   const [team, setTeam] = useState<TeamView | null>(null);
   const [teamOpen, setTeamOpen] = useState(false);
+  // #731 D1：删除开发中项目的二次确认弹窗
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteName, setDeleteName] = useState('');
+  const deleteDialogRef = useDialogA11y(() => {
+    if (busy === '') {
+      setDeleteOpen(false);
+      setDeleteName('');
+    }
+  }, deleteOpen);
   // #695：项目页复用同一份「开发规范」
   const [specOpen, setSpecOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -1455,13 +1522,19 @@ function ProjectDrawer({
   const initialisedRef = useRef('');
   const formBaselineRef = useRef('');
   const formSnapshotRef = useRef('');
+  const [formBaseline, setFormBaseline] = useState<string>('');
   const detailRef = useRef<DomainProjectDetail | null>(null);
   detailRef.current = detail;
 
-  const formSnapshot = JSON.stringify({
+  const formComparable = buildFormComparable({
     name, devAgent, packageName, goal, scope, nonGoals, cqs, terms, examples, rulesSource, acceptance,
   });
+  const formSnapshot = JSON.stringify(formComparable);
   formSnapshotRef.current = formSnapshot;
+  const formDirty = formBaseline !== '' && formSnapshot !== formBaseline;
+  const formChangedCount = formDirty && formBaseline !== ''
+    ? countFormChanges(formComparable, JSON.parse(formBaseline) as FormComparable)
+    : 0;
 
   const applyDetailForm = (data: DomainProjectDetail) => {
     const nextName = data.name || '';
@@ -1492,7 +1565,8 @@ function ProjectDrawer({
     setExamples(next.examples);
     setRulesSource(next.rulesSource);
     setAcceptance(next.acceptance);
-    formBaselineRef.current = JSON.stringify(next);
+    formBaselineRef.current = JSON.stringify(buildFormComparable(next));
+    setFormBaseline(formBaselineRef.current);
     setSourceKind(data.source?.kind === 'git' ? 'git' : 'linked');
     setSourcePath(String(data.source?.path || ''));
     setSourceUrl(String(data.source?.url || ''));
@@ -1574,6 +1648,8 @@ function ProjectDrawer({
     // 切换项目时重新按状态计算默认落点；同一次打开内不因刷新回跳。
     stageInitializedRef.current = false;
     setStage('');
+    formBaselineRef.current = '';
+    setFormBaseline('');
   }, [projectId]);
 
   useEffect(() => {
@@ -1688,7 +1764,14 @@ function ProjectDrawer({
         },
       });
       setNotice(newPkg && newPkg !== oldPkg && !locked ? `已保存 · 包名 ${newPkg}` : '已保存');
+      const savedBaseline = JSON.stringify(buildFormComparable({
+        name: name.trim(), devAgent: devAgent.trim(), packageName: newPkg || '',
+        goal, scope, nonGoals, cqs, terms, examples, rulesSource, acceptance,
+      }));
       await refresh();
+      // 保存成功后刷新 detail；即使 detail 的 updated_at 未变，脏状态也随保存清空。
+      formBaselineRef.current = savedBaseline;
+      setFormBaseline(savedBaseline);
       await onChanged?.();
     } catch (e) {
       setError(`保存项目目标失败：${e instanceof Error ? e.message : String(e)}`);
@@ -1717,13 +1800,19 @@ function ProjectDrawer({
   };
 
   const deleteProject = async () => {
+    if (deleteName !== (detail?.name || '')) return;
     setBusy('删除项目');
     setNotice('');
     setError('');
     try {
       await api.deleteDomainProject(projectId);
+      setDeleteOpen(false);
+      setDeleteName('');
       await onDeleted?.(projectId);
     } catch (e) {
+      // 失败沿用抽屉内现有 error 区域，不叠加第二个弹窗；关掉确认框让错误可见。
+      setDeleteOpen(false);
+      setDeleteName('');
       setError(`删除项目失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy('');
@@ -1913,6 +2002,10 @@ function ProjectDrawer({
   const packageNameError = packageNameIssue(packageName);
   const packageLocked = releases.length > 0 || Boolean(detail?.installed_version) || Boolean(detail?.activated_version);
   const source: DomainSourceInfo | undefined = detail?.source;
+  const sourceExternal = source?.kind === 'linked' || source?.kind === 'git';
+  const sourceSyncStateText = source?.has_unsynced_changes
+    ? '有未同步改动（安装仍用旧快照）'
+    : source?.has_snapshot ? '快照可用' : '尚无快照';
   const taskPacket = detail?.task_packet as Record<string, unknown> | null | undefined;
   const taskMarkdown = String(taskPacket?.markdown || '');
   const projectMaterials = (detail?.materials?.materials || []) as ProjectMaterial[];
@@ -2319,12 +2412,12 @@ function ProjectDrawer({
                     onClick={() => chooseStage(item.key)}
                     onKeyDown={(event) => handleStageKeyDown(event, index)}
                   >
-                    <span className="domain-stage-idx">{item.index}</span>
-                    <span className="domain-stage-name">{item.label}</span>
-                    {item.key === 'develop' && currentSeq && !taskPacket ? (
-                      <span className="domain-stage-tip" title="这份产物是直接提交的，没有经过交接任务包">未经过交接</span>
-                    ) : null}
-                    <span className={`domain-stage-state is-${state}`}>{stateText}</span>
+                    <span className="domain-stage-tab-row">
+                      <span className="domain-stage-idx">{item.index}</span>
+                      <span className="domain-stage-name">{item.label}</span>
+                      <span className={`domain-stage-state is-${state}`}>{stateText}</span>
+                    </span>
+                    {/* #731 D3：「未经过交接」提示已从 tab 移除（开发阶段面板内有等价说明）；第二行仅在需要时承载补充说明。 */}
                   </button>
                 );
               })}
@@ -2682,7 +2775,21 @@ function ProjectDrawer({
                     </div>
 
                     <div className="domains-actions">
-                      <button type="button" className="btn primary" onClick={() => void saveBrief()} disabled={busy !== '' || Boolean(packageNameError)}>保存项目目标</button>
+                      <button
+                        type="button"
+                        className={`btn ${formDirty ? 'primary' : 'secondary'}`}
+                        onClick={() => void saveBrief()}
+                        disabled={busy !== '' || Boolean(packageNameError) || !formDirty}
+                        title={!formDirty ? '未做修改' : undefined}
+                      >
+                        保存项目目标
+                      </button>
+                      {!formDirty && (
+                        <span className="domain-muted" role="status">未做任何修改，保存按钮保持灰</span>
+                      )}
+                      {formDirty && formChangedCount > 0 && (
+                        <span className="domain-muted" role="status">已修改 {formChangedCount} 处</span>
+                      )}
                       <button
                         type="button"
                         className="btn secondary"
@@ -2700,27 +2807,48 @@ function ProjectDrawer({
                   <section className="domain-detail-section domain-team-card">
                     <div className="domain-team-card-head">
                       <div className="domain-card-head">
-                        <h4>团队模式</h4>
+                        <h4>{team?.can_manage_p1 ? '团队模式' : '团队模式（当前只读）'}</h4>
                         <span className="domain-audience domain-audience--agent">交给智能体</span>
                       </div>
-                      <button type="button" className="btn link" onClick={() => setTeamOpen(true)}>团队设置 →</button>
+                      {team?.can_manage_p1 && (
+                        <button type="button" className="btn link" onClick={() => setTeamOpen(true)}>
+                          团队设置 → <span className="badge domain-badge-origin">P1</span>
+                        </button>
+                      )}
                     </div>
-                    <dl className="domain-kv domain-kv--compact">
-                      <dt>当前模板</dt>
-                      <dd>
-                        {teamTemplateLabel(team?.team_template || detail.team_template)}
+                    <p className="domain-muted">
+                      团队模式决定这个项目由几个角色分工、是否自审、令牌如何隔离；它不影响外部智能体怎么接入（接入设置管这件事）。
+                    </p>
+                    <details className="domain-team-collapse">
+                      <summary className="domain-team-summary">
+                        当前模板 {teamTemplateLabel(team?.team_template || detail.team_template)}
                         <span className="domain-muted">（{teamSourceLabel(team?.team_template_source || detail.team_template_source)}）</span>
-                      </dd>
-                      <dt>Agent 数</dt><dd>{team ? team.agent_count : '—'}</dd>
-                      <dt>session 数</dt><dd>{team ? team.session_count : '—'}</dd>
-                      <dt>自审</dt><dd>{team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</dd>
-                      <dt>生效状态</dt>
-                      <dd>
-                        {team?.team_template_locked_at || detail.team_template_locked_at
-                          ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
-                          : '未锁定：首个 RoleRun 前可受控变更'}
-                      </dd>
-                    </dl>
+                        <span> · Agent 数 {team ? team.agent_count : '—'}</span>
+                        <span> · session 数 {team ? team.session_count : '—'}</span>
+                        <span> · 自审 {team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</span>
+                        <span>
+                          {' '}· 生效状态 {team?.team_template_locked_at || detail.team_template_locked_at
+                            ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
+                            : '未锁定：首个 RoleRun 前可受控变更'}
+                        </span>
+                      </summary>
+                      <dl className="domain-kv domain-kv--compact">
+                        <dt>当前模板</dt>
+                        <dd>
+                          {teamTemplateLabel(team?.team_template || detail.team_template)}
+                          <span className="domain-muted">（{teamSourceLabel(team?.team_template_source || detail.team_template_source)}）</span>
+                        </dd>
+                        <dt>Agent 数</dt><dd>{team ? team.agent_count : '—'}</dd>
+                        <dt>session 数</dt><dd>{team ? team.session_count : '—'}</dd>
+                        <dt>自审</dt><dd>{team ? (team.has_self_review ? '有（质检 / 出题）' : '无') : '—'}</dd>
+                        <dt>生效状态</dt>
+                        <dd>
+                          {team?.team_template_locked_at || detail.team_template_locked_at
+                            ? `已锁定（${formatDate(String(team?.team_template_locked_at || detail.team_template_locked_at))}）`
+                            : '未锁定：首个 RoleRun 前可受控变更'}
+                        </dd>
+                      </dl>
+                    </details>
                   </section>
 
                   <section className="domain-detail-section">
@@ -2729,50 +2857,61 @@ function ProjectDrawer({
                       <span className="domain-audience domain-audience--all">全程有效</span>
                     </div>
                     <p className="domain-muted">安装使用只读快照，不使用外部活目录；外部目录 / Git 仅 ADMIN 可登记与同步。</p>
-                    {source && (
-                      <dl className="domain-kv">
-                        <dt>类型</dt><dd>{sourceKindLabel(source.kind)}</dd>
-                        <dt>位置 / Commit</dt><dd>{source.kind === 'git' ? `${source.url || '—'} @ ${source.commit || source.checkout_commit || '—'}` : source.path || '—'}</dd>
-                        <dt>最后同步</dt><dd>{formatDate(source.last_sync_at)}</dd>
-                        <dt>checksum</dt><dd><code>{source.checksum || '—'}</code></dd>
-                        <dt>同步状态</dt>
-                        <dd>
-                          {source.has_unsynced_changes ? '有未同步改动（安装仍用旧快照）' : source.has_snapshot ? '快照可用' : '尚无快照'}
-                        </dd>
-                        {source.last_error && <><dt>最近错误</dt><dd className="domain-error-text">{source.last_error}</dd></>}
-                      </dl>
+                    {!sourceExternal && (
+                      <p className="domain-source-summary-line">
+                        项目来源：系统托管（无外部目录 / Git 来源）
+                      </p>
                     )}
-                    {(source?.kind === 'linked' || source?.kind === 'git') && (
-                      <div className="domains-actions">
-                        <button type="button" className="btn" disabled={busy !== ''} onClick={() => void run('同步快照', () => api.syncDomainProjectSource(projectId))}>同步快照</button>
-                        <button type="button" className="btn secondary" disabled={busy !== '' || !source?.has_snapshot} onClick={() => void run('转系统托管', () => api.convertDomainProjectSource(projectId))}>转为系统托管</button>
-                        <button
-                          type="button"
-                          className="btn secondary"
-                          onClick={() => {
-                            setSnapshotOpen((open) => !open);
-                            onCopy(JSON.stringify({
-                              snapshot_dir: source?.snapshot_dir,
-                              checksum: source?.checksum,
-                              last_sync_at: source?.last_sync_at,
-                              files: source?.snapshot_files || [],
-                            }, null, 2));
-                          }}
-                        >
-                          {snapshotOpen ? '收起快照' : '查看快照'}
-                        </button>
-                      </div>
+                    {source?.last_error && (
+                      <p className="domain-error-text" role="alert">最近错误：{source.last_error}</p>
                     )}
-                    {snapshotOpen && source?.has_snapshot && (
-                      <div className="domain-snapshot-box">
-                        <b>只读快照（{source.snapshot_files?.length || 0} 个文件，安装只用它，不读外部活目录）</b>
-                        <ul className="domain-file-list">
-                          {(source.snapshot_files || []).map((file) => <li key={file}><code>{file}</code></li>)}
-                        </ul>
-                      </div>
+                    {sourceExternal && source && (
+                      <details className="domain-source-collapse" open={Boolean(source.has_unsynced_changes)}>
+                        <summary className="domain-source-summary">
+                          {sourceKindLabel(source.kind)} · 最后同步 {formatDate(source.last_sync_at)} · {sourceSyncStateText}
+                        </summary>
+                        {source.has_unsynced_changes && (
+                          <p className="domain-warning-inline">有未同步改动（安装仍用旧快照），请点「同步快照」。</p>
+                        )}
+                        <dl className="domain-kv">
+                          <dt>类型</dt><dd>{sourceKindLabel(source.kind)}</dd>
+                          <dt>位置 / Commit</dt><dd>{source.kind === 'git' ? `${source.url || '—'} @ ${source.commit || source.checkout_commit || '—'}` : source.path || '—'}</dd>
+                          <dt>最后同步</dt><dd>{formatDate(source.last_sync_at)}</dd>
+                          <dt>checksum</dt><dd><code>{source.checksum || '—'}</code></dd>
+                          <dt>同步状态</dt>
+                          <dd>{sourceSyncStateText}</dd>
+                        </dl>
+                        <div className="domains-actions">
+                          <button type="button" className="btn" disabled={busy !== ''} onClick={() => void run('同步快照', () => api.syncDomainProjectSource(projectId))}>同步快照</button>
+                          <button type="button" className="btn secondary" disabled={busy !== '' || !source.has_snapshot} onClick={() => void run('转系统托管', () => api.convertDomainProjectSource(projectId))}>转为系统托管</button>
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            onClick={() => {
+                              setSnapshotOpen((open) => !open);
+                              onCopy(JSON.stringify({
+                                snapshot_dir: source.snapshot_dir,
+                                checksum: source.checksum,
+                                last_sync_at: source.last_sync_at,
+                                files: source.snapshot_files || [],
+                              }, null, 2));
+                            }}
+                          >
+                            {snapshotOpen ? '收起快照' : '查看快照'}
+                          </button>
+                        </div>
+                        {snapshotOpen && source.has_snapshot && (
+                          <div className="domain-snapshot-box">
+                            <b>只读快照（{source.snapshot_files?.length || 0} 个文件，安装只用它，不读外部活目录）</b>
+                            <ul className="domain-file-list">
+                              {(source.snapshot_files || []).map((file) => <li key={file}><code>{file}</code></li>)}
+                            </ul>
+                          </div>
+                        )}
+                      </details>
                     )}
                     <details className="domain-source-form">
-                      <summary>登记外部目录 / Git 来源</summary>
+                      <summary>登记外部来源（高级）</summary>
                       <div className="domains-actions">
                         <label className="field">
                           <span>来源类型</span>
@@ -3355,31 +3494,49 @@ function ProjectDrawer({
                       <h4>发布版本与版本生命周期</h4>
                       <span className="domain-audience domain-audience--result">你来处理结果</span>
                     </div>
+                    <p className="domain-muted domain-generate-explain">
+                      把当前已验收通过的产物冻结为一个发布版本。填版本号（如 1.0.0）后生成；之后在「已安装」里安装并激活，才会替换当前运行的领域包。
+                    </p>
                     <div className="domains-actions">
                       <label className="field">
                         <span>release 版本号</span>
                         <input value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
+                        <span className="field-hint">同项目内版本号不可重复</span>
                       </label>
                       <button
                         type="button"
                         className="btn primary"
-                        disabled={!approved || busy !== ''}
-                        title={!approved ? '需先 approve 当前 artifact' : undefined}
+                        disabled={!approved || !version.trim() || busy !== ''}
+                        title={!approved ? '需先 approve 当前 artifact' : !version.trim() ? '请先填写版本号' : undefined}
                         onClick={() => void run('创建 release', () => api.createDomainRelease(projectId, version.trim(), Number(currentSeq)))}
                       >
                         生成 release
                       </button>
-                      {canAdmin && (
-                        <button
-                          type="button"
-                          className="btn secondary"
-                          disabled={busy !== ''}
-                          onClick={() => void runTrainingExport()}
-                        >
-                          生成训练固化产物
-                        </button>
-                      )}
                     </div>
+                    <p className={`domain-generate-state ${approved ? 'is-ok' : 'is-bad'}`} role="status">
+                      {approved ? '当前产物已通过审核，可生成版本' : '需先在「验收」阶段通过当前产物'}
+                    </p>
+                    {approved && !version.trim() && (
+                      <p className="domain-generate-reason domain-muted" role="status">版本号为空：请先填写版本号再生成 release。</p>
+                    )}
+                    {canAdmin && (
+                      <>
+                        <p className="domain-muted domain-generate-explain">
+                          把项目当前源码导出为一份新产物（内容来源标记为训练固化导出），用于把训练成果固化留档。生成的产物仍需人工审核通过才能发布。
+                        </p>
+                        <div className="domains-actions">
+                          <button
+                            type="button"
+                            className="btn secondary"
+                            disabled={busy !== ''}
+                            onClick={() => void runTrainingExport()}
+                          >
+                            生成训练固化产物
+                          </button>
+                          <span className="domain-muted">仅管理员可见</span>
+                        </div>
+                      </>
+                    )}
                     {releases.length === 0 ? (
                       <p className="domain-muted">暂无 release。</p>
                     ) : (
@@ -3564,11 +3721,72 @@ function ProjectDrawer({
                     </div>
                     <div className="domains-actions">
                       <button type="button" className="btn secondary" disabled={busy !== ''} onClick={() => void run('归档项目', () => api.archiveDomainProject(projectId))}>归档项目</button>
-                      <button type="button" className="btn danger" disabled={busy !== ''} onClick={() => void deleteProject()}>删除未安装项目</button>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        disabled={busy !== ''}
+                        onClick={() => {
+                          setDeleteName('');
+                          setDeleteOpen(true);
+                        }}
+                      >
+                        删除未安装项目
+                      </button>
                     </div>
                   </section>
                 </>
               )}
+            </div>
+          </div>
+        )}
+        {deleteOpen && (
+          <div className="modal-backdrop" role="presentation">
+            <div
+              className="modal domain-activate-modal domain-delete-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`确认删除项目：${detail?.name || ''}`}
+              tabIndex={-1}
+              ref={deleteDialogRef}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3>确认删除项目：{detail?.name || '—'}</h3>
+              <p>删除将执行以下动作，请确认：</p>
+              <ul className="domain-activate-points">
+                <li>项目目录与其下产物、时间线、审核记录一并删除且不可恢复；</li>
+                <li>该项目签发的全部 <code>AGENT_TOKEN</code> 立即吊销，正在连接的智能体会收到鉴权失败；</li>
+                <li>仅删除这个开发中项目，已安装的同名领域包不受影响。</li>
+              </ul>
+              <label className="field">
+                <span>键入项目名「{detail?.name || '—'}」以确认删除</span>
+                <input
+                  value={deleteName}
+                  onChange={(e) => setDeleteName(e.target.value)}
+                  autoComplete="off"
+                  disabled={busy !== ''}
+                />
+              </label>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={busy !== '' || deleteName !== (detail?.name || '')}
+                  onClick={() => void deleteProject()}
+                >
+                  {busy === '删除项目' ? '删除中…' : '确认删除'}
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  disabled={busy !== ''}
+                  onClick={() => {
+                    setDeleteOpen(false);
+                    setDeleteName('');
+                  }}
+                >
+                  取消
+                </button>
+              </div>
             </div>
           </div>
         )}

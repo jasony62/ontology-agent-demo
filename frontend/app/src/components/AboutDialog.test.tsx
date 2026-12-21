@@ -81,4 +81,91 @@ describe('AboutDialog（#401）', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('运行开关三项：runtime_flags 完整时显示状态、说明与改法', () => {
+    useAppStore.setState({
+      backendOk: true,
+      backendInfo: {
+        ...HEALTH,
+        runtime_flags: {
+          team_p1_enabled: false,
+          remote_mode: false,
+          admin_token_configured: false,
+          auth_mode: 'local',
+        },
+      },
+    });
+    act(() => root.render(<AboutDialog onClose={vi.fn()} />));
+
+    const section = container.querySelector('.about-section')!;
+    const text = section.textContent ?? '';
+    expect(text).toContain('运行开关');
+    expect(text).toContain('团队设置（P1）');
+    expect(text).toContain('未启用 · 只读');
+    expect(text).toContain('ONTOLOGY_ENABLE_TEAM_P1=1');
+    expect(text).toContain('重启 API 进程后生效');
+    expect(text).toContain('远程模式');
+    expect(text).toContain('ONTOLOGY_REMOTE_MODE=1');
+    expect(text).toContain('ONTOLOGY_ADMIN_TOKEN');
+    expect(text).toContain('鉴权方式');
+    expect(text).toContain('本机可信模式');
+    expect(text).toContain('双 token：');
+  });
+
+  it('运行开关：runtime_flags 缺失时三项均为未知，不编造未启用/已启用', () => {
+    useAppStore.setState({ backendOk: true, backendInfo: HEALTH });
+    act(() => root.render(<AboutDialog onClose={vi.fn()} />));
+
+    const section = container.querySelector('.about-section')!;
+    const badges = [...section.querySelectorAll('.about-flag-badge')].map((el) => el.textContent);
+    expect(badges).toEqual(['未知', '未知', '未知']);
+    expect(section.textContent).not.toContain('已启用');
+    expect(section.textContent).not.toContain('未启用');
+    expect(section.textContent).not.toContain('本机可信模式');
+  });
+
+  it('运行开关：team_p1_enabled=true 显示已启用且不再出现只读', () => {
+    useAppStore.setState({
+      backendOk: true,
+      backendInfo: {
+        ...HEALTH,
+        runtime_flags: {
+          team_p1_enabled: true,
+          remote_mode: true,
+          admin_token_configured: true,
+          auth_mode: 'token',
+        },
+      },
+    });
+    act(() => root.render(<AboutDialog onClose={vi.fn()} />));
+
+    const section = container.querySelector('.about-section')!;
+    const flags = [...section.querySelectorAll('.about-flag')].map((el) => el.textContent ?? '');
+    expect(flags[0]).toContain('已启用');
+    expect(flags[0]).not.toContain('只读');
+    expect(flags[1]).toContain('已启用');
+    expect(flags[2]).toContain('双 token 模式');
+    // 不泄露任何令牌明文
+    expect(section.textContent).not.toContain('super-secret');
+  });
+
+  it('运行开关：远程缺令牌（remote-missing-token）显示异常态，不并入本机可信', () => {
+    useAppStore.setState({
+      backendOk: true,
+      backendInfo: {
+        ...HEALTH,
+        runtime_flags: {
+          team_p1_enabled: false,
+          remote_mode: true,
+          admin_token_configured: false,
+          auth_mode: 'remote-missing-token',
+        },
+      },
+    });
+    act(() => root.render(<AboutDialog onClose={vi.fn()} />));
+
+    const badges = [...container.querySelectorAll('.about-flag-badge')].map((el) => el.textContent);
+    expect(badges[2]).toBe('异常态');
+    expect(badges[2]).not.toBe('本机可信模式');
+  });
 });

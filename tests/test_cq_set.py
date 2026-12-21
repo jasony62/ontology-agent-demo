@@ -9,6 +9,16 @@ from cq import cq_store, training_log, training_service
 import api.main as M
 
 
+# #750：agent_task 领域包种子声明了运行时夹具，整集导入需与之一致。
+FIXTURE = {
+    "id": "edge_today",
+    "kind": "valid_until_today",
+    "holder": "edge_agent_today",
+    "issued_by": "sec_team",
+    "label": "当天到期合规认证（R2a 边界例载体）",
+}
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     # 每次用独立工作区根，避免与其他用例的 CQ 集互相影响。
@@ -46,6 +56,7 @@ def test_import_then_export_roundtrips_verbatim(client):
     payload = {
         "suite": "demo",
         "version": 1,
+        "fixtures": [FIXTURE],
         "cases": [
             {
                 "id": "Q1",
@@ -99,6 +110,28 @@ def test_put_overwrites_whole_set(client):
     assert client.get("/api/domains/current/cq/set").json()["suite"] == "put"
 
 
+def test_fixtures_must_match_package_seed(client):
+    """#750：整集保存 / 导入声明的 fixtures 必须与领域包种子一致。"""
+    bad = client.put(
+        "/api/domains/current/cq/set",
+        json={
+            "suite": "bad-fixtures", "version": 1,
+            "fixtures": [{**FIXTURE, "holder": "dev_agent"}],
+            "cases": [{"id": "Q1", "cq": "本体里有哪些类？"}],
+        },
+    )
+    assert bad.status_code == 400, bad.text
+    assert "fixtures 与领域包种子不一致" in bad.json()["detail"]
+    # 未显式声明 fixtures 的保存按种子补齐，避免再次漂移
+    okay = client.put(
+        "/api/domains/current/cq/set",
+        json={"suite": "ok", "version": 1, "cases": [{"id": "Q1", "cq": "本体里有哪些类？"}]},
+    )
+    assert okay.status_code == 200, okay.text
+    ontology_id, _ = M._cq_identity()
+    assert cq_store.get_set(ontology_id)["fixtures"] == [FIXTURE]
+
+
 def test_invalid_import_is_400(client):
     r = client.post(
         "/api/domains/current/cq/import",
@@ -116,6 +149,7 @@ def test_case_crud_and_audit(client):
     raw = json.dumps({
         "suite": "crud",
         "version": 1,
+        "fixtures": [FIXTURE],
         "cases": [{"id": "Q1", "cq": "原来的题干", "status": "draft"}],
     })
     client.post(
@@ -317,6 +351,7 @@ def test_regression_run_history_metrics_and_exports(client):
     payload = {
         "suite": "runner",
         "version": 1,
+        "fixtures": [FIXTURE],
         "cases": [
             {
                 "id": "S1",
@@ -375,6 +410,7 @@ def test_regression_event_actor_comes_from_run_not_hardcoded(client):
     payload = {
         "suite": "actor",
         "version": 1,
+        "fixtures": [FIXTURE],
         "cases": [{
             "id": "A1",
             "cq": "本体里有任何三元组吗？",
@@ -442,6 +478,7 @@ def test_review_markdown_export_is_human_readable(client):
     payload = {
         "suite": "评审演示",
         "version": 1,
+        "fixtures": [FIXTURE],
         "cases": [
             {"id": "M1", "cq": "哪些智能体能执行「登录模块开发」？",
              "expected_type": "retrieval", "status": "active"},

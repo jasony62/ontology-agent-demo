@@ -2,6 +2,15 @@
   "suite": "agent_task_cq_regression",
   "version": 2,
   "description": "agent_task 领域 CQ 回归测试集：单一 regression{query, expect} 形态，针对本体图的可答 SPARQL 断言（LLM-free 确定性判分）。题源：评测 Harness T2 隐含关系档 + #61/#60/#68 修复锚点；#179 起不再使用 tool+params 测智能体能力。覆盖：R1 能力覆盖（含多能力 AND 否定）/ R2 委派与担责 / R3 传递闭包 / R4 合规约束与 defined class / R5-R6 正反例。",
+  "fixtures": [
+    {
+      "id": "edge_today",
+      "kind": "valid_until_today",
+      "holder": "edge_agent_today",
+      "issued_by": "sec_team",
+      "label": "当天到期合规认证（R2a 边界例载体）"
+    }
+  ],
   "cases": [
     {
       "id": "T2-01",
@@ -170,6 +179,7 @@
           "values": [
             "deploy_agent",
             "dev_agent",
+            "edge_agent_today",
             "req_agent",
             "test_agent"
           ]

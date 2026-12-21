@@ -175,6 +175,27 @@ def read_fixtures(seed_path) -> list[dict]:
     return validate_fixtures(data.get("fixtures"))
 
 
+def _canonical_fixtures(fixtures: list[dict]) -> list[dict]:
+    return sorted(validate_fixtures(fixtures), key=lambda item: str(item.get("id") or ""))
+
+
+def ensure_seed_consistent(seed_path, fixtures, *, source: str = "题集") -> list[dict]:
+    """#750：校验题集 `fixtures` 与领域包种子声明一致，避免两边再次漂移。
+
+    返回规范化后的 fixtures；不一致时抛 ValueError（API/MCP 写路径转 400）。
+    """
+    expected = read_fixtures(seed_path)
+    got = validate_fixtures(fixtures)
+    if _canonical_fixtures(got) != _canonical_fixtures(expected):
+        expected_ids = [str(item.get("id") or "") for item in expected]
+        got_ids = [str(item.get("id") or "") for item in got]
+        raise ValueError(
+            f"{source} fixtures 与领域包种子不一致（种子：{expected_ids or '无'}；"
+            f"{source}：{got_ids or '无'}）。请以领域包 cq_tests.json 为单一来源同步后再保存。"
+        )
+    return got
+
+
 def package_hook(seed_path, *, clock=None):
     """领域包种子的夹具 hook；种子缺失 / 非法时不注入，不阻断领域加载。
 

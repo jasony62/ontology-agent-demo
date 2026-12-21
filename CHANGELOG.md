@@ -21,6 +21,7 @@
 - **状态词典区分待处理、未运行与真实故障（#739）**：拆分健康（正常 / 异常，只用于 MCP 未运行 / 未同步、资料转换失败等真实故障）与工作状态（未开始 / 进行中 / 待你处理 / 已完成 / 未运行 / 已通过 / 未通过 / 已跳过）；`GET /api/home/status` 新增 `quality` 状态，概览质量能力线无历史显示中性「未运行」、通过显示「已通过」、失败显示「未通过」；CQ 待裁定显示「待你处理 N」，待办标题改为「N 类待办 · M 个待处理项」。
 - **≤900px 保留一级导航（#741）**：移除 `.app-nav { display: none }`，窄屏保留横向可滚动胶囊条且触控目标 ≥44px、当前页高亮与 `aria-current` 保留；「更多」菜单移除页面导航组，只保留本体文件与系统动作。
 - **生成任务包单入口与状态守卫（#747）**：目标阶段删除「生成任务包」按钮只留说明与跳转；交接阶段按状态给唯一主动作（无任务包：生成任务包；有任务包无反馈：复制任务包 primary + 重新生成次要并二次确认；有上一轮反馈：按上一轮反馈重新生成任务包），按钮旁说明「会重新打包目标、7 项说明、资料与契约；不改变已提交产物和已批准结论」与旧包覆盖/时间线历史提示；后端 `plan_project` 增加状态守卫，仅允许 `draft` / `brief_ready` / `planned` 及有 `review_feedback` 的 `needs_fix` / `rejected`，拒绝状态返回 409 `TASK_PACKET_STATE_CONFLICT` 且不改项目字段 / 任务包，允许时时间线 `project.planned` 记录 `from_status` / `reason`。
+- **CQ 运行时夹具与领域包种子同步（#750）**：`examples/agent_task/cq_tests.json` 与运行态 `domains/agent_task/cq_tests.json` 补齐 `fixtures`（`edge_today`：`valid_until_today`，`holder=edge_agent_today`，`issued_by=sec_team`），并把种子 `T2-11` 期望同步为含 `edge_agent_today`；引擎按种子在物化前注入 `edge_agent_today` / `cert_edge_today`，`agent_task` 25 题回归恢复 25/25（T2-11 / T2-21 / T2-24 actual 含 `edge_agent_today`，T2-23 为 `true`，`fixtures_applied` 带当天 UTC 日期）；时钟回拨一天时 T2-21 / T2-23 / T2-24 按预期失败。新增 `cq_fixtures.ensure_seed_consistent`：CQ 整集保存（PUT/MCP）与导入校验题集 `fixtures` 与领域包种子一致，旧题集缺少声明时保存按种子补齐；无 `fixtures` 的老包行为不变；同步更新 `cq_ci/cq_test.json` 导出快照与测试。
 
 ## [0.15.2] - 2026-12-21
 

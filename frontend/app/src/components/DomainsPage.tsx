@@ -2344,6 +2344,17 @@ function ProjectDrawer({
     if (statusNow === 'archived' || detail.archived) {
       return { summary: '项目已归档', reason: '归档项目只读留档，不再有下一步动作。', label: '', stage: null };
     }
+    // #740 验收补充：退回/拒绝且有上一轮反馈时，下一步应回交接回灌任务包，
+    // 不能仍指向验收；但重新提交后（submitted/ready_for_review）即使保留历史
+    // 反馈也仍应正常进入验收，因此只对 needs_fix/rejected 提前判断。
+    if (['needs_fix', 'rejected'].includes(statusNow) && hasReviewFeedback) {
+      return {
+        summary: '',
+        reason: '上一轮有退回/拒绝反馈，下一步回灌到任务包再交给智能体。',
+        label: '去交接',
+        stage: 'handoff' as ProjectStageKey,
+      };
+    }
     if (['submitted', 'validating', 'needs_fix', 'ready_for_review', 'rejected'].includes(statusNow) || (hasArtifact && !approved)) {
       return { summary: '', reason: '产物已提交，下一步查看自动校验并做人工决定。', label: '去验收', stage: 'accept' as ProjectStageKey };
     }

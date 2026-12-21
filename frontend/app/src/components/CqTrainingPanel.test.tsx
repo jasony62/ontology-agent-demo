@@ -254,7 +254,7 @@ describe('训练现场（#198 / #203）', () => {
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    const cards = container!.querySelector('.cq-case-board')!;
+    const cards = container!.querySelector('.cq-focus-mode')!;
     const gaps = container!.querySelector('.cq-training-gaps')!;
     expect(cards).not.toBeNull();
     expect(gaps).not.toBeNull();
@@ -558,6 +558,12 @@ describe('训练现场（#198 / #203）', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('本轮待裁定 1 · 历史决策 1');
     expect(text).toContain('已裁定题 · 1 条决策');
+    // #744：有待裁定题首屏自动进入向导；退出向导后回到题看板看全部 2 题
+    expect(container!.querySelector('.cq-focus-mode')).not.toBeNull();
+    const showAll = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '查看全部题目')!;
+    await act(async () => { showAll.click(); });
+    await flush();
     expect(container!.querySelectorAll('.cq-case-card')).toHaveLength(2);
 
     const resolvedStat = [...container!.querySelectorAll<HTMLButtonElement>('.cq-training-stat')]
@@ -687,10 +693,17 @@ describe('训练现场（#198 / #203）', () => {
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    // 「下一步 → 去处理」与看板的「逐题处理」重复，默认收起
+    // #744：有待裁定题时首屏自动进入向导；「下一步 → 去处理」默认收起
     expect(container!.querySelector('.cq-training-next')).toBeNull();
+    expect(container!.querySelector('.cq-focus-mode')).not.toBeNull();
+    // 退出向导后题看板仍保留「逐题处理」入口，点击可重新进入
+    const exit = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '退出向导')!;
+    await act(async () => { exit.click(); });
+    await flush();
     const entry = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent?.startsWith('逐题处理'))!;
+    expect(entry).toBeTruthy();
     await act(async () => { entry.click(); });
     await flush();
     expect(container!.querySelector('.cq-focus-mode')).not.toBeNull();
@@ -1469,32 +1482,21 @@ describe('#744 逐题处理向导与折叠题卡', () => {
     };
   }
 
-  it('题看板默认折叠；点击进入向导后只显示题干 / 为什么问你 / 推荐动作 / 一个 primary 按钮，其余折叠', async () => {
+  it('有待裁定题时首屏自动进入向导；退出向导后看板卡片默认折叠，点击卡片进入向导', async () => {
     stubFetch(pendingResume(8));
     act(() => root!.render(<CqTrainingPanel />));
     await flush();
 
-    // 看板卡片默认折叠，不再一屏铺开多张完整题卡
-    const boardCards = [...container!.querySelectorAll<HTMLElement>('.cq-case-card')];
-    expect(boardCards).toHaveLength(8);
-    for (const card of boardCards) {
-      expect(card.className).toContain('is-collapsed');
-      expect(card.querySelector<HTMLDetailsElement>('details.cq-case-collapse')?.open).toBe(false);
-    }
-    expect(container!.querySelector('.cq-focus-mode')).toBeNull();
-
-    // 点击看板卡片标题进入向导
-    await act(async () => {
-      boardCards[0].querySelector<HTMLElement>('.cq-case-card-head')!.click();
-    });
-    await flush();
-    const wizard = container!.querySelector<HTMLElement>('.cq-focus-mode.cq-wizard')!;
+    // #744 验收：首屏只出现 1 道题的当前处理动作（自动进入向导）
+    let wizard = container!.querySelector<HTMLElement>('.cq-focus-mode.cq-wizard')!;
     expect(wizard).toBeTruthy();
+    expect(container!.querySelector('.cq-case-board')).toBeNull();
     expect(wizard.textContent).toContain('第 1 / 8 题');
     expect(wizard.textContent).toContain('处理完这题会发生什么');
     expect(wizard.textContent).toContain('第 1 题的题干？');
     expect(wizard.textContent).toContain('为什么问你');
     expect(wizard.textContent).toContain('推荐动作：A');
+    expect(wizard.querySelectorAll('.cq-case-card')).toHaveLength(1);
     // 只显示一个 primary 按钮（采用推荐）
     const primaries = [...wizard.querySelectorAll<HTMLButtonElement>('button.btn.primary')];
     expect(primaries).toHaveLength(1);
@@ -1507,16 +1509,54 @@ describe('#744 逐题处理向导与折叠题卡', () => {
     const historyFold = wizard.querySelector<HTMLDetailsElement>('details.cq-wizard-stage-history')!;
     expect(historyFold.open).toBe(false);
     expect(historyFold.querySelector('.cq-stage-bar')).toBeTruthy();
+
+    // 退出向导后题看板仍可查看 8 题总览，卡片默认折叠
+    const exit = [...wizard.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '退出向导')!;
+    await act(async () => { exit.click(); });
+    await flush();
+    expect(container!.querySelector('.cq-focus-mode')).toBeNull();
+    const board = container!.querySelector('.cq-case-board')!;
+    expect(board).toBeTruthy();
+    const boardCards = [...board.querySelectorAll<HTMLElement>('.cq-case-card')];
+    expect(boardCards).toHaveLength(8);
+    for (const card of boardCards) {
+      expect(card.className).toContain('is-collapsed');
+      expect(card.querySelector<HTMLDetailsElement>('details.cq-case-collapse')?.open).toBe(false);
+    }
+    // 点击看板卡片标题重新进入向导
+    await act(async () => {
+      boardCards[2].querySelector<HTMLElement>('.cq-case-card-head')!.click();
+    });
+    await flush();
+    wizard = container!.querySelector<HTMLElement>('.cq-focus-mode.cq-wizard')!;
+    expect(wizard.textContent).toContain('第 3 / 8 题');
+  });
+
+  it('无待裁定题时不自动进入向导，仍显示题看板', async () => {
+    stubFetch({
+      ...RESUME,
+      pending_decisions: [],
+      lifecycle: {
+        ...RESUME.lifecycle!,
+        cases: RESUME.lifecycle!.cases.filter((item) => item.stage !== 'pending'),
+        summary: {
+          ...RESUME.lifecycle!.summary,
+          pending_questions: 0,
+          stages: { ...RESUME.lifecycle!.summary.stages, pending: 0 },
+          decision_counts: { pending: 0, followup: 0, resolved: 1 },
+        },
+      },
+    });
+    act(() => root!.render(<CqTrainingPanel />));
+    await flush();
+    expect(container!.querySelector('.cq-focus-mode')).toBeNull();
+    expect(container!.querySelector('.cq-case-board')).toBeTruthy();
   });
 
   it('逐题处理可上一题 / 下一题 / 退出向导，重新进入不丢当前题', async () => {
     stubFetch(pendingResume(8));
     act(() => root!.render(<CqTrainingPanel />));
-    await flush();
-
-    const enter = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent?.startsWith('逐题处理'))!;
-    await act(async () => { enter.click(); });
     await flush();
     let wizard = container!.querySelector<HTMLElement>('.cq-focus-mode')!;
     expect(wizard.textContent).toContain('第 1 / 8 题');
@@ -1549,10 +1589,6 @@ describe('#744 逐题处理向导与折叠题卡', () => {
   it('向导 primary 按钮选择推荐答案并进入确认提交；暂缓仍保留', async () => {
     stubFetch(pendingResume(2));
     act(() => root!.render(<CqTrainingPanel />));
-    await flush();
-    const enter = [...container!.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent?.startsWith('逐题处理'))!;
-    await act(async () => { enter.click(); });
     await flush();
 
     const primary = container!.querySelector<HTMLButtonElement>('.cq-wizard-primary')!;

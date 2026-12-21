@@ -4222,3 +4222,63 @@ describe('#736–#747 工作台主线与项目/导入/卸载回归', () => {
     expect(drawer.querySelector('.domains-banner')?.textContent).toContain('当前领域保持不变');
   });
 });
+
+describe('#740 验收补充：退回场景顶部下一步指向交接', () => {
+  it('needs_fix + review_feedback 顶部为去交接；ready_for_review + 历史反馈仍为去验收', async () => {
+    const team = (id: string) => ({
+      project_id: id, team_id: 'team_1', team_template: 'light', team_template_label: '轻量',
+      team_template_source: 'recommended', team_template_locked_at: null, compliance_required: false,
+      template_options: [], token_count: 0, session_count: 1, agent_count: 1,
+      has_self_review: true, isolation: {}, roles: [], sessions: [], tokens: [], tokens_masked: [],
+    });
+    const base = (overrides: Record<string, unknown> = {}) => ({
+      id: 'proj_next', name: '退回项目', status: 'needs_fix', archived: false, dev_agent: '',
+      package_name: 'demo_next', source_kind: 'managed',
+      brief: { goal: '目标', scope: [], non_goals: [], cqs: [], terms: [], examples: [], rules_source: '', acceptance: [] },
+      task_packet: { markdown: '# 任务包', dev_prompt: '提示' },
+      artifacts: [{ artifact_seq: 1, filename: 'pkg.zip', size: 1, sha256: 'x', checksum: 'c', content_id: 'sha256:c' }],
+      validation: null, reviews: [], releases: [], timeline: [], install_records: [], activate_records: [], tokens: [],
+      review_feedback: {
+        artifact_seq: 1, decision: 'return', comment: '补契约', errors: ['缺 guide.json'], fixes: ['补齐'], reviewed_at: '2026-12-20T00:00:00+00:00',
+      },
+      source: { kind: 'managed', has_snapshot: false, has_unsynced_changes: false, uses_snapshot_for_install: true },
+      ...overrides,
+    });
+    const stub = (detail: Record<string, unknown>) => stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: 'local' }) },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_next/team'), reply: () => team('proj_next') },
+      { match: (url) => url.endsWith('/api/domain-projects/proj_next'), reply: () => detail },
+    ]);
+
+    const returned = base({ status: 'needs_fix', current_artifact_seq: 1 });
+    stub(returned);
+    await render({ active: 'domains-projects', projectId: 'proj_next' });
+    let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    let next = drawer.querySelector<HTMLElement>('.domain-next-step')!;
+    expect(next.textContent).toContain('上一轮有退回/拒绝反馈');
+    expect(next.querySelector<HTMLButtonElement>('button.btn.primary')?.textContent).toBe('去交接');
+    // 点击后进入交接阶段（不是验收）
+    await act(async () => { next.querySelector<HTMLButtonElement>('button.btn.primary')!.click(); });
+    await flush();
+    expect(activeStageLabel(drawer)).toBe('交接');
+
+    // ready_for_review + 历史 review_feedback：重新提交后仍正常进入验收
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const ready = base({
+      status: 'ready_for_review', current_artifact_seq: 1,
+      review_feedback: {
+        artifact_seq: 1, decision: 'return', comment: '旧反馈', errors: [], fixes: [], reviewed_at: '2026-12-19T00:00:00+00:00',
+      },
+    });
+    stub(ready);
+    await render({ active: 'domains-projects', projectId: 'proj_next' });
+    drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
+    next = drawer.querySelector<HTMLElement>('.domain-next-step')!;
+    expect(next.textContent).toContain('产物已提交，下一步查看自动校验并做人工决定。');
+    expect(next.textContent).not.toContain('上一轮有退回/拒绝反馈');
+    expect(next.querySelector<HTMLButtonElement>('button.btn.primary')?.textContent).toBe('去验收');
+    expect(activeStageLabel(drawer)).toBe('验收');
+  });
+});

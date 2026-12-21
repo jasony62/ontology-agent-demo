@@ -338,11 +338,17 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatc
     client = cowork_api.client
     import api.main as M
     monkeypatch.setattr(M, "_mcp_sync_view", lambda: {"running": True, "synced": True})
+    # #736 验收补充：浏览事件不算领域内容；已有一次工作台访问仍应判为空领域。
+    training_log.append_event(
+        cowork_api.oid, "workbench_viewed", {"pending": False},
+        actor_type="human", actor="web",
+    )
     before = sorted(
         str(path.relative_to(cowork_api.ws_root))
         for path in cowork_api.ws_root.rglob("*")
         if path.is_file()
     )
+    assert before  # 已有一条浏览事件日志
     r = client.get("/api/home/status")
     assert r.status_code == 200
     body = r.json()
@@ -378,18 +384,23 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatc
     assert "建议先做" not in raw_text
     assert "先做" not in raw_text
 
+    # #736：workbench_viewed 不计入 cq_events，domain_empty 仍为 true
+    assert body["signals"]["cq_events"] is False
+    assert body["domain_empty"] is True
+
     # 四种只读 GET 均不落盘（不播种、不写会话、不迁移）
     assert client.get("/api/agents").status_code == 200
     assert client.get("/api/domains/current/capability-cards").status_code == 200
     activity = client.get("/api/home/activity").json()
-    assert activity["items"] == []
-    assert activity["total"] == 0
+    assert activity["total"] >= 1
+    for item in activity["items"]:
+        assert item.get("kind") != "workbench_viewed" or item.get("source") == "training"
     after = sorted(
         str(path.relative_to(cowork_api.ws_root))
         for path in cowork_api.ws_root.rglob("*")
         if path.is_file()
     )
-    assert after == before == []
+    assert after == before
 
 
 def test_home_status_domain_empty_not_suppressed_by_other_domains(cowork_api, monkeypatch):

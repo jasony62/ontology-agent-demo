@@ -85,6 +85,8 @@ export default function CqTrainingPanel({
   const [sortMode, setSortMode] = useState<SortMode>('action');
   const [focusMode, setFocusMode] = useState(false);
   const [focusIndex, setFocusIndex] = useState(0);
+  // #744：有待裁定题时首屏自动进入逐题向导（只自动一次，用户退出后不再拉回）。
+  const autoWizardRef = useRef(false);
   const [gapsOpen, setGapsOpen] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(8);
   const sortTouched = useRef(false);
@@ -304,6 +306,16 @@ export default function CqTrainingPanel({
   }, [round, activeRound]);
   const visibleRows = filtered.slice(0, visibleLimit);
   const focusCase = pendingCases[Math.min(focusIndex, Math.max(0, pendingCases.length - 1))];
+  useEffect(() => {
+    if (!resume || autoWizardRef.current || pendingCases.length === 0) return;
+    autoWizardRef.current = true;
+    setFocusMode(true);
+    setFocusIndex(0);
+  }, [resume, pendingCases.length]);
+  useEffect(() => {
+    if (!focusMode || pendingCases.length === 0) return;
+    if (focusIndex >= pendingCases.length) setFocusIndex(0);
+  }, [focusMode, focusIndex, pendingCases.length]);
   const decisionCounts = summary?.decision_counts ?? {
     pending: resume?.counts?.pending ?? 0,
     followup: resume?.counts?.followup ?? 0,
@@ -740,6 +752,9 @@ export default function CqTrainingPanel({
                     >
                       下一题
                     </button>
+                    <button type="button" className="btn secondary" onClick={() => setFocusMode(false)}>
+                      查看全部题目
+                    </button>
                     <button type="button" className="btn link" onClick={() => setFocusMode(false)}>
                       退出向导
                     </button>
@@ -1099,7 +1114,7 @@ function CaseWizardCard({
     <article className={`cq-case-card cq-wizard-card stage-${item.stage}`}>
       <div className="cq-case-card-head">
         <span className="cq-case-id" title={`题目 ID：${item.case_id}`}>#{item.short_id || item.ordinal || item.case_id}</span>
-        <h4>{plainCopy(item.cq) || '未命名题目'}</h4>
+        {decisionsToShow.length === 0 && <h4>{plainCopy(item.cq) || '未命名题目'}</h4>}
         <span className={`cq-stage-badge stage-${item.stage}`}>{item.stage_label}</span>
         {item.graduated && <span className="cq-badge ok">已可交付</span>}
         {item.failure_triggered && <span className="cq-stage-alert">回归失败</span>}
@@ -1125,12 +1140,13 @@ function CaseWizardCard({
           <div className="cq-case-action">
             <p>{STAGE_ACTIONS[item.stage] ?? '这题当前不需要作答。'}</p>
             {item.latest_decision && <DecisionSummary decision={item.latest_decision} />}
-            <div className="domains-actions">
-              <button type="button" className="btn link" onClick={() => onHistory()}>看这道题的记录</button>
-            </div>
           </div>
         </>
       )}
+      <div className="cq-case-foot">
+        <span className="guide-muted">{item.assertion_summary || '还没有可自动验收的检查'}</span>
+        <button type="button" className="btn link" onClick={() => onHistory()}>看这道题的记录</button>
+      </div>
     </article>
   );
 }
@@ -1521,9 +1537,10 @@ function DecisionCard({
             </details>
           )}
         </div>
+        <h4>{plainCopy(decision.question) || '未命名问题'}</h4>
         <div className="cq-wizard-recommend">
           <b>推荐动作：{plainCopy(recommended) || '其他 / 自定义回答'}</b>
-          {decision.reason && <p>{plainCopy(decision.reason)}</p>}
+          {decision.reason && <p>推荐理由：{plainCopy(decision.reason)}</p>}
         </div>
         <div className="cq-wizard-primary-row">
           <button

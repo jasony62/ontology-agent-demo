@@ -857,6 +857,7 @@ def save_set(
     before: dict | None = None,
     after: dict | None = None,
     round_id: str = "",
+    seed_path: Path | None = None,
 ) -> dict:
     """校验骨架 + 补 id 后原子写，并追加审计。"""
     round_id = validate_round_id(round_id)
@@ -907,12 +908,31 @@ def save_set(
         payload["sources"] = sources
     # #606：fixtures 与 sources 同属顶层事实源。显式传了（含 []）就以传入
     # 为准；单题增删改未传则沿用磁盘；整集导入未传视为新集，夹具清空。
+    seed_fixtures = (
+        cq_fixtures.read_fixtures(seed_path) if seed_path is not None else []
+    )
     if "fixtures" in data:
         fixtures = cq_fixtures.validate_fixtures(data.get("fixtures"))
+        if seed_path is not None:
+            fixtures = cq_fixtures.ensure_seed_consistent(
+                seed_path, fixtures, source="题集",
+            )
     elif action == "import":
         fixtures = []
+        if seed_path is not None and seed_fixtures:
+            fixtures = cq_fixtures.ensure_seed_consistent(
+                seed_path, fixtures, source="导入的题集",
+            )
     else:
         fixtures = cq_fixtures.validate_fixtures(previous.get("fixtures"))
+        # #750：旧题集迁移/保存时，若盘上还没写 fixtures 而新种子已声明，
+        # 以种子补齐；若两边都有声明则必须一致。
+        if seed_path is not None:
+            if not fixtures and seed_fixtures:
+                fixtures = list(seed_fixtures)
+            fixtures = cq_fixtures.ensure_seed_consistent(
+                seed_path, fixtures, source="题集",
+            )
     if fixtures:
         payload["fixtures"] = fixtures
     _write_set(ontology_id, payload)
@@ -1063,6 +1083,7 @@ def get_set(ontology_id: str, seed_path: Path | None = None) -> dict:
             save_set(
                 ontology_id, seeded, mark_updated=False,
                 actor_type="system", actor="system", action="seed",
+                seed_path=seed_path,
             )
         except ValueError as exc:
             raise SeedFormatError(
@@ -1139,6 +1160,7 @@ def import_set(
     actor_type: str = "human",
     actor: str = "web",
     round_id: str = "",
+    seed_path: Path | None = None,
 ) -> dict:
     """整集导入：校验后按原字节写入（无缺 id 时导出可逐字还原）。"""
     round_id = validate_round_id(round_id)
@@ -1147,12 +1169,17 @@ def import_set(
     except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"CQ 集不是合法 UTF-8 JSON：{exc}")
     cases = _validate(data)
+    if seed_path is not None:
+        cq_fixtures.ensure_seed_consistent(
+            seed_path, data.get("fixtures"), source="导入的题集",
+        )
     missing_ids = _ensure_ids(cases)
     if missing_ids:
         data["cases"] = cases
         saved = save_set(
             ontology_id, data, actor_type=actor_type, actor=actor,
             action="import", after={"cases": len(cases)}, round_id=round_id,
+            seed_path=seed_path,
         )
         return saved
     # 直写字节分支此前绕过了 save_set 的门（#285）；补上 diff 门。

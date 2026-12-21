@@ -46,8 +46,14 @@ def _add_fixtures(seed: Path) -> None:
 def _copy_package(root: Path, *, fixtures: bool = True) -> Path:
     pkg = root / MOD.NAME
     shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    seed = pkg / "cq_tests.json"
     if fixtures:
-        _add_fixtures(pkg / "cq_tests.json")
+        _add_fixtures(seed)
+    else:
+        # 老包（无 fixtures）场景：临时副本移除示例种子里已带的夹具声明。
+        data = json.loads(seed.read_text(encoding="utf-8"))
+        data.pop("fixtures", None)
+        seed.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return pkg
 
 

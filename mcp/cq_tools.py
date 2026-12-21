@@ -161,7 +161,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
         if round_error:
             return round_error
         try:
-            target, _ = resolve(ontology_id)
+            target, seed = resolve(ontology_id)
         except ValueError as exc:
             return _error("invalid_ontology", str(exc))
         # #350：整集写入同样要过命名空间预检；content 解析失败交给 import_set 报格式错。
@@ -180,7 +180,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
             if content.strip():
                 data = cq_store.import_set(
                     target, content.encode("utf-8"), actor_type="agent", actor=actor_name,
-                    round_id=round_name,
+                    round_id=round_name, seed_path=seed,
                 )
             else:
                 payload = {"suite": suite, "cases": cases or []}
@@ -190,7 +190,7 @@ def register_tools(server, get_engine, get_cq_context) -> None:
                 data = cq_store.save_set(
                     target, payload,
                     actor_type="agent", actor=actor_name, action="save",
-                    round_id=round_name,
+                    round_id=round_name, seed_path=seed,
                 )
         except ValueError as exc:
             return _write_error(exc, "invalid_set")

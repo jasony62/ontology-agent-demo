@@ -3094,9 +3094,9 @@ def cq_set_put(
     round_id: str = Query("", description="轮次标识（可选，写入审计行；#446）"),
 ):
     """整集覆盖当前 CQ 集并立即重算概览；非法骨架返回 400。"""
-    ontology_id, _ = _cq_identity()
+    ontology_id, seed = _cq_identity()
     try:
-        saved = cq_store.save_set(ontology_id, payload, round_id=round_id)
+        saved = cq_store.save_set(ontology_id, payload, round_id=round_id, seed_path=seed)
     except ValueError as exc:
         raise _cq_http_error(exc)
     return {"ontology_id": ontology_id, **cq_store.build_view(current_engine(), saved)}
@@ -3119,10 +3119,10 @@ async def cq_import(
     round_id: str = Query("", description="轮次标识（可选，写入审计行；#446）"),
 ):
     """导入一份 CQ 集（multipart JSON，整集原子覆盖）；内容按原字节保存。"""
-    ontology_id, _ = _cq_identity()
+    ontology_id, seed = _cq_identity()
     raw = await file.read()
     try:
-        data = cq_store.import_set(ontology_id, raw, round_id=round_id)
+        data = cq_store.import_set(ontology_id, raw, round_id=round_id, seed_path=seed)
     except ValueError as exc:
         raise _cq_http_error(exc)
     return {

@@ -143,6 +143,51 @@ def test_seed_with_fixtures_carries_through_get_set(tmp_path, monkeypatch):
     assert cq_store.get_set("fixture_domain")["fixtures"] == seeded["fixtures"]
 
 
+# ---------------------------------------------------------------- 种子一致性（#750）
+
+def test_seed_fixtures_consistency_guard_on_save_and_import(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTOLOGY_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
+    seed = tmp_path / "cq_tests.json"
+    seed.write_text(json.dumps({
+        "suite": "t", "cases": [{
+            "id": "Q1", "cq": "题干", "expected_type": "retrieval",
+            "regression": {"query": "ASK { ?s ?p ?o }", "expect": True},
+        }], "fixtures": [FIXTURE],
+    }, ensure_ascii=False), encoding="utf-8")
+    base = {"suite": "t", "cases": [{
+        "id": "Q1", "cq": "题干", "expected_type": "retrieval",
+        "regression": {"query": "ASK { ?s ?p ?o }", "expect": True},
+    }]}
+    other = {**FIXTURE, "holder": "dev_agent"}
+    mismatch = {**base, "fixtures": [other]}
+
+    # 显式不一致：保存 / 导入都拒
+    with pytest.raises(ValueError, match="与领域包种子不一致"):
+        cq_store.save_set("seed_guard", mismatch, seed_path=seed)
+    with pytest.raises(ValueError, match="与领域包种子不一致"):
+        cq_store.import_set(
+            "seed_guard", json.dumps(mismatch).encode("utf-8"), seed_path=seed,
+        )
+    # 导入整集缺少 fixtures（而种子声明了）：同样拒，避免夹具声明被静默清空
+    with pytest.raises(ValueError, match="与领域包种子不一致"):
+        cq_store.import_set(
+            "seed_guard", json.dumps(base).encode("utf-8"), seed_path=seed,
+        )
+    # 一致：允许保存；保存时未写 fixtures 的旧题集以种子补齐（迁移）
+    saved = cq_store.save_set("seed_guard", base, seed_path=seed)
+    assert saved["fixtures"] == cq_fixtures.validate_fixtures([FIXTURE])
+    matched = {**base, "fixtures": [FIXTURE]}
+    imported = cq_store.import_set(
+        "seed_guard", json.dumps(matched).encode("utf-8"), seed_path=seed,
+    )
+    assert imported["fixtures"] == cq_fixtures.validate_fixtures([FIXTURE])
+    # 老包（种子无 fixtures）保持现状：无夹具仍可保存/导入
+    plain_seed = tmp_path / "plain_cq_tests.json"
+    plain_seed.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+    old = cq_store.save_set("old_guard", base, seed_path=plain_seed)
+    assert "fixtures" not in old
+
+
 # ---------------------------------------------------------------- 引擎注入
 
 def _copy_package(tmp_path: Path, *, fixtures=FIXTURE) -> Path:
@@ -150,7 +195,10 @@ def _copy_package(tmp_path: Path, *, fixtures=FIXTURE) -> Path:
     shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     seed = pkg / "cq_tests.json"
     data = json.loads(seed.read_text(encoding="utf-8"))
-    if fixtures is not None:
+    if fixtures is None:
+        # 老包（无 fixtures）场景：即使示例种子已带夹具，也在临时副本里移除。
+        data.pop("fixtures", None)
+    else:
         data["fixtures"] = fixtures if isinstance(fixtures, list) else [fixtures]
     seed.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return pkg
@@ -247,7 +295,7 @@ def _bank_cases(pkg: Path) -> list[dict]:
 
 
 def _linked_cases() -> list[dict]:
-    """题集里的 5 条补例（T2-11 同批联动）：三题靠当天证书，一题负例，一题 R6a 集合。"""
+    """题集里的 5 条补例（T2-11 同批联动）：依当天证书的 R2a/R6a 边界题与负例。"""
     return [
         {
             "id": "T2-21", "cq": "哪些智能体持有未过期认证（cert_valid）？",
@@ -276,24 +324,24 @@ def _linked_cases() -> list[dict]:
             },
         },
         {
-            "id": "T2-24", "cq": "高风险部署任务是否可以由 edge_agent_today 复核？",
+            "id": "T2-24", "cq": "敏感数据报表开发任务谁有复核资格（can_review）？",
             "expected_type": "derived", "rule": "R6a",
             "regression": {
                 "query": (
-                    f"ASK {{ <{DEMO}edge_agent_today> <{DEMO}can_review> "
-                    f"<{DEMO}t_deploy> }}"
+                    f"SELECT ?a WHERE {{ ?a <{DEMO}can_review> "
+                    f"<{DEMO}t_compliance_dev> }}"
                 ),
-                "expect": True,
-            },
-        },
-        {
-            "id": "T2-25", "cq": "高风险部署任务的全部复核候选是谁？",
-            "expected_type": "retrieval", "rule": "R6a",
-            "regression": {
-                "query": f"SELECT ?a WHERE {{ ?a <{DEMO}can_review> <{DEMO}t_deploy> }}",
                 "expect": {"type": "set_exact", "values": sorted(
                     ["deploy_agent", "dev_agent", "edge_agent_today", "req_agent", "test_agent"]
                 )},
+            },
+        },
+        {
+            "id": "T2-25", "cq": "未持证的初级研发能复核高风险任务吗？",
+            "expected_type": "negative", "rule": "R6a",
+            "regression": {
+                "query": f"ASK {{ <{DEMO}junior_dev> <{DEMO}can_review> ?t }}",
+                "expect": False,
             },
         },
     ]
@@ -316,7 +364,10 @@ def _states(run: dict) -> dict[str, str]:
 
 
 def test_any_day_passes_and_clock_back_one_day_flips_only_date_bound_cases(tmp_path):
-    pkg = _copy_package(tmp_path)
+    # #750：直接使用领域包种子副本（不额外注入 fixtures），验证种子是唯一来源。
+    pkg = tmp_path / "agent_task"
+    shutil.copytree(EXAMPLE, pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    assert cq_fixtures.read_fixtures(pkg / "cq_tests.json") == cq_fixtures.validate_fixtures([FIXTURE])
     bank = _bank_with_linked(pkg)
     assert len(bank) == 25
 
@@ -324,22 +375,32 @@ def test_any_day_passes_and_clock_back_one_day_flips_only_date_bound_cases(tmp_p
     tomorrow = today + timedelta(days=1)
     yesterday = today - timedelta(days=1)
 
-    run_today = cq_runner.run_suite(_engine(pkg, clock=_clock(today)), bank, "t")
+    engine_today = _engine(pkg, clock=_clock(today))
+    assert engine_today.fixtures_applied, "领域包种子声明应注入运行时夹具"
+    assert engine_today.fixtures_applied[0]["date"] == cq_fixtures.today_utc(_clock(today))
+    run_today = cq_runner.run_suite(engine_today, bank, "t")
     assert run_today["total"] == 25
     assert run_today["pass"] == 25, [
         case for case in run_today["cases"] if case["state"] != "pass"
     ]
+    assert run_today["fixtures_applied"] == engine_today.fixtures_applied
+    by_id = {case["id"]: case for case in run_today["cases"]}
+    assert "edge_agent_today" in by_id["T2-11"]["detail"]["actual"]
+    assert "edge_agent_today" in by_id["T2-21"]["detail"]["actual"]
+    assert by_id["T2-23"]["detail"]["actual"] is True
+    assert "edge_agent_today" in by_id["T2-24"]["detail"]["actual"]
 
     # 时钟前进一天：夹具自己也前进，仍全部通过——证明预期没绑死在某个日期。
     run_tomorrow = cq_runner.run_suite(_engine(pkg, clock=_clock(tomorrow)), bank, "t")
     assert run_tomorrow["pass"] == 25
 
-    # 回拨一天：证书按昨天生成 → R2a 失效。T2-11 是 OWL 等价类（只看有没有
-    # 认证），仍然通过；R2a / R6a 的 4 题同步变红。
+    # 回拨一天：证书按昨天生成 → 当天边界失效。T2-11 是 OWL 等价类（只看
+    # 有没有认证），仍然通过；恰是当天到期的 T2-21 / T2-23 / T2-24 变红。
     run_yesterday = cq_runner.run_suite(_engine(pkg, clock=_clock(yesterday)), bank, "t")
     states = _states(run_yesterday)
     assert states["T2-11"] == "pass"
-    for case_id in ("T2-21", "T2-23", "T2-24", "T2-25"):
+    for case_id in ("T2-21", "T2-23", "T2-24"):
         assert states[case_id] == "fail", (case_id, states[case_id])
     assert states["T2-22"] == "pass"
-    assert run_yesterday["fail"] == 4
+    assert states["T2-25"] == "pass"
+    assert run_yesterday["fail"] == 3

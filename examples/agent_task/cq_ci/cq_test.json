@@ -138,6 +138,7 @@
           "values": [
             "deploy_agent",
             "dev_agent",
+            "edge_agent_today",
             "req_agent",
             "test_agent"
           ]

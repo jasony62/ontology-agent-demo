@@ -956,7 +956,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     expect(drawer.textContent).toContain('认领仅本机 ADMIN / ADMIN_TOKEN 可用');
   });
 
-  it('#694 默认 local-admin 团队设置 P0 只读：无“发起团队变更”与标准/严格可点击项，文案指向 gate', async () => {
+  it('#694 / #731 默认 team P0 只读：不渲染「团队设置 →」，折叠块摘要五项与语义说明可见', async () => {
     const detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
     stubApi([
       { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
@@ -968,32 +968,22 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     // #706 / #708：approved 默认落在「发布」，切到「目标」查看团队模式
     expect(activeStageLabel(drawer)).toBe('发布');
     await openStage(drawer, '目标');
-    expect(drawer.textContent).toContain('团队模式');
-    expect(drawer.textContent).toContain('当前模板');
-    expect(drawer.textContent).toContain('轻量');
-    const openBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!;
-    expect(openBtn).toBeTruthy();
-    await act(async () => { openBtn.click(); });
-    await flush();
-    const teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
-    expect(teamDrawer).toBeTruthy();
-    for (const text of ['团队模板', '角色与 Agent', '隔离方式', '生效与切换', '知识获取', '本体建模', '证据整理', '质检/复核', '出题官', '训练管家', '共享项目工作区', 'session 数', 'token 粒度']) {
-      expect(teamDrawer.textContent).toContain(text);
+    const card = drawer.querySelector<HTMLElement>('.domain-team-card')!;
+    expect(card.textContent).toContain('团队模式（当前只读）');
+    expect(card.textContent).toContain('团队模式决定这个项目由几个角色分工、是否自审、令牌如何隔离；它不影响外部智能体怎么接入（接入设置管这件事）。');
+    // 折叠块摘要保留现有五项
+    const collapse = card.querySelector<HTMLDetailsElement>('details.domain-team-collapse')!;
+    expect(collapse).toBeTruthy();
+    const summary = collapse.querySelector('summary')!;
+    for (const text of ['当前模板', '轻量', 'Agent 数', 'session 数', '自审', '生效状态', '未锁定']) {
+      expect(summary.textContent).toContain(text);
     }
-    // 默认 local-admin + gate 关闭：标准 / 严格在 P0 只读口径里不是可点击按钮
-    const allButtons = [...teamDrawer.querySelectorAll<HTMLButtonElement>('button')];
-    expect(allButtons.some((b) => b.textContent?.trim() === '标准' || b.textContent?.trim() === '严格')).toBe(false);
-    expect(allButtons.some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
-    expect(teamDrawer.textContent).toContain('当前为 P0 只读；标准 / 严格属 P1，需显式开启 ONTOLOGY_ENABLE_TEAM_P1=1');
-    expect(teamDrawer.textContent).not.toContain('P0 只读：是');
-    expect(teamDrawer.textContent).not.toContain('P1 已启用');
-    // 合并 / 自审 / RoleRun 状态可读
-    expect(teamDrawer.textContent).toContain('合并');
-    expect(teamDrawer.textContent).toContain('自审');
-    expect(teamDrawer.textContent).toContain('completed');
+    // can_manage_p1=false：不渲染团队设置入口
+    expect([...card.querySelectorAll('button')].some((b) => b.textContent?.includes('团队设置'))).toBe(false);
+    expect(container!.querySelector('[aria-label="团队设置"]')).toBeNull();
   });
 
-  it('#694 非 ADMIN（gate 开启）只读且不出现 P1 可变更入口', async () => {
+  it('#694 / #731 非 ADMIN（gate 开启）只读且不渲染团队设置入口', async () => {
     const detail = baseProject({ team_template: 'light', team_template_source: 'recommended', team_template_locked_at: null });
     stubApi([
       { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [detail], count: 1 }) },
@@ -1006,14 +996,9 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     const drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     await openStage(drawer, '目标');
-    await act(async () => {
-      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
-    });
-    await flush();
-    const teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
-    expect(teamDrawer.textContent).toContain('仅 ADMIN 可发起 P1 团队变更');
-    expect(teamDrawer.textContent).not.toContain('发起团队变更 ');
-    expect([...teamDrawer.querySelectorAll<HTMLButtonElement>('button')].some((b) => b.textContent?.trim() === '发起团队变更')).toBe(false);
+    const card = drawer.querySelector<HTMLElement>('.domain-team-card')!;
+    expect(card.textContent).toContain('团队模式（当前只读）');
+    expect([...card.querySelectorAll('button')].some((b) => b.textContent?.includes('团队设置'))).toBe(false);
   });
 
   it('#691 P1 发起团队变更需二次确认并调用 PATCH；锁定后只能新建 team 记录（POST /teams）', async () => {
@@ -1057,9 +1042,10 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     await render({ active: 'domains-projects', projectId: 'proj_v09' });
     let drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     await openStage(drawer, '目标');
-    await act(async () => {
-      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
-    });
+    const openTeam = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim().startsWith('团队设置'))!;
+    expect(openTeam.textContent).toContain('P1');
+    await act(async () => { openTeam.click(); });
     await flush();
     let teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
     // #694：P1 显式开启后显示「P1 已启用（ADMIN）」，不再出现 P0 只读状态行
@@ -1101,7 +1087,7 @@ describe('方案 v0.9 增量（#689 / #690 / #691 / #692）', () => {
     await act(async () => { refreshBtn.click(); });
     drawer = container!.querySelector<HTMLElement>('.domain-project-drawer')!;
     await act(async () => {
-      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '团队设置 →')!.click();
+      [...drawer.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim().startsWith('团队设置'))!.click();
     });
     await flush();
     teamDrawer = container!.querySelector<HTMLElement>('[aria-label="团队设置"]')!;
@@ -1847,10 +1833,17 @@ describe('#706 / #708 领域中心项目信息页七阶段重构', () => {
       .find((b) => b.textContent?.trim() === '安装')!;
     expect(installBtn.disabled).toBe(false);
 
-    // 同一次打开内手动切到目标后保存（触发 refresh），阶段不跳回
+    // 同一次打开内手动切到目标、改动目标后保存（触发 refresh），阶段不跳回
     await openStage(drawer, '目标');
+    const goalArea = drawer.querySelector<HTMLTextAreaElement>('span[title="goal"]')!.closest('label')!.querySelector('textarea')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(goalArea, '目标已调整');
+      goalArea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     const saveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '保存项目目标')!;
+    expect(saveBtn.disabled).toBe(false);
     await act(async () => { saveBtn.click(); });
     await flush();
     expect(patchCount).toBe(1);
@@ -2687,7 +2680,8 @@ describe('#712 / #713 / #714 项目页接入引导、验收可理解性与开发
         expect(card.textContent).toContain('来源 MCP 提交');
         expect(card.textContent).toContain('没有经过交接任务包');
         const devTab = stageTab(drawer, '开发');
-        expect(devTab.textContent).toContain('未经过交接');
+        expect(devTab.textContent).not.toContain('未经过交接');
+        expect(devTab.textContent).toContain('开发');
         expect(devTab.textContent).not.toContain('已完成');
         expect(devTab.getAttribute('title')).toContain('直接提交');
       }
@@ -2889,7 +2883,7 @@ describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除'
     expect(fetchMock).toBeTruthy();
   });
 
-  it('#721 删除未安装项目成功后回到 #/domains/installed，失败留在抽屉', async () => {
+  it('#721 / #731 删除未安装项目二次确认：键入项目名后成功回到 #/domains/projects，失败留在抽屉', async () => {
     window.location.hash = '#/domains/projects?project=proj_721';
     let failDelete = false;
     const fetchMock = stubApi([
@@ -2909,12 +2903,25 @@ describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除'
     const delBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '删除未安装项目')!;
     await act(async () => { delBtn.click(); });
+    let dialog = container!.querySelector<HTMLElement>('[aria-label^="确认删除项目"]')!;
+    expect(dialog).toBeTruthy();
+    const confirm = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '确认删除')!;
+    expect(confirm.disabled).toBe(true);
+    const input = dialog.querySelector<HTMLInputElement>('input')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, base().name as string);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(confirm.disabled).toBe(false);
+    await act(async () => { confirm.click(); });
     await flush();
-    expect(window.location.hash).toBe('#/domains/installed');
+    expect(window.location.hash).toBe('#/domains/projects');
     expect(container!.querySelector('.domain-project-drawer')).toBeNull();
     expect(container!.textContent).not.toContain('删除项目失败');
 
-    // 删除失败：留在抽屉并显示可读错误
+    // 删除失败：留在抽屉并显示可读错误（确认框关闭，错误沿用抽屉区域）
     failDelete = true;
     act(() => root!.unmount());
     root = createRoot(container!);
@@ -2934,6 +2941,16 @@ describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除'
     const delBtn2 = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
       .find((b) => b.textContent?.trim() === '删除未安装项目')!;
     await act(async () => { delBtn2.click(); });
+    dialog = container!.querySelector<HTMLElement>('[aria-label^="确认删除项目"]')!;
+    const input2 = dialog.querySelector<HTMLInputElement>('input')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input2, base().name as string);
+      input2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const confirm2 = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '确认删除')!;
+    await act(async () => { confirm2.click(); });
     await flush();
     expect(container!.querySelector('.domain-project-drawer')).toBeTruthy();
     expect(container!.textContent).toContain('删除项目失败');
@@ -3297,6 +3314,268 @@ describe('#720–#723 项目抽屉交互、审计表与导入本体行内删除'
     expect(container!.querySelector('.domains-banner')?.textContent).toContain('重新导入不会恢复');
     expect(container!.querySelector('.domains-banner')?.textContent).toContain('MCP 未同步到「agent_task」');
     expect(fetchMock).toBeTruthy();
+  });
+
+  it('#731 D1 删除项目二次确认：未输入项目名不可确认、取消与 Esc 不发请求', async () => {
+    const deleteCalls: string[] = [];
+    const { drawer } = await openProject(base(), [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721') && init?.method === 'DELETE',
+        reply: () => { deleteCalls.push('DELETE'); return { ok: true }; },
+      },
+    ]);
+    await openStage(drawer, '记录');
+    const openDelete = () => [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '删除未安装项目')!;
+    await act(async () => { openDelete().click(); });
+    let dialog = container!.querySelector<HTMLElement>('[aria-label^="确认删除项目"]')!;
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain('确认删除项目：交互项目');
+    expect(dialog.textContent).toContain('不可恢复');
+    expect(dialog.textContent).toContain('AGENT_TOKEN');
+    expect(dialog.textContent).toContain('已安装的同名领域包不受影响');
+    const input = dialog.querySelector<HTMLInputElement>('input')!;
+    expect(input.value).toBe('');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    const confirmBtn = () => [...dialog!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '确认删除')!;
+    expect(confirmBtn().disabled).toBe(true);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '交互项');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(confirmBtn().disabled).toBe(true);
+    // 取消：关闭弹窗且不发 DELETE
+    const cancelBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '取消')!;
+    await act(async () => { cancelBtn.click(); });
+    expect(container!.querySelector('[aria-label^="确认删除项目"]')).toBeNull();
+    expect(deleteCalls).toHaveLength(0);
+    expect(container!.querySelector('.domain-project-drawer')).toBeTruthy();
+    // Esc 关闭
+    await act(async () => { openDelete().click(); });
+    dialog = container!.querySelector<HTMLElement>('[aria-label^="确认删除项目"]')!;
+    expect(dialog).toBeTruthy();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(container!.querySelector('[aria-label^="确认删除项目"]')).toBeNull();
+    expect(deleteCalls).toHaveLength(0);
+  });
+
+  it('#731 D2 保存项目目标按需高亮：无改动置灰、改一处可点、保存后回到灰', async () => {
+    let detail: Record<string, unknown> = base();
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const { drawer } = await openProject(base(), [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721') && init?.method === 'PATCH',
+        reply: (_url, init) => {
+          const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          patchBodies.push(body);
+          detail = {
+            ...detail,
+            ...(body.brief ? { brief: { ...(detail.brief as Record<string, unknown>), ...(body.brief as Record<string, unknown>) } } : {}),
+            updated_at: '2026-12-20T01:05:00+00:00',
+          };
+          return detail;
+        },
+      },
+    ]);
+    await openStage(drawer, '目标');
+    const saveBtn = [...drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '保存项目目标')!;
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.className).toContain('secondary');
+    expect(saveBtn.className).not.toContain('primary');
+    expect(saveBtn.getAttribute('title')).toBe('未做修改');
+    expect(drawer.textContent).toContain('未做任何修改，保存按钮保持灰');
+    // 行尾空白经 splitLines 归一等价，不产生假差异
+    const scopeArea = drawer.querySelector<HTMLTextAreaElement>('span[title="scope"]')!.closest('label')!.querySelector('textarea')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(scopeArea, '   ');
+      scopeArea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saveBtn.disabled).toBe(true);
+    // 改动一处：可点并提示改了几处
+    const goalArea = drawer.querySelector<HTMLTextAreaElement>('span[title="goal"]')!.closest('label')!.querySelector('textarea')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(goalArea, '新的目标');
+      goalArea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saveBtn.disabled).toBe(false);
+    expect(saveBtn.className).toContain('primary');
+    expect(drawer.textContent).toContain('已修改 1 处');
+    await act(async () => { saveBtn.click(); });
+    await flush();
+    expect(patchBodies).toHaveLength(1);
+    expect(patchBodies[0]).toMatchObject({ brief: { goal: '新的目标' } });
+    // 保存成功后刷新 detail，脏状态清空，按钮回到灰
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.className).toContain('secondary');
+    expect(saveBtn.getAttribute('title')).toBe('未做修改');
+  });
+
+  it('#731 D3 阶段导航两行结构：序号/名称/状态一行，不再出现「未经过交接」错行，提示留在开发面板', async () => {
+    const { drawer } = await openProject(base({
+      status: 'ready_for_review', artifact_seq: 1, current_artifact_seq: 1,
+      artifacts: [artifact(1, { source: 'upload' })], task_packet: null,
+    }));
+    const nav = drawer.querySelector<HTMLElement>('.domain-stage-nav')!;
+    const tabs = [...nav.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs).toHaveLength(7);
+    for (const tab of tabs) {
+      const row = tab.querySelector<HTMLElement>('.domain-stage-tab-row')!;
+      expect(row).toBeTruthy();
+      expect(row.children).toHaveLength(3);
+      expect(row.querySelector('.domain-stage-idx')).toBeTruthy();
+      expect(row.querySelector('.domain-stage-name')).toBeTruthy();
+      expect(row.querySelector('.domain-stage-state')).toBeTruthy();
+      expect(tab.querySelector('.domain-stage-tip')).toBeNull();
+    }
+    expect(nav.textContent).not.toContain('未经过交接');
+    await openStage(drawer, '开发');
+    expect(drawer.querySelector('.domain-stage-content')!.textContent).toContain('没有经过交接任务包');
+  });
+
+  it('#731 D4 发布阶段两个生成按钮说明与前置条件：未通过提示、通过后空版本禁用并给明文原因', async () => {
+    const authRoute = {
+      match: (url: string) => url.endsWith('/api/auth/status'),
+      reply: () => ({ mode: 'local', token_required: false, admin_token_configured: false, remote_mode: false }),
+    };
+    const unapproved = base({
+      status: 'ready_for_review', artifact_seq: 1, current_artifact_seq: 1,
+      artifacts: [artifact(1)], validation: validation(true, 1), approved_artifact_seq: null,
+    });
+    const first = await openProject(unapproved, [authRoute]);
+    await openStage(first.drawer, '发布');
+    let text = first.drawer.textContent ?? '';
+    expect(text).toContain('把当前已验收通过的产物冻结为一个发布版本');
+    expect(text).toContain('同项目内版本号不可重复');
+    expect(text).toContain('需先在「验收」阶段通过当前产物');
+    expect(text).toContain('把项目当前源码导出为一份新产物');
+    expect(text).toContain('仅管理员可见');
+    const releaseBtn1 = [...first.drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '生成 release')!;
+    expect(releaseBtn1.disabled).toBe(true);
+    // 已通过审核：显示可生成；版本号为空时禁用并在按钮下方给出原因
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const approved = { ...unapproved, approved_artifact_seq: 1 };
+    const second = await openProject(approved, [authRoute]);
+    await openStage(second.drawer, '发布');
+    text = second.drawer.textContent ?? '';
+    expect(text).toContain('当前产物已通过审核，可生成版本');
+    const releaseBtn2 = [...second.drawer.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '生成 release')!;
+    // 默认预填 1.0.0：可生成
+    expect(releaseBtn2.disabled).toBe(false);
+    const versionInput = [...second.drawer.querySelectorAll<HTMLLabelElement>('label.field')]
+      .find((label) => label.textContent?.includes('release 版本号'))!.querySelector('input')!;
+    // 清空版本号：禁用并在按钮下方明文说明原因
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(versionInput, '   ');
+      versionInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(releaseBtn2.disabled).toBe(true);
+    expect(second.drawer.textContent).toContain('版本号为空：请先填写版本号再生成 release');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(versionInput, '1.0.0');
+      versionInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(releaseBtn2.disabled).toBe(false);
+    expect(second.drawer.textContent).not.toContain('版本号为空：请先填写版本号再生成 release');
+  });
+
+  it('#731 D5 项目来源：无外部来源降级一行+高级折叠；linked/git 默认展开由未同步改动决定，错误行始终可见', async () => {
+    const sectionOf = (drawer: HTMLElement) => [...drawer.querySelectorAll<HTMLElement>('.domain-detail-section')]
+      .find((section) => section.querySelector('h4')?.textContent === '项目来源')!;
+    const first = await openProject(base());
+    await openStage(first.drawer, '目标');
+    let section = sectionOf(first.drawer);
+    expect(section.querySelector('.domain-source-summary-line')!.textContent)
+      .toContain('项目来源：系统托管（无外部目录 / Git 来源）');
+    expect(section.querySelector('details.domain-source-form summary')!.textContent)
+      .toBe('登记外部来源（高级）');
+    expect(section.querySelector('details.domain-source-collapse')).toBeNull();
+    expect([...section.querySelectorAll('button')].some((b) => b.textContent?.trim() === '同步快照')).toBe(false);
+
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const linked = base({
+      source: {
+        kind: 'linked', path: '/allowed/pkg', has_snapshot: true, has_unsynced_changes: true,
+        snapshot_files: ['a.txt'], last_sync_at: '2026-12-20T01:00:00+00:00', last_error: '上次同步失败',
+      },
+    });
+    const second = await openProject(linked);
+    await openStage(second.drawer, '目标');
+    section = sectionOf(second.drawer);
+    let collapse = section.querySelector<HTMLDetailsElement>('details.domain-source-collapse')!;
+    expect(collapse.open).toBe(true);
+    expect(collapse.querySelector('summary')!.textContent).toContain('外部目录');
+    expect(collapse.querySelector('summary')!.textContent).toContain('有未同步改动');
+    expect(section.textContent).toContain('上次同步失败');
+    for (const label of ['同步快照', '转为系统托管', '查看快照']) {
+      expect([...section.querySelectorAll('button')].some((b) => b.textContent?.trim() === label), label).toBe(true);
+    }
+
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    let syncCalls = 0;
+    const cleanSource = {
+      kind: 'git', url: 'https://example.com/pkg.git', commit: 'abc', has_snapshot: true,
+      has_unsynced_changes: false, snapshot_files: ['b.txt'], last_sync_at: '2026-12-20T01:30:00+00:00',
+    };
+    const third = await openProject(base({ source: cleanSource }), [
+      {
+        match: (url, init) => url.endsWith('/api/domain-projects/proj_721/source/sync') && init?.method === 'POST',
+        reply: () => { syncCalls += 1; return { ok: true, source: cleanSource }; },
+      },
+    ]);
+    await openStage(third.drawer, '目标');
+    section = sectionOf(third.drawer);
+    collapse = section.querySelector<HTMLDetailsElement>('details.domain-source-collapse')!;
+    expect(collapse.open).toBe(false);
+    expect(collapse.querySelector('summary')!.textContent).toContain('Git 快照');
+    expect(collapse.querySelector('summary')!.textContent).toContain('快照可用');
+    const syncBtn = [...section.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '同步快照')!;
+    await act(async () => { syncBtn.click(); });
+    await flush();
+    expect(syncCalls).toBe(1);
+  });
+
+  it('#731 D6 团队模式折叠块：P0 只读无入口，P1 开启后入口恢复并带 P1 标记', async () => {
+    const first = await openProject(base());
+    await openStage(first.drawer, '目标');
+    let card = first.drawer.querySelector<HTMLElement>('.domain-team-card')!;
+    expect(card.textContent).toContain('团队模式（当前只读）');
+    const summary = card.querySelector('details.domain-team-collapse summary')!;
+    for (const label of ['当前模板', 'Agent 数', 'session 数', '自审', '生效状态']) {
+      expect(summary.textContent).toContain(label);
+    }
+    expect([...card.querySelectorAll('button')].some((b) => b.textContent?.includes('团队设置'))).toBe(false);
+
+    act(() => root!.unmount());
+    root = createRoot(container!);
+    const p1Team = { ...teamStub, p1_enabled: true, can_manage_p1: true, can_manage_reason: null };
+    const second = await openProject(base(), [
+      { match: (url) => url.endsWith('/api/domain-projects/proj_721/team'), reply: () => p1Team },
+    ]);
+    await openStage(second.drawer, '目标');
+    card = second.drawer.querySelector<HTMLElement>('.domain-team-card')!;
+    const entry = [...card.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim().startsWith('团队设置'))!;
+    expect(entry).toBeTruthy();
+    expect(entry.textContent).toContain('P1');
+    await act(async () => { entry.click(); });
+    await flush();
+    expect(container!.querySelector('[aria-label="团队设置"]')).toBeTruthy();
   });
 });
 

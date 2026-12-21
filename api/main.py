@@ -116,6 +116,7 @@ from . import judgement
 from . import ontology_audit
 from domain_center import auth as domain_auth
 from domain_center import store as domain_store
+from domain_center import team as domain_team
 from domain_center.auth import AuthError, ensure_startup_auth
 from domain_center.router import router as domain_center_router
 from domain_center.store import StoreError
@@ -942,6 +943,15 @@ def health():
             "inferred_triples": current_engine().triple_accounting()["inferred"],
         },
         "rules": rules,
+        # #733：运行开关的当前状态。只报状态、不报值——令牌明文、路径白名单、
+        # 绝对路径都不进响应。team_p1_enabled 直接取 team_p1_enabled()，
+        # 与团队视图同一读面，避免两处判断漂移。
+        "runtime_flags": {
+            "team_p1_enabled": domain_team.team_p1_enabled(),
+            "remote_mode": domain_auth.remote_mode(),
+            "admin_token_configured": bool(domain_auth.admin_token()),
+            "auth_mode": domain_auth.auth_mode(),
+        },
     }
 
 

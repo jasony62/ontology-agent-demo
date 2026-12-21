@@ -157,7 +157,7 @@ export default function App() {
     return id;
   }, [domainInfo, domainId, domainDisplay]);
 
-  // 每次路由变化同步页面标题：视图 · 领域 · 本体图谱工作台（#637）
+  // 每次路由变化同步页面标题：视图 · 领域 · 本体工作台（#637 / #732）
   useEffect(() => {
     document.title = routeTitle(route, domainDisplay);
   }, [route, domainDisplay]);
@@ -678,8 +678,8 @@ export default function App() {
         {/* #637 页头三层：导航层 / 状态层 / 动作层 */}
         <div className="app-header-layer app-header-nav-layer">
           <div className="app-brand">
-            <h1>本体图谱工作台</h1>
-            <span className="app-sub">本体推理 · OWL 2 RL</span>
+            <h1>本体工作台</h1>
+            <span className="app-sub">本体推理 · OWL 2 RL 推理</span>
           </div>
           <nav className="app-nav" aria-label="页面切换">
             {PRIMARY_NAV.map((item) => {
@@ -689,6 +689,7 @@ export default function App() {
                   key={item.object}
                   href={item.href}
                   className={active ? 'active' : ''}
+                  title={item.title}
                   aria-current={active ? 'page' : undefined}
                   onClick={(event) => {
                     event.preventDefault();
@@ -703,10 +704,13 @@ export default function App() {
         </div>
 
         <div className="app-header-layer app-header-status-layer">
-          {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签。 */}
-          <div className="domain-switch" title="当前领域包（切换不落盘，重启服务回默认领域）">
-            <span className="domain-label">领域</span>
+          {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签。
+              #732：标签改「当前领域包」，与主导航「领域中心」（管理面）区分；
+              运行态切换不落盘，管理已安装 / 开发中 / 导入本体 / 安装记录见「领域中心」。 */}
+          <div className="domain-switch" title="当前领域包（运行态选择器；切换不落盘，重启服务回默认领域。管理面见「领域中心」）">
+            <span className="domain-label">当前领域包</span>
             <select
+              aria-label="当前领域包（切换不落盘，重启服务回默认领域）"
               value={domainInfo?.current ?? ''}
               disabled={domainBusy || !domainInfo}
               onChange={(e) => {
@@ -825,6 +829,7 @@ export default function App() {
                   key={`menu-nav-${item.object}`}
                   href={item.href}
                   className={`menu-nav-item${active ? ' active' : ''}`}
+                  title={item.title}
                   aria-current={active ? 'page' : undefined}
                   onClick={(event) => {
                     event.preventDefault();

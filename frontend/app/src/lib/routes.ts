@@ -62,6 +62,8 @@ export interface PrimaryNavItem {
   href: string;
   /** 该对象下任一视图都高亮 */
   match: RouteName[];
+  /** 语义说明（#732）：仅同名易混对象需要，用 title 承载不新增常驻文字 */
+  title?: string;
 }
 
 export const PRIMARY_NAV: PrimaryNavItem[] = [
@@ -91,9 +93,10 @@ export const PRIMARY_NAV: PrimaryNavItem[] = [
   },
   {
     object: 'domains',
-    label: '领域',
+    label: '领域中心',
     href: '#/domains/installed',
     match: ['domains-installed', 'domains-projects', 'domains-imported', 'domains-audit'],
+    title: '领域中心（管理面）：已安装 / 开发中 / 导入本体 / 安装记录；切换生效的领域包在页头「当前领域包」',
   },
   {
     object: 'access',
@@ -257,7 +260,7 @@ function makeRoute(
     ];
   } else if (name.startsWith('domains-')) {
     breadcrumbs = [
-      { label: '领域', hash: '#/domains/installed' },
+      { label: '领域中心', hash: '#/domains/installed' },
       { label: title },
     ];
   } else if (name.startsWith('access-')) {
@@ -474,7 +477,7 @@ export function currentHashParam(key: string): string {
 
 export function routeTitle(route: AppRoute, domainDisplayName: string): string {
   const domain = domainDisplayName || '—';
-  return `${route.title} · ${domain} · 本体图谱工作台`;
+  return `${route.title} · ${domain} · 本体工作台`;
 }
 
 export function resolveDomainDisplayName(

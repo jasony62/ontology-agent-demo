@@ -128,6 +128,33 @@ class HealthCounts(BaseModel):
     )
 
 
+class RuntimeFlags(BaseModel):
+    """运行开关状态（#733）：只报状态，不报令牌明文、路径白名单与绝对路径。"""
+
+    team_p1_enabled: bool = Field(
+        ...,
+        description=(
+            "团队设置 P1 是否启用（直接取 team_p1_enabled()，与团队视图同源）；"
+            "未启用时团队设置只读。"
+        ),
+    )
+    remote_mode: bool = Field(
+        ...,
+        description="是否以远程模式运行（ONTOLOGY_REMOTE_MODE）；开启时写操作需要 token。",
+    )
+    admin_token_configured: bool = Field(
+        ...,
+        description="是否已配置 ADMIN_TOKEN；只报是否配置，不返回令牌内容。",
+    )
+    auth_mode: str = Field(
+        ...,
+        description=(
+            "鉴权方式：local（本机可信）/ token（双 token）/ "
+            "remote-missing-token（远程模式缺令牌，理论异常态）。"
+        ),
+    )
+
+
 class HealthResponse(BaseModel):
     """健康检查：服务状态、本体版本、脏标记与当前领域契约。"""
 
@@ -163,6 +190,10 @@ class HealthResponse(BaseModel):
     tasks: int = Field(0, description="任务个体数（领域可选统计）。")
     assignments: int = Field(0, description="分配缓存中的任务数（领域可选统计）。")
     counts: HealthCounts = Field(..., description="按语义配置汇总的统计。领域可在此追加字段。")
+    runtime_flags: RuntimeFlags = Field(
+        ...,
+        description="运行开关状态（团队 P1 / 远程模式 / 鉴权方式）；只报状态不报值。",
+    )
     rules: dict[str, Any] | None = Field(
         None,
         description=(

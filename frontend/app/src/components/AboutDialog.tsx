@@ -11,6 +11,30 @@ function infoText(info: Record<string, unknown> | null, key: string): string {
   return typeof value === 'string' && value.trim() ? value.trim() : '';
 }
 
+/** #733：运行开关状态；结构缺失或类型不对时返回 null（一律显示「未知」，不编「未启用」）。 */
+interface RuntimeFlags {
+  team_p1_enabled: boolean;
+  remote_mode: boolean;
+  admin_token_configured: boolean;
+  auth_mode: string;
+}
+
+function runtimeFlags(info: Record<string, unknown> | null): RuntimeFlags | null {
+  const raw = info?.runtime_flags;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.team_p1_enabled !== 'boolean') return null;
+  if (typeof obj.remote_mode !== 'boolean') return null;
+  if (typeof obj.admin_token_configured !== 'boolean') return null;
+  if (typeof obj.auth_mode !== 'string' || !obj.auth_mode.trim()) return null;
+  return {
+    team_p1_enabled: obj.team_p1_enabled,
+    remote_mode: obj.remote_mode,
+    admin_token_configured: obj.admin_token_configured,
+    auth_mode: obj.auth_mode.trim(),
+  };
+}
+
 /**
  * 关于本系统（#401）：版本信息的详情入口。
  *
@@ -31,6 +55,25 @@ export default function AboutDialog({ onClose }: Props) {
   const domain = backendOk ? infoText(backendInfo, 'domain') : '';
   const reasoner = backendOk ? infoText(backendInfo, 'reasoner') : '';
   const address = typeof window !== 'undefined' ? window.location.origin : '';
+  // 后端未连接或字段缺失时三项一律「未知」，不编造「未启用」。
+  const flags = backendOk ? runtimeFlags(backendInfo) : null;
+  const teamState = !flags
+    ? { text: '未知', tone: 'is-unknown' }
+    : flags.team_p1_enabled
+      ? { text: '已启用', tone: 'is-on' }
+      : { text: '未启用 · 只读', tone: 'is-unknown' };
+  const remoteState = !flags
+    ? { text: '未知', tone: 'is-unknown' }
+    : flags.remote_mode
+      ? { text: '已启用', tone: 'is-on' }
+      : { text: '未启用', tone: 'is-unknown' };
+  const authState = !flags
+    ? { text: '未知', tone: 'is-unknown' }
+    : flags.auth_mode === 'local'
+      ? { text: '本机可信模式', tone: 'is-unknown' }
+      : flags.auth_mode === 'token'
+        ? { text: '双 token 模式', tone: 'is-on' }
+        : { text: '异常态', tone: 'is-warn' };
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -71,6 +114,46 @@ export default function AboutDialog({ onClose }: Props) {
           <dt>后端地址</dt>
           <dd>{address ? <code>{address}</code> : <span className="about-unknown">未知</span>}</dd>
         </dl>
+        <section className="about-section" aria-labelledby="about-flags-title">
+          <h3 id="about-flags-title">运行开关</h3>
+          <ul className="about-flags">
+            <li className="about-flag">
+              <div className="about-flag-head">
+                <b>团队设置（P1）</b>
+                <span className={`about-flag-badge ${teamState.tone}`}>{teamState.text}</span>
+              </div>
+              <div className="about-flag-body">
+                团队分工能否修改。开启：进程环境变量 <code>ONTOLOGY_ENABLE_TEAM_P1=1</code>，重启 API 进程后生效。
+              </div>
+            </li>
+            <li className="about-flag">
+              <div className="about-flag-head">
+                <b>远程模式</b>
+                <span className={`about-flag-badge ${remoteState.tone}`}>{remoteState.text}</span>
+              </div>
+              <div className="about-flag-body">
+                写操作要不要带 token。开启：<code>ONTOLOGY_REMOTE_MODE=1</code> 并配置{' '}
+                <code>ONTOLOGY_ADMIN_TOKEN</code>，重启后生效。
+              </div>
+            </li>
+            <li className="about-flag">
+              <div className="about-flag-head">
+                <b>鉴权方式</b>
+                <span className={`about-flag-badge ${authState.tone}`}>{authState.text}</span>
+              </div>
+              <div className="about-flag-body">
+                本机可信：写操作不需要 token，仅限本机访问。双 token：写操作需 <code>ADMIN_TOKEN</code>，
+                智能体用项目级 <code>AGENT_TOKEN</code>。由是否配置 <code>ADMIN_TOKEN</code> 与远程模式决定，
+                改法见上一项。
+              </div>
+            </li>
+          </ul>
+          {backendOk && !flags && (
+            <p className="about-note" role="status">
+              后端未返回运行开关状态（需升级后端），三项均显示「未知」。
+            </p>
+          )}
+        </section>
         {!backendOk && (
           <p className="about-lead about-warn" role="status">
             后端未连接：版本与领域信息暂时取不到，启动服务后刷新页面即可。

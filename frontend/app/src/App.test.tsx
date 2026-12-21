@@ -289,19 +289,19 @@ describe('版本信息（#401）', () => {
 });
 
 describe('六对象信息架构（#637 + #679 领域）', () => {
-  it('一级导航固定六项，当前对象高亮并带 aria-current，标题同步为「视图 · 领域 · 本体图谱工作台」', async () => {
+  it('一级导航固定六项，当前对象高亮并带 aria-current，标题同步为「视图 · 领域 · 本体工作台」', async () => {
     await renderAt('#/overview');
 
     const nav = container!.querySelector('.app-nav')!;
     const links = [...nav.querySelectorAll('a')];
-    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
+    expect(links.map((link) => link.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
     expect(nav.querySelector('a.active')?.textContent).toBe('概览');
     expect(nav.querySelector('a.active')?.getAttribute('aria-current')).toBe('page');
     expect(container!.querySelector('.page-header h2')?.textContent).toBe('概览');
-    expect(document.title).toBe('概览 · — · 本体图谱工作台');
+    expect(document.title).toBe('概览 · — · 本体工作台');
   });
 
   it('点击一级导航切到本体，push 规范地址并渲染对象壳与共享 Tabs', async () => {
@@ -318,21 +318,21 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     const tabs = [...container!.querySelectorAll<HTMLButtonElement>('.ontology-tabs [role="tab"]')];
     expect(tabs.map((tab) => tab.textContent)).toEqual(['图谱', '编辑', '改进建议', '质量', '说明']);
     expect(tabs.find((tab) => tab.getAttribute('aria-selected') === 'true')?.textContent).toBe('图谱');
-    expect(document.title).toBe('图谱 · — · 本体图谱工作台');
+    expect(document.title).toBe('图谱 · — · 本体工作台');
   });
 
   it.each([
-    ['#/ontology/quality', '本体', '质量', '.ontology-quality-view', '质量 · — · 本体图谱工作台'],
-    ['#/ontology/guide', '本体', '说明', '.ontology-guide-view', '说明 · — · 本体图谱工作台'],
-    ['#/materials/extracts?status=raw', '资料', '原料审核', '.materials-page', '原料审核 · — · 本体图谱工作台'],
-    ['#/cq/cases', 'CQ', '题目', '.cq-page', '题目 · — · 本体图谱工作台'],
-    ['#/domains/installed', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
-    ['#/domains/projects', '领域', '开发中', '.domains-page', '开发中 · — · 本体图谱工作台'],
-    ['#/domains/imported', '领域', '导入本体', '.domains-page', '导入本体 · — · 本体图谱工作台'],
-    ['#/domains/contracts', '领域', '已安装', '.domains-page', '已安装 · — · 本体图谱工作台'],
-    ['#/domains/audit', '领域', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体图谱工作台'],
-    ['#/access/roles', '接入', '智能体与岗位', '.agents-identity-page', '智能体与岗位 · — · 本体图谱工作台'],
-    ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体图谱工作台'],
+    ['#/ontology/quality', '本体', '质量', '.ontology-quality-view', '质量 · — · 本体工作台'],
+    ['#/ontology/guide', '本体', '说明', '.ontology-guide-view', '说明 · — · 本体工作台'],
+    ['#/materials/extracts?status=raw', '资料', '原料审核', '.materials-page', '原料审核 · — · 本体工作台'],
+    ['#/cq/cases', 'CQ', '题目', '.cq-page', '题目 · — · 本体工作台'],
+    ['#/domains/installed', '领域中心', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
+    ['#/domains/projects', '领域中心', '开发中', '.domains-page', '开发中 · — · 本体工作台'],
+    ['#/domains/imported', '领域中心', '导入本体', '.domains-page', '导入本体 · — · 本体工作台'],
+    ['#/domains/contracts', '领域中心', '已安装', '.domains-page', '已安装 · — · 本体工作台'],
+    ['#/domains/audit', '领域中心', '安装记录 / 审计', '.domains-page', '安装记录 / 审计 · — · 本体工作台'],
+    ['#/access/roles', '接入', '智能体与岗位', '.agents-identity-page', '智能体与岗位 · — · 本体工作台'],
+    ['#/access/mcp', '接入', 'MCP 配置', '.mcp-config-panel', 'MCP 配置 · — · 本体工作台'],
   ])('规范深链 %s 直达对应视图与标题', async (hash, navLabel, tabLabel, selector, title) => {
     await renderAt(hash);
 
@@ -360,7 +360,7 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
 
     expect(window.location.hash).toBe('#/domains/installed');
     expect(container!.querySelector('.domains-page')).toBeTruthy();
-    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域中心');
     expect(container!.querySelector('.view-tab.active')?.textContent).toBe('已安装');
   });
 
@@ -370,7 +370,7 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     expect(container!.querySelector('.cq-page')).toBeTruthy();
     expect(container!.querySelector('.cq-tab.active')?.textContent).toBe('概览');
     expect(container!.querySelector('.cq-overview')).toBeTruthy();
-    expect(document.title).toBe('概览 · — · 本体图谱工作台');
+    expect(document.title).toBe('概览 · — · 本体工作台');
   });
 
   it.each([
@@ -398,7 +398,7 @@ describe('六对象信息架构（#637 + #679 领域）', () => {
     const back = page!.querySelector<HTMLAnchorElement>('a[href="#/overview"]');
     expect(back).toBeTruthy();
     expect(container!.querySelector('.app-nav a.active')).toBeNull();
-    expect(document.title).toBe('未找到页面 · — · 本体图谱工作台');
+    expect(document.title).toBe('未找到页面 · — · 本体工作台');
     // #650 P2-10：404 文案去发布版本细节
     const card = page!.querySelector('.not-found-card')!;
     expect(card.textContent).toContain('请检查地址，或从页头返回概览重新开始');
@@ -478,7 +478,7 @@ describe('页头分层（#640 P1-1）', () => {
 
     // #653 A-1：窄屏「更多」内补六对象导航入口，复用 PRIMARY_NAV 并标记当前页
     const navItems = [...actions.querySelectorAll<HTMLAnchorElement>('.overflow-panel .menu-nav-item')];
-    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域', '接入']);
+    expect(navItems.map((node) => node.textContent)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
     expect(navItems.map((node) => node.getAttribute('href'))).toEqual([
       '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
     ]);
@@ -560,6 +560,23 @@ describe('页头分层（#640 P1-1）', () => {
     await flush();
     expect(window.location.hash).toBe('#/domains/installed');
     expect(container!.querySelector('.domains-page')).toBeTruthy();
-    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域');
+    expect(container!.querySelector('.app-nav a.active')?.textContent).toBe('领域中心');
+  });
+
+  it('#732 页头品牌名、副标题、主导航与当前领域包标签不重名', async () => {
+    stubHeaderCalls();
+    await renderAt('/');
+
+    expect(container!.querySelector('.app-brand h1')?.textContent).toBe('本体工作台');
+    expect(container!.querySelector('.app-sub')?.textContent).toBe('本体推理 · OWL 2 RL 推理');
+    const navLabels = [...container!.querySelectorAll('.app-nav a')].map((a) => a.textContent);
+    expect(navLabels).toContain('领域中心');
+    expect(navLabels).not.toContain('领域');
+    expect(container!.querySelector('.domain-label')?.textContent).toBe('当前领域包');
+    expect(container!.querySelector('.domain-switch')?.getAttribute('title')).toContain('运行态选择器');
+    expect(container!.querySelector('.domain-switch select')?.getAttribute('aria-label')).toContain('当前领域包');
+    // 页头文字中不存在两个同名相邻的「领域」
+    const headerText = container!.querySelector('.app-header')?.textContent ?? '';
+    expect(headerText).not.toContain('本体图谱工作台');
   });
 });

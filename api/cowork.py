@@ -769,7 +769,13 @@ def home_status(
     ]
     sessions_count = len(domain_sessions)
     try:
-        event_count = len(training_log.read_events(cq_identity))
+        # #736：浏览事件（workbench_viewed 以及后续 *_viewed）不算领域内容，
+        # 否则空领域被打开一次后就永远不再显示空态引导。
+        content_events = [
+            item for item in training_log.read_events(cq_identity)
+            if not str(item.get("event") or "").endswith("_viewed")
+        ]
+        event_count = len(content_events)
     except Exception:  # noqa: BLE001
         event_count = 0
     try:

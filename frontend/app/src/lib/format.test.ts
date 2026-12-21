@@ -30,9 +30,12 @@ describe('lib/format（#640 P1-2 / P1-3）', () => {
     expect(formatTime('not-a-date', 0)).toBe('not-a-date');
   });
 
-  it('displayDomain 拼展示名与原始 ID；domainLabel 用于紧凑选项', () => {
+  it('displayDomain 拼展示名与原始 ID；显示名已含 ID 时不再重复追加；domainLabel 用于紧凑选项', () => {
     expect(displayDomain('agent_task', '智能体任务编排')).toBe('智能体任务编排（agent_task）');
     expect(displayDomain('agent_task', 'agent_task')).toBe('agent_task');
+    // #737：合同解析（contract_parse）（contract_parse）消失
+    expect(displayDomain('contract_parse', '合同解析（contract_parse）')).toBe('合同解析（contract_parse）');
+    expect(displayDomain('contract_parse', '合同解析（contract_parse）')).not.toMatch(/（contract_parse）（contract_parse）/);
     expect(displayDomain('agent_task')).toBe('agent_task');
     expect(displayDomain(null, null)).toBe('—');
     expect(domainLabel('agent_task', '智能体任务编排')).toBe('智能体任务编排');

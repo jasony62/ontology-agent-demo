@@ -137,17 +137,14 @@ function mediaBlocks(css: string, width: number): string {
 }
 
 describe('全量检查整改结构守卫（#652 / #653 / #654）', () => {
-  it('#653 A-1 宽屏隐藏「更多」内导航，≤900px 显示并满足 44px 触控高度', () => {
-    expect(indexCss).toMatch(
-      /\.overflow-panel \.menu-nav-label,\s*\.overflow-panel \.menu-nav-item \{ display: none; \}/,
-    );
-    expect(indexCss).toMatch(
-      /\.overflow-panel \.overflow-group-label\.menu-nav-first \{[^}]*border-top: 0/,
-    );
+  it('#741 ≤900px 保留一级导航横向可滚动胶囊条，更多菜单不再承担页面导航', () => {
+    expect(indexCss).not.toMatch(/\.app-nav \{ display: none; \}/);
+    expect(indexCss).not.toContain('.menu-nav-item');
     const narrow = mediaBlocks(indexCss, 900);
-    expect(narrow).toContain('.overflow-panel .menu-nav-label { display: block; }');
-    expect(narrow).toContain('.overflow-panel .menu-nav-item { display: flex; align-items: center; min-height: 44px; }');
-    expect(narrow).toContain('.overflow-panel .menu-nav-item.active');
+    expect(narrow).toContain('.app-nav {');
+    expect(narrow).toContain('overflow-x: auto');
+    expect(narrow).toContain("min-height: 44px");
+    expect(narrow).toContain('.app-header-ia .header-primary');
   });
 
   it('#653 A-2 ≤900px 编辑三栏纵向堆叠（nowrap）且面板不裁切', () => {

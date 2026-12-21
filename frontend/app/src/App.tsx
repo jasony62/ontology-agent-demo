@@ -278,8 +278,10 @@ export default function App() {
       setError(`OWL 源码读取失败：${e instanceof Error ? e.message : String(e)}\n本体文件可能缺失，可重新加载本体或重启服务恢复默认本体。`);
     }
     // 领域清单是切换器的数据源：拿不到就禁用下拉，但读图不受影响
+    let latestDomainInfo: DomainInfo | null = null;
     try {
-      setDomainInfo(await api.domains());
+      latestDomainInfo = await api.domains();
+      setDomainInfo(latestDomainInfo);
     } catch {
       setDomainInfo(null);
     }
@@ -307,7 +309,18 @@ export default function App() {
     // 缓存当现状——换包后若接口不可用，页面必须明确说"读不到"。
     setGuideLoading(true);
     try {
-      const nextGuide = await api.guide();
+      let nextGuide = await api.guide();
+      // #737：当前领域以服务端为单一事实源；若清单与说明不一致，主动校正并提示，
+      // 不静默保留旧值（例如切换后页头显示新领域、页面仍是旧领域）。
+      if (latestDomainInfo?.current && nextGuide.domain && nextGuide.domain !== latestDomainInfo.current) {
+        const corrected = await api.domains();
+        latestDomainInfo = corrected;
+        setDomainInfo(corrected);
+        nextGuide = await api.guide();
+        const label = corrected.display_name || corrected.current;
+        setDomainNote(`已按服务端校正当前领域包为 ${label}`);
+        window.setTimeout(() => setDomainNote(null), 4000);
+      }
       setGuide(nextGuide);
       setGuideHealth(nextGuide.runtime.health ?? null);
       setGuideError(null);
@@ -427,6 +440,7 @@ export default function App() {
       setSelectedId(null);
       // 上一个领域的编辑模型不能带进新本体：清掉在线编辑，下次进入编辑视图重新拉取
       editorCloseStore();
+      setGuide(null);
       setDomainEpoch((value) => value + 1);
       await loadWorkspace();
       setDomainNote(`${label}完成：${res.domain}${typeof res.triples === 'number' ? ` · ${res.triples} 三元组` : ''}`);
@@ -491,7 +505,7 @@ export default function App() {
         ? (
           <span className="access-subtitle-mcp">
             把当前领域接进你的 MCP 客户端
-            <HelpTip text="当前领域的完整 MCP 配置只在本页渲染一份；项目开发通道（/mcp/project）按项目配置，配置与 AGENT_TOKEN 在领域中心对应项目的交接里。" />
+            <HelpTip text="当前领域的完整 MCP 配置只在本页渲染一份；项目开发通道（/mcp/project）按项目配置，配置与 AGENT_TOKEN 在领域包对应项目的交接里。" />
           </span>
         )
         : '接入';
@@ -510,6 +524,7 @@ export default function App() {
       onCloseCard={() => navigate('#/overview', { replace: true })}
       domainName={domainDisplay}
       breadcrumbs={route.breadcrumbs}
+      onClearSample={() => go('#/domains/imported')}
     />
   );
 
@@ -630,6 +645,7 @@ export default function App() {
       domainName={domainDisplay}
       projectId={route.params.get('project') || ''}
       initialDevSpecOpen={route.params.get('devdocs') === '1'}
+      initialNewProject={route.params.get('new') === '1'}
       authNotice={authWarning}
       onWorkspaceChanged={() => void loadWorkspace()}
       onOpenImport={() => setImportOpen(true)}
@@ -705,14 +721,15 @@ export default function App() {
 
         <div className="app-header-layer app-header-status-layer">
           {/* #137 R1：页头只保留领域下拉这一个名字显示；红色徽标改为「只读」状态标签。
-              #732：标签改「当前领域包」，与主导航「领域中心」（管理面）区分；
-              运行态切换不落盘，管理已安装 / 开发中 / 导入本体 / 安装记录见「领域中心」。 */}
-          <div className="domain-switch" title="当前领域包（运行态选择器；切换不落盘，重启服务回默认领域。管理面见「领域中心」）">
+              #732 / #737：标签保持「当前领域包」，与主导航「领域包」（管理面）区分；
+              运行态切换不落盘，管理已安装 / 开发中 / 导入本体 / 安装记录见「领域包」。 */}
+          <div className="domain-switch" title="当前领域包（运行态选择器；切换不落盘，重启服务回默认领域。管理面见「领域包」）">
             <span className="domain-label">当前领域包</span>
             <select
               aria-label="当前领域包（切换不落盘，重启服务回默认领域）"
               value={domainInfo?.current ?? ''}
               disabled={domainBusy || !domainInfo}
+              aria-busy={!domainInfo}
               onChange={(e) => {
                 const next = e.target.value;
                 if (next === '__manage_domains__') {
@@ -751,7 +768,7 @@ export default function App() {
                   })}
                 </>
               ) : (
-                <option value="">—</option>
+                <option value="">同步中…</option>
               )}
               <option value="__manage_domains__">管理领域包</option>
             </select>
@@ -820,27 +837,8 @@ export default function App() {
             导入
           </button>
           <OverflowMenu id="header" className="header-more" title="更多动作">
-            {/* #653 A-1：窄屏主导航收进「更多」，复用同一份 PRIMARY_NAV，保留 aria-current 与键盘可达 */}
-            <span className="overflow-group-label menu-nav-label">页面导航</span>
-            {PRIMARY_NAV.map((item) => {
-              const active = primaryActive(item.object);
-              return (
-                <a
-                  key={`menu-nav-${item.object}`}
-                  href={item.href}
-                  className={`menu-nav-item${active ? ' active' : ''}`}
-                  title={item.title}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    go(item.href);
-                  }}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
-            <span className="overflow-group-label menu-nav-first">本体文件</span>
+            {/* #741：更多只放系统动作；页面导航在 ≤900px 由横向可滚动胶囊条承担。 */}
+            <span className="overflow-group-label">本体文件</span>
             <button type="button" onClick={() => setImportOpen(true)}>导入</button>
             {ontologyMode === 'imported' && (
               <button type="button" onClick={() => setClearImportedOpen(true)}>管理导入数据</button>

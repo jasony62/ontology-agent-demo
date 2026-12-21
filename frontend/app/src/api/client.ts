@@ -204,6 +204,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export interface InstalledDomainDetail {
   name: string;
   display_name?: string;
+  /** #736：与仓库 examples/ 同名的内置示例领域 */
+  sample?: boolean;
   version?: string | null;
   guide_version?: string | number | null;
   source?: string | null;
@@ -235,6 +237,8 @@ export interface DomainInfo {
   display_name?: string;
   /** 当前领域是否框架内置的「导入的本体」 */
   imported?: boolean;
+  /** #736：当前领域是否为内置示例领域 */
+  sample?: boolean;
   root: string;
   installed: string[];
   /** #640 P1-1：已安装领域的展示名，下拉用中文名、原始 ID 放 title；#679 扩展读取面字段 */
@@ -300,6 +304,7 @@ export interface DomainDetailResponse {
   identity: {
     name: string;
     display_name: string;
+    sample?: boolean;
     version?: string | null;
     source?: string | null;
     checksum?: string | null;
@@ -658,10 +663,17 @@ export interface OntologyWorkspaceSummary {
   display_name: string;
   original_filename?: string | null;
   imported_at?: string | null;
+  updated_at?: string | null;
   current: boolean;
   /** #726：仅删源文件后工作区仍可见，重导入同内容回到原 id */
   source_deleted?: boolean;
   source_bytes: number;
+  /** #743：内容身份与来源分类，用于去重、分组与标签 */
+  source_type?: string | null;
+  source_category?: 'example' | 'test' | 'business' | string;
+  package_name?: string | null;
+  content_hash?: string | null;
+  current_content_hash?: string | null;
   cq_cases: number;
   runs: number;
   audit_lines: number;
@@ -2310,15 +2322,27 @@ export interface ConsistencyResult {
   [key: string]: unknown;
 }
 
+export interface HomeQualityStatus {
+  state: 'not_run' | 'pass' | 'fail' | string;
+  label: string;
+  ran_at?: string | null;
+}
+
 export interface HomeStatusResponse {
   domain: string;
   display_name: string;
   imported: boolean;
+  /** #736：当前领域是否内置示例领域 */
+  sample?: boolean;
   generated_at: string;
   empty: boolean;
+  /** #736：当前领域级空态（不被其它领域的导入工作区数量压掉） */
+  domain_empty?: boolean;
   signals: Record<string, boolean>;
   counts: Record<string, number>;
   badges: HomeBadge[];
+  /** #739：质量能力线的真实运行状态（无历史时为 not_run） */
+  quality?: HomeQualityStatus;
   references: Record<string, number>;
 }
 

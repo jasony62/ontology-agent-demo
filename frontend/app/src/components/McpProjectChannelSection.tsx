@@ -82,13 +82,13 @@ export default function McpProjectChannelSection({
             端点：<code>{projectEndpoint}</code>
           </p>
           <p className="guide-muted">
-            鉴权与出处：完整配置与 <code>AGENT_TOKEN</code> 签发在领域中心 → 项目 → 交接；本页不签发、不展示令牌。
+            鉴权与出处：完整配置与 <code>AGENT_TOKEN</code> 签发在领域包 → 项目 → 交接；本页不签发、不展示令牌。
           </p>
         </div>
         <CopyBlock
           code={addressOnlyConfig}
           label="项目通道配置（仅地址）"
-          note="只含地址，不含 token；完整配置与凭证在领域中心项目抽屉的「交接」里生成。"
+          note="只含地址，不含 token；完整配置与凭证在领域包项目抽屉的「交接」里生成。"
         />
       </div>
       <h4 className="guide-subhead">在建项目</h4>
@@ -99,7 +99,7 @@ export default function McpProjectChannelSection({
       ) : items.length === 0 ? (
         <p className="guide-muted">
           还没有开发中的领域包项目。
-          <a className="btn link" href="#/domains/projects">去领域中心</a>
+          <a className="btn link" href="#/domains/projects">去领域包</a>
         </p>
       ) : (
         <ul className="mcp-project-channel-list">

@@ -22,11 +22,12 @@ import AgentsPage from './AgentsPage';
 /** React 19 的 act 环境标记 */
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// #738：能力地图按 资料 → 抽取 → CQ → 建模 → 质量 → 服务 排序
 const CARD_SEEDS: Array<[string, string, string, string, string]> = [
-  ['modeling-advice', '建模与建议', 'modeling', '建模与建议', 'jianmoguan'],
   ['materials-extracts', '资料与原料', 'materials', '资料与原料', 'MD'],
   ['extraction-scoring', '抽取与评分', 'extraction', '抽取与评分', 'guanjia'],
   ['cq-training', '题库与训练', 'cq', '题库与训练', 'chutiguan'],
+  ['modeling-advice', '建模与建议', 'modeling', '建模与建议', 'jianmoguan'],
   ['quality-gates', '质量与门禁', 'quality', '质量与门禁', 'AD'],
   ['service-open', '服务与开放', 'service', '服务与开放', 'guanjia'],
 ];
@@ -81,6 +82,8 @@ const HOME: HomeStatusResponse = {
   imported: false,
   generated_at: '2026-12-16T08:00:00+00:00',
   empty: false,
+  domain_empty: false,
+  quality: { state: 'not_run', label: '未运行', ran_at: null },
   signals: {
     materials: true,
     extracts: true,
@@ -115,8 +118,8 @@ const HOME: HomeStatusResponse = {
       key: 'cq_pending',
       label: '待裁定 CQ',
       count: 2,
-      href: '#/cq/cases?gap=待裁定',
-      filter: { page: 'cq/cases', param: 'gap', value: '待裁定' },
+      href: '#/cq/overview',
+      filter: { page: 'cq/overview', param: '', value: '' },
     },
     {
       key: 'materials_failed',
@@ -551,6 +554,7 @@ interface StubOptions {
   cards?: CapabilityCard[];
   activity?: HomeActivityResponse;
   mcpSync?: McpSyncStatus | null;
+  projects?: Array<Record<string, unknown>>;
 }
 
 function stubCowork(options: StubOptions = {}) {
@@ -572,6 +576,9 @@ function stubCowork(options: StubOptions = {}) {
     }
     if (path === '/api/agents') {
       return jsonRes(options.agents ?? AGENTS);
+    }
+    if (path === '/api/domain-projects') {
+      return jsonRes({ projects: options.projects ?? [], count: (options.projects ?? []).length });
     }
     if (path === '/api/domains/current/capability-cards') {
       const id = parsed.searchParams.get('id') || '';
@@ -636,48 +643,83 @@ afterEach(() => {
 });
 
 describe('概览（#637，由 #632 首页改写）', () => {
-  it('六条能力线能力地图表、五项待办徽标直达筛选视图，空态指引在有内容时退场', async () => {
+  it('#736 / #738 / #739 能力地图主线/进阶、状态词典、能力线顺序与待办口径', async () => {
     await renderHome();
 
     expect(container!.querySelector('.home-page')).toBeTruthy();
+    // #736：开始/继续区块在待办之前，且心智模型只出现一次
+    const begin = container!.querySelector('.home-begin')!;
     const status = container!.querySelector('.home-status')!;
+    expect(begin).toBeTruthy();
+    expect(begin.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((container!.textContent || '').match(/一个领域包 = 本体 \+ 资料 \+ CQ \+ 能力\/工具/g)).toHaveLength(1);
+    // 无项目：新建领域包 primary / 导入已有 OWL secondary / 查看示例领域 link
+    const newLink = begin.querySelector<HTMLAnchorElement>('a.btn.primary')!;
+    expect(newLink.textContent).toBe('新建领域包');
+    expect(newLink.getAttribute('href')).toBe('#/domains/projects?new=1');
+    expect([...begin.querySelectorAll('button, a')].map((n) => n.textContent?.trim()))
+      .toEqual(expect.arrayContaining(['新建领域包', '导入已有 OWL', '查看示例领域']));
+    const mainline = [...begin.querySelectorAll('.home-mainline li')].map((li) => li.textContent || '');
+    expect(mainline).toHaveLength(4);
+    expect(mainline[0]).toContain('选择/新建领域包');
+    expect(mainline[1]).toContain('资料入库并抽取');
+    expect(mainline[2]).toContain('建 CQ 并训练');
+    expect(mainline[3]).toContain('本体打磨与质量');
+
+    // #739：待办口径改为「N 类待办 · M 个待处理项」
+    expect(status.querySelector('h3')?.textContent).toContain('4 类待办 · 6 个待处理项');
     expect(status.querySelector('.home-period-note')?.textContent).toBe('监控 5 项');
     expect(status.querySelectorAll('.home-badge')).toHaveLength(5);
     const table = container!.querySelector('.home-map-table')!;
-    // #650 P2-2：数量拆成「主指标 / 待办」两列，状态只管正常 / 异常
+    // #650 P2-2：数量拆成「主指标 / 待办」两列
     expect(table.querySelectorAll('thead th').length).toBe(8);
     expect(table.querySelectorAll('colgroup col')).toHaveLength(8);
     expect([...table.querySelectorAll('thead th')].map((th) => th.textContent))
       .toEqual(['能力线', '人干什么', '智能体干什么', '入口', '状态', '主指标', '待办', '']);
-    // #646：能力地图默认只露前 3 条，展开全部后六条齐备
+    // #738：#646 默认只露前 3 条（资料 / 抽取 / CQ），前三条标「主线」
     expect(container!.querySelectorAll('.home-map-row')).toHaveLength(3);
+    let cards = [...container!.querySelectorAll('.home-map-row')];
+    expect(cards.map((card) => card.querySelector('th a')?.textContent))
+      .toEqual(['资料与原料', '抽取与评分', '题库与训练']);
+    expect(cards.map((card) => card.getAttribute('data-phase'))).toEqual(['主线', '主线', '主线']);
     const expand = [...container!.querySelectorAll<HTMLButtonElement>('.home-map-more button')]
       .find((button) => button.textContent?.includes('展开全部（6 条）'))!;
     expect(expand).toBeTruthy();
     await act(async () => { expand.click(); });
     await flush();
-    const cards = [...container!.querySelectorAll('.home-map-row')];
+    cards = [...container!.querySelectorAll('.home-map-row')];
     expect(cards).toHaveLength(6);
     expect(container!.querySelectorAll('tr.home-map-card')).toHaveLength(0);
     expect(cards.map((card) => card.querySelector('th a')?.textContent)).toEqual(
       CARD_SEEDS.map(([, name]) => name),
     );
+    expect(cards.map((card) => card.getAttribute('data-phase')))
+      .toEqual(['主线', '主线', '主线', '进阶', '进阶', '进阶']);
     for (const card of cards) {
       const cells = [...card.querySelectorAll('.home-map-clamp')].map((cell) => cell.textContent);
       expect(cells).toHaveLength(2);
       expect(cells[0]).toContain('人工职责');
       expect(cells[1]).toContain('智能体职责');
       const chip = card.querySelector('.home-status-chip')!;
-      expect(['正常', '异常']).toContain(chip.textContent);
+      expect(chip.textContent).not.toBe('');
       expect(card.querySelector('.home-map-primary')).toBeTruthy();
       expect(card.querySelector('.home-map-todo')).toBeTruthy();
     }
-    const qualityRow = cards.find((card) => card.getAttribute('data-category') === 'quality')!;
-    expect(qualityRow.textContent).toContain('闸门已接入，暂无历史结果');
-    const serviceRow = cards.find((card) => card.getAttribute('data-category') === 'service')!;
-    expect(serviceRow.textContent).toContain('12 个工具');
-    const materialsRow = cards.find((card) => card.getAttribute('data-category') === 'materials')!;
-    expect(materialsRow.textContent).toContain('4 份');
+    const byCategory = (category: string) => cards.find((card) => card.getAttribute('data-category') === category)!;
+    // #739：质量无历史 → 中性「未运行」，不是异常
+    const qualityRow = byCategory('quality');
+    expect(qualityRow.querySelector('.home-status-chip')?.textContent).toBe('未运行');
+    expect(qualityRow.querySelector('.home-status-chip')?.className).toContain('is-neutral');
+    expect(qualityRow.textContent).not.toContain('异常');
+    expect(qualityRow.textContent).not.toContain('闸门已接入，暂无历史结果');
+    // #739：CQ 待裁定 → 待你处理 N，不是异常
+    const cqRow = byCategory('cq');
+    expect(cqRow.querySelector('.home-status-chip')?.textContent).toBe('待你处理 2');
+    expect(cqRow.querySelector('.home-status-chip')?.className).toContain('is-pending');
+    expect(cqRow.textContent).not.toContain('异常');
+    expect(byCategory('materials').textContent).toContain('已完成');
+    expect(byCategory('service').textContent).toContain('正常');
+    expect(byCategory('service').querySelector('.home-status-chip')?.className).toContain('is-ok');
 
     const badges = [...container!.querySelectorAll<HTMLAnchorElement>('.home-badge')];
     expect(badges).toHaveLength(5);
@@ -688,7 +730,7 @@ describe('概览（#637，由 #632 首页改写）', () => {
     expect(badges.map((badge) => badge.getAttribute('href'))).toEqual([
       '#/materials/extracts?status=raw',
       '#/ontology/advice?review=pending',
-      '#/cq/cases?gap=待裁定',
+      '#/cq/overview',
       '#/materials?status=failed',
       '#/access/mcp',
     ]);
@@ -698,28 +740,103 @@ describe('概览（#637，由 #632 首页改写）', () => {
 
     // 只呈现现状，不排序不建议：无「建议先做 X」文案
     expect(container!.textContent).not.toContain('建议先做');
-    // 有内容时空态起步指引整体退场
-    expect(container!.querySelector('.home-start')).toBeNull();
   });
 
-  it('空系统显示三条平级起步路径：传资料 / 导入 OWL / 接入智能体', async () => {
+  it('#736 空态出现开始区块：新建领域包 / 导入已有 OWL / 四步主线 CTA', async () => {
     const onImport = vi.fn();
-    await renderHome({ home: { ...HOME, empty: true } }, onImport);
+    await renderHome({ home: { ...HOME, empty: true, domain_empty: true } }, onImport);
 
-    const start = container!.querySelector('.home-start');
-    expect(start).toBeTruthy();
-    const items = [...start!.querySelectorAll('.home-start-item')];
-    expect(items).toHaveLength(3);
-    expect(items[0].textContent).toContain('上传第一份资料');
-    expect(items[1].textContent).toContain('导入一份 OWL 本体');
-    expect(items[2].textContent).toContain('接入外部智能体');
-    expect(items[0].getAttribute('href')).toBe('#/materials');
-    expect(items[2].getAttribute('href')).toBe('#/access/roster');
-
-    await act(async () => {
-      (items[1] as HTMLButtonElement).click();
-    });
+    const begin = container!.querySelector('.home-begin')!;
+    expect(begin).toBeTruthy();
+    expect(begin.textContent).toContain('当前领域还没有内容');
+    const primary = begin.querySelector<HTMLAnchorElement>('a.btn.primary')!;
+    expect(primary.textContent).toBe('新建领域包');
+    expect(primary.getAttribute('href')).toBe('#/domains/projects?new=1');
+    const importBtn = [...begin.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '导入已有 OWL')!;
+    await act(async () => { importBtn.click(); });
     expect(onImport).toHaveBeenCalledTimes(1);
+    const links = [...begin.querySelectorAll<HTMLAnchorElement>('a')].map((a) => a.getAttribute('href'));
+    expect(links).toContain('#/materials');
+    expect(links).toContain('#/cq');
+    expect(links).toContain('#/ontology/quality');
+  });
+
+  it('#736 示例领域显示「示例」标签与从空白开始 / 清空示例出口', async () => {
+    const onClearSample = vi.fn();
+    stubCowork({ home: { ...HOME, sample: true } });
+    act(() => { root!.render(<HomePage onClearSample={onClearSample} />); });
+    await flush();
+
+    const begin = container!.querySelector('.home-begin')!;
+    expect(begin.querySelector('.home-sample-badge')?.textContent).toBe('示例');
+    expect(begin.textContent).toContain('示例待办不是你的任务');
+    expect(begin.querySelector<HTMLAnchorElement>('a[href="#/domains/projects?new=1"]')).toBeTruthy();
+    expect(begin.textContent).toContain('从空白开始');
+    const clear = [...begin.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '清空示例')!;
+    await act(async () => { clear.click(); });
+    expect(onClearSample).toHaveBeenCalledTimes(1);
+  });
+
+  it('#736 有项目时显示继续上次：项目名 · 下一步动作', async () => {
+    await renderHome({
+      projects: [{
+        id: 'proj_1', name: '合同解析', status: 'planned', archived: false,
+        updated_at: '2026-12-18T01:00:00+00:00', pending_human: false,
+      }],
+    });
+
+    const begin = container!.querySelector('.home-begin')!;
+    const primary = begin.querySelector<HTMLAnchorElement>('a.btn.primary')!;
+    expect(primary.textContent).toContain('继续上次：合同解析 · 下一步：复制任务包给开发智能体');
+    expect(primary.getAttribute('href')).toBe('#/domains/projects?project=proj_1');
+    expect(begin.textContent).toContain('新建领域包');
+  });
+
+  it('#739 状态词典：通过 / 未通过 / 待处理 / 未运行映射到不同文案与颜色', async () => {
+    const states = [
+      { quality: { state: 'not_run', label: '未运行', ran_at: null }, tone: 'is-neutral', label: '未运行' },
+      { quality: { state: 'pending', label: '运行中', ran_at: null }, tone: 'is-pending', label: '进行中' },
+      { quality: { state: 'pass', label: '通过', ran_at: '2026-12-18T00:00:00Z' }, tone: 'is-ok', label: '已通过' },
+      { quality: { state: 'fail', label: '未通过', ran_at: '2026-12-18T00:00:00Z' }, tone: 'is-bad', label: '未通过' },
+      { quality: { state: 'failed', label: '未通过', ran_at: '2026-12-18T00:00:00Z' }, tone: 'is-bad', label: '未通过' },
+    ];
+    for (const row of states) {
+      act(() => { root!.unmount(); });
+      root = createRoot(container!);
+      await renderHome({ home: { ...HOME, quality: row.quality } });
+      const expand = [...container!.querySelectorAll<HTMLButtonElement>('.home-map-more button')]
+        .find((button) => button.textContent?.includes('展开全部（6 条）'))!;
+      await act(async () => { expand.click(); });
+      await flush();
+      const quality = container!.querySelector('.home-map-row[data-category="quality"]')!;
+      const chip = quality.querySelector('.home-status-chip')!;
+      expect(chip.textContent).toBe(row.label);
+      expect(chip.className).toContain(row.tone);
+    }
+  });
+
+  it('#739 真实故障（资料转换失败 / MCP 未运行）仍保留红色异常', async () => {
+    await renderHome({
+      home: {
+        ...HOME,
+        counts: { ...HOME.counts, materials_failed: 2, mcp_unsynced: 1 },
+      },
+      mcpSync: { ...MCP_SYNC, running: false, synced: false, tools: 12 },
+    });
+    const expand = [...container!.querySelectorAll<HTMLButtonElement>('.home-map-more button')]
+      .find((button) => button.textContent?.includes('展开全部（6 条）'))!;
+    await act(async () => { expand.click(); });
+    await flush();
+    const materials = container!.querySelector('.home-map-row[data-category="materials"]')!;
+    expect(materials.querySelector('.home-status-chip')?.textContent).toBe('异常');
+    expect(materials.querySelector('.home-status-chip')?.className).toContain('is-bad');
+    expect(materials.textContent).toContain('转换失败 2 份');
+    const service = container!.querySelector('.home-map-row[data-category="service"]')!;
+    expect(service.querySelector('.home-status-chip')?.textContent).toBe('异常');
+    expect(service.querySelector('.home-status-chip')?.className).toContain('is-bad');
+    expect(service.textContent).toContain('MCP 未运行');
   });
 
   it('最近活动按接口顺序渲染，未知计数显示「—」而不是 0', async () => {
@@ -812,18 +929,19 @@ describe('概览（#637，由 #632 首页改写）', () => {
     await act(async () => { open.click(); });
     await flush();
 
-    expect(calls.some((url) => url === '/api/domains/current/capability-cards?id=modeling-advice'))
+    // #738：默认第一条是物料与原料
+    expect(calls.some((url) => url === '/api/domains/current/capability-cards?id=materials-extracts'))
       .toBe(true);
     const drawer = container!.querySelector('.cards-drawer');
     expect(drawer).toBeTruthy();
     expect(drawer!.getAttribute('role')).toBe('dialog');
     const text = drawer!.textContent ?? '';
-    expect(text).toContain('定义：建模与建议');
-    expect(text).toContain('建模与建议验收口径');
-    expect(text).toContain('请执行：建模与建议示例指令');
-    expect(text).toContain('modeling-advice_step_a');
-    expect(text).toContain('jianmoguan');
-    expect(text).not.toContain('定义：资料与原料');
+    expect(text).toContain('定义：资料与原料');
+    expect(text).toContain('资料与原料验收口径');
+    expect(text).toContain('请执行：资料与原料示例指令');
+    expect(text).toContain('materials-extracts_step_a');
+    expect(text).toContain('MD');
+    expect(text).not.toContain('定义：抽取与评分');
 
     const close = drawer!.querySelector<HTMLButtonElement>('button[aria-label="关闭能力卡"]')!;
     await act(async () => { close.click(); });
@@ -838,7 +956,7 @@ describe('概览（#637，由 #632 首页改写）', () => {
     await act(async () => { open.click(); });
     await flush();
 
-    expect(window.location.hash).toBe('#/overview/capability/modeling-advice');
+    expect(window.location.hash).toBe('#/overview/capability/materials-extracts');
     const drawer = container!.querySelector<HTMLElement>('.cards-drawer')!;
     expect(drawer).toBeTruthy();
     expect(drawer.contains(document.activeElement)).toBe(true);
@@ -854,7 +972,7 @@ describe('概览（#637，由 #632 首页改写）', () => {
 });
 
 describe('智能体名册（#632 / #725 v2）', () => {
-  it('概览两组 + 范围说明 + 项目开发区 + 事件身份卡 + 仅连接客户端折叠与展开', async () => {
+  it('#742 概览两组 + 范围说明 + 项目通道说明（不再重复项目卡）+ 事件身份卡 + 仅连接客户端折叠与展开', async () => {
     const calls = await renderAgents();
 
     expect(container!.querySelector('.agents-page')).toBeTruthy();
@@ -873,41 +991,30 @@ describe('智能体名册（#632 / #725 v2）', () => {
 
     // 范围说明：其它通道默认不展开客户端；点「查看」按通道一行
     expect(summaryText).toContain('另有 49 次连接来自其它通道，不计入本页统计');
-    expect(summaryText).not.toContain('领域中心项目管理');
+    expect(summaryText).not.toContain('领域包项目管理');
     const otherBtn = [...container!.querySelectorAll<HTMLButtonElement>('.agents-scope-line button')]
       .find((btn) => btn.textContent?.trim() === '查看')!;
     await act(async () => { otherBtn.click(); });
     const otherRow = container!.querySelector('.agents-other-channels')!;
-    expect(otherRow.textContent).toContain('领域中心项目管理');
+    expect(otherRow.textContent).toContain('领域包项目管理');
     expect(otherRow.textContent).toContain('49 次连接');
     expect(otherRow.textContent).toContain('工具调用 67');
     expect(otherRow.textContent).toContain('写动作 22');
     expect(container!.textContent).not.toContain('qwenpaw');
 
-    // 项目开发区位于范围说明之后、事件身份之前
-    const project = container!.querySelector('.agents-project')!;
-    expect(project).toBeTruthy();
-    expect(project.textContent).toContain('项目开发（1）');
-    expect(project.textContent).toContain('另一条产品线，不受当前领域过滤');
-    expect(project.textContent).toContain('合同解析');
-    expect(project.textContent).toContain('contract-parse');
-    expect(project.textContent).toContain('待修复');
-    expect(project.textContent).toContain('轻量模板 · 通用开发智能体 ×1（6 个角色合并）· 独立 token 0 个');
-    expect(project.textContent).toContain('产物提交 18 次');
-    expect(project.textContent).toContain('失败（包名不合法）');
-    expect(project.textContent).toContain('agent:proj_fea3b17273');
-    expect(project.textContent).toContain('未绑定角色组');
-    expect(project.textContent).toContain('尚未签发项目 token，智能体还不能通过该通道写入');
-    expect(project.textContent).toContain('展开团队角色（6）');
-    expect(project.textContent).toContain('team_9213b7c8-agent-1');
-    for (const roleName of ['知识获取', '本体建模', '证据整理', '质检/复核', '出题官', '训练管家']) {
-      expect(project.textContent).toContain(roleName);
-    }
-    expect(project.textContent).not.toContain('qwenpaw');
+    // #742：接入页不再渲染项目卡片，只保留一句说明 + 链接到领域包项目
+    expect(container!.querySelector('.agents-project')).toBeNull();
+    const channel = container!.querySelector('.agents-project-channel')!;
+    expect(channel).toBeTruthy();
+    expect(channel.textContent).toContain('项目开发通道的令牌与连接见领域包项目');
+    const projectLink = channel.querySelector<HTMLAnchorElement>('a[href="#/domains/projects"]')!;
+    expect(projectLink).toBeTruthy();
+    expect(channel.textContent).not.toContain('合同解析');
+    expect(channel.textContent).not.toContain('产物提交 18 次');
     const summaryEl = container!.querySelector('.agents-summary')!;
     const cardsEl = container!.querySelector('.agents-cards')!;
-    expect(summaryEl.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(project.compareDocumentPosition(cardsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(summaryEl.compareDocumentPosition(channel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(channel.compareDocumentPosition(cardsEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     // 事件身份区只渲染事件身份（无 session 卡、无 empty 卡）
     const visible = [...container!.querySelectorAll('.agents-card-grid .agents-card')];
@@ -957,7 +1064,7 @@ describe('智能体名册（#632 / #725 v2）', () => {
     expect(container!.querySelector('.agents-help')?.textContent).toContain('名册不是权限系统');
   });
 
-  it('项目开发数据不可用时只降级该区块，上方概览与身份卡照常', async () => {
+  it('项目开发数据不可用时接入页仍只显示说明链接，上方概览与身份卡照常', async () => {
     await renderAgents({
       agents: {
         ...AGENTS,
@@ -974,7 +1081,9 @@ describe('智能体名册（#632 / #725 v2）', () => {
       },
     });
     expect(container!.querySelector('.agents-summary')?.textContent).toContain('4 条事件');
-    expect(container!.querySelector('.agents-project')?.textContent).toContain('项目开发数据暂不可用');
+    expect(container!.querySelector('.agents-project')).toBeNull();
+    expect(container!.querySelector('.agents-project-channel')?.textContent)
+      .toContain('项目开发通道的令牌与连接见领域包项目');
     expect(container!.querySelector('.agents-cards')).toBeTruthy();
   });
 
@@ -1103,9 +1212,9 @@ describe('智能体名册（#632 / #725 v2）', () => {
     screen = container!.querySelector('.wizard-screen')!;
     const select = screen.querySelector<HTMLSelectElement>('select[aria-label="选择示例能力卡"]')!;
     expect(select.options).toHaveLength(6);
-    expect(select.value).toBe('modeling-advice');
+    expect(select.value).toBe('materials-extracts');
     expect(screen.querySelector('.code-block pre')?.textContent)
-      .toBe('请执行：建模与建议示例指令');
+      .toBe('请执行：资料与原料示例指令');
     expect(screen.textContent).toContain('教学演示不落账');
 
     await act(async () => { setSelectValue(select, 'cq-training'); });

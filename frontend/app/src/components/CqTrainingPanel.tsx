@@ -209,7 +209,6 @@ export default function CqTrainingPanel({
         + (result.intent_pending_marked ? ' · 题目意图待确认' : ''),
       );
       await load();
-      setFocusIndex(0);
       notifyCqTrainingChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -667,7 +666,7 @@ export default function CqTrainingPanel({
           )}
 
           {focusMode && (
-            <section className="cq-focus-mode" aria-label="逐题处理">
+            <section className="cq-focus-mode cq-wizard" aria-label="逐题处理">
               <div className="cq-focus-head">
                 <b>逐题处理</b>
                 <span className="guide-muted">
@@ -677,12 +676,16 @@ export default function CqTrainingPanel({
                     : '当前没有待裁定的题'}
                 </span>
                 <button type="button" className="btn link" onClick={() => setFocusMode(false)}>
-                  退出逐题处理
+                  退出向导
                 </button>
               </div>
               {focusCase ? (
                 <>
-                  <CaseCard
+                  <p className="cq-wizard-outcome" role="status">
+                    处理完这题会发生什么：提交后记录你的回答，题目状态不变，下一步到处置区决定这题怎么处理；
+                    暂缓作答不会跳过待裁定统计。
+                  </p>
+                  <CaseWizardCard
                     item={focusCase}
                     busy={busy}
                     onSubmit={submit}
@@ -691,27 +694,54 @@ export default function CqTrainingPanel({
                     authorized={roundAuthorized}
                     onAuthorize={authorizeAll}
                     roundEvaluated={currentEvaluated}
-                    focus
                   />
-                  {openCaseId === focusCase.case_id && (
-                    <CaseHistory
-                      key={`${focusCase.case_id}-${historyStage}`}
-                      caseId={focusCase.case_id}
-                      title={focusCase.cq}
-                      items={caseEvents}
-                      loading={eventsLoading}
-                      error={eventsError}
-                      initialStage={historyStage}
-                      onClose={() => setOpenCaseId(null)}
+                  <details className="cq-wizard-stage-history">
+                    <summary>阶段历史与这道题的记录</summary>
+                    <StageBar
+                      stage={focusCase.stage}
+                      onSelect={(stage) => {
+                        void openHistory(focusCase.case_id, stage);
+                      }}
                     />
-                  )}
-                  <div className="cq-focus-actions">
+                    <div className="domains-actions">
+                      <button
+                        type="button"
+                        className="btn link"
+                        onClick={() => void openHistory(focusCase.case_id)}
+                      >
+                        加载这道题的记录
+                      </button>
+                    </div>
+                    {openCaseId === focusCase.case_id && (
+                      <CaseHistory
+                        key={`${focusCase.case_id}-${historyStage}`}
+                        caseId={focusCase.case_id}
+                        title={focusCase.cq}
+                        items={caseEvents}
+                        loading={eventsLoading}
+                        error={eventsError}
+                        initialStage={historyStage}
+                        onClose={() => setOpenCaseId(null)}
+                      />
+                    )}
+                  </details>
+                  <div className="cq-focus-actions cq-wizard-nav">
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => setFocusIndex((index) => (index - 1 + pendingCases.length) % Math.max(1, pendingCases.length))}
+                    >
+                      上一题
+                    </button>
                     <button
                       type="button"
                       className="btn secondary"
                       onClick={() => setFocusIndex((index) => (index + 1) % Math.max(1, pendingCases.length))}
                     >
-                      跳过此题
+                      下一题
+                    </button>
+                    <button type="button" className="btn link" onClick={() => setFocusMode(false)}>
+                      退出向导
                     </button>
                   </div>
                 </>
@@ -775,7 +805,9 @@ export default function CqTrainingPanel({
               <div className="guide-empty-inline">这个阶段没有题。</div>
             ) : (
               <div className="cq-case-board">
-                {visibleRows.map((item) => (
+                {visibleRows.map((item) => {
+                  const pendingIdx = pendingCases.findIndex((pending) => pending.case_id === item.case_id);
+                  return (
                   <Fragment key={item.case_id}>
                     <CaseCard
                       item={item}
@@ -786,6 +818,12 @@ export default function CqTrainingPanel({
                       authorized={roundAuthorized}
                       onAuthorize={authorizeAll}
                       roundEvaluated={currentEvaluated}
+                      collapsed
+                      onOpenWizard={pendingIdx >= 0 ? () => {
+                        setFilter('pending');
+                        setFocusIndex(pendingIdx);
+                        setFocusMode(true);
+                      } : undefined}
                     />
                     {openCaseId === item.case_id && (
                       <CaseHistory
@@ -800,7 +838,8 @@ export default function CqTrainingPanel({
                       />
                     )}
                   </Fragment>
-                ))}
+                  );
+                })}
                 {filtered.length > visibleRows.length && (
                   <button
                     type="button"
@@ -845,9 +884,62 @@ export default function CqTrainingPanel({
   );
 }
 
+function visibleCaseDecisions(item: CqLifecycleCase, roundPendingIds?: Set<string>): CqDecision[] {
+  const allDecisions = item.decisions ?? [];
+  const candidates = allDecisions.filter(
+    (decision) => decision.status === 'pending' || decision.status === 'followup',
+  );
+  const visible = candidates.filter(
+    (decision) => decision.status === 'followup'
+      || !roundPendingIds
+      || roundPendingIds.has(decision.decision_id),
+  );
+  const fallback = item.stage === 'followup' ? item.latest_decision : item.pending_decision;
+  if (allDecisions.length) return visible;
+  return fallback && (
+    fallback.status === 'followup'
+    || !roundPendingIds
+    || roundPendingIds.has(fallback.decision_id)
+  )
+    ? [fallback]
+    : [];
+}
+
+function CaseOutcome({ item, roundEvaluated }: { item: CqLifecycleCase; roundEvaluated: boolean }) {
+  const blockers = item.missing ?? item.blockers ?? [];
+  const historyText = item.last_run
+    ? `${runStateLabel(item.last_run.state)}${item.last_run.ran_at ? `（${formatTime(item.last_run.ran_at)}）` : ''}`
+    : '尚未评估';
+  const historyDate = item.last_run?.ran_at
+    ? formatTime(item.last_run.ran_at).split(' ')[0]
+    : '';
+  const lastRunSentence = item.last_run
+    ? `上次 ${historyDate || '—'} ${item.last_run.state === 'pass' ? '通过' : runStateLabel(item.last_run.state)}`
+    : '上次尚未评估';
+  const deliveryText = item.graduated
+    ? '可交付'
+    : blockers.length > 0
+      ? `暂不可交付（${blockers.map(missingLabel).join(' / ')}）`
+      : item.graduated === false
+        ? '暂不可交付'
+        : '—';
+  return (
+    <div className="cq-case-outcome">
+      <span className="cq-case-outcome-history">历史是否通过：<b>{historyText}</b></span>
+      {roundEvaluated ? (
+        <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{deliveryText}</b></span>
+      ) : (
+        <span className="cq-case-outcome-delivery">
+          <b>{lastRunSentence}；本轮未评估，暂不可归档</b>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function CaseCard({
   item, busy, onSubmit, onHistory, roundPendingIds, authorized, onAuthorize,
-  roundEvaluated = false, focus = false,
+  roundEvaluated = false, focus = false, collapsed = false, onOpenWizard,
 }: {
   item: CqLifecycleCase;
   busy: string | null;
@@ -865,38 +957,42 @@ function CaseCard({
   /** #475 / #470：按轮时只渲染本轮可见的待决；不传表示全部。 */
   roundPendingIds?: Set<string>;
   focus?: boolean;
+  /** #744：题看板卡片默认折叠；点击标题进入向导（非待裁定题展开详情）。 */
+  collapsed?: boolean;
+  onOpenWizard?: () => void;
 }) {
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
   // #475：同题多条 pending 时全部渲染，不能只画排序后的第一条。
-  const allDecisions = item.decisions ?? [];
-  const candidates = allDecisions.filter(
-    (decision) => decision.status === 'pending' || decision.status === 'followup',
+  const decisionsToShow = visibleCaseDecisions(item, roundPendingIds);
+  const header = (
+    <div
+      className={`cq-case-card-head${collapsed ? ' cq-case-card-summary' : ''}`}
+      role={collapsed ? 'button' : undefined}
+      tabIndex={collapsed ? 0 : undefined}
+      onClick={collapsed ? (event) => {
+        event.stopPropagation();
+        if (onOpenWizard) onOpenWizard();
+        else if (detailsRef.current) detailsRef.current.open = !detailsRef.current.open;
+      } : undefined}
+      onKeyDown={collapsed ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          if (onOpenWizard) onOpenWizard();
+          else if (detailsRef.current) detailsRef.current.open = !detailsRef.current.open;
+        }
+      } : undefined}
+    >
+      <span className="cq-case-id" title={`题目 ID：${item.case_id}`}>#{item.short_id || item.ordinal || item.case_id}</span>
+      <h4>{plainCopy(item.cq) || '未命名题目'}</h4>
+      <span className={`cq-stage-badge stage-${item.stage}`}>{item.stage_label}</span>
+      {item.graduated && <span className="cq-badge ok">已可交付</span>}
+      {item.failure_triggered && <span className="cq-stage-alert">回归失败</span>}
+      {item.intent_pending && <span className="guide-badge">意图待确认</span>}
+      {collapsed && <span className="cq-case-open-hint">{onOpenWizard ? '进入逐题处理 →' : '展开查看 →'}</span>}
+    </div>
   );
-  const visible = candidates.filter(
-    (decision) => decision.status === 'followup'
-      || !roundPendingIds
-      || roundPendingIds.has(decision.decision_id),
-  );
-  const fallback = item.stage === 'followup' ? item.latest_decision : item.pending_decision;
-  const decisionsToShow = allDecisions.length
-    ? visible
-    : fallback && (
-      fallback.status === 'followup'
-      || !roundPendingIds
-      || roundPendingIds.has(fallback.decision_id)
-    )
-      ? [fallback]
-      : [];
-  return (
-    <article className={`cq-case-card stage-${item.stage}${focus ? ' focus' : ''}`}>
-      <div className="cq-case-card-head">
-        <span className="cq-case-id" title={`题目 ID：${item.case_id}`}>#{item.short_id || item.ordinal || item.case_id}</span>
-        <h4>{plainCopy(item.cq) || '未命名题目'}</h4>
-        <span className={`cq-stage-badge stage-${item.stage}`}>{item.stage_label}</span>
-        {item.graduated && <span className="cq-badge ok">已可交付</span>}
-        {item.failure_triggered && <span className="cq-stage-alert">回归失败</span>}
-        {item.intent_pending && <span className="guide-badge">意图待确认</span>}
-      </div>
-      <StageBar stage={item.stage} onSelect={onHistory} />
+  const body = (
+    <>
       {(item.latest_decision?.status === 'resolved' || item.last_disposition) && (
         <div className="cq-stage-marks">
           {item.latest_decision?.status === 'resolved' && (
@@ -909,40 +1005,7 @@ function CaseCard({
           )}
         </div>
       )}
-      {(() => {
-        // #641 P1-11 / #648 P1-10 / #650 P0-1：历史回归结果与本轮交付资格语义分离；
-        // 未评估态只留「上次 MM-DD 通过/未通过；本轮未评估，暂不可归档」一句，
-        // 可交付/不可交付结论只在 fresh 之后按真实结果出现。
-        const blockers = item.missing ?? item.blockers ?? [];
-        const historyText = item.last_run
-          ? `${runStateLabel(item.last_run.state)}${item.last_run.ran_at ? `（${formatTime(item.last_run.ran_at)}）` : ''}`
-          : '尚未评估';
-        const historyDate = item.last_run?.ran_at
-          ? formatTime(item.last_run.ran_at).split(' ')[0]
-          : '';
-        const lastRunSentence = item.last_run
-          ? `上次 ${historyDate || '—'} ${item.last_run.state === 'pass' ? '通过' : runStateLabel(item.last_run.state)}`
-          : '上次尚未评估';
-        const deliveryText = item.graduated
-          ? '可交付'
-          : blockers.length > 0
-            ? `暂不可交付（${blockers.map(missingLabel).join(' / ')}）`
-            : item.graduated === false
-              ? '暂不可交付'
-              : '—';
-        return (
-          <div className="cq-case-outcome">
-            <span className="cq-case-outcome-history">历史是否通过：<b>{historyText}</b></span>
-            {roundEvaluated ? (
-              <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{deliveryText}</b></span>
-            ) : (
-              <span className="cq-case-outcome-delivery">
-                <b>{lastRunSentence}；本轮未评估，暂不可归档</b>
-              </span>
-            )}
-          </div>
-        );
-      })()}
+      <CaseOutcome item={item} roundEvaluated={roundEvaluated} />
       {(item.pending_actions?.length ?? 0) > 0 && (
         <div className="cq-case-action-pending">
           智能体下一步：{item.pending_actions?.map((action) => actionLabel(action.action)).join('、')}
@@ -982,6 +1045,92 @@ function CaseCard({
           看这道题的记录
         </button>
       </div>
+    </>
+  );
+  if (collapsed) {
+    return (
+      <article
+        className={`cq-case-card is-collapsed stage-${item.stage}`}
+        data-case-id={item.case_id}
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest('details')) return;
+          if (onOpenWizard) onOpenWizard();
+        }}
+      >
+        {header}
+        <details className="cq-case-collapse" ref={detailsRef}>
+          <summary>展开这道题的详情</summary>
+          <div className="cq-case-collapse-body">
+            <StageBar stage={item.stage} onSelect={onHistory} />
+            {body}
+          </div>
+        </details>
+      </article>
+    );
+  }
+  return (
+    <article className={`cq-case-card stage-${item.stage}${focus ? ' focus' : ''}`}>
+      {header}
+      <StageBar stage={item.stage} onSelect={onHistory} />
+      {body}
+    </article>
+  );
+}
+
+function CaseWizardCard({
+  item, busy, onSubmit, onHistory, roundPendingIds, authorized, onAuthorize, roundEvaluated,
+}: {
+  item: CqLifecycleCase;
+  busy: string | null;
+  roundEvaluated: boolean;
+  authorized: boolean;
+  onAuthorize?: () => void;
+  onSubmit: (decision: CqDecision, payload: {
+    option?: string;
+    feedback_text?: string;
+    conclusion?: 'adopt' | 'reject' | 'defer';
+    authorized?: boolean;
+  }) => Promise<void>;
+  onHistory: (stage?: string) => void;
+  roundPendingIds?: Set<string>;
+}) {
+  const decisionsToShow = visibleCaseDecisions(item, roundPendingIds);
+  return (
+    <article className={`cq-case-card cq-wizard-card stage-${item.stage}`}>
+      <div className="cq-case-card-head">
+        <span className="cq-case-id" title={`题目 ID：${item.case_id}`}>#{item.short_id || item.ordinal || item.case_id}</span>
+        <h4>{plainCopy(item.cq) || '未命名题目'}</h4>
+        <span className={`cq-stage-badge stage-${item.stage}`}>{item.stage_label}</span>
+        {item.graduated && <span className="cq-badge ok">已可交付</span>}
+        {item.failure_triggered && <span className="cq-stage-alert">回归失败</span>}
+      </div>
+      {decisionsToShow.length > 0 ? (
+        decisionsToShow.map((decision) => (
+          <DecisionCard
+            key={decision.decision_id}
+            decision={decision}
+            caseId={item.short_id || item.case_id}
+            caseTitle={item.cq}
+            busy={busy === decision.decision_id}
+            onSubmit={onSubmit}
+            showAnchor={false}
+            authorized={authorized}
+            onAuthorize={onAuthorize}
+            wizard
+          />
+        ))
+      ) : (
+        <>
+          <CaseOutcome item={item} roundEvaluated={roundEvaluated} />
+          <div className="cq-case-action">
+            <p>{STAGE_ACTIONS[item.stage] ?? '这题当前不需要作答。'}</p>
+            {item.latest_decision && <DecisionSummary decision={item.latest_decision} />}
+            <div className="domains-actions">
+              <button type="button" className="btn link" onClick={() => onHistory()}>看这道题的记录</button>
+            </div>
+          </div>
+        </>
+      )}
     </article>
   );
 }
@@ -1122,7 +1271,7 @@ type PendingDecision =
   | { kind: 'defer' };
 
 function DecisionCard({
-  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onAuthorize,
+  decision, caseId, caseTitle, busy, onSubmit, showAnchor = true, authorized, onAuthorize, wizard = false,
 }: {
   decision: CqDecision;
   caseId?: string;
@@ -1134,6 +1283,8 @@ function DecisionCard({
   onAuthorize?: () => void;
   /** 嵌在题卡里时隐藏重复的 #Qxx 锚点 */
   showAnchor?: boolean;
+  /** #744：向导模式只展示题干 / 为什么问你 / 推荐动作 / 一个 primary 按钮，其余折叠。 */
+  wizard?: boolean;
   onSubmit: (decision: CqDecision, payload: {
     option?: string;
     feedback_text?: string;
@@ -1244,6 +1395,168 @@ function DecisionCard({
     }
   };
 
+  const contextText = plainCopy(decision.context);
+  const backgroundText = plainCopy(decision.background);
+  const showContextSeparately = Boolean(contextText)
+    && !backgroundText.includes(contextText)
+    && !contextText.includes(backgroundText);
+
+  const confirmBar = pending && (
+    <div className="cq-decision-confirm" role="alert">
+      <span>
+        {!authorized && '这一条将记为「你已确认」。'}
+        {notice}
+      </span>
+      {!authorized && (
+        <label className="cq-inline-authorize">
+          <input
+            type="checkbox"
+            checked={authorizeRest}
+            onChange={(event) => setAuthorizeRest(event.target.checked)}
+          />
+          本轮剩下不再逐题确认
+        </label>
+      )}
+      <button type="button" className="btn" ref={confirmRef} onClick={confirmPending}>
+        确认提交
+      </button>
+      <button type="button" className="btn secondary" onClick={clearPending}>
+        取消
+      </button>
+    </div>
+  );
+
+  const optionsList = (
+    <div className="cq-training-options">
+      {(decision.options || []).map((option, index) => (
+        <button
+          key={option}
+          type="button"
+          className={`btn ${!wizard && decision.recommended === option ? 'primary' : 'secondary'}`}
+          disabled={busy}
+          aria-keyshortcuts={String(index + 1)}
+          onClick={() => choose(option)}
+        >
+          {plainCopy(option)}
+          {!wizard && decision.recommended === option && <span className="cq-training-rec">推荐</span>}
+        </button>
+      ))}
+      {/* #334：明确的「其他 / 自定义回答」出口；不写文字也算合法回答。 */}
+      <button
+        type="button"
+        className="btn secondary"
+        disabled={busy}
+        onClick={chooseOther}
+      >
+        其他 / 自定义回答
+      </button>
+      {/* #488：暂缓作答 = 显式结论 defer，进入 followup 后可继续表态。 */}
+      <button
+        type="button"
+        className="btn secondary cq-training-defer"
+        disabled={busy}
+        onClick={chooseDefer}
+      >
+        暂缓作答
+      </button>
+    </div>
+  );
+
+  const receiptBlock = (
+    <div className="cq-training-receipt">
+      <label className="field cq-training-basis">
+        <span className="field-label">依据来源与说明（选填）</span>
+        <textarea
+          rows={2}
+          value={text}
+          placeholder="可写查了什么、问了谁、为什么这样判断"
+          onChange={(event) => setText(event.target.value)}
+        />
+      </label>
+      {text.trim() && (
+        <button
+          type="button"
+          className="btn link cq-training-note-submit"
+          disabled={busy}
+          onClick={submitText}
+        >
+          只提交说明
+        </button>
+      )}
+    </div>
+  );
+
+  const techBlock = (
+    <TechDetails
+      items={[{
+        label: decisionKindLabel(decision.kind),
+        lines: [
+          `决策编号：${decision.decision_id}`,
+          decision.case_id ? `对应题目：${decision.case_id}` : '',
+          `类别：${decision.kind || ''}`,
+          `原始背景：${decision.background || ''}`,
+          `原始上下文：${decision.context || ''}`,
+          `原始理由：${decision.reason || ''}`,
+        ],
+      }]}
+    />
+  );
+
+  if (wizard) {
+    const recommended = decision.recommended || (decision.options || [])[0] || '';
+    return (
+      <div className="cq-training-card cq-wizard-decision" onKeyDown={onCardKeyDown}>
+        <div className="cq-training-card-head">
+          {showAnchor && anchorId && <span className="cq-decision-anchor">#{anchorId}</span>}
+          <span className="guide-badge muted">{decisionKindLabel(decision.kind)}</span>
+          {shortTitle && <span className="cq-decision-title" title={anchorTitle}>{shortTitle}</span>}
+        </div>
+        <div className="cq-training-evidence">
+          <b>为什么问你</b>
+          <p>{backgroundText || '—'}</p>
+          {showContextSeparately && (
+            <details className="cq-wizard-context">
+              <summary>现场依据</summary>
+              <p>{contextText}</p>
+            </details>
+          )}
+        </div>
+        <div className="cq-wizard-recommend">
+          <b>推荐动作：{plainCopy(recommended) || '其他 / 自定义回答'}</b>
+          {decision.reason && <p>{plainCopy(decision.reason)}</p>}
+        </div>
+        <div className="cq-wizard-primary-row">
+          <button
+            type="button"
+            className="btn primary cq-wizard-primary"
+            disabled={busy}
+            onClick={() => {
+              if (recommended) choose(recommended);
+              else chooseOther();
+            }}
+          >
+            {recommended ? `采用推荐：${plainCopy(recommended)}` : '其他 / 自定义回答'}
+          </button>
+        </div>
+        {confirmBar}
+        <details className="cq-wizard-more">
+          <summary>其他回答方式 / 暂缓 / 说明</summary>
+          {optionsList}
+          <p className="cq-wizard-defer-note">
+            暂缓作答不会跳过待裁定统计：这题仍留在待裁定里，之后可继续表态。
+          </p>
+          {receiptBlock}
+          {(decision.options || []).length === 0 && (
+            <p className="field-hint cq-training-no-options">
+              这道题没有给选项：把回答写进上面的说明框，再点「其他 / 自定义回答」。
+            </p>
+          )}
+          {techBlock}
+        </details>
+      </div>
+    );
+  }
+
   return (
     <div className="cq-training-card" onKeyDown={onCardKeyDown}>
       <div className="cq-training-card-head">
@@ -1253,97 +1566,19 @@ function DecisionCard({
       </div>
       <div className="cq-training-evidence">
         <b>为什么问你</b>
-        <p>{plainCopy(decision.background) || '—'}</p>
-        {plainCopy(decision.context)
-          && !plainCopy(decision.background).includes(plainCopy(decision.context))
-          && !plainCopy(decision.context).includes(plainCopy(decision.background)) && (
+        <p>{backgroundText || '—'}</p>
+        {showContextSeparately && (
           <>
             <b>现场依据</b>
-            <p>{plainCopy(decision.context)}</p>
+            <p>{contextText}</p>
           </>
         )}
       </div>
       <h4>{plainCopy(decision.question) || '未命名问题'}</h4>
 
-      <div className="cq-training-options">
-        {(decision.options || []).map((option, index) => (
-          <button
-            key={option}
-            type="button"
-            className={`btn ${decision.recommended === option ? 'primary' : 'secondary'}`}
-            disabled={busy}
-            aria-keyshortcuts={String(index + 1)}
-            onClick={() => choose(option)}
-          >
-            {plainCopy(option)}
-            {decision.recommended === option && <span className="cq-training-rec">推荐</span>}
-          </button>
-        ))}
-        {/* #334：明确的「其他 / 自定义回答」出口；不写文字也算合法回答。 */}
-        <button
-          type="button"
-          className="btn secondary"
-          disabled={busy}
-          onClick={chooseOther}
-        >
-          其他 / 自定义回答
-        </button>
-        {/* #488：暂缓作答 = 显式结论 defer，进入 followup 后可继续表态。 */}
-        <button
-          type="button"
-          className="btn secondary cq-training-defer"
-          disabled={busy}
-          onClick={chooseDefer}
-        >
-          暂缓作答
-        </button>
-      </div>
-      <div className="cq-training-receipt">
-        <label className="field cq-training-basis">
-          <span className="field-label">依据来源与说明（选填）</span>
-          <textarea
-            rows={2}
-            value={text}
-            placeholder="可写查了什么、问了谁、为什么这样判断"
-            onChange={(event) => setText(event.target.value)}
-          />
-        </label>
-        {text.trim() && (
-          <button
-            type="button"
-            className="btn link cq-training-note-submit"
-            disabled={busy}
-            onClick={submitText}
-          >
-            只提交说明
-          </button>
-        )}
-      </div>
-
-      {pending && (
-        <div className="cq-decision-confirm" role="alert">
-          <span>
-            {!authorized && '这一条将记为「你已确认」。'}
-            {notice}
-          </span>
-          {!authorized && (
-            <label className="cq-inline-authorize">
-              <input
-                type="checkbox"
-                checked={authorizeRest}
-                onChange={(event) => setAuthorizeRest(event.target.checked)}
-              />
-              本轮剩下不再逐题确认
-            </label>
-          )}
-          <button type="button" className="btn" ref={confirmRef} onClick={confirmPending}>
-            确认提交
-          </button>
-          <button type="button" className="btn secondary" onClick={clearPending}>
-            取消
-          </button>
-        </div>
-      )}
+      {optionsList}
+      {receiptBlock}
+      {confirmBar}
 
       {(decision.options || []).length === 0 && (
         <p className="field-hint cq-training-no-options">
@@ -1354,19 +1589,7 @@ function DecisionCard({
         <div className="guide-muted">推荐理由：{plainCopy(decision.reason)}</div>
       )}
 
-      <TechDetails
-        items={[{
-          label: decisionKindLabel(decision.kind),
-          lines: [
-            `决策编号：${decision.decision_id}`,
-            decision.case_id ? `对应题目：${decision.case_id}` : '',
-            `类别：${decision.kind || ''}`,
-            `原始背景：${decision.background || ''}`,
-            `原始上下文：${decision.context || ''}`,
-            `原始理由：${decision.reason || ''}`,
-          ],
-        }]}
-      />
+      {techBlock}
     </div>
   );
 }

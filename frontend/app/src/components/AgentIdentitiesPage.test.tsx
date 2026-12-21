@@ -190,7 +190,7 @@ describe('#725 智能体与岗位页', () => {
     expect(card.textContent).toContain('角色只是团队文件里的分配，尚未经 token 校验');
     expect(card.textContent).toContain('/mcp/project');
     expect(card.textContent).toContain('项目级 AGENT_TOKEN');
-    expect(card.textContent).toContain('领域中心 → 项目 → 交接');
+    expect(card.textContent).toContain('领域包 → 项目 → 交接');
     expect(card.textContent).toContain('尚未签发项目 token');
     expect(card.querySelector<HTMLAnchorElement>('a[href="#/access/mcp?section=project-channel"]')).toBeTruthy();
     expect(card.querySelector<HTMLAnchorElement>('a[href="#/domains/projects"]')).toBeTruthy();

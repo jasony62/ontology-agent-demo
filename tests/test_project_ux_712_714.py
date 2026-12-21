@@ -146,6 +146,11 @@ def test_approve_does_not_write_return_feedback(isolated_api):
     client = isolated_api.client
     project = _create(client, "通过项目", brief={"goal": "通过"})
     pid = project["id"]
+    # 先生成任务包（计划态允许），再走验收通过；approve 不得写入退回反馈。
+    planned = client.post(f"/api/domain-projects/{pid}/plan", json={"package_name": "approve_pkg"})
+    assert planned.status_code == 200, planned.text
+    assert "上一轮反馈" not in planned.json()["task_packet"]["markdown"]
+    assert "feedback" not in planned.json()["task_packet"]
     art = _upload(client, pid, _zip_package("approve_pkg"), key="ok")
     v = client.post(f"/api/domain-projects/{pid}/validate", json={"artifact_seq": art["artifact_seq"]}).json()
     assert v["status"] == "installable"
@@ -156,9 +161,12 @@ def test_approve_does_not_write_return_feedback(isolated_api):
     assert res.status_code == 200, res.text
     detail = client.get(f"/api/domain-projects/{pid}").json()
     assert detail["review_feedback"] is None
-    planned = client.post(f"/api/domain-projects/{pid}/plan", json={"package_name": "approve_pkg"}).json()
-    assert "上一轮反馈" not in planned["task_packet"]["markdown"]
-    assert "feedback" not in planned["task_packet"]
+    assert detail["status"] == "approved"
+    # #747：已批准项目不能再重生成任务包（409），原任务包不写反馈段
+    blocked = client.post(f"/api/domain-projects/{pid}/plan", json={"package_name": "approve_pkg"})
+    assert blocked.status_code == 409, blocked.text
+    assert "上一轮反馈" not in detail["task_packet"]["markdown"]
+    assert "feedback" not in detail["task_packet"]
 
 
 def test_reject_feedback_and_artifact_files_readonly_whitelist(isolated_api):

@@ -17,10 +17,11 @@ import {
 } from './routes';
 
 describe('五对象路由解析（#637）', () => {
-  it('一级导航固定为 概览 / 本体 / 资料 / CQ / 领域中心 / 接入，每个对象使用同一套 Tab 列表', () => {
-    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '本体', '资料', 'CQ', '领域中心', '接入']);
+  it('#738 / #737 一级导航按生命周期固定为 概览 / 领域包 / 资料 / CQ / 本体 / 接入，每个对象使用同一套 Tab 列表', () => {
+    expect(PRIMARY_NAV.map((item) => item.label)).toEqual(['概览', '领域包', '资料', 'CQ', '本体', '接入']);
+    expect(PRIMARY_NAV.map((item) => item.object)).toEqual(['overview', 'domains', 'materials', 'cq', 'ontology', 'access']);
     expect(PRIMARY_NAV.map((item) => item.href)).toEqual([
-      '#/overview', '#/ontology/graph', '#/materials', '#/cq', '#/domains/installed', '#/access/roster',
+      '#/overview', '#/domains/installed', '#/materials', '#/cq', '#/ontology/graph', '#/access/roster',
     ]);
     expect(ONTOLOGY_TABS.map((tab) => tab.label)).toEqual(['图谱', '编辑', '改进建议', '质量', '说明']);
     expect(MATERIALS_TABS.map((tab) => tab.label)).toEqual(['资料', '原料审核']);
@@ -87,7 +88,7 @@ describe('五对象路由解析（#637）', () => {
     expect(oldContracts.name).toBe('domains-installed');
     expect(oldContracts.hash).toBe('#/domains/installed?devdocs=1');
     expect(oldContracts.params.get('devdocs')).toBe('1');
-    expect(oldContracts.breadcrumbs[0]).toMatchObject({ label: '领域中心', hash: '#/domains/installed' });
+    expect(oldContracts.breadcrumbs[0]).toMatchObject({ label: '领域包', hash: '#/domains/installed' });
     expect(resolveLegacyRoute('#/domains/contracts')).toBe('#/domains/installed?devdocs=1');
     expect(parseRoute('#/domains/audit')).toMatchObject({ name: 'domains-audit', title: '安装记录 / 审计' });
 
@@ -163,8 +164,10 @@ describe('标题、领域展示名与 hash 构造', () => {
     expect(routeTitle(parseRoute('#/unknown'), '')).toBe('未找到页面 · — · 本体工作台');
   });
 
-  it('领域展示名优先 guide.display_name，其次 domains.display_name，再回退 current / —', () => {
-    expect(resolveDomainDisplayName({ display_name: '智能体任务编排' }, { display_name: '别的', current: 'x' }))
+  it('#737 领域展示名以 /api/domains（domainInfo）为单一事实源，其次 guide.display_name，再回退 current / —', () => {
+    expect(resolveDomainDisplayName({ display_name: '旧说明' }, { display_name: '新领域包', current: 'x' }))
+      .toBe('新领域包');
+    expect(resolveDomainDisplayName({ display_name: '智能体任务编排' }, null))
       .toBe('智能体任务编排');
     expect(resolveDomainDisplayName({}, { display_name: '导入的本体', current: 'imported' }))
       .toBe('导入的本体');

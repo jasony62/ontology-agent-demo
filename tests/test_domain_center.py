@@ -117,6 +117,109 @@ def test_domain_center_read_surfaces_and_installed_details(isolated_api):
     assert compat["matrix"] and compat["p0_scope"] == "P0 只做契约校验"
 
 
+def test_plan_project_state_guard_allows_and_rejects(isolated_api):
+    """#747：plan_project 只在允许状态生成任务包；拒绝时 409 且不改原状态/任务包。"""
+    client = isolated_api.client
+
+    # 1) brief_ready → planned，时间线带 from_status / reason；planned 可再规划
+    p = _create_project(client, "守卫项目", brief={"goal": "验证状态守卫"})
+    pid = p["id"]
+    assert p["status"] == "brief_ready"
+    first = client.post(
+        f"/api/domain-projects/{pid}/plan",
+        json={"package_name": "demo_guard", "reason": "首轮生成"},
+    )
+    assert first.status_code == 200, first.text
+    detail = first.json()
+    assert detail["status"] == "planned"
+    planned_events = [item for item in detail["timeline"] if item["action"] == "project.planned"]
+    assert planned_events[0]["from_status"] == "brief_ready"
+    assert planned_events[0]["reason"] == "首轮生成"
+    again = client.post(f"/api/domain-projects/{pid}/plan", json={"reason": "重新规划"})
+    assert again.status_code == 200, again.text
+    latest_event = [item for item in again.json()["timeline"] if item["action"] == "project.planned"][0]
+    assert latest_event["from_status"] == "planned"
+    assert latest_event["reason"] == "重新规划"
+
+    # 2) needs_fix 且有 review_feedback → 允许按上一轮反馈重新生成
+    art = _upload(client, pid, _zip_package("demo_guard", "0.1.0"))
+    returned = client.post(
+        f"/api/domain-projects/{pid}/reviews",
+        json={"artifact_seq": art["artifact_seq"], "decision": "return", "comment": "补契约"},
+    )
+    assert returned.status_code == 200, returned.text
+    assert client.get(f"/api/domain-projects/{pid}").json()["status"] == "needs_fix"
+    retry = client.post(f"/api/domain-projects/{pid}/plan", json={"reason": "回灌反馈"})
+    assert retry.status_code == 200, retry.text
+    retry_event = [item for item in retry.json()["timeline"] if item["action"] == "project.planned"][0]
+    assert retry_event["from_status"] == "needs_fix"
+    assert retry_event["reason"] == "回灌反馈"
+    assert retry.json()["status"] == "planned"
+
+    # 3) approved → 409 TASK_PACKET_STATE_CONFLICT，状态和任务包不变
+    approved_project = _create_project(client, "已批准项目", brief={"goal": "验证批准后拒绝"})
+    apid = approved_project["id"]
+    assert client.post(
+        f"/api/domain-projects/{apid}/plan", json={"package_name": "demo_approved"},
+    ).status_code == 200
+    a_art = _upload(client, apid, _zip_package("demo_approved", "0.1.0"))
+    assert client.post(
+        f"/api/domain-projects/{apid}/validate", json={"artifact_seq": a_art["artifact_seq"]},
+    ).json()["status"] == "installable"
+    assert client.post(
+        f"/api/domain-projects/{apid}/reviews",
+        json={"artifact_seq": a_art["artifact_seq"], "decision": "approve", "comment": "ok"},
+    ).status_code == 200
+    before = client.get(f"/api/domain-projects/{apid}").json()
+    assert before["status"] == "approved"
+    before_packet = json.dumps(before["task_packet"], sort_keys=True, ensure_ascii=False)
+    before_planned = len([x for x in before["timeline"] if x["action"] == "project.planned"])
+    blocked = client.post(f"/api/domain-projects/{apid}/plan", json={"reason": "不应执行"})
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"]["code"] == "TASK_PACKET_STATE_CONFLICT"
+    assert "不能重生成任务包" in blocked.json()["detail"]["message"]
+    after = client.get(f"/api/domain-projects/{apid}").json()
+    assert after["status"] == "approved"
+    assert json.dumps(after["task_packet"], sort_keys=True, ensure_ascii=False) == before_packet
+    assert len([x for x in after["timeline"] if x["action"] == "project.planned"]) == before_planned
+
+    # 4) archived → 409，状态保持 archived
+    archived_project = _create_project(client, "归档项目", brief={"goal": "验证归档后拒绝"})
+    xid = archived_project["id"]
+    assert client.post(f"/api/domain-projects/{xid}/plan", json={}).status_code == 200
+    assert client.post(f"/api/domain-projects/{xid}/archive").status_code == 200
+    archived_before = client.get(f"/api/domain-projects/{xid}").json()
+    archived_blocked = client.post(f"/api/domain-projects/{xid}/plan", json={"reason": "不应执行"})
+    assert archived_blocked.status_code == 409, archived_blocked.text
+    assert archived_blocked.json()["detail"]["code"] == "TASK_PACKET_STATE_CONFLICT"
+    archived_after = client.get(f"/api/domain-projects/{xid}").json()
+    assert archived_after["status"] == "archived"
+    assert json.dumps(archived_after["task_packet"], sort_keys=True, ensure_ascii=False) == json.dumps(
+        archived_before["task_packet"], sort_keys=True, ensure_ascii=False,
+    )
+
+    # 5) active → 409，不回退为 planned
+    active_project = _create_project(client, "激活项目", brief={"goal": "验证激活后拒绝"})
+    act_id = active_project["id"]
+    assert client.post(
+        f"/api/domain-projects/{act_id}/plan", json={"package_name": "demo_active"},
+    ).status_code == 200
+    _release_pipeline(client, act_id, _zip_package("demo_active", "0.1.0"), "1.0.0")
+    assert client.post(f"/api/domain-projects/{act_id}/releases/1.0.0/install").status_code == 200
+    activated = client.post(f"/api/domain-projects/{act_id}/releases/1.0.0/activate")
+    assert activated.status_code == 200, activated.text
+    active_before = client.get(f"/api/domain-projects/{act_id}").json()
+    assert active_before["status"] == "active"
+    active_blocked = client.post(f"/api/domain-projects/{act_id}/plan", json={"reason": "不应执行"})
+    assert active_blocked.status_code == 409, active_blocked.text
+    assert active_blocked.json()["detail"]["code"] == "TASK_PACKET_STATE_CONFLICT"
+    active_after = client.get(f"/api/domain-projects/{act_id}").json()
+    assert active_after["status"] == "active"
+    assert json.dumps(active_after["task_packet"], sort_keys=True, ensure_ascii=False) == json.dumps(
+        active_before["task_packet"], sort_keys=True, ensure_ascii=False,
+    )
+
+
 def test_project_install_release_rollback_update_lifecycle(isolated_api):
     client = isolated_api.client
     project = _create_project(client, "演示包项目", brief={"goal": "验证安装闭环"})
@@ -238,6 +341,9 @@ def test_project_install_release_rollback_update_lifecycle(isolated_api):
     assert client.post("/api/domains/agent_task/activate").status_code == 200
     active_uninstall = client.delete("/api/domains/agent_task", params={"confirm": "agent_task"})
     assert active_uninstall.status_code == 409
+    # #746：当前领域卸载拒绝保留可读 code + message，前端映射为切换路径
+    assert active_uninstall.json()["detail"]["code"] == "DOMAIN_ACTIVE"
+    assert "当前生效领域" in active_uninstall.json()["detail"]["message"]
     uninstalled = client.delete("/api/domains/demo_center", params={"confirm": "demo_center"})
     assert uninstalled.status_code == 200, uninstalled.text
     assert uninstalled.json()["backup_id"]

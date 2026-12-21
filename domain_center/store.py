@@ -1247,9 +1247,52 @@ def update_agent_brief(
     }
 
 
+_PLAN_ALLOWED_STATUSES = {"draft", "brief_ready", "planned"}
+_PLAN_FEEDBACK_STATUSES = {"needs_fix", "rejected"}
+_PLAN_STATUS_LABELS = {
+    "draft": "草稿",
+    "brief_ready": "目标已填写",
+    "planned": "已规划",
+    "building": "开发中",
+    "submitted": "已提交产物",
+    "validating": "校验中",
+    "needs_fix": "待修复",
+    "ready_for_review": "待审核",
+    "approved": "已批准",
+    "installed": "已安装",
+    "active": "已激活",
+    "rejected": "已拒绝",
+    "rolled_back": "已回滚",
+    "archived": "已归档",
+}
+
+
+def _plan_state_conflict(status: str) -> StoreError:
+    label = _PLAN_STATUS_LABELS.get(status, status or "未知")
+    return StoreError(
+        409,
+        f"当前项目状态为「{label}」（{status or 'unknown'}），不能重生成任务包；"
+        "如需下一轮请创建新项目或先退回。",
+        code="TASK_PACKET_STATE_CONFLICT",
+    )
+
+
 def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:
     directory, project = _load_project(project_id)
     payload = payload if isinstance(payload, dict) else {}
+    # #747：状态守卫必须先于任何字段修改；不允许把已提交 / 已批准 / 已激活项目
+    # 静默回退成 planned，也不允许覆盖其任务包。
+    current_status = str(project.get("status") or "draft")
+    has_feedback = bool(project.get("review_feedback"))
+    if current_status in _PLAN_FEEDBACK_STATUSES:
+        if not has_feedback:
+            raise _plan_state_conflict(current_status)
+    elif current_status not in _PLAN_ALLOWED_STATUSES:
+        raise _plan_state_conflict(current_status)
+    from_status = current_status
+    reason = str(payload.get("reason") or "").strip() or (
+        "按上一轮反馈重新生成任务包" if has_feedback else "生成任务包"
+    )
     if payload.get("brief") and isinstance(payload.get("brief"), dict):
         project["brief"] = _normalize_brief({**(project.get("brief") or {}), **payload["brief"]})
         project["goal"] = project["brief"].get("goal") or ""
@@ -1278,7 +1321,11 @@ def plan_project(project_id: str, payload: dict | None, *, actor: str) -> dict:
     _write_json(directory / "brief.json", brief)
     _write_json(directory / "task_packet.json", packet)
     _save_project(directory, project)
-    _timeline_append(directory, "project.planned", actor=actor, detail={"package_name": project.get("package_name")})
+    _timeline_append(directory, "project.planned", actor=actor, detail={
+        "package_name": project.get("package_name"),
+        "from_status": from_status,
+        "reason": reason,
+    })
     record_audit({"action": "project.planned", "project_id": project_id, "actor": actor, "package": project.get("package_name")})
     return get_project(project_id)
 

@@ -110,9 +110,13 @@ def test_capability_cards_document_has_six_lines_and_required_contract():
     assert len(doc["cards"]) == 6
     assert len(doc["categories"]) == 6
     ids = [card["id"] for card in doc["cards"]]
+    # #738：能力地图按主线排序——资料 → 抽取 → CQ → 建模 → 质量 → 服务。
     assert ids == [
-        "modeling-advice", "materials-extracts", "extraction-scoring",
-        "cq-training", "quality-gates", "service-open",
+        "materials-extracts", "extraction-scoring", "cq-training",
+        "modeling-advice", "quality-gates", "service-open",
+    ]
+    assert [item["category"] for item in doc["categories"]] == [
+        "materials", "extraction", "cq", "modeling", "quality", "service",
     ]
     for card in doc["cards"]:
         for key in capability_cards.CARD_REQUIRED_KEYS:
@@ -155,7 +159,7 @@ def test_capability_cards_rest_list_detail_filter_and_errors(cowork_api, tmp_pat
     assert r.status_code == 200
     detail = r.json()["card"]
     assert detail["id"] == "modeling-advice"
-    assert detail == body["cards"][0]
+    assert detail == next(card for card in body["cards"] if card["id"] == "modeling-advice")
     # 中文名同样可查
     assert client.get(
         "/api/domains/current/capability-cards", params={"id": "建模与建议"},
@@ -351,7 +355,14 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatc
         "mcp_unsynced": 0,
         "cq_failed": 0,
     }
-    assert not any(body["signals"].values())
+    # #736：空态按当前领域判断；domain_empty 自身是「当前领域为空」的语义信号。
+    assert body["domain_empty"] is True
+    assert body["signals"]["domain_empty"] is True
+    for key, value in body["signals"].items():
+        if key != "domain_empty":
+            assert value is False, key
+    # #739：质量真实状态是未运行（中性），不是硬编码异常。
+    assert body["quality"] == {"state": "not_run", "label": "未运行", "ran_at": None}
     assert [b["key"] for b in body["badges"]] == [
         "extracts_pending", "advice_pending", "cq_pending", "materials_failed",
         "mcp_unsynced",
@@ -379,6 +390,41 @@ def test_home_status_empty_system_is_honest_and_read_only(cowork_api, monkeypatc
         if path.is_file()
     )
     assert after == before == []
+
+
+def test_home_status_domain_empty_not_suppressed_by_other_domains(cowork_api, monkeypatch):
+    """#736：其它领域的导入工作区 / MCP 会话不能把当前领域的空态压掉。"""
+    client = cowork_api.client
+    import api.main as M
+    from api import workspaces
+    import mcp_sessions
+
+    monkeypatch.setattr(M, "_mcp_sync_view", lambda: {"running": True, "synced": True})
+    # 全局导入工作区（来自其它领域）
+    meta, created = workspaces.create(b"<rdf:RDF/>", "other-domain-example.ttl")
+    assert created and meta["id"]
+    # 其它领域的 MCP 会话：不计入当前领域
+    mcp_sessions.record_session(
+        session_id="sess-other", client_name="other-client", endpoint="/mcp/ontology",
+        domain="contract_parse",
+    )
+    body = client.get("/api/home/status").json()
+    assert body["empty"] is True
+    assert body["domain_empty"] is True
+    assert body["signals"]["imported_workspace"] is True
+    assert body["signals"]["mcp_sessions"] is False
+    assert body["references"]["sessions"] == 0
+
+    # 当前领域的会话才让当前领域不再为空
+    mcp_sessions.record_session(
+        session_id="sess-current", client_name="current-client", endpoint="/mcp/ontology",
+        domain=cowork_api.name,
+    )
+    body2 = client.get("/api/home/status").json()
+    assert body2["domain_empty"] is False
+    assert body2["empty"] is False
+    assert body2["signals"]["mcp_sessions"] is True
+    assert body2["references"]["sessions"] == 1
 
 
 def test_home_status_badges_match_page_filters(cowork_api):

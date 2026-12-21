@@ -38,10 +38,10 @@ def workspace_root(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _upload(name: str = "clear.owl") -> str:
+def _upload(name: str = "clear.owl", content: str | None = None) -> str:
     response = client.post(
         "/api/ontology/load",
-        files={"file": (name, OWL.encode("utf-8"), "application/rdf+xml")},
+        files={"file": (name, (content or OWL).encode("utf-8"), "application/rdf+xml")},
     )
     assert response.status_code == 200, response.text
     current = workspaces.get_current()
@@ -76,6 +76,12 @@ def test_list_and_detail_expose_artifact_counts(workspace_root, restore_engine):
     assert summary["metrics_lines"] == 1
     assert summary["source_bytes"] > 0
     assert summary["current"] is True
+    # #743：列表透出内容身份与来源分类，供前端去重 / 分组 / 标签
+    assert summary["content_hash"] == summary["current_content_hash"]
+    assert str(summary["content_hash"]).startswith("sha256:")
+    assert summary["source_type"] == "upload"
+    assert summary["source_category"] == "business"
+    assert summary["package_name"] is None
 
     detail = client.get(f"/api/ontology/workspaces/{workspace_id}")
     assert detail.status_code == 200, detail.text
@@ -190,6 +196,20 @@ def test_delete_workspace_requires_explicit_cascade(workspace_root, restore_engi
     deleted = client.delete(f"/api/ontology/workspaces/{workspace_id}?cascade_cq=true")
     assert deleted.status_code == 200, deleted.text
     assert not workspaces.workspace_dir(workspace_id).exists()
+
+
+def test_workspace_source_category_labels_example_test_business(workspace_root, restore_engine):
+    """#743：按命名推断 示例 / 测试 / 业务，透出给前端打标签。"""
+    ids = {
+        "example": _upload("clear-example.owl", OWL.replace("clear#", "clear-example#")),
+        "test": _upload("clear-test.owl", OWL.replace("clear#", "clear-test#")),
+        "business": _upload("clear.owl", OWL.replace("clear#", "clear-business#")),
+    }
+    listing = client.get("/api/ontology/workspaces").json()
+    by_id = {item["id"]: item for item in listing["workspaces"]}
+    for expected, ws_id in ids.items():
+        assert by_id[ws_id]["source_category"] == expected, expected
+        assert by_id[ws_id]["content_hash"].startswith("sha256:")
 
 
 def test_delete_source_exits_imported_first(workspace_root, restore_engine):

@@ -1781,6 +1781,7 @@ def home_status_endpoint():
         advice_identity=_advice_identity(),
         extraction_identity=_extraction_identity(snap),
         mcp_synced=mcp_synced,
+        sample=bool(DOMAINS.info().get("sample")),
     )
 
 
@@ -6527,6 +6528,25 @@ def _count_lines(path: Path) -> int:
         return 0
 
 
+_SAMPLE_WORKSPACE_HINTS = ("example", "示例", "playground", "sample", "demo")
+_TEST_WORKSPACE_HINTS = ("test", "测试", "mock", "fixture", "e2e", "tmp", "temp")
+
+
+def _workspace_source_category(meta: dict) -> str:
+    """导入工作区来源分类（#743）：示例 / 测试 / 业务。只做轻量命名推断。"""
+    parts = [
+        str(meta.get("display_name") or ""),
+        str(meta.get("original_filename") or ""),
+        str(meta.get("package_name") or ""),
+    ]
+    haystack = " ".join(parts).lower()
+    if any(hint in haystack for hint in _SAMPLE_WORKSPACE_HINTS):
+        return "example"
+    if any(hint in haystack for hint in _TEST_WORKSPACE_HINTS):
+        return "test"
+    return "business"
+
+
 def _workspace_summary(meta: dict, current_id: str | None) -> dict:
     """#276 R2：工作区详情 + 附属工件统计（只读，不触发 CQ 播种）。"""
     workspace_id = str(meta.get("id") or "")
@@ -6541,14 +6561,27 @@ def _workspace_summary(meta: dict, current_id: str | None) -> dict:
         except (OSError, ValueError):
             cq_cases = 0
     runs = len(list((directory / "runs").glob("*.json"))) if (directory / "runs").is_dir() else 0
+    content_hash = meta.get("content_hash")
+    if not content_hash and source.is_file():
+        try:
+            content_hash = workspaces.content_hash(source.read_bytes())
+        except OSError:
+            content_hash = None
+    current_content_hash = meta.get("current_content_hash") or content_hash
     return {
         "id": workspace_id,
         "display_name": meta.get("display_name") or workspace_id,
         "original_filename": meta.get("original_filename"),
         "imported_at": meta.get("imported_at"),
+        "updated_at": meta.get("updated_at") or meta.get("imported_at"),
         "current": workspace_id == current_id,
         "source_deleted": not source.is_file(),
         "source_bytes": source.stat().st_size if source.is_file() else 0,
+        "source_type": meta.get("source_type") or "upload",
+        "source_category": _workspace_source_category(meta),
+        "package_name": meta.get("package_name"),
+        "content_hash": content_hash,
+        "current_content_hash": current_content_hash,
         "cq_cases": cq_cases,
         "runs": runs,
         "audit_lines": _count_lines(directory / _LOGIC_COUNT_FILES["audit"]),

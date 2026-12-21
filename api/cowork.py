@@ -674,6 +674,7 @@ def home_status(
     advice_identity: str,
     extraction_identity: str,
     mcp_synced: bool | None = None,
+    sample: bool = False,
 ) -> dict:
     """`GET /api/home/status`：五项计数徽标 + 空系统判定（纯读）。"""
     extraction_stats: dict = {}
@@ -756,11 +757,17 @@ def home_status(
     counts = {badge["key"]: badge["count"] for badge in badges}
     counts["cq_failed"] = cq_failed
 
-    # 空系统判定：仅看用户生成内容信号；领域种子 / 静态能力卡不算内容。
+    # 空态按「当前领域」判定（#736）：领域种子 / 静态能力卡不算内容；
+    # 其它领域的导入工作区数量也不能把当前领域的起步引导压掉。
     try:
-        sessions_count = len(mcp_sessions.list_sessions())
+        all_sessions = mcp_sessions.list_sessions()
     except Exception:  # noqa: BLE001
-        sessions_count = 0
+        all_sessions = []
+    domain_sessions = [
+        session for session in all_sessions
+        if _session_domain(session, domain_name) == domain_name
+    ]
+    sessions_count = len(domain_sessions)
     try:
         event_count = len(training_log.read_events(cq_identity))
     except Exception:  # noqa: BLE001
@@ -783,19 +790,37 @@ def home_status(
         "cq_events": event_count > 0,
         "cq_set": cq_set_exists,
         "mcp_sessions": sessions_count > 0,
+        # 全局信号保留用于兼容旧调用方，但不参与当前领域的空态判定。
         "imported_workspace": bool(imported) or workspaces_count > 0,
     }
-    empty = not any(signals.values())
+    domain_empty = not any(
+        signals[key]
+        for key in ("materials", "extracts", "advice", "cq_events", "cq_set", "mcp_sessions")
+    )
+    signals["domain_empty"] = domain_empty
+    empty = domain_empty
+
+    # #739：质量能力线的真实状态。当前没有持久化的质量运行历史，
+    # 因此诚实返回「未运行」（中性），而不是把未运行硬编码成「异常」。
+    quality_state = "not_run"
+    quality_label = {"not_run": "未运行", "pass": "通过", "fail": "未通过"}[quality_state]
 
     return {
         "domain": domain_name,
         "display_name": display_name,
         "imported": bool(imported),
+        "sample": bool(sample),
         "generated_at": _now(),
         "empty": empty,
+        "domain_empty": domain_empty,
         "signals": signals,
         "counts": counts,
         "badges": badges,
+        "quality": {
+            "state": quality_state,
+            "label": quality_label,
+            "ran_at": None,
+        },
         "references": {
             "materials_total": materials_total,
             "extracts_total": int(extraction_stats.get("total") or 0),

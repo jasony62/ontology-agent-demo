@@ -133,7 +133,7 @@ export default function AgentIdentitiesPage() {
       <section className="agents-identity-section panel" aria-label="项目开发智能体">
         <div className="agents-section-head">
           <h3>项目开发智能体（{projectIdentityCount}）</h3>
-          <span className="agents-muted">领域中心在建项目的团队角色分配；不按当前领域过滤</span>
+          <span className="agents-muted">领域包在建项目的团队角色分配；不按当前领域过滤</span>
         </div>
         {projectDev?.unavailable ? (
           <p className="agents-project-unavailable" role="status">项目开发数据暂不可用</p>
@@ -171,7 +171,7 @@ export default function AgentIdentitiesPage() {
                   <div className="agents-identity-access">
                     <p>
                       接入行：端点 <code>/mcp/project</code> · 项目级 <code>AGENT_TOKEN</code> ·
-                      配置与凭证出处：领域中心 → 项目 → 交接
+                      配置与凭证出处：领域包 → 项目 → 交接
                     </p>
                     {item.tokens_issued === 0 && (
                       <p className="agents-muted">尚未签发项目 token，智能体还不能通过该通道写入；请在项目交接里签发。</p>

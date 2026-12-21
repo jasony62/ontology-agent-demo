@@ -363,7 +363,7 @@ describe('#725 MCP 配置页项目开发通道只读区块', () => {
     expect(section.textContent).toContain('上面的通用配置只覆盖当前领域的训练通道；项目开发通道按项目独立，按项目级 AGENT_TOKEN 鉴权，不在通用配置里。');
     expect(section.textContent).toContain('http://localhost:9000/mcp/project');
     expect(section.textContent).toContain('ontology-project');
-    expect(section.textContent).toContain('完整配置与 AGENT_TOKEN 签发在领域中心 → 项目 → 交接；本页不签发、不展示令牌');
+    expect(section.textContent).toContain('完整配置与 AGENT_TOKEN 签发在领域包 → 项目 → 交接；本页不签发、不展示令牌');
     expect(section.textContent).toContain('合同解析');
     expect(section.textContent).toContain('待修复');
     expect(section.textContent).toContain('项目 token 0 个');

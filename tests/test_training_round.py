@@ -205,6 +205,83 @@ def test_legacy_write_without_round_id_is_unchanged(ws):
     assert "round" not in body
 
 
+def test_timeline_pagination_slices_without_loss_or_duplication(ws, monkeypatch):
+    """#766：offset / total 分页切片无重无漏，越界回空页，未归属统计仍按全量。"""
+    from datetime import datetime, timedelta, timezone
+
+    base = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+    tick = {"n": 0}
+
+    def fake_now() -> str:
+        value = base + timedelta(seconds=tick["n"])
+        tick["n"] += 1
+        return value.isoformat()
+
+    monkeypatch.setattr(training_log, "_now", fake_now)
+
+    _write("round_opened", {"round_id": "R40"})
+    for index in range(43):
+        _write("gate_result", {
+            "gate": f"G{index % 4 + 1}", "status": "pass", "round_id": "R40",
+        })
+    _write("gate_result", {"gate": "G1", "status": "pass"})  # 漏轮业务
+    _write("gate_result", {"gate": "G2", "status": "fail"})  # 漏轮业务
+    _write("workbench_viewed", {"pending": False})  # 体验埋点，不计漏轮
+
+    full = training_service.timeline(ws, limit=1000)
+    all_items = training_service.timeline(ws, round_id="R40", limit=1000)["items"]
+    total = training_service.timeline(ws)["total"]
+    assert total == full["total"] == len(training_service.timeline(ws, limit=1000)["items"])
+    assert full["offset"] == 0
+    assert len(all_items) == 44  # round_opened + 43 gate_result
+
+    first = training_service.timeline(ws, limit=5)
+    assert len(first["items"]) == 5
+    assert first["items"] == training_service.timeline(ws, limit=1000)["items"][:5]
+
+    # 以 7 条为一页从头翻到尾，合起来与全量严格一致（无重、无漏、顺序不变）。
+    key = lambda item: (item["source"], item["ref"], item["ts"], item["summary"])
+    collected = []
+    for offset in range(0, total, 7):
+        page = training_service.timeline(ws, limit=7, offset=offset)
+        assert page["total"] == total
+        assert page["offset"] == offset
+        assert len(page["items"]) == min(7, total - offset)
+        collected.extend(key(item) for item in page["items"])
+    assert collected == [key(item) for item in training_service.timeline(ws, limit=1000)["items"]]
+
+    # 负 offset 归一为 0。
+    clamped = training_service.timeline(ws, limit=3, offset=-9)
+    assert clamped["offset"] == 0
+    assert [key(item) for item in clamped["items"]] == [
+        key(item) for item in training_service.timeline(ws, limit=3)["items"]
+    ]
+
+    # 越界（含等号边界）返回空页，但 total 与全量统计口径不变。
+    beyond = training_service.timeline(ws, limit=10, offset=total + 5)
+    assert beyond["items"] == []
+    assert beyond["total"] == total
+    edge = training_service.timeline(ws, limit=10, offset=total)
+    assert edge["items"] == []
+    for body in (first, beyond, edge):
+        # fixture 建集写的一条审计也计入全量未归属：2 条漏轮业务 + 1 条审计。
+        assert body["unassigned_count"] == full["unassigned_count"] == 3
+        assert body["unassigned_by_source"] == full["unassigned_by_source"]
+        assert body["round_agnostic_by_source"] == full["round_agnostic_by_source"]
+        assert body["unassigned_by_source"]["training"] == 2
+        assert body["round_agnostic_by_source"]["training"] == 1
+
+    # 轮次过滤下同样按切片分页，轮次回读标记不随页变化。
+    round_first = _round_items("R40", limit=10, offset=0)
+    round_last = _round_items("R40", limit=10, offset=40)
+    assert round_first["total"] == round_last["total"] == len(all_items) == 44
+    assert len(round_first["items"]) == 10
+    assert len(round_last["items"]) == 4
+    assert round_first["round"]["event_count"] == round_last["round"]["event_count"] == 44
+    combined = round_first["items"] + round_last["items"]
+    assert len({key(item) for item in combined}) == len(combined)
+
+
 def test_rest_and_mcp_timeline_expose_round_filter(ws):
     """REST / MCP 两个入口都透传 round_id，并返回回读标记。"""
     _write("round_opened", {"round_id": "R06"})

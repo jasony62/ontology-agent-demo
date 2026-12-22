@@ -2161,6 +2161,8 @@ export interface CqTimelineResponse {
   ontology_id: string;
   items: CqTimelineItem[];
   limit: number;
+  total?: number;
+  offset?: number;
   unassigned_count?: number;
   unassigned_by_source?: Record<string, number>;
   /** #458：轮次无关的体验 / 埋点事件（如 workbench_viewed），不计入漏轮统计。 */
@@ -2697,12 +2699,13 @@ export const api = {
     return request<CqResumeResponse>(`/api/domains/current/cq/resume?${params}`);
   },
 
-  /** 训练时间线（#197）：四源聚合，只读 */
-  cqTimeline: (params: { since?: string; kinds?: string; limit?: number; round?: string } = {}) => {
+  /** 训练时间线（#197）：四源聚合，只读；#766 支持服务端分页（offset / total） */
+  cqTimeline: (params: { since?: string; kinds?: string; limit?: number; offset?: number; round?: string } = {}) => {
     const query = new URLSearchParams();
     if (params.since) query.set('since', params.since);
     if (params.kinds) query.set('kinds', params.kinds);
     if (params.limit) query.set('limit', String(params.limit));
+    if (params.offset) query.set('offset', String(params.offset));
     if (params.round) query.set('round', params.round);
     return request<CqTimelineResponse>(`/api/domains/current/cq/timeline?${query}`);
   },

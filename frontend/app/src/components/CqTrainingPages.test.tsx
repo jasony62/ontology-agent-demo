@@ -86,7 +86,7 @@ const RESUME = {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-function stubFetch() {
+function stubFetch(items: Array<Record<string, unknown>> = ITEMS as unknown as Array<Record<string, unknown>>) {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = String(init?.method || 'GET').toUpperCase();
@@ -100,10 +100,20 @@ function stubFetch() {
       return { ok: true, status: 200, json: async () => RESUME } as unknown as Response;
     }
     if (url.includes('/cq/timeline')) {
-      const items = url.includes('kinds=iterations') ? [ITEMS[1]] : ITEMS;
+      const params = new URL(url, 'http://localhost').searchParams;
+      const kinds = params.get('kinds') || '';
+      const limit = Number(params.get('limit') || '200');
+      const offset = Number(params.get('offset') || '0');
+      const wanted = kinds.split(',').filter(Boolean);
+      const all = wanted.length === 0
+        ? items
+        : items.filter((item) => wanted.includes(String(item.category || '')) || wanted.includes(String(item.kind || '')));
       return {
         ok: true, status: 200,
-        json: async () => ({ ontology_id: 'ws-1', limit: 500, items }),
+        json: async () => ({
+          ontology_id: 'ws-1', limit, offset,
+          total: all.length, items: all.slice(offset, offset + limit),
+        }),
       } as unknown as Response;
     }
     return { ok: false, status: 404, json: async () => ({ detail: 'no' }) } as unknown as Response;
@@ -262,5 +272,128 @@ describe('训练标签（#203）', () => {
     expect(text).toContain('把任务风险阈值改为 4');
     expect(container!.querySelector('.cq-iteration-ttl')).not.toBeNull();
     expect(container!.querySelector('.cq-iteration-ttl')?.getAttribute('open')).toBeNull();
+  });
+
+  it('全部事件记录默认每页 20 条、服务端翻页且跨页无重无漏（#766）', async () => {
+    const many = Array.from({ length: 45 }, (_, index) => ({
+      source: 'training', category: 'decisions', kind: 'feedback_received',
+      ts: `2026-11-15T00:${String(59 - (index % 60)).padStart(2, '0')}:00+00:00`,
+      ref: `e-${index}`, summary: `事件 ${index + 1}`,
+      actor_type: 'human', actor: 'web',
+    }));
+    stubFetch(many);
+    act(() => root!.render(<CqTrainingPage />));
+    await flush();
+
+    const timelineCalls = () => vi.mocked(fetch).mock.calls
+      .filter(([url]) => String(url).includes('/cq/timeline'))
+      .map(([url]) => new URL(String(url), 'http://localhost').searchParams);
+    const summaries = () => [...container!.querySelectorAll('.cq-timeline-item p')]
+      .map((node) => node.textContent);
+
+    const first = timelineCalls()[0];
+    expect(first.get('limit')).toBe('20');
+    expect(Number(first.get('offset') || '0')).toBe(0);
+    const firstPage = summaries();
+    expect(firstPage).toHaveLength(20);
+    expect(firstPage).toContain('事件 1');
+    expect(firstPage).toContain('事件 20');
+    expect(firstPage).not.toContain('事件 21');
+
+    const pager = () => container!.querySelector<HTMLElement>('[aria-label="事件记录分页"]')!;
+    expect(pager()).not.toBeNull();
+    expect(pager().textContent).toContain('共 45 条');
+    expect(pager().textContent).toContain('第 1 / 3 页');
+    expect(pager().textContent).toContain('每页 20 条');
+    const pagerButtons = () => [...pager().querySelectorAll<HTMLButtonElement>('button')];
+    expect(pagerButtons()[0].textContent).toBe('上一页');
+    expect(pagerButtons()[0].disabled).toBe(true);
+    expect(pagerButtons()[1].textContent).toBe('下一页');
+    expect(pagerButtons()[1].disabled).toBe(false);
+
+    const beforeNext = timelineCalls().length;
+    await act(async () => { pagerButtons()[1].click(); });
+    await flush();
+    expect(timelineCalls()).toHaveLength(beforeNext + 1);
+    const second = timelineCalls().at(-1)!;
+    expect(second.get('limit')).toBe('20');
+    expect(second.get('offset')).toBe('20');
+    const pageTwo = summaries();
+    expect(pageTwo).toHaveLength(20);
+    expect(pageTwo).toContain('事件 21');
+    expect(pageTwo).toContain('事件 40');
+    // 相邻页无重复
+    expect(pageTwo.filter((text) => firstPage.includes(text))).toHaveLength(0);
+    expect(pager().textContent).toContain('第 2 / 3 页');
+    expect(pagerButtons()[0].disabled).toBe(false);
+
+    await act(async () => { pagerButtons()[1].click(); });
+    await flush();
+    expect(timelineCalls().at(-1)!.get('offset')).toBe('40');
+    const pageThree = summaries();
+    expect(pageThree).toHaveLength(5);
+    expect(pageThree).toContain('事件 41');
+    expect(pageThree).toContain('事件 45');
+    expect(pageThree.filter((text) => pageTwo.includes(text))).toHaveLength(0);
+    expect(pager().textContent).toContain('第 3 / 3 页');
+    expect(pagerButtons()[1].disabled).toBe(true);
+
+    await act(async () => { pagerButtons()[0].click(); });
+    await flush();
+    expect(timelineCalls().at(-1)!.get('offset')).toBe('20');
+    expect(summaries()).toEqual(pageTwo);
+  });
+
+  it('切换类别筛选重置到第 1 页，总数随筛选变化（#766）', async () => {
+    const mixed = [
+      ...Array.from({ length: 30 }, (_, index) => ({
+        source: 'training', category: 'decisions', kind: 'feedback_received',
+        ts: `2026-11-15T01:${String(index).padStart(2, '0')}:00+00:00`, ref: `d-${index}`,
+        summary: `决策 ${index + 1}`, actor_type: 'human', actor: 'web',
+      })),
+      ...Array.from({ length: 15 }, (_, index) => ({
+        source: 'training', category: 'observations', kind: 'evidence_recorded',
+        ts: `2026-11-15T00:${String(index).padStart(2, '0')}:00+00:00`, ref: `o-${index}`,
+        summary: `观测 ${index + 1}`, actor_type: 'human', actor: 'web',
+      })),
+    ];
+    stubFetch(mixed);
+    act(() => root!.render(<CqTrainingPage />));
+    await flush();
+
+    const pager = () => container!.querySelector<HTMLElement>('[aria-label="事件记录分页"]')!;
+    const next = () => [...pager().querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '下一页')!;
+    await act(async () => { next().click(); });
+    await flush();
+    expect(pager().textContent).toContain('第 2 / 3 页');
+
+    const decisionFilter = [...container!.querySelectorAll<HTMLButtonElement>('.cq-filter')]
+      .find((button) => button.textContent === '决策')!;
+    await act(async () => { decisionFilter.click(); });
+    await flush();
+
+    const lastCall = vi.mocked(fetch).mock.calls
+      .filter(([url]) => String(url).includes('/cq/timeline'))
+      .map(([url]) => new URL(String(url), 'http://localhost').searchParams)
+      .at(-1)!;
+    expect(lastCall.get('kinds')).toBe('decisions');
+    expect(lastCall.get('limit')).toBe('20');
+    expect(Number(lastCall.get('offset') || '0')).toBe(0);
+    expect(pager().textContent).toContain('共 30 条');
+    expect(pager().textContent).toContain('第 1 / 2 页');
+    expect(container!.querySelectorAll('.cq-timeline-item')).toHaveLength(20);
+    expect(container!.textContent).toContain('决策 1');
+    expect(container!.textContent).not.toContain('观测 1');
+  });
+
+  it('没有事件记录时不渲染分页条（#766）', async () => {
+    stubFetch([]);
+    act(() => root!.render(<CqTrainingPage />));
+    await flush();
+
+    expect(container!.textContent).toContain('当前没有时间线条目。');
+    expect(container!.querySelector('[aria-label="事件记录分页"]')).toBeNull();
+    expect(container!.querySelector('.domains-pager')).toBeNull();
   });
 });

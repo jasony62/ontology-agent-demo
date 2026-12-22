@@ -126,6 +126,44 @@ def test_invalid_ask_is_400(client):
     assert r.status_code == 400
 
 
+def test_timeline_rest_offset_and_total(client):
+    """#766：REST timeline 支持 offset，返回 total，分页切片与全量统计口径一致。"""
+    ontology_id, _ = M._cq_identity()
+    _ask(client)
+    for index in range(4):
+        training_service.training_write(ontology_id, "gate_result", {
+            "gate": f"G{index + 1}", "status": "pass",
+        })
+
+    full = client.get("/api/domains/current/cq/timeline?limit=1000")
+    assert full.status_code == 200, full.text
+    full_body = full.json()
+    total = full_body["total"]
+    assert total == len(full_body["items"]) >= 5
+    assert full_body["offset"] == 0
+    assert full_body["limit"] == 1000
+
+    page = client.get("/api/domains/current/cq/timeline?limit=2&offset=1").json()
+    assert page["total"] == total
+    assert page["limit"] == 2
+    assert page["offset"] == 1
+    assert [item["ref"] for item in page["items"]] == [
+        item["ref"] for item in full_body["items"][1:3]
+    ]
+    assert page["unassigned_count"] == full_body["unassigned_count"]
+    assert page["unassigned_by_source"] == full_body["unassigned_by_source"]
+    assert page["round_agnostic_by_source"] == full_body["round_agnostic_by_source"]
+
+    beyond = client.get(
+        f"/api/domains/current/cq/timeline?limit=5&offset={total + 10}",
+    ).json()
+    assert beyond["items"] == []
+    assert beyond["total"] == total
+    assert beyond["offset"] == total + 10
+
+    assert client.get("/api/domains/current/cq/timeline?offset=-1").status_code == 422
+
+
 def test_timeline_filters_and_no_workspace_route(client):
     _ask(client)
     items = client.get("/api/domains/current/cq/timeline?kinds=decisions&limit=1").json()["items"]

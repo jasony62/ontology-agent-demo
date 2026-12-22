@@ -224,7 +224,8 @@ def record_audit(entry: dict) -> dict:
     return item
 
 
-def list_audit(*, package: str = "", project_id: str = "", limit: int = 300) -> list[dict]:
+def read_audit(*, package: str = "", project_id: str = "") -> list[dict]:
+    """读取全部审计记录（新到旧），供服务端合并 / 分页与按包过滤使用。"""
     path = audit_path()
     entries: list[dict] = []
     if path.is_file():
@@ -246,7 +247,21 @@ def list_audit(*, package: str = "", project_id: str = "", limit: int = 300) -> 
         except OSError:
             entries = []
     entries.reverse()
-    return entries[: max(1, min(int(limit or 300), 2000))]
+    return entries
+
+
+def list_audit(
+    *,
+    package: str = "",
+    project_id: str = "",
+    limit: int = 300,
+    offset: int = 0,
+) -> list[dict]:
+    """分页读取审计记录（新到旧）；offset 从 0 开始。"""
+    entries = read_audit(package=package, project_id=project_id)
+    start = max(0, int(offset or 0))
+    size = max(1, min(int(limit or 300), 2000))
+    return entries[start:start + size]
 
 
 def _timeline_append(directory: Path, action: str, *, actor: str, detail: dict | None = None, result: str = "ok") -> dict:
@@ -3578,6 +3593,7 @@ __all__ = [
     "list_artifacts",
     "list_audit",
     "list_install_records",
+    "read_audit",
     "list_projects",
     "list_releases",
     "plan_project",

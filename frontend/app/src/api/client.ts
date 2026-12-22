@@ -3679,11 +3679,18 @@ export const api = {
   workspaceSourceUrl: (workspaceId: string) =>
     `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/source`,
 
-  /** #679：全局审计与安装记录 */
-  globalAudit: (limit = 300) =>
-    request<{ entries: DomainAuditEntry[]; install_records: DomainAuditEntry[]; count: number }>(
-      `/api/domain-projects/audit?limit=${limit}`,
-    ),
+  /** #679 / #756：全局审计与安装记录（服务端分页 + 可选包名过滤） */
+  globalAudit: (params: { limit?: number; offset?: number; package?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.limit != null) query.set('limit', String(params.limit));
+    if (params.offset != null) query.set('offset', String(params.offset));
+    const pkg = (params.package || '').trim();
+    if (pkg) query.set('package', pkg);
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return request<{ entries: DomainAuditEntry[]; total: number; limit: number; offset: number }>(
+      `/api/domain-projects/audit${suffix}`,
+    );
+  },
 
   /**
    * 当前领域使用说明（唯一出口）：声明 + 运行态实测 + 对账 + 示例题。

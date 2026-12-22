@@ -5303,18 +5303,23 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* ============================================================
    #679–#685 领域包中心
    ============================================================ */
-.domains-auth-note {
-  margin: 0 0 var(--sp-2); padding: 6px 10px; border-radius: var(--radius-sm);
-  background: var(--primary-soft); color: var(--link); font-size: var(--fs-sm);
-}
 .domains-page { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .domains-tab { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .domains-tab-toolbar {
   display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap;
 }
-.domains-filters, .domains-actions { display: flex; align-items: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+.domains-actions { display: flex; align-items: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+/* #755：筛选条件标签与控件同行，搜索框 / 下拉框顶线一致；窄屏只允许筛选组之间换行。 */
+.domains-filters { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .domains-actions--compact { gap: 6px; align-items: center; }
 .domains-search .field, .domains-filters .field { min-width: 140px; }
+.domains-filters .field {
+  display: flex; flex-direction: row; align-items: center; gap: 6px;
+  min-width: 0; white-space: nowrap;
+}
+.domains-filters .field > span { flex: none; }
+.domains-filters .field input, .domains-filters .field select { width: auto; min-width: 120px; }
+.domains-filters .field select { min-width: 140px; }
 .domains-filters .domains-search input { min-width: 180px; }
 .domains-table-wrap {
   width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg);
@@ -5346,6 +5351,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; vertical-align: bottom;
 }
+/* #756：审计表服务端分页控件 */
+.domains-pager {
+  display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap;
+  padding: 4px 2px; color: var(--muted); font-size: var(--fs-sm2);
+}
+.domains-pager-total, .domains-pager-current, .domains-pager-size { white-space: nowrap; }
+.domains-pager-current { color: var(--heading); }
 .domain-danger-link { color: var(--danger); }
 .domain-cell-actions { white-space: nowrap; }
 .domains-table .badge { white-space: nowrap; }
@@ -5362,7 +5374,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   padding: 7px 10px; border-radius: var(--radius-sm); background: var(--success-bg);
   border: 1px solid var(--success-border); color: var(--ok); font-size: var(--fs-sm);
 }
-.domains-auth-note, .domains-banner, .domain-warning-inline { line-height: 1.5; }
+.domains-banner, .domain-warning-inline { line-height: 1.5; }
 .domain-muted { color: var(--muted); font-size: var(--fs-sm); line-height: 1.5; }
 .domain-error-text { color: var(--danger); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .domain-badge-ok { background: var(--success-bg); color: var(--ok); border-color: var(--success-border); }
@@ -5548,6 +5560,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .domain-kv { grid-template-columns: minmax(80px, 110px) minmax(0, 1fr); }
   .domains-tab-toolbar { flex-direction: column; align-items: stretch; }
   .domains-table { min-width: 820px; }
+  .domains-filters .field { flex: 0 0 auto; max-width: 100%; }
+  .domains-filters .domains-search { flex: 1 1 100%; }
+  .domains-filters .domains-search input { flex: 1 1 auto; min-width: 0; }
 }
 
 /* #686：项目资料快照 / 证据 / 资料页引用到建域项目 */
@@ -6071,7 +6086,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .domain-source-tag.is-business { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-soft); }
 .domain-duplicate-toggle { margin-top: 2px; align-self: flex-start; }
 .domain-duplicate-note { font-size: var(--fs-xs); color: var(--muted); }
-.domains-imported-filters { display: flex; align-items: flex-end; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.domains-imported-filters { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-2); }
 .domains-imported-more { margin-top: var(--sp-2); justify-content: center; align-items: center; }
 .domain-row-more { position: relative; display: inline-block; }
 .domain-row-more > summary { cursor: pointer; list-style: none; color: var(--link); font-size: var(--fs-sm); padding: 2px 4px; }

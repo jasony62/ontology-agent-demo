@@ -285,10 +285,16 @@ export default function App() {
     } catch {
       setDomainInfo(null);
     }
-    // #679 / #681：鉴权模式提示（本机可信模式明确告知；失败静默）
+    // #679 / #681 / #755：鉴权模式提示只在接入页展示，文案按使用者口径（不写环境变量名）
     try {
       const auth = await api.authStatus();
-      setAuthWarning(auth.mode === 'local' ? auth.warning || '本机可信模式：仅回环可用' : auth.warning || null);
+      if (auth.mode === 'local') {
+        setAuthWarning('当前为本机可信模式，仅本机可访问。外部智能体接入请在本页配置 MCP 地址与项目级 AGENT_TOKEN。');
+      } else if (auth.mode === 'token') {
+        setAuthWarning('当前为双 token 模式：写操作需 ADMIN_TOKEN，智能体用项目级 AGENT_TOKEN。');
+      } else {
+        setAuthWarning(null);
+      }
     } catch {
       setAuthWarning(null);
     }
@@ -649,7 +655,6 @@ export default function App() {
       projectId={route.params.get('project') || ''}
       initialDevSpecOpen={route.params.get('devdocs') === '1'}
       initialNewProject={route.params.get('new') === '1'}
-      authNotice={authWarning}
       onWorkspaceChanged={() => void loadWorkspace()}
       onOpenImport={() => setImportOpen(true)}
     />
@@ -663,6 +668,9 @@ export default function App() {
         breadcrumbs={route.breadcrumbs}
         subtitle={<span>{accessSubtitle}</span>}
       />
+      {authWarning && (
+        <div className="notice-banner" role="status">{authWarning}</div>
+      )}
       <ViewTabs
         className="access-tabs"
         idPrefix="access-view"

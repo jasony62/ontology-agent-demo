@@ -192,14 +192,79 @@ def claim_legacy_package(name: str, request: Request, payload: dict = Body(...))
 
 # ---------------------------------------------------------------- DomainProject
 
-@router.get("/api/domain-projects/audit", tags=["领域包中心"], summary="全局审计与安装记录")
-def global_audit(request: Request, limit: int = Query(300, ge=1, le=2000)):
-    require_admin(request)
-    entries = store.list_audit(limit=limit)
+def _normalize_record_audit(record: dict) -> dict:
+    """安装 / 激活记录转成审计条目形状（与前端原有聚合口径一致）。"""
     return {
-        "entries": entries,
-        "install_records": store.list_install_records(),
-        "count": len(entries),
+        "id": record.get("record_id"),
+        "timestamp": record.get("activated_at") or record.get("installed_at"),
+        "action": f"{record.get('action') or 'install'}.{record.get('result') or 'unknown'}",
+        "package": record.get("name") or record.get("package"),
+        "version": record.get("version"),
+        "actor": record.get("installed_by") or record.get("actor"),
+        "role": "admin",
+        "project_id": record.get("project_id"),
+        "checksum": record.get("checksum"),
+        "backup_id": record.get("backup_id"),
+        "result": record.get("result"),
+        "error": record.get("error"),
+        "submitted_by": record.get("submitted_by"),
+        "validated_by": record.get("validated_by"),
+        "approved_by": record.get("approved_by"),
+        "installed_by": record.get("installed_by"),
+        "from_version": record.get("from_version"),
+    }
+
+
+def _audit_dedupe_key(item: dict) -> str:
+    return str(
+        item.get("id")
+        or f"{item.get('timestamp')}|{item.get('action')}|{item.get('package')}|{item.get('version')}"
+    )
+
+
+def _merge_audit_entries(entries: list[dict], records: list[dict], *, package: str = "") -> list[dict]:
+    """合并审计与安装 / 激活记录：按 id 规则去重，按时间倒序。"""
+    normalized = list(entries)
+    for record in records:
+        item = _normalize_record_audit(record)
+        if package and item.get("package") != package:
+            continue
+        normalized.append(item)
+    normalized.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for item in normalized:
+        key = _audit_dedupe_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def global_audit_entries(*, package: str = "") -> list[dict]:
+    """#756：全局审计 + 安装 / 激活记录在服务端合并去重并倒序。"""
+    records = [*store.list_install_records(), *store.list_activate_records()]
+    return _merge_audit_entries(
+        store.read_audit(package=package), records, package=package,
+    )
+
+
+@router.get("/api/domain-projects/audit", tags=["领域包中心"], summary="全局审计与安装记录（服务端分页）")
+def global_audit(
+    request: Request,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    package: str = Query("", description="按包名过滤（可选）"),
+):
+    require_admin(request)
+    merged = global_audit_entries(package=package.strip())
+    total = len(merged)
+    return {
+        "entries": merged[offset:offset + limit],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
     }
 
 
@@ -968,43 +1033,12 @@ def _domain_detail(name: str) -> dict:
 
 
 def domain_audit_entries(name: str) -> list[dict]:
-    entries = store.list_audit(package=name, limit=500)
+    entries = list(store.list_audit(package=name, limit=500))
     records = [
         item for item in (*store.list_install_records(), *store.list_activate_records())
         if item.get("name") == name or item.get("package") == name
     ]
-    normalized = list(entries)
-    for record in records:
-        normalized.append({
-            "id": record.get("record_id"),
-            "timestamp": record.get("activated_at") or record.get("installed_at"),
-            "action": f"{record.get('action') or 'install'}.{record.get('result') or 'unknown'}",
-            "package": record.get("name") or record.get("package"),
-            "version": record.get("version"),
-            "actor": record.get("installed_by") or record.get("actor"),
-            "role": "admin",
-            "project_id": record.get("project_id"),
-            "checksum": record.get("checksum"),
-            "backup_id": record.get("backup_id"),
-            "result": record.get("result"),
-            "error": record.get("error"),
-            "submitted_by": record.get("submitted_by"),
-            "validated_by": record.get("validated_by"),
-            "approved_by": record.get("approved_by"),
-            "installed_by": record.get("installed_by"),
-            "from_version": record.get("from_version"),
-        })
-    normalized.sort(key=lambda item: str(item.get("timestamp") or ""), reverse=True)
-    # 安装记录与全局审计可能存在同一条动作的两份视图；按 id 去重保留先出现者。
-    seen: set[str] = set()
-    out: list[dict] = []
-    for item in normalized:
-        key = str(item.get("id") or f"{item.get('timestamp')}|{item.get('action')}|{item.get('version')}")
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
+    return _merge_audit_entries(entries, records)
 
 
 @router.get("/api/domains/{name}", tags=["领域包中心"], summary="已安装领域包详情")

@@ -416,7 +416,7 @@ describe('领域包中心页面（#679–#685）', () => {
         match: (url) => url.includes('/api/domain-projects/audit'),
         reply: () => ({
           entries: [{ id: 'a1', timestamp: '2026-12-18T01:00:00+00:00', action: 'install.success', package: 'agent_task', version: '1.0.0', actor: 'admin', checksum: 'abcdef0123456789', backup_id: 'bk1', result: 'success', error: null }],
-          total: 1, limit: 50, offset: 0,
+          total: 1, limit: 20, offset: 0,
         }),
       },
       { match: (url) => url.endsWith('/api/domains/agent_task/audit'), reply: () => ({ package: 'agent_task', entries: [] }) },
@@ -435,13 +435,13 @@ describe('领域包中心页面（#679–#685）', () => {
     // 单请求：不再拉 /api/domains 与各领域 /audit，也不做客户端合并
     const urls = fetchMock.mock.calls.map((call) => String(call[0]));
     expect(urls).toHaveLength(1);
-    expect(urls[0]).toContain('/api/domain-projects/audit?limit=50&offset=0');
+    expect(urls[0]).toContain('/api/domain-projects/audit?limit=20&offset=0');
     expect(urls.some((url) => url.endsWith('/audit') && url.includes('/api/domains/'))).toBe(false);
 
     act(() => root!.unmount());
     root = createRoot(container!);
     stubApi([
-      { match: (url) => url.includes('/api/domain-projects/audit'), reply: () => ({ entries: [], total: 0, limit: 50, offset: 0 }) },
+      { match: (url) => url.includes('/api/domain-projects/audit'), reply: () => ({ entries: [], total: 0, limit: 20, offset: 0 }) },
     ]);
     await render({ active: 'domains-audit' });
     expect(container!.textContent).toContain('暂无记录');
@@ -462,7 +462,7 @@ describe('领域包中心页面（#679–#685）', () => {
         match: (url) => url.includes('/api/domain-projects/audit'),
         reply: (url) => {
           const parsed = new URL(url, 'http://localhost');
-          const limit = Number(parsed.searchParams.get('limit') || '50');
+          const limit = Number(parsed.searchParams.get('limit') || '20');
           const offset = Number(parsed.searchParams.get('offset') || '0');
           const pkg = parsed.searchParams.get('package') || '';
           const filtered = pkg ? all.filter((entry) => entry.package === pkg) : all;
@@ -473,13 +473,13 @@ describe('领域包中心页面（#679–#685）', () => {
     await render({ active: 'domains-audit' });
 
     let table = container!.querySelector('table.domains-audit-table')!;
-    expect(table.querySelectorAll('tbody tr')).toHaveLength(50);
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(20);
     expect(table.textContent).toContain('v0');
-    expect(table.textContent).not.toContain('v50');
+    expect(table.textContent).not.toContain('v20');
     let pager = container!.querySelector('.domains-pager')!;
     expect(pager.textContent).toContain('共 120 条');
-    expect(pager.textContent).toContain('第 1 / 3 页');
-    expect(pager.textContent).toContain('每页 50 条');
+    expect(pager.textContent).toContain('第 1 / 6 页');
+    expect(pager.textContent).toContain('每页 20 条');
     const prevButton = () => [...container!.querySelectorAll<HTMLButtonElement>('.domains-pager button')]
       .find((button) => button.textContent?.trim() === '上一页')!;
     const nextButton = () => [...container!.querySelectorAll<HTMLButtonElement>('.domains-pager button')]
@@ -488,19 +488,19 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(nextButton().disabled).toBe(false);
     expect(fetchMock.mock.calls).toHaveLength(1);
 
-    // 下一页：只发一次 offset=50 的请求，条目与第 1 页不重复
+    // 下一页：只发一次 offset=20 的请求，条目与第 1 页不重复
     await act(async () => { nextButton().click(); });
     await flush();
     expect(fetchMock.mock.calls).toHaveLength(2);
     const page2 = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost');
-    expect(page2.searchParams.get('limit')).toBe('50');
-    expect(page2.searchParams.get('offset')).toBe('50');
+    expect(page2.searchParams.get('limit')).toBe('20');
+    expect(page2.searchParams.get('offset')).toBe('20');
     table = container!.querySelector('table.domains-audit-table')!;
-    expect(table.querySelectorAll('tbody tr')).toHaveLength(50);
-    expect(table.textContent).toContain('v50');
-    expect(table.textContent).not.toContain('v49');
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(20);
+    expect(table.textContent).toContain('v20');
+    expect(table.textContent).not.toContain('v19');
     pager = container!.querySelector('.domains-pager')!;
-    expect(pager.textContent).toContain('第 2 / 3 页');
+    expect(pager.textContent).toContain('第 2 / 6 页');
     expect(prevButton().disabled).toBe(false);
 
     // 包名过滤：>=400 之后不存在的记录也能翻到（此处验证过滤与页码收窄）

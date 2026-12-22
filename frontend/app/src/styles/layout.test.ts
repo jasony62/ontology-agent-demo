@@ -314,3 +314,25 @@ describe('领域包筛选控件与审计分页样式守卫（#755 / #756）', ()
     expect(indexCss).toMatch(/\.domains-audit-table \{[^}]*min-width: 1360px;/);
   });
 });
+
+describe('CQ 题目页空间布局与页头单行守卫（#759）', () => {
+  it('工具栏保留 row 设计，不再被后置纵向规则覆盖', () => {
+    expect(indexCss).toMatch(/\.cq-toolbar\.cq-toolbar-ia \{[^}]*flex-direction: row;/);
+    expect(indexCss).not.toMatch(/\.cq-toolbar\.cq-toolbar-ia \{[^}]*flex-direction: column/);
+    expect(indexCss).not.toMatch(/\.cq-toolbar-ia \.cq-head \{[^}]*width: 100%/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-head \.page-header-main \{[^}]*flex-wrap: nowrap;/);
+  });
+
+  it('tabs 与主操作同一行，轮次条收成同行紧凑指示器', () => {
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-tabs-row \{[^}]*display: flex;[^}]*align-items: center;/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-round-bar \{[^}]*margin: 0;/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-round-actions \{ margin-left: 0; \}/);
+  });
+
+  it('列表头内交付徽标、来源筛选 chip 与折叠明细样式', () => {
+    expect(indexCss).toMatch(/\.cq-list-head-main \{[^}]*display: flex;/);
+    expect(indexCss).toMatch(/\.cq-delivery\.cq-delivery-badge \{[^}]*margin: 0;/);
+    expect(indexCss).toMatch(/\.cq-source-stats \{[^}]*flex: 1 1 100%;[^}]*margin: 0;/);
+    expect(indexCss).toMatch(/\.cq-quality-summary \{ color: var\(--muted\);/);
+  });
+});

@@ -2088,8 +2088,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-body { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 12px; min-height: 0; align-items: start; }
 .cq-list { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 .cq-list-head {
-  display: flex; justify-content: space-between; padding: 10px 12px;
+  display: flex; justify-content: space-between; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--heading);
+}
+.cq-list-head-main {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 1 1 auto; min-width: 0;
 }
 .cq-list ul { list-style: none; margin: 0; padding: 0; max-height: 64vh; overflow: auto; }
 .cq-row {
@@ -2117,6 +2122,28 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-delivery.ok { background: #e9f7f0; border-color: #9fd4b8; color: #1f6b4a; }
 .cq-delivery.warn { background: #fff4e5; border-color: #e6b36b; color: #8a5a00; }
 .cq-delivery .btn.link { margin-left: auto; }
+/* #759：判定收成列表头旁的结论徽标，默认折叠，点击展开差额与补题动作 */
+.cq-delivery.cq-delivery-badge {
+  flex: 0 0 auto; margin: 0; padding: 0; border-radius: 999px;
+  font-size: 12px; line-height: 1.4; align-items: center; gap: 4px;
+}
+.cq-delivery-badge > summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; white-space: nowrap;
+}
+.cq-delivery-badge > summary::-webkit-details-marker { display: none; }
+.cq-delivery-badge[open] { flex: 1 1 100%; border-radius: 8px; }
+.cq-delivery-body {
+  flex: 1 1 100%; width: 100%; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+  padding: 4px 8px 6px; color: var(--text);
+}
+.cq-delivery-verdict { margin: 0; flex: 1 1 240px; font-size: 12px; line-height: 1.5; }
+.cq-source-stats {
+  flex: 1 1 100%; margin: 0; padding: 0; border: 0; background: transparent;
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px;
+}
+.cq-source-label { font-size: 11px; font-weight: 400; color: var(--muted); }
+.cq-source-stats .cq-source-stat { padding: 2px 8px; }
 .cq-detail { padding: 14px; max-height: 72vh; overflow: auto; }
 .cq-detail-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
 .cq-detail-head h3 { font-size: var(--fs-lg); color: var(--text); line-height: 1.5; }
@@ -2596,6 +2623,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-funnel-meta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); color: var(--muted); }
 .cq-quality-detail { margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
 .cq-quality-detail > summary { cursor: pointer; color: var(--link); font-size: 12.5px; }
+.cq-quality-summary { color: var(--muted); font-weight: 400; }
 .cq-inline-note > summary { cursor: pointer; color: var(--link); }
 .cq-inline-note[open] > summary { margin-bottom: 4px; }
 .cq-load-more { margin: 8px auto 0; display: block; }
@@ -4706,12 +4734,19 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 
 /* ---- CQ：工具栏主操作 + 更多；1440 首屏列表 ≤300px ---- */
 .cq-toolbar.cq-toolbar-ia {
-  flex-direction: row; align-items: center; justify-content: space-between;
+  flex-direction: row; align-items: center; justify-content: flex-start;
   gap: 6px 12px; flex-wrap: wrap;
 }
 .cq-toolbar-ia .cq-toolbar-main {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   min-width: 0; flex: 1 1 auto;
+}
+.cq-toolbar-ia .cq-head { width: auto; flex: 0 0 auto; }
+.cq-toolbar-ia .cq-head .page-header-main {
+  flex-wrap: nowrap; align-items: center; gap: 10px;
+}
+.cq-toolbar-ia .cq-tabs-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 1 auto;
 }
 .cq-toolbar-ia .cq-toolbar-main h2 {
   display: flex; align-items: baseline; gap: 2px; flex-wrap: wrap;
@@ -4738,8 +4773,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-tech-switch { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm2); color: var(--text); cursor: pointer; }
 .cq-import { position: relative; overflow: hidden; cursor: pointer; }
 .cq-import input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.cq-toolbar-ia .cq-round-bar { margin: 2px 0 6px; }
-.cq-toolbar-ia + .cq-round-bar { margin-top: 0; }
+.cq-toolbar-ia .cq-round-bar {
+  flex: 0 1 auto; margin: 0; padding: 4px 9px; gap: 4px 10px;
+  font-size: 12px; line-height: 1.4; background: var(--panel-2);
+}
+.cq-toolbar-ia .cq-round-actions { margin-left: 0; }
+.cq-toolbar-ia .cq-round-filter select { padding: 2px 6px; font-size: 12px; }
+.cq-toolbar-ia .cq-round-form { flex: 1 1 100%; }
 .cq-toolbar-ia .cq-tabs { padding: 2px; }
 .cq-toolbar-ia .cq-tab { padding: 4px 12px; }
 /* 1440 宽屏：工具栏单行、标签压缩，题目列表首行在 300px 内开始 */
@@ -4747,8 +4787,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   .cq-page.cq-page { gap: 8px; }
   .cq-toolbar-ia { gap: 4px 10px; }
   .cq-toolbar-ia .cq-toolbar-main h2 .cq-abbr { display: none; }
-  .cq-toolbar-ia .cq-toolbar-main h2 .cq-breadcrumb { font-size: var(--fs-sm); color: var(--muted); font-weight: 400; }
-  .cq-toolbar-ia .cq-round-bar { margin: 0 0 4px; padding: 5px 8px; }
+  .cq-toolbar-ia .cq-head .cq-breadcrumb { font-size: var(--fs-sm); color: var(--muted); font-weight: 400; }
+  .cq-toolbar-ia .cq-round-bar { margin: 0; padding: 4px 8px; }
   .cq-intro.cq-overview-intro { margin: 2px 0; }
 }
 .cq-breadcrumb { font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
@@ -4882,10 +4922,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .agents-role-activity { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; border-top: 1px dashed var(--border); }
 
 /* CQ：统一页头 / tabs 行 / 概览四段 / 训练两字段 */
-.cq-toolbar.cq-toolbar-ia { flex-direction: column; align-items: stretch; gap: 6px; }
-.cq-toolbar-ia .cq-toolbar-main { display: block; }
-.cq-toolbar-ia .cq-head { width: 100%; }
-.cq-tabs-row { display: flex; align-items: center; gap: 8px; }
 .cq-overview {
   max-width: none; margin: 0; padding: 0;
   background: transparent; border: 0; border-radius: 0; gap: 12px;
@@ -5081,7 +5117,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-overview-terms-list { margin: 8px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 14px; }
 .cq-overview-terms-list dt { font-size: var(--fs-sm); font-weight: 600; color: var(--heading); }
 .cq-overview-terms-list dd { margin: 2px 0 0; font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; }
-.cq-source-stats { margin-top: 4px; }
+.cq-source-stats { margin-top: 0; }
 .cq-status-chip {
   display: inline-flex; align-items: center; padding: 1px 6px; margin-left: 4px;
   border-radius: var(--radius-pill); border: 1px solid var(--border);

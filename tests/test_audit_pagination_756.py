@@ -42,45 +42,49 @@ def test_global_audit_server_pagination_and_package_filter(monkeypatch):
     ]
     _write_audit(entries)
 
-    # 默认每页 50 条，总数 450；按时间倒序，首屏只返回一页
+    # 默认每页 20 条，总数 450（23 页）；按时间倒序，首屏只返回一页
     first = client.get("/api/domain-projects/audit").json()
     assert set(first) == {"entries", "total", "limit", "offset"}
-    assert first["total"] == 450 and first["limit"] == 50 and first["offset"] == 0
-    assert len(first["entries"]) == 50
+    assert first["total"] == 450 and first["limit"] == 20 and first["offset"] == 0
+    assert len(first["entries"]) == 20
     assert first["entries"][0]["id"] == "aud_449"
-    assert first["entries"][-1]["id"] == "aud_400"
+    assert first["entries"][-1]["id"] == "aud_430"
+    assert (first["total"] + first["limit"] - 1) // first["limit"] == 23
 
-    # 超过 400 条的旧记录仍可翻到，不截断
-    old = client.get("/api/domain-projects/audit?limit=50&offset=400").json()
-    assert old["total"] == 450 and len(old["entries"]) == 50
-    assert old["entries"][0]["id"] == "aud_49"
+    # 超过 400 条的旧记录仍可翻到，不截断；末页 10 条，越界返回空页
+    old = client.get("/api/domain-projects/audit?limit=20&offset=440").json()
+    assert old["total"] == 450 and len(old["entries"]) == 10
+    assert old["entries"][0]["id"] == "aud_9"
     assert old["entries"][-1]["id"] == "aud_0"
-    beyond = client.get("/api/domain-projects/audit?limit=50&offset=450").json()
+    beyond = client.get("/api/domain-projects/audit?limit=20&offset=450").json()
     assert beyond["entries"] == [] and beyond["total"] == 450
 
     # 翻页连续：第 2 页与第 1 页不重复，顺序连续
-    second = client.get("/api/domain-projects/audit?limit=50&offset=50").json()
+    second = client.get("/api/domain-projects/audit?limit=20&offset=20").json()
     first_ids = {item["id"] for item in first["entries"]}
     second_ids = {item["id"] for item in second["entries"]}
     assert not (first_ids & second_ids)
-    assert second["entries"][0]["id"] == "aud_399"
+    assert second["entries"][0]["id"] == "aud_429"
 
-    # 按包名过滤：总数与条目同步收窄
+    # 按包名过滤：总数与条目同步收窄，翻页递推到末页
     filtered = client.get("/api/domain-projects/audit?package=pkg_a&limit=200").json()
     assert filtered["total"] == 225
     assert len(filtered["entries"]) == 200
     assert all(item["package"] == "pkg_a" for item in filtered["entries"])
     assert filtered["entries"][0]["id"] == "aud_448"
-    filtered_page2 = client.get("/api/domain-projects/audit?package=pkg_a&limit=50&offset=200").json()
-    assert filtered_page2["total"] == 225 and len(filtered_page2["entries"]) == 25
-    assert filtered_page2["entries"][-1]["id"] == "aud_0"
+    filtered_page2 = client.get("/api/domain-projects/audit?package=pkg_a&limit=20&offset=200").json()
+    assert filtered_page2["total"] == 225 and len(filtered_page2["entries"]) == 20
+    assert filtered_page2["entries"][0]["id"] == "aud_48"
+    filtered_last = client.get("/api/domain-projects/audit?package=pkg_a&limit=20&offset=220").json()
+    assert filtered_last["total"] == 225 and len(filtered_last["entries"]) == 5
+    assert filtered_last["entries"][-1]["id"] == "aud_0"
 
     # 参数范围守卫；未知包名返回空页但保留 total=0
     assert client.get("/api/domain-projects/audit?limit=0").status_code == 422
     assert client.get("/api/domain-projects/audit?limit=201").status_code == 422
     assert client.get("/api/domain-projects/audit?offset=-1").status_code == 422
     missing = client.get("/api/domain-projects/audit?package=nope").json()
-    assert missing == {"entries": [], "total": 0, "limit": 50, "offset": 0}
+    assert missing == {"entries": [], "total": 0, "limit": 20, "offset": 0}
 
     # store.list_audit 本身也支持 offset（jsonl 逐行跳过前的切片口径）
     page = store.list_audit(package="pkg_a", limit=10, offset=5)

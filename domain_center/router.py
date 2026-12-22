@@ -253,7 +253,7 @@ def global_audit_entries(*, package: str = "") -> list[dict]:
 @router.get("/api/domain-projects/audit", tags=["领域包中心"], summary="全局审计与安装记录（服务端分页）")
 def global_audit(
     request: Request,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
     package: str = Query("", description="按包名过滤（可选）"),
 ):

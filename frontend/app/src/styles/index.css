@@ -1847,6 +1847,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
    #151：CQ 集页（概览 / 列表 / 详情）
    ============================================================ */
 .cq-page { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+/* #761：页面自身滚动时，直接子块不参与 flex 压缩，避免 .cq-body 被压扁后其列表溢出压住后续折叠条 */
+.cq-page > * { flex: 0 0 auto; min-height: 0; }
 .cq-tabs { display: inline-flex; gap: 3px; background: #eef2f8; border-radius: 8px; padding: 3px; align-self: flex-start; }
 .cq-tab {
   border: none; background: transparent; border-radius: 6px; padding: 6px 14px;
@@ -2621,7 +2623,10 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-funnel-steps i { color: var(--border-strong); font-style: normal; }
 .cq-funnel-gap { margin-left: 8px; color: #8a5a00; }
 .cq-funnel-meta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; font-size: var(--fs-sm); color: var(--muted); }
-.cq-quality-detail { margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.cq-quality-detail {
+  position: relative; z-index: auto; clear: both;
+  margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px;
+}
 .cq-quality-detail > summary { cursor: pointer; color: var(--link); font-size: 12.5px; }
 .cq-quality-summary { color: var(--muted); font-weight: 400; }
 .cq-inline-note > summary { cursor: pointer; color: var(--link); }

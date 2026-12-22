@@ -336,3 +336,10 @@ describe('CQ 题目页空间布局与页头单行守卫（#759）', () => {
     expect(indexCss).toMatch(/\.cq-quality-summary \{ color: var\(--muted\);/);
   });
 });
+
+describe('CQ 题目页滚动占位守卫（#761）', () => {
+  it('直接子块不参与 flex 压缩，质量折叠条定位自洽', () => {
+    expect(indexCss).toMatch(/\.cq-page > \* \{ flex: 0 0 auto; min-height: 0; \}/);
+    expect(indexCss).toMatch(/\.cq-quality-detail \{[^}]*position: relative;[^}]*z-index: auto;[^}]*clear: both;/);
+  });
+});

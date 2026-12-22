@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 interface DeliveryView {
   verdict?: string;
   ready?: boolean;
@@ -45,6 +47,10 @@ interface Props {
   onGoTraining: () => void;
   /** 点数字直接带着同一个缺口筛选进题目页，而不是只切 tab。 */
   onGapCases?: (gap: string) => void;
+  /** P0：题集与当前本体不匹配（概览也要显式提示，不能再主推评估本轮）。 */
+  mismatch?: boolean;
+  mismatchText?: string;
+  onRequestCases?: () => void;
 }
 
 /**
@@ -60,7 +66,13 @@ export default function CqOverviewView({
   partial = false, onRetry,
   suite, suiteRaw, suiteSource, domainLabel, evaluatedAt,
   updatedAt, loadedAt, provenanceKnown = true, onGoCases, onGoTraining, onGapCases,
+  mismatch = false, mismatchText = '', onRequestCases,
 }: Props) {
+  const [termsOpen, setTermsOpen] = useState(false);
+  const openTerm = (id: string) => {
+    setTermsOpen(true);
+    document.getElementById(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
   if (loading) {
     return (
       <section className="cq-overview" aria-label="CQ 概览" aria-busy="true">
@@ -72,8 +84,10 @@ export default function CqOverviewView({
       </section>
     );
   }
-  const verdict = delivery?.verdict
-    || '还没有评估结论：去「题目」发起评估，或先处理下面的待办。';
+  const verdict = mismatch
+    ? '当前题集与加载的本体不匹配：评估结果不能作为本体质量依据。'
+    : (delivery?.verdict
+      || '还没有评估结论：去「题目」点击「评估本轮」，或先处理下面的待办。');
   const stat = (value: number | null | undefined) => (value == null ? '—' : value);
   const passRateText = passRate == null ? '—' : `${Math.round(passRate * 100)}%`;
   // #650 P0-1：0% 只在 fresh 且分母 > 0 时出现；未评估本轮主数字显示「—」。
@@ -104,7 +118,15 @@ export default function CqOverviewView({
           >
             <b>{stat(total)}</b><span>题量</span>
           </button>
-          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="题量 / 可交付的定义">定义</a>
+          <button
+            type="button"
+            className="cq-overview-stat-def"
+            onClick={() => openTerm('cq-term-quantity')}
+            aria-label="题量的定义"
+            title="题量 / 可交付的定义"
+          >
+            定义
+          </button>
         </div>
         <div className="cq-overview-stat-cell">
           <button
@@ -115,7 +137,15 @@ export default function CqOverviewView({
           >
             <b>{stat(pending)}</b><span>待裁定</span>
           </button>
-          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="可交付与待裁定的关系">定义</a>
+          <button
+            type="button"
+            className="cq-overview-stat-def"
+            onClick={() => openTerm('cq-term-pending')}
+            aria-label="待裁定的定义"
+            title="待裁定的定义"
+          >
+            定义
+          </button>
         </div>
         <div className="cq-overview-stat-cell">
           <button
@@ -128,7 +158,15 @@ export default function CqOverviewView({
           >
             <b>{stat(unanchored)}</b><span>未对上本体</span>
           </button>
-          <a className="cq-overview-stat-def" href="#cq-term-deliverable" title="可交付的前置条件">定义</a>
+          <button
+            type="button"
+            className="cq-overview-stat-def"
+            onClick={() => openTerm('cq-term-unanchored')}
+            aria-label="未对上本体的定义"
+            title="未对上本体的定义"
+          >
+            定义
+          </button>
         </div>
         <div className="cq-overview-stat-cell">
           <button
@@ -138,16 +176,37 @@ export default function CqOverviewView({
             title={lastRunAt ? `上次批次 ${lastRunAt}` : '尚无回归记录'}
           >
             <b>{roundRateText}</b>
-            <span>{lastBatchText}</span>
-            <small className="cq-overview-stat-note">{roundNote}</small>
+            <span>本轮通过率</span>
+            <span className="cq-overview-stat-meta">
+              <small>{roundNote}</small>
+              <small>{lastBatchText}</small>
+            </span>
           </button>
-          <a className="cq-overview-stat-def" href="#cq-term-last-batch" title="上次批次通过率的定义">定义</a>
+          <button
+            type="button"
+            className="cq-overview-stat-def"
+            onClick={() => openTerm('cq-term-round-rate')}
+            aria-label="本轮通过率的定义"
+            title="本轮通过率 / 上次批次通过率的定义"
+          >
+            定义
+          </button>
         </div>
       </div>
 
       {/* 2. 本轮结论 */}
       <section className="cq-overview-section cq-overview-conclusion" aria-label="本轮结论">
         <h3>本轮结论</h3>
+        {mismatch && mismatchText && (
+          <div className="error-banner cq-overview-mismatch" role="alert">
+            <span>{mismatchText}</span>
+            {onRequestCases && (
+              <button type="button" className="btn secondary" onClick={onRequestCases}>
+                按当前本体重新生成候选题
+              </button>
+            )}
+          </div>
+        )}
         <p className={`cq-overview-verdict${delivery?.ready ? ' is-ready' : ''}`}>{verdict}</p>
         {failed != null && (
           <p className="guide-muted cq-overview-failed">
@@ -198,8 +257,10 @@ export default function CqOverviewView({
       <section className="cq-overview-section cq-overview-next" aria-label="下一步">
         <h3>下一步</h3>
         <p className="cq-overview-next-hint">
-          {pending != null && pending > 0
-            ? `先到训练现场处理 ${pending} 题待裁定，再回题目视图评估。`
+          {mismatch && !roundEvaluated
+            ? '当前题集与当前本体不匹配：先按当前本体重新生成候选题，再评估本轮。'
+            : pending != null && pending > 0
+              ? `先到训练现场处理 ${pending} 题待裁定，再回题目视图评估。`
             : delivery?.ready
               ? '本轮达到交付线：可到题目视图导出评审包，或查看训练时间线。'
               : !roundEvaluated
@@ -210,15 +271,31 @@ export default function CqOverviewView({
           当前题集：<code className="cq-id" title={suiteRaw || suite}>{suite}</code>
           {updatedAt ? `（题集更新于 ${updatedAt}，含导入 / 编辑时间）` : ''}
           {' '}· 当前领域：<b>{domainLabel}</b>
-          {loadedAt ? ` · 本体加载于 ${loadedAt}（服务启动时间）` : ''}
+          {loadedAt ? ` · 本体加载于 ${loadedAt}` : ''}
           {evaluatedAt ? ` · 上次评估 ${evaluatedAt}` : ' · 尚无评估记录'}
         </p>
       </section>
 
       {/* 5. #646 P0-2：四行折叠术语表，每个数字锚定到对应定义 */}
-      <details className="cq-overview-terms">
+      <details
+        className="cq-overview-terms"
+        open={termsOpen}
+        onToggle={(event) => setTermsOpen(event.currentTarget.open)}
+      >
         <summary>四个数字怎么读（术语表）</summary>
         <dl className="cq-overview-terms-list">
+          <div id="cq-term-quantity">
+            <dt>题量</dt>
+            <dd>当前题集里的题目总数；不等于可交付题数，也不等于目标题量。</dd>
+          </div>
+          <div id="cq-term-pending">
+            <dt>待裁定</dt>
+            <dd>智能体已提出、等待人在训练现场确认的题目数量；点数字进入训练现场处理。</dd>
+          </div>
+          <div id="cq-term-unanchored">
+            <dt>未对上本体</dt>
+            <dd>题干没有命中当前本体任何术语的题数；这些题无法定位到本体证据，评估前应先改问法或按当前本体重新生成。</dd>
+          </div>
           <div id="cq-term-regression">
             <dt>回归通过</dt>
             <dd>
@@ -235,7 +312,7 @@ export default function CqOverviewView({
           </div>
           <div id="cq-term-round-rate">
             <dt>本轮通过率</dt>
-            <dd>本轮 fresh 评估的 pass/total；本轮未评估时显示「—」，不用上一批结果冒充本轮。</dd>
+            <dd>本轮正式评估的通过题数 ÷ 总题数；本轮未评估时显示「—」，不用上一批结果冒充本轮。</dd>
           </div>
           <div id="cq-term-last-batch">
             <dt>上次批次通过率</dt>

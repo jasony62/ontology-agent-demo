@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type {
   AuthoringCompat,
@@ -38,7 +38,6 @@ interface Props {
   initialDevSpecOpen?: boolean;
   /** #736：空态「新建领域包」深链直接打开新建项目弹窗 */
   initialNewProject?: boolean;
-  authNotice?: string | null;
   onWorkspaceChanged?: () => void | Promise<void>;
   onOpenImport?: () => void;
 }
@@ -1485,7 +1484,6 @@ function ProjectsTab({
       <div className="domains-tab-toolbar">
         <div>
           <b>建域项目协作</b>
-          <p className="domain-muted">Web 不做 IDE：这里给外部智能体项目上下文、任务包与项目级 AGENT_TOKEN，人工审核后进入安装闭环。</p>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn primary" onClick={() => openCreate({ name: '', packageName: '', goal: '' })}>
@@ -5011,67 +5009,101 @@ function DevelopmentSpecModal({ onClose }: { onClose: () => void }) {
 
 // ============================================================ 安装记录 / 审计
 
+// #756：持续增长的审计表默认服务端分页，每页 50 条，翻页只发一次请求。
+const AUDIT_PAGE_SIZE = 50;
+
 function AuditTab({ refreshKey }: { refreshKey: number }) {
   const [entries, setEntries] = useState<DomainAuditEntry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [packageDraft, setPackageDraft] = useState('');
+  const [packageFilter, setPackageFilter] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const offset = page * AUDIT_PAGE_SIZE;
 
-  const refresh = useCallback(async () => {
+  useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError('');
-    try {
-      const domains = await api.domains();
-      const [global, ...perDomain] = await Promise.all([
-        api.globalAudit(500).catch(() => ({ entries: [], install_records: [], count: 0 })),
-        ...domains.installed.map((name) => api.domainAudit(name).catch(() => ({ package: name, entries: [] }))),
-      ]);
-      const combined: DomainAuditEntry[] = [...(global.entries || [])];
-      for (const record of global.install_records || []) {
-        combined.push({
-          ...record,
-          timestamp: record.timestamp || record.installed_at as string | undefined,
-          action: record.action && !String(record.action).includes('.') ? `${record.action}.${record.result || 'success'}` : record.action,
-          actor: record.actor || record.installed_by,
-        });
-      }
-      for (const result of perDomain) {
-        for (const entry of result.entries || []) combined.push(entry);
-      }
-      const seen = new Set<string>();
-      const unique = combined.filter((entry) => {
-        const key = String(entry.id || `${entry.timestamp}|${entry.action}|${entry.package}|${entry.version}`);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
+    api.globalAudit({ limit: AUDIT_PAGE_SIZE, offset, package: packageFilter })
+      .then((res) => {
+        if (cancelled) return;
+        const nextTotal = typeof res.total === 'number' ? res.total : (res.entries || []).length;
+        // #756：过滤 / 删除后当前页越界时回到最后一页，不展示空页也不越界翻页。
+        if (nextTotal > 0 && offset >= nextTotal) {
+          setPage(Math.max(0, Math.ceil(nextTotal / AUDIT_PAGE_SIZE) - 1));
+          return;
+        }
+        if (nextTotal === 0 && page !== 0) {
+          setPage(0);
+          return;
+        }
+        setEntries(res.entries || []);
+        setTotal(nextTotal);
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setEntries([]);
+        setTotal(0);
+        setError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
+        setLoading(false);
       });
-      unique.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-      setEntries(unique);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    return () => { cancelled = true; };
+  }, [offset, page, packageFilter, refreshKey, reloadTick]);
 
-  useEffect(() => { void refresh(); }, [refresh, refreshKey]);
+  const applyFilter = (event: FormEvent) => {
+    event.preventDefault();
+    setPage(0);
+    setPackageFilter(packageDraft.trim());
+    setReloadTick((value) => value + 1);
+  };
+  const totalPages = Math.max(1, Math.ceil(total / AUDIT_PAGE_SIZE));
 
   return (
     <div className="domains-tab domains-audit">
       <div className="domains-tab-toolbar">
         <div>
           <b>安装记录 / 审计</b>
-          <p className="domain-muted">只读聚合：全局审计 + 各领域 <code>/api/domains/&#123;name&#125;/audit</code> + 项目安装记录；身份来自 token，失败也记录。</p>
+          <p className="domain-muted">只读分页：服务端合并全局审计、领域审计与安装记录；身份来自 token，失败也记录。</p>
         </div>
         <div className="domains-actions">
-          <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
+          <form className="domains-filters domains-audit-filter" onSubmit={applyFilter}>
+            <label className="field">
+              <span>包名</span>
+              <input
+                type="search"
+                placeholder="全部领域包"
+                value={packageDraft}
+                onChange={(e) => setPackageDraft(e.target.value)}
+                aria-label="按包名筛选审计"
+              />
+            </label>
+            <button type="submit" className="btn secondary">筛选</button>
+          </form>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setReloadTick((value) => value + 1)}
+            disabled={loading}
+          >
+            刷新
+          </button>
         </div>
       </div>
-      {error && <div className="domains-state domains-state--error" role="alert">读取审计失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
-      {loading && entries.length === 0 && <div className="domains-state">正在读取审计记录…</div>}
-      {!loading && !error && entries.length === 0 && (
+      {error && (
+        <div className="domains-state domains-state--error" role="alert">
+          读取审计失败：{error}
+          <button type="button" className="btn link" onClick={() => setReloadTick((value) => value + 1)}>重试</button>
+        </div>
+      )}
+      {loading && entries.length === 0 && !error && <div className="domains-state">正在读取审计记录…</div>}
+      {!loading && !error && total === 0 && (
         <div className="domains-state domains-empty">暂无记录</div>
       )}
-      {entries.length > 0 && (
+      {!error && entries.length > 0 && (
         <div className="domains-table-wrap">
           <table className="domains-table domains-audit-table">
             <thead>
@@ -5088,7 +5120,7 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
               </tr>
             </thead>
             <tbody>
-              {entries.slice(0, 400).map((entry, index) => {
+              {entries.map((entry, index) => {
                 const operator = entry.installed_by || entry.actor || '';
                 const checksum = entry.checksum ? String(entry.checksum) : '';
                 return (
@@ -5119,6 +5151,29 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
           </table>
         </div>
       )}
+      {!error && total > 0 && (
+        <div className="domains-pager" role="navigation" aria-label="审计分页">
+          <span className="domains-pager-total">共 {total} 条</span>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setPage((value) => Math.max(0, value - 1))}
+            disabled={page <= 0 || loading}
+          >
+            上一页
+          </button>
+          <span className="domains-pager-current">第 {page + 1} / {totalPages} 页</span>
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setPage((value) => value + 1)}
+            disabled={offset + AUDIT_PAGE_SIZE >= total || loading}
+          >
+            下一页
+          </button>
+          <span className="domains-pager-size">每页 {AUDIT_PAGE_SIZE} 条</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -5131,7 +5186,6 @@ export default function DomainsPage({
   projectId,
   initialDevSpecOpen,
   initialNewProject,
-  authNotice,
   onWorkspaceChanged,
   onOpenImport,
 }: Props) {
@@ -5160,7 +5214,6 @@ export default function DomainsPage({
         active={activeTab}
         items={DOMAINS_TABS}
       />
-      {authNotice && <div className="domains-auth-note" role="status">{authNotice}</div>}
       <div className="domains-page" id="domains-view-panel" role="tabpanel">
         {activeTab === 'domains-installed' && (
           <InstalledTab

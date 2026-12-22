@@ -410,15 +410,13 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(container!.querySelector('[aria-label="领域包开发规范"]')).toBeFalsy();
   });
 
-  it('安装记录：聚合全局审计与各领域审计，空态显示「暂无记录」', async () => {
-    stubApi([
-      { match: (url) => url.endsWith('/api/domains'), reply: () => DOMAIN_INFO },
+  it('#756 安装记录：只请求一页服务端审计，空态显示「暂无记录」', async () => {
+    const fetchMock = stubApi([
       {
         match: (url) => url.includes('/api/domain-projects/audit'),
         reply: () => ({
           entries: [{ id: 'a1', timestamp: '2026-12-18T01:00:00+00:00', action: 'install.success', package: 'agent_task', version: '1.0.0', actor: 'admin', checksum: 'abcdef0123456789', backup_id: 'bk1', result: 'success', error: null }],
-          install_records: [],
-          count: 1,
+          total: 1, limit: 50, offset: 0,
         }),
       },
       { match: (url) => url.endsWith('/api/domains/agent_task/audit'), reply: () => ({ package: 'agent_task', entries: [] }) },
@@ -434,15 +432,101 @@ describe('领域包中心页面（#679–#685）', () => {
     expect(table.querySelector('.audit-cell-ellipsis[title="agent_task"]')?.textContent).toBe('agent_task');
     expect(table.querySelector('.audit-cell-ellipsis[title="admin"]')?.textContent).toBe('admin');
     expect(table.querySelector('.audit-cell-nowrap .badge')?.textContent).toBe('success');
+    // 单请求：不再拉 /api/domains 与各领域 /audit，也不做客户端合并
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('/api/domain-projects/audit?limit=50&offset=0');
+    expect(urls.some((url) => url.endsWith('/audit') && url.includes('/api/domains/'))).toBe(false);
 
     act(() => root!.unmount());
     root = createRoot(container!);
     stubApi([
-      { match: (url) => url.endsWith('/api/domains'), reply: () => ({ ...DOMAIN_INFO, installed: [], installed_details: [] }) },
-      { match: (url) => url.includes('/api/domain-projects/audit'), reply: () => ({ entries: [], install_records: [], count: 0 }) },
+      { match: (url) => url.includes('/api/domain-projects/audit'), reply: () => ({ entries: [], total: 0, limit: 50, offset: 0 }) },
     ]);
     await render({ active: 'domains-audit' });
     expect(container!.textContent).toContain('暂无记录');
+  });
+
+  it('#756 审计表格：翻页只发一次请求、页码与总数正确、包名过滤重置页码', async () => {
+    const all = Array.from({ length: 120 }, (_, index) => ({
+      id: `a${index}`,
+      timestamp: new Date(Date.UTC(2026, 11, 20, 12, 0, 0) - index * 1000).toISOString(),
+      action: 'install.success',
+      package: index >= 117 ? 'pkg_b' : 'pkg_a',
+      version: `v${index}`,
+      actor: 'admin',
+      result: 'success',
+    }));
+    const fetchMock = stubApi([
+      {
+        match: (url) => url.includes('/api/domain-projects/audit'),
+        reply: (url) => {
+          const parsed = new URL(url, 'http://localhost');
+          const limit = Number(parsed.searchParams.get('limit') || '50');
+          const offset = Number(parsed.searchParams.get('offset') || '0');
+          const pkg = parsed.searchParams.get('package') || '';
+          const filtered = pkg ? all.filter((entry) => entry.package === pkg) : all;
+          return { entries: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset };
+        },
+      },
+    ]);
+    await render({ active: 'domains-audit' });
+
+    let table = container!.querySelector('table.domains-audit-table')!;
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(50);
+    expect(table.textContent).toContain('v0');
+    expect(table.textContent).not.toContain('v50');
+    let pager = container!.querySelector('.domains-pager')!;
+    expect(pager.textContent).toContain('共 120 条');
+    expect(pager.textContent).toContain('第 1 / 3 页');
+    expect(pager.textContent).toContain('每页 50 条');
+    const prevButton = () => [...container!.querySelectorAll<HTMLButtonElement>('.domains-pager button')]
+      .find((button) => button.textContent?.trim() === '上一页')!;
+    const nextButton = () => [...container!.querySelectorAll<HTMLButtonElement>('.domains-pager button')]
+      .find((button) => button.textContent?.trim() === '下一页')!;
+    expect(prevButton().disabled).toBe(true);
+    expect(nextButton().disabled).toBe(false);
+    expect(fetchMock.mock.calls).toHaveLength(1);
+
+    // 下一页：只发一次 offset=50 的请求，条目与第 1 页不重复
+    await act(async () => { nextButton().click(); });
+    await flush();
+    expect(fetchMock.mock.calls).toHaveLength(2);
+    const page2 = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost');
+    expect(page2.searchParams.get('limit')).toBe('50');
+    expect(page2.searchParams.get('offset')).toBe('50');
+    table = container!.querySelector('table.domains-audit-table')!;
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(50);
+    expect(table.textContent).toContain('v50');
+    expect(table.textContent).not.toContain('v49');
+    pager = container!.querySelector('.domains-pager')!;
+    expect(pager.textContent).toContain('第 2 / 3 页');
+    expect(prevButton().disabled).toBe(false);
+
+    // 包名过滤：>=400 之后不存在的记录也能翻到（此处验证过滤与页码收窄）
+    const filterInput = container!.querySelector<HTMLInputElement>('input[aria-label="按包名筛选审计"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(filterInput, 'pkg_b');
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('.domains-audit-filter button[type="submit"]')!.click();
+    });
+    await flush();
+    const filteredUrl = new URL(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]), 'http://localhost');
+    expect(filteredUrl.searchParams.get('package')).toBe('pkg_b');
+    expect(filteredUrl.searchParams.get('offset')).toBe('0');
+    table = container!.querySelector('table.domains-audit-table')!;
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(table.textContent).toContain('v117');
+    expect(table.textContent).toContain('v119');
+    expect(table.textContent).not.toContain('v116');
+    pager = container!.querySelector('.domains-pager')!;
+    expect(pager.textContent).toContain('共 3 条');
+    expect(pager.textContent).toContain('第 1 / 1 页');
+    expect(nextButton().disabled).toBe(true);
   });
 
   it('安装向导：上传 zip → 自动项目 → 校验报告（fix 可下载 / installable 可批准安装）', async () => {
@@ -4280,5 +4364,23 @@ describe('#740 验收补充：退回场景顶部下一步指向交接', () => {
     expect(next.textContent).not.toContain('上一轮有退回/拒绝反馈');
     expect(next.querySelector<HTMLButtonElement>('button.btn.primary')?.textContent).toBe('去验收');
     expect(activeStageLabel(drawer)).toBe('验收');
+  });
+});
+
+describe('#755 领域包页筛选控件、项目页说明与鉴权提示落点', () => {
+  it('项目页不展示维护者视角说明句，三个按钮与项目卡片入口保留', async () => {
+    stubApi([
+      { match: (url) => url.endsWith('/api/domain-projects?include_archived=true'), reply: () => ({ projects: [], count: 0 }) },
+      { match: (url) => url.endsWith('/api/auth/status'), reply: () => ({ mode: 'local' }) },
+    ]);
+    await render({ active: 'domains-projects' });
+    const text = container!.textContent || '';
+    expect(text).not.toContain('Web 不做 IDE');
+    expect(text).not.toContain('人工审核后进入安装闭环');
+    expect(text).not.toContain('本机可信模式');
+    expect(container!.querySelector('.domains-auth-note')).toBeNull();
+    const labels = [...container!.querySelectorAll<HTMLButtonElement>('button')].map((button) => button.textContent?.trim());
+    for (const label of ['新建项目', '刷新', '安装已有包']) expect(labels).toContain(label);
+    expect(container!.querySelector('.domains-project-empty')).toBeTruthy();
   });
 });

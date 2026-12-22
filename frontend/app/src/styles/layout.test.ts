@@ -295,3 +295,22 @@ describe('编辑页视口滚动守卫（#753）', () => {
     expect(narrow).toMatch(/\.ef-workspace \{[^}]*overflow: visible; overscroll-behavior: auto;/);
   });
 });
+
+describe('领域包筛选控件与审计分页样式守卫（#755 / #756）', () => {
+  it('筛选条件标签与控件同行、容器居中对齐，导入本体筛选组同步，窄屏只允许组间换行', () => {
+    expect(indexCss).toMatch(/\.domains-filters \{[^}]*align-items: center;/);
+    expect(indexCss).toMatch(/\.domains-filters \.field \{[^}]*display: flex;[^}]*flex-direction: row;[^}]*align-items: center;[^}]*gap: 6px;/);
+    expect(indexCss).toMatch(/\.domains-filters \.field \{[\s\S]*?white-space: nowrap;/);
+    expect(indexCss).toMatch(/\.domains-imported-filters \{[^}]*align-items: center;/);
+    const narrow = mediaBlocks(indexCss, 880);
+    expect(narrow).toContain('.domains-filters .field { flex: 0 0 auto; max-width: 100%; }');
+    expect(narrow).toContain('.domains-filters .domains-search { flex: 1 1 100%; }');
+    expect(indexCss).not.toContain('.domains-auth-note');
+  });
+
+  it('审计分页控件与表内长文本样式并存', () => {
+    expect(indexCss).toMatch(/\.domains-pager \{[^}]*display: flex;[^}]*align-items: center;[^}]*flex-wrap: wrap;/);
+    expect(indexCss).toMatch(/\.domains-pager-current \{[^}]*color: var\(--heading\);/);
+    expect(indexCss).toMatch(/\.domains-audit-table \{[^}]*min-width: 1360px;/);
+  });
+});

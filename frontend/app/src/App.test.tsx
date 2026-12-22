@@ -624,3 +624,57 @@ describe('#737 当前领域包单一事实源与同步状态', () => {
       .toContain('已按服务端校正当前领域包为 智能体任务编排');
   });
 });
+
+describe('#755 鉴权模式提示只在接入页展示', () => {
+  const okJson = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+
+  function stubAuth(mode: 'local' | 'token') {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return okJson({ system_version: '0.15.3' });
+      if (url.endsWith('/api/auth/status')) {
+        return okJson({
+          mode, token_required: mode !== 'local', admin_token_configured: mode !== 'local',
+          remote_mode: mode !== 'local', warning: '环境变量 ONTOLOGY_ADMIN_TOKEN 提示',
+        });
+      }
+      throw new Error('offline');
+    }));
+  }
+
+  it.each([
+    '#/access/roster',
+    '#/access/roles',
+    '#/access/mcp',
+  ])('接入页 %s 共享本机可信模式提示，位置在页头之后、Tabs 之前', async (hash) => {
+    stubAuth('local');
+    await renderAt(hash);
+    const notice = container!.querySelector<HTMLElement>('.notice-banner')!;
+    expect(notice).toBeTruthy();
+    expect(notice.textContent).toBe('当前为本机可信模式，仅本机可访问。外部智能体接入请在本页配置 MCP 地址与项目级 AGENT_TOKEN。');
+    expect(notice.textContent).not.toContain('ONTOLOGY_ADMIN_TOKEN');
+    const children = [...container!.querySelector('.app-main')!.children];
+    const headerIndex = children.findIndex((node) => node.classList.contains('page-header'));
+    const noticeIndex = children.findIndex((node) => node.classList.contains('notice-banner'));
+    const tabsIndex = children.findIndex((node) => node.classList.contains('access-tabs'));
+    expect(headerIndex).toBeGreaterThanOrEqual(0);
+    expect(noticeIndex).toBe(headerIndex + 1);
+    expect(tabsIndex).toBeGreaterThan(noticeIndex);
+  });
+
+  it('双 token 模式提示使用使用者口径，不暴露环境变量名', async () => {
+    stubAuth('token');
+    await renderAt('#/access/roster');
+    const notice = container!.querySelector<HTMLElement>('.notice-banner')!;
+    expect(notice.textContent).toBe('当前为双 token 模式：写操作需 ADMIN_TOKEN，智能体用项目级 AGENT_TOKEN。');
+    expect(notice.textContent).not.toContain('ONTOLOGY_ADMIN_TOKEN');
+  });
+
+  it('领域包页不再展示鉴权提示', async () => {
+    stubAuth('local');
+    await renderAt('#/domains/installed');
+    expect(container!.querySelector('.domains-page')).toBeTruthy();
+    expect(container!.querySelector('.notice-banner')).toBeNull();
+    expect(container!.querySelector('.domains-auth-note')).toBeNull();
+  });
+});

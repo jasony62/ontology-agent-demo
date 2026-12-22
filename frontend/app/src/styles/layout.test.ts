@@ -343,3 +343,41 @@ describe('CQ 题目页滚动占位守卫（#761）', () => {
     expect(indexCss).toMatch(/\.cq-quality-detail \{[^}]*position: relative;[^}]*z-index: auto;[^}]*clear: both;/);
   });
 });
+
+describe('CQ 题目页双栏独立滚动与题目卡片布局守卫（#764 / #765）', () => {
+  it('双栏按视口剩余高度定高，列表与详情各自滚动且链式滚动不穿透', () => {
+    expect(indexCss).toContain('--cq-chrome:');
+    expect(indexCss).toMatch(/\.cq-body \{[^}]*height: calc\(100dvh - var\(--cq-chrome\) - 16px\);[^}]*align-items: stretch/);
+    expect(indexCss).toMatch(/\.cq-list \{[^}]*height: 100%;[^}]*min-height: 0/);
+    expect(indexCss).toMatch(/\.cq-detail \{[^}]*height: 100%;[^}]*min-height: 0;/);
+    expect(indexCss).toMatch(/\.cq-list ul \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow: auto;[^}]*overscroll-behavior: contain;[^}]*scrollbar-width: thin/);
+    expect(indexCss).toMatch(/\.cq-detail \{[^}]*overflow: auto;[^}]*overscroll-behavior: contain;[^}]*scrollbar-width: thin/);
+    const listUl = indexCss.match(/\.cq-list ul \{([^}]*)\}/)?.[1] ?? '';
+    expect(listUl).not.toContain('64vh');
+    const detail = indexCss.match(/\.cq-detail \{([^}]*)\}/)?.[1] ?? '';
+    expect(detail).not.toContain('72vh');
+    // ≤900px 保留单列流式，不套定高与 contain。
+    const narrow = mediaBlocks(indexCss, 900);
+    expect(narrow).toMatch(/\.cq-body \{[^}]*height: auto/);
+    expect(narrow).toMatch(/\.cq-detail \{[^}]*height: auto;[^}]*max-height: none;[^}]*overflow: visible/);
+    // 901–993px 工具栏折两行、栏起点下移 38px，变量同步校准避免栏底越出首屏。
+    expect(indexCss).toMatch(/@media \(min-width: 901px\) and \(max-width: 993px\) \{\s*:root \{ --cq-chrome: 199px; \}/);
+  });
+
+  it('题目卡片两行布局，状态与徽标左对齐横排，选中行有左标条', () => {
+    expect(indexCss).toMatch(/\.cq-row \{[^}]*flex-wrap: nowrap;/);
+    expect(indexCss).toMatch(/\.cq-row\.active \{[^}]*box-shadow: inset 3px 0 0 var\(--primary\)/);
+    expect(indexCss).toMatch(/\.cq-row-content \{[^}]*flex: 1 1 auto;[^}]*min-width: 0;[^}]*flex-direction: column;/);
+    expect(indexCss).toMatch(/\.cq-row-top \{[^}]*display: flex;[^}]*align-items: baseline;/);
+    expect(indexCss).toMatch(/\.cq-row-cq \{[^}]*flex: 1 1 auto;[^}]*min-width: 0;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+    expect(indexCss).toMatch(/\.cq-row-bottom \{[^}]*display: flex;[^}]*gap: 4px;[^}]*flex-wrap: wrap;/);
+    const statusRule = indexCss.match(/\.cq-row-status \{([^}]*)\}/)?.[1] ?? '';
+    expect(statusRule).not.toContain('justify-content: flex-end');
+    expect(statusRule).not.toContain('text-align: right');
+    expect(indexCss).not.toMatch(/\.cq-row-status \{[^}]*justify-content: flex-end/);
+    const chipRule = indexCss.match(/\.cq-status-chip \{([^}]*)\}/)?.[1] ?? '';
+    expect(chipRule).not.toContain('margin-left');
+    expect(indexCss).not.toContain('.cq-row-meta');
+    expect(indexCss).not.toContain('.cq-row-main');
+  });
+});

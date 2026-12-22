@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import type { CqTimelineItem } from '../api/client';
 import { conclusionLabel, actorChannelText, actorIcon, timelineSummaryText } from '../lib/cqLabels';
 import { formatLocalTime } from '../lib/time';
 import CqIterationPage from './CqIterationPage';
+
+// #766：持续增长的事件流默认每页 20 条，服务端分页并显示总数。
+const PAGE_SIZE = 20;
 
 const CATEGORY_LABELS: Record<string, string> = {
   decisions: '决策',
@@ -44,25 +47,55 @@ export default function CqTimelinePage({
 } = {}) {
   const [items, setItems] = useState<CqTimelineItem[]>([]);
   const [kinds, setKinds] = useState('');
+  const [page, setPage] = useState(0);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // 迭代筛选由 CqIterationPage 自己取数；刷新时用 key 让它重新读一次
   const [reloadKey, setReloadKey] = useState(0);
   const isIterations = kinds === 'iterations';
+  const offset = page * PAGE_SIZE;
+  const filterKey = `${kinds}|${round || ''}`;
+  const [activeFilter, setActiveFilter] = useState(filterKey);
+  // 切类别或轮次时同步回到第 1 页，避免先用旧页码发一次无效请求。
+  if (activeFilter !== filterKey) {
+    setActiveFilter(filterKey);
+    setPage(0);
+  }
+  const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
     if (isIterations) return;
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await api.cqTimeline({ kinds, limit: 500, ...(round ? { round } : {}) });
+      const data = await api.cqTimeline({
+        kinds,
+        limit: PAGE_SIZE,
+        offset,
+        ...(round ? { round } : {}),
+      });
+      if (seq !== requestSeq.current) return;
+      const nextTotal = data.total ?? data.items.length;
+      // 筛选 / 刷新后当前页越界时回退到最后一页，不展示空页也不越界翻页。
+      if (nextTotal > 0 && offset >= nextTotal) {
+        setPage(Math.max(0, Math.ceil(nextTotal / PAGE_SIZE) - 1));
+        return;
+      }
+      if (nextTotal === 0 && page !== 0) {
+        setPage(0);
+        return;
+      }
       setItems(data.items);
+      setTotal(nextTotal);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
-  }, [kinds, isIterations, round]);
+  }, [kinds, isIterations, offset, page, round]);
 
   useEffect(() => {
     void load();
@@ -75,6 +108,8 @@ export default function CqTimelinePage({
     }
     void load();
   };
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <div className="cq-timeline-page">
@@ -94,7 +129,11 @@ export default function CqTimelinePage({
                 type="button"
                 className={`cq-filter${kinds === item.value ? ' active' : ''}`}
                 aria-pressed={kinds === item.value}
-                onClick={() => setKinds(item.value)}
+                onClick={() => {
+                  if (item.value === kinds) return;
+                  setPage(0);
+                  setKinds(item.value);
+                }}
               >
                 {item.label}
               </button>
@@ -164,6 +203,29 @@ export default function CqTimelinePage({
               </li>
             ))}
           </ul>
+          {total > 0 && (
+            <div className="domains-pager" role="navigation" aria-label="事件记录分页">
+              <span className="domains-pager-total">共 {total} 条</span>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setPage((value) => Math.max(0, value - 1))}
+                disabled={page <= 0 || loading}
+              >
+                上一页
+              </button>
+              <span className="domains-pager-current">第 {page + 1} / {totalPages} 页</span>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setPage((value) => value + 1)}
+                disabled={offset + PAGE_SIZE >= total || loading}
+              >
+                下一页
+              </button>
+              <span className="domains-pager-size">每页 {PAGE_SIZE} 条</span>
+            </div>
+          )}
         </>
       )}
     </div>

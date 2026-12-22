@@ -625,18 +625,24 @@ export default function CqPage() {
     () => visibleCases.findIndex(({ item, index }) => caseKey(item, index) === selected),
     [visibleCases, selected],
   );
+  const scrollDetailToTop = useCallback(() => {
+    const detail = document.querySelector<HTMLElement>('.cq-detail');
+    if (!detail) return;
+    if (typeof detail.scrollTo === 'function') detail.scrollTo({ top: 0 });
+    else detail.scrollTop = 0;
+  }, []);
+  const selectRow = useCallback((key: string) => {
+    setSelected(key);
+    scrollDetailToTop();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scrollDetailToTop);
+  }, [scrollDetailToTop]);
   const goToOffset = useCallback((offset: number) => {
     if (currentIndexInVisible < 0) return;
     const next = visibleCases[currentIndexInVisible + offset];
     if (!next) return;
     setSelected(caseKey(next.item, next.index));
-    requestAnimationFrame(() => {
-      const detail = document.querySelector<HTMLElement>('.cq-detail');
-      if (!detail) return;
-      if (typeof detail.scrollTo === 'function') detail.scrollTo({ top: 0 });
-      else detail.scrollTop = 0;
-    });
-  }, [visibleCases, currentIndexInVisible]);
+    requestAnimationFrame(scrollDetailToTop);
+  }, [visibleCases, currentIndexInVisible, scrollDetailToTop]);
 
   const batchCases = useMemo(
     () => visibleCases.filter(({ item, index }) => batchSelected.has(caseKey(item, index))),
@@ -1792,36 +1798,38 @@ export default function CqPage() {
                           <button
                             type="button"
                             className={`cq-row${selected === key ? ' active' : ''}`}
-                            onClick={() => setSelected(key)}
+                            onClick={() => selectRow(key)}
                           >
                             <span className={`cq-dot ${item.located ? 'located' : 'gap'}`} title={item.located ? '已定位到证据' : '未定位到证据'} />
-                            <span className="cq-row-main">
-                              <b title={`题目 ID：${item.id || '未分配'}`}>#{item.short_id || `Q${String(index + 1).padStart(2, '0')}`}</b>
-                              <span className="cq-row-cq" title={item.cq}>{item.cq}</span>
-                            </span>
-                            <span className="cq-row-meta">
-                              <span>{expectedTypeLabel(item.expected_type)}</span>
-                              {roundCaseIds?.has(String(item.id)) && (
-                                <span className="cq-badge ok">本轮有动作</span>
-                              )}
-                              {roundFilter && roundFilter !== '__unassigned__'
-                                && String(item.coverage_cache?.round_id || '') === roundFilter && (
-                                  <span className="cq-badge muted">本轮已回归</span>
+                            <span className="cq-row-content">
+                              <span className="cq-row-top">
+                                <b title={`题目 ID：${item.id || '未分配'}`}>#{item.short_id || `Q${String(index + 1).padStart(2, '0')}`}</b>
+                                <span className="cq-row-cq" title={item.cq}>{item.cq}</span>
+                              </span>
+                              <span className="cq-row-bottom">
+                                <span className="cq-row-type">{expectedTypeLabel(item.expected_type)}</span>
+                                {roundCaseIds?.has(String(item.id)) && (
+                                  <span className="cq-badge ok">本轮有动作</span>
                                 )}
-                              {hasLatinIdentifier(item.cq) && (
-                                <span className="cq-badge muted" title="题干里的英文是本体的类/属性/个体标识符，不是错别字">含本体标识符</span>
-                              )}
-                              {item.answerable ? <span className="cq-badge ok">可交付题</span> : null}
-                            </span>
-                            {/* #310 / #311：状态独占一行、右对齐；审核信息只放详情区「审核」组。 */}
-                            <span className={`cq-row-status${item.graduated ? ' ok' : ''}`}>
-                              {item.graduated
-                                ? '已可交付'
-                                : (blockerKeys(item).length > 0
-                                  ? blockerKeys(item).map((key) => (
-                                    <span key={key} className="cq-status-chip">{missingLabel(key)}</span>
-                                  ))
-                                  : '—')}
+                                {roundFilter && roundFilter !== '__unassigned__'
+                                  && String(item.coverage_cache?.round_id || '') === roundFilter && (
+                                    <span className="cq-badge muted">本轮已回归</span>
+                                  )}
+                                {hasLatinIdentifier(item.cq) && (
+                                  <span className="cq-badge muted" title="题干里的英文是本体的类/属性/个体标识符，不是错别字">含本体标识符</span>
+                                )}
+                                {item.answerable ? <span className="cq-badge ok">可交付题</span> : null}
+                                {/* #310 / #765：毕业 / 缺什么与徽标同处第二行左对齐，不再另起右对齐竖柱。 */}
+                                <span className={`cq-row-status${item.graduated ? ' ok' : ''}`}>
+                                  {item.graduated
+                                    ? '已可交付'
+                                    : (blockerKeys(item).length > 0
+                                      ? blockerKeys(item).map((key) => (
+                                        <span key={key} className="cq-status-chip">{missingLabel(key)}</span>
+                                      ))
+                                      : '—')}
+                                </span>
+                              </span>
                             </span>
                           </button>
                         </li>

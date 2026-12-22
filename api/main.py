@@ -3804,6 +3804,7 @@ def cq_timeline(
     since: str = Query("", description="时间下界（UTC ISO 秒）"),
     kinds: str = Query("", description="类别 / 事件名过滤，逗号分隔（如 decisions）"),
     limit: int = Query(200, ge=1, le=1000, description="最多返回多少条"),
+    offset: int = Query(0, ge=0, description="跳过多少条"),
     round: str = Query("", description="轮次过滤；传 __unassigned__ 查没有轮次的训练事件"),
 ):
     """只读聚合四源时间线（#197），不改任何来源。"""
@@ -3812,6 +3813,7 @@ def cq_timeline(
         ontology_id, since=since,
         kinds=[item for item in kinds.split(",") if item.strip()] or None,
         limit=limit,
+        offset=offset,
         round_id=round,
     )}
 

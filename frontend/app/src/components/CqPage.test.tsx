@@ -807,10 +807,47 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const ids = [...container!.querySelectorAll('.cq-row-main b')].map((node) => node.textContent);
+    const ids = [...container!.querySelectorAll('.cq-row-top b')].map((node) => node.textContent);
     expect(ids).toEqual(['#Q01', '#Q02']);
     const detailId = container!.querySelector('.cq-detail .guide-example-id')?.textContent;
     expect(detailId).toBe('#Q01');
+  });
+
+  it('题目行是圆点 + 两行卡片：短号题干同行，徽标与状态在第二行左对齐（#765）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const row = container!.querySelector<HTMLButtonElement>('.cq-list .cq-row')!;
+    expect(row.querySelector('.cq-dot')).not.toBeNull();
+    const content = row.querySelector('.cq-row-content')!;
+    expect(content).not.toBeNull();
+    const top = content.querySelector('.cq-row-top')!;
+    expect(top.querySelector('b')?.textContent).toBe('#Q01');
+    expect(top.querySelector('.cq-row-cq')?.textContent).toBe('哪些智能体可以执行「登录模块开发」？');
+    const bottom = content.querySelector('.cq-row-bottom')!;
+    expect(bottom).not.toBeNull();
+    expect(row.querySelector('.cq-row-meta')).toBeNull();
+    expect(row.querySelector('.cq-row-main')).toBeNull();
+    expect(bottom.textContent).toContain('检索类');
+    expect(bottom.querySelector('.cq-badge.ok')?.textContent).toBe('可交付题');
+    expect(bottom.querySelector('.cq-row-status')).not.toBeNull();
+    expect(row.classList.contains('active')).toBe(true);
+  });
+
+  it('点击题目行切题后详情 scrollTop 回到顶部（#764）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const detail = container!.querySelector<HTMLElement>('.cq-detail')!;
+    detail.scrollTop = 180;
+    const rows = [...container!.querySelectorAll<HTMLButtonElement>('.cq-list .cq-row')];
+    await act(async () => { rows[1].click(); });
+    await flush();
+
+    expect(container!.querySelector('.cq-detail')?.textContent).toContain('这条结论凭什么成立');
+    expect(detail.scrollTop).toBe(0);
   });
 
   it('视图 tab 进 URL，刷新 / 粘贴 / 前进后退都保持（#290）', async () => {
@@ -1109,6 +1146,11 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(container!.querySelector('.cq-overview')).toBeNull();
     expect(container!.querySelector('.cq-training-live')?.textContent).toContain('训练现场');
     expect(container!.querySelector('.cq-training-log')?.textContent).toContain('全部事件记录');
+    // #766：训练时间线默认每页 20 条走服务端分页。
+    const timelineCall = vi.mocked(fetch).mock.calls.find(([url]) =>
+      String(url).includes('/cq/timeline'));
+    expect(timelineCall).toBeTruthy();
+    expect(new URL(String(timelineCall![0]), 'http://localhost').searchParams.get('limit')).toBe('20');
     // 训练标签没有题目侧的写入入口（新增题目 / 跑一轮评估 / 导入导出）
     expect(container!.querySelector('.cq-tool-group.writes')).toBeNull();
   });
@@ -1127,7 +1169,7 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(text).toContain('检索类');
     expect(text).toContain('启用');
     expect(container!.querySelectorAll('.cq-row')).toHaveLength(2);
-    expect(container!.querySelector('.cq-row-main b')?.textContent).toBe('#Q01');
+    expect(container!.querySelector('.cq-row-top b')?.textContent).toBe('#Q01');
     expect(container!.querySelector('.cq-row-cq')?.getAttribute('title')).toContain('登录模块开发');
     // #223：进度条与计数同源（1/2 = 50%）
     expect(text).toContain('50%');

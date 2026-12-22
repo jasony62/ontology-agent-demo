@@ -1088,10 +1088,12 @@ def timeline(
     since: str = "",
     kinds: list[str] | None = None,
     limit: int = 200,
+    offset: int = 0,
     case_id: str = "",
     round_id: str = "",
 ) -> dict:
     limit = max(1, min(int(limit or 200), 1000))
+    offset = max(0, int(offset or 0))
     wanted = set(kinds or [])
     wanted_case = str(case_id or "").strip()
     round_filter = str(round_id or "").strip()
@@ -1299,10 +1301,13 @@ def timeline(
     elif round_filter:
         items = [item for item in items if item.get("round_id") == round_filter]
     items.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+    total = len(items)
     result = {
         "ontology_id": ontology_id,
-        "items": items[:limit],
+        "items": items[offset:offset + limit],
         "limit": limit,
+        "offset": offset,
+        "total": total,
         # 保留字段名作为「漏轮业务事件」的四源总和；体验埋点单列在下一栏。
         "unassigned_count": sum(unassigned_by_source.values()),
         "unassigned_by_source": unassigned_by_source,

@@ -766,7 +766,6 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(text).toContain('题集更新于');
     expect(text).toContain('含导入 / 编辑时间');
     expect(text).toContain('本体加载于');
-    expect(text).toContain('服务启动时间');
     expect(text).toContain('当前领域：智能体任务');
     expect(text).not.toContain('当前领域：agent_task');
 
@@ -2250,8 +2249,10 @@ describe('CQ 三视图（#389）', () => {
     const stats = [...overview!.querySelectorAll('.cq-overview-stat')];
     const statLabels = stats.map((node) => node.querySelector('span')?.textContent || '');
     expect(statLabels.slice(0, 3)).toEqual(['题量', '待裁定', '未对上本体']);
-    // #646 P0-2：第四格区分上次批次与本轮，不再用「上次回归通过率」混淆本轮
-    expect(statLabels[3]).toContain('上次批次 —/— · —');
+    // 第四格有明确指标名，本轮状态与上次批次分开放在 meta 里
+    expect(statLabels[3]).toBe('本轮通过率');
+    expect(stats[3].querySelector('.cq-overview-stat-meta')?.textContent).toContain('本轮未评估');
+    expect(stats[3].querySelector('.cq-overview-stat-meta')?.textContent).toContain('上次批次 —/— · —');
     expect(overview!.textContent).toContain('本轮尚未评估');
     expect(stats.map((node) => node.querySelector('b')?.textContent))
       .toEqual(['2', '0', '1', '—']);
@@ -2291,8 +2292,10 @@ describe('CQ 三视图（#389）', () => {
     expect(overview.textContent).toContain('本轮尚未评估');
     const stats = [...overview.querySelectorAll('.cq-overview-stat')];
     expect(stats[3].querySelector('b')?.textContent).toBe('—');
-    expect(stats[3].querySelector('span')?.textContent).toBe('上次批次 —/— · —');
-    expect(stats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮未评估');
+    expect(stats[3].querySelector('span')?.textContent).toBe('本轮通过率');
+    const meta = stats[3].querySelector('.cq-overview-stat-meta')?.textContent ?? '';
+    expect(meta).toContain('本轮未评估');
+    expect(meta).toContain('上次批次 —/— · —');
     expect(overview.textContent).not.toContain('0%');
   });
 
@@ -2377,8 +2380,10 @@ describe('CQ 三视图（#389）', () => {
 
     const stats = [...container!.querySelectorAll('.cq-overview-stat')];
     expect(stats[3].querySelector('b')?.textContent).toBe('50%');
-    expect(stats[3].querySelector('span')?.textContent).toContain('上次批次 1/2 · 50% · 11-16');
-    expect(stats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮 1/2');
+    expect(stats[3].querySelector('span')?.textContent).toBe('本轮通过率');
+    const freshMeta = stats[3].querySelector('.cq-overview-stat-meta')?.textContent ?? '';
+    expect(freshMeta).toContain('本轮 1/2');
+    expect(freshMeta).toContain('上次批次 1/2 · 50% · 11-16');
     expect(container!.querySelector('#cq-overview-run')).toBeNull();
 
     // stale：历史仍显示，但本轮主数字回到「—」，并保留唯一主 CTA
@@ -2392,8 +2397,10 @@ describe('CQ 三视图（#389）', () => {
     await flush();
     const staleStats = [...container!.querySelectorAll('.cq-overview-stat')];
     expect(staleStats[3].querySelector('b')?.textContent).toBe('—');
-    expect(staleStats[3].querySelector('span')?.textContent).toContain('上次批次 1/2 · 50% · 11-16');
-    expect(staleStats[3].querySelector('.cq-overview-stat-note')?.textContent).toBe('本轮未评估');
+    expect(staleStats[3].querySelector('span')?.textContent).toBe('本轮通过率');
+    const staleMeta = staleStats[3].querySelector('.cq-overview-stat-meta')?.textContent ?? '';
+    expect(staleMeta).toContain('本轮未评估');
+    expect(staleMeta).toContain('上次批次 1/2 · 50% · 11-16');
     expect(container!.querySelector('#cq-overview-run')).not.toBeNull();
   });
 
@@ -2412,7 +2419,8 @@ describe('CQ 三视图（#389）', () => {
     const overview = container!.querySelector('.cq-overview')!;
     const stats = [...overview.querySelectorAll('.cq-overview-stat')];
     expect(stats[3].querySelector('b')?.textContent).toBe('—');
-    expect(stats[3].querySelector('span')?.textContent).toContain('上次批次 0/2 · 11-16');
+    expect(stats[3].querySelector('span')?.textContent).toBe('本轮通过率');
+    expect(stats[3].querySelector('.cq-overview-stat-meta')?.textContent).toContain('上次批次 0/2 · 11-16');
     expect(overview.textContent).not.toContain('0%');
   });
 
@@ -2604,5 +2612,79 @@ describe('CQ 三视图（#389）', () => {
     // #637：CQ 概览只保留 cq_url 指针与复制，完整双端点配置只在「接入 › MCP 配置」
     expect(details!.textContent).not.toContain('mcpServers');
     expect(details!.querySelector('a[href="#/access/mcp"]')?.textContent).toContain('接入 › MCP 配置');
+  });
+});
+
+describe('CQ 复评修复（定义 / 不匹配 / 恢复路径）', () => {
+  it('概览四个「定义」按钮打开术语表并滚动到对应词条，不把路由踢到 404', async () => {
+    window.history.replaceState(null, '', '#/cq');
+    if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = vi.fn();
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const defs = [...container!.querySelectorAll<HTMLButtonElement>('.cq-overview-stat-def')];
+    expect(defs).toHaveLength(4);
+    expect(defs.map((b) => b.getAttribute('aria-label'))).toEqual([
+      '题量的定义', '待裁定的定义', '未对上本体的定义', '本轮通过率的定义',
+    ]);
+    expect(defs.every((b) => b.tagName === 'BUTTON')).toBe(true);
+    await act(async () => { defs[1].click(); });
+    await flush();
+    expect(window.location.hash).toBe('#/cq');
+    const terms = container!.querySelector<HTMLDetailsElement>('.cq-overview-terms')!;
+    expect(terms.open).toBe(true);
+    expect(terms.textContent).toContain('待裁定');
+    expect(terms.textContent).toContain('题量');
+    expect(terms.textContent).toContain('未对上本体');
+    expect(terms.textContent).not.toContain('fresh');
+    expect(scrollSpy).toHaveBeenCalled();
+    scrollSpy.mockRestore();
+  });
+
+  it('题集与本体不匹配时概览主按钮改为按当前本体重新生成候选题，评估本轮降为次按钮', async () => {
+    window.history.replaceState(null, '', '#/cq/overview');
+    stubFetch({
+      ...SET,
+      summary: { ...SET.summary, located: 0, answerable: 0, gap: 2 },
+      cases: SET.cases.map((item) => ({ ...item, located: false, answerable: false })),
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const regen = container!.querySelector<HTMLButtonElement>('#cq-overview-regenerate')!;
+    expect(regen).toBeTruthy();
+    expect(regen.textContent).toBe('按当前本体重新生成候选题');
+    expect(regen.classList.contains('btn')).toBe(true);
+    expect(regen.classList.contains('secondary')).toBe(false);
+    const run = container!.querySelector<HTMLButtonElement>('#cq-overview-run')!;
+    expect(run.textContent).toBe('评估本轮');
+    expect(run.classList.contains('secondary')).toBe(true);
+    const overview = container!.querySelector('.cq-overview')!;
+    expect(overview.querySelector('.cq-overview-mismatch')?.textContent)
+      .toContain('当前题集与加载的本体可能不是同一套');
+    expect(overview.textContent).toContain('按当前本体重新生成候选题');
+    await act(async () => { regen.click(); });
+    await flush();
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).includes('/cq/cases/request') && String(init?.method) === 'POST')).toBe(true);
+  });
+
+  it('题目页不匹配时只保留一条题集健康状态条，并提供按当前本体重新生成入口', async () => {
+    window.history.replaceState(null, '', '#/cq/cases');
+    stubFetch({
+      ...SET,
+      summary: { ...SET.summary, located: 0, answerable: 0, gap: 2 },
+      cases: SET.cases.map((item) => ({ ...item, located: false, answerable: false })),
+    });
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const health = container!.querySelectorAll('.cq-health-banner');
+    expect(health).toHaveLength(1);
+    expect(health[0].textContent).toContain('题集健康');
+    expect(health[0].querySelector('button')?.textContent).toBe('按当前本体重新生成候选题');
+    expect(container!.querySelector('.cq-delivery')).toBeNull();
   });
 });

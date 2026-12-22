@@ -2085,7 +2085,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-bar { flex: 1 1 auto; height: 8px; background: #eef2f8; border-radius: 999px; overflow: hidden; }
 .cq-bar i { display: block; height: 100%; background: var(--primary); border-radius: 999px; }
 .cq-bar.real i { background: var(--success); }
-.cq-body { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 12px; min-height: 0; align-items: start; }
+.cq-body { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 12px; min-height: 0; align-items: start; flex: 0 0 auto; }
 .cq-list { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 .cq-list-head {
   display: flex; justify-content: space-between; align-items: center; gap: 6px 10px; flex-wrap: wrap;
@@ -3078,10 +3078,8 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 }
 .cq-batch-note { flex: 1 1 180px; min-width: 120px; }
 
-/* ≥1200px：页面只保留一层滚动（列表与详情不再各自滚） */
+/* ≥1200px：列表与详情各自限高，避免 20 题的单列把首屏拉到 200% 而右栏空着 */
 @media (min-width: 1200px) {
-  .cq-list ul { max-height: none; overflow: visible; }
-  .cq-detail { max-height: none; overflow: visible; }
   .cq-page { overflow: auto; }
 }
 /* 「从这里开始」折叠后仍需可读的摘要行 */
@@ -6141,13 +6139,13 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* #744：CQ 逐题向导与折叠题卡 */
 .cq-wizard { display: flex; flex-direction: column; gap: var(--sp-2); }
 .cq-wizard-outcome {
-  margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--panel-2); font-size: var(--fs-sm2); color: var(--muted);
+  margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; font-size: var(--fs-sm2); color: var(--muted);
 }
 .cq-wizard-card { display: flex; flex-direction: column; gap: var(--sp-2); }
 .cq-wizard-recommend {
-  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
-  border: 1px solid var(--primary-soft); border-radius: var(--radius); background: var(--primary-soft);
+  display: flex; flex-direction: column; gap: 2px; padding: 2px 0;
+  border: 0; border-radius: 0; background: transparent;
 }
 .cq-wizard-recommend p { margin: 0; color: var(--muted); font-size: var(--fs-sm2); }
 .cq-wizard-primary-row { display: flex; gap: var(--sp-2); align-items: center; }
@@ -6165,3 +6163,57 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-case-open-hint { margin-left: auto; color: var(--link); font-size: var(--fs-sm2); white-space: nowrap; }
 .cq-case-collapse { margin-top: 6px; }
 .cq-case-collapse-body { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: 6px; }
+
+/* CQ 复评修复：定义按钮 / KPI4 结构 / 题集健康条 / 训练推荐项与依据折叠 */
+.cq-overview-stat-def {
+  margin: 0; padding: 0; border: 0; background: none;
+  font: inherit; font-size: var(--fs-xs); color: var(--muted); line-height: 1.55;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.cq-overview-stat-def:hover { color: var(--link); }
+.cq-overview-stat-def:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
+.cq-overview-stat { flex-wrap: wrap; }
+.cq-overview-stat-meta {
+  display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: baseline;
+  justify-content: flex-start; gap: 1px 8px; min-width: 0;
+}
+.cq-overview-stat-meta small {
+  font-size: var(--fs-xs); color: var(--muted); line-height: 1.35; text-align: left;
+}
+.cq-overview-mismatch, .cq-health-banner {
+  display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap;
+}
+.cq-overview-mismatch > span, .cq-health-text { flex: 1 1 240px; min-width: 0; }
+.cq-overview-mismatch .btn, .cq-health-banner .btn { flex: 0 0 auto; }
+.cq-health-extra { color: inherit; }
+.cq-locate-error p { margin: 0 0 8px; }
+.cq-training-options .btn.secondary.cq-training-option-rec {
+  border-color: var(--primary); color: var(--link); font-weight: 600;
+}
+.cq-training-basis-details summary {
+  cursor: pointer; color: var(--link); font-size: var(--fs-sm2); list-style: none;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.cq-training-basis-details summary::-webkit-details-marker { display: none; }
+.cq-training-basis-details summary::before { content: '▸'; font-size: 10px; color: var(--muted); }
+.cq-training-basis-details[open] summary::before { content: '▾'; }
+.cq-training-basis-details[open] summary { margin-bottom: 4px; }
+.cq-training-basis-details .field-label { display: none; }
+@media (max-width: 720px) {
+  .cq-training-stats .cq-training-stat.zero { display: none; }
+  .cq-training-stats { gap: 4px; }
+  .cq-training-stat { padding: 5px 8px; }
+  .cq-role-strip { gap: 4px; margin: 4px 0 6px; }
+  .cq-role-strip .cq-role { padding: 4px 8px; }
+}
+
+
+/* CQ 复评修复：向导卡与父面板/自身内层不重复卡片边框；390 页头品牌与导航压缩不裁切 */
+.cq-case-card.cq-wizard-card {
+  border: 0; border-radius: 0; box-shadow: none; background: transparent;
+}
+@media (max-width: 900px) {
+  .app-header-ia .app-header-nav-layer { gap: 6px; }
+  .app-header-ia .app-brand { flex: 0 0 auto; }
+  .app-header-ia .app-nav a { padding: 5px 7px; font-size: 12px; }
+}

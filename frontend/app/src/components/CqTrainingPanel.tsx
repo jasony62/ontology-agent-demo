@@ -486,7 +486,7 @@ export default function CqTrainingPanel({
             ) : (
               <>
                 <b>{authorizeRound ? `本轮授权（${authorizeRound}）` : '本次授权（当前未发起新一轮）'}</b>
-                ：勾选后可直接选择回答并提交；只对{authorizeRound ? '本轮' : '本页操作'}有效。
+                ：勾选后跳过逐条确认，提交时仍会显示确认条核对；只对{authorizeRound ? '本轮' : '本页操作'}有效。
               </>
             )}
           </span>
@@ -618,11 +618,6 @@ export default function CqTrainingPanel({
               上次评估已过期（{evaluation.reason || '题集或本体在评估后变化'}）；本轮尚未评估，先重新跑一轮评估。
             </p>
           )}
-          <p className="guide-muted cq-training-normal">
-            熔断说明
-            <HelpTip text="熔断：连续多轮没有进展时才会暂停自动流程，等你处理；当前未触发。" />
-          </p>
-
           {pendingCases.length === 0 && (
           <details className="cq-training-guide">
             <summary>从这里开始</summary>
@@ -789,7 +784,7 @@ export default function CqTrainingPanel({
                   <option value="case">题号</option>
                 </select>
                 {pendingCases.length > 0 && (
-                  <button type="button" className="btn" onClick={() => setFocusMode(true)}>
+                  <button type="button" className="btn secondary" onClick={() => setFocusMode(true)}>
                     逐题处理（{pendingCases.length}）
                   </button>
                 )}
@@ -930,7 +925,7 @@ function CaseOutcome({ item, roundEvaluated }: { item: CqLifecycleCase; roundEva
     : '';
   const lastRunSentence = item.last_run
     ? `上次 ${historyDate || '—'} ${item.last_run.state === 'pass' ? '通过' : runStateLabel(item.last_run.state)}`
-    : '上次尚未评估';
+    : '';
   const deliveryText = item.graduated
     ? '可交付'
     : blockers.length > 0
@@ -945,7 +940,7 @@ function CaseOutcome({ item, roundEvaluated }: { item: CqLifecycleCase; roundEva
         <span className="cq-case-outcome-delivery">本轮是否可交付：<b>{deliveryText}</b></span>
       ) : (
         <span className="cq-case-outcome-delivery">
-          <b>{lastRunSentence}；本轮未评估，暂不可归档</b>
+          <b>{lastRunSentence ? `${lastRunSentence}；` : ''}本轮未评估，暂不可归档</b>
         </span>
       )}
     </div>
@@ -1448,7 +1443,7 @@ function DecisionCard({
         <button
           key={option}
           type="button"
-          className={`btn ${!wizard && decision.recommended === option ? 'primary' : 'secondary'}`}
+          className={`btn ${!wizard && decision.recommended === option ? 'secondary cq-training-option-rec' : 'secondary'}`}
           disabled={busy}
           aria-keyshortcuts={String(index + 1)}
           onClick={() => choose(option)}

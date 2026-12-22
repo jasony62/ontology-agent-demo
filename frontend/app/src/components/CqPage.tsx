@@ -188,6 +188,7 @@ export default function CqPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [locate, setLocate] = useState<CqLocateResult | null>(null);
   const [locateError, setLocateError] = useState<string | null>(null);
+  const [locateAttempt, setLocateAttempt] = useState(0);
   const [runs, setRuns] = useState<CqRun[]>([]);
   const [editing, setEditing] = useState<{ mode: 'create' | 'edit'; draft: CqSetCase } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -725,9 +726,14 @@ export default function CqPage() {
     setLocateError(null);
     api.cqLocate(current.cq)
       .then((next) => { if (!cancelled) setLocate(next); })
-      .catch((e) => { if (!cancelled) setLocateError(`定位失败：${e instanceof Error ? e.message : String(e)}`); });
+      .catch((e) => {
+        if (!cancelled) {
+          const raw = e instanceof Error ? e.message : String(e);
+          setLocateError(`目录服务暂时不可用，无法读取这道题的证据（与题集内容无关）。技术信息：${raw}`);
+        }
+      });
     return () => { cancelled = true; };
-  }, [current]);
+  }, [current, locateAttempt]);
 
   const importFile = async (file: File | null) => {
     if (!file) return;
@@ -844,14 +850,18 @@ export default function CqPage() {
       ? ''
       : roundFilter || (resumePreview?.current_round || '');
     const noRound = !runRound;
+    const lines = [
+      `跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
+        + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : ''),
+      '写本轮记录到评估历史',
+      '更新每题「回归通过」与回归通过覆盖',
+    ];
+    if (mismatch) {
+      lines.unshift(`⚠ 当前题集与加载的本体不匹配：全部 ${summary?.total ?? scopedTotal} 题均未命中当前本体，评估结果可能为 0/${summary?.total ?? scopedTotal}，不能作为质量结论。`);
+    }
     const confirmed = await askConfirm(
       '评估本轮会：',
-      [
-        `跑 ${scopedTotal} 道题${sourceId ? `（仅来源「${sourceName}」）` : ''}`
-          + (preflight.pendingReview > 0 ? `（其中 ${preflight.pendingReview} 道待审核仍会参与）` : ''),
-        '写本轮记录到评估历史',
-        '更新每题「回归通过」与回归通过覆盖',
-      ],
+      lines,
       (noRound ? '⚠ 当前没有进行中的轮次，这次记录会归入「未归属」；想归到某一轮请先发起新一轮。\n' : '')
         + '不改本体，也不改题干和断言。',
     );
@@ -999,17 +1009,27 @@ export default function CqPage() {
           domainName={displayDomain(domainName, domainInfo?.display_name)}
           actions={(
             <>
+              {tab === 'overview' && !currentEvaluated && mismatch && (
+                <button
+                  id="cq-overview-regenerate"
+                  type="button"
+                  className="btn"
+                  onClick={() => void requestCases()}
+                >
+                  按当前本体重新生成候选题
+                </button>
+              )}
               {tab === 'overview' && !currentEvaluated && (
                 <button
                   id="cq-overview-run"
                   type="button"
-                  className="btn"
+                  className={mismatch ? 'btn secondary' : 'btn'}
                   onClick={() => void runRegression()}
                   disabled={busy != null || !summary || summary.total === 0
                     || (preflight.total > 0 && preflight.noAssertion === preflight.total)}
                   title={preflight.total > 0 && preflight.noAssertion === preflight.total
                     ? '所有题都没有回归断言，先补断言再评估'
-                    : ''}
+                    : mismatch ? '当前题集与本体不匹配，评估结果可能为 0 分' : ''}
                 >
                   {busy === 'run' ? '评估中…' : '评估本轮'}
                 </button>
@@ -1057,11 +1077,11 @@ export default function CqPage() {
               {tab === 'training' && (
                 <button
                   type="button"
-                  className="btn"
+                  className="btn secondary"
                   onClick={() => void runRegression()}
                   disabled={busy != null || !summary || summary.total === 0}
                 >
-                  {busy === 'run' ? '评估中…' : '跑一轮回归'}
+                  {busy === 'run' ? '评估中…' : '评估本轮'}
                 </button>
               )}
               <details className="cq-more-menu cq-head-more">
@@ -1126,7 +1146,7 @@ export default function CqPage() {
                         {currentEvaluated ? (
                           <details className="cq-run-preflight">
                             <summary>评估有效（{formatLocalTime(evaluation?.ran_at)}）</summary>
-                            <span>无需重跑；题集或本体改动后这里会出现「重新验证」。</span>
+                            <span>无需重跑；题集或本体改动后这里会出现「评估本轮」。</span>
                           </details>
                         ) : (
                           <details className="cq-run-preflight">
@@ -1463,6 +1483,9 @@ export default function CqPage() {
             onGoCases={() => selectTab('cases')}
             onGoTraining={() => selectTab('training')}
             onGapCases={(gap) => { setGapFilter(gap); selectTab('cases', gap); }}
+            mismatch={mismatch}
+            mismatchText={mismatchText}
+            onRequestCases={() => void requestCases()}
           />
           {/* #398：MCP 是知识不是待办，收进概览底部的折叠区，不占首屏 */}
           {mcp && (
@@ -1501,7 +1524,18 @@ export default function CqPage() {
           {data && (
             <>
               {mismatch && (
-                <div className="error-banner" role="alert">{mismatchText}</div>
+                <div className="error-banner cq-health-banner" role="alert">
+                  <div className="cq-health-text">
+                    <b>题集健康：</b>
+                    <span>{mismatchText}</span>
+                  </div>
+                  <button type="button" className="btn secondary" onClick={() => void requestCases()}>
+                    按当前本体重新生成候选题
+                  </button>
+                  {!currentEvaluated && (
+                    <span className="cq-stale-badge">{evaluation?.state === 'none' ? '未评估' : '评估可能过期'}</span>
+                  )}
+                </div>
               )}
               {/* #349：过程态归训练页；题库页只留一条只报数的窄入口。 */}
               {(pendingActions.length > 0 || (pendingQuestions ?? 0) > 0) && (
@@ -1587,7 +1621,7 @@ export default function CqPage() {
                         <span>{visibleCases.length} 道</span>
                       </div>
                     </div>
-                    {delivery && summary && summary.total > 0 && (
+                    {delivery && summary && summary.total > 0 && !mismatch && (
                       <details
                         className={`cq-delivery cq-delivery-badge${delivery.ready ? ' ok' : ' warn'}`}
                         role="status"
@@ -1881,6 +1915,7 @@ export default function CqPage() {
                         index={cases.indexOf(current)}
                         locate={locate}
                         error={locateError}
+                        onRetryLocate={() => setLocateAttempt((n) => n + 1)}
                         showTech={showTech}
                         dispositionBusy={dispositionBusy}
                         dispositionResult={dispositionResult}
@@ -1943,7 +1978,7 @@ export default function CqPage() {
                 <div className="cq-gap-stats-head">
                   <b>交付条件</b>
                   <span className="guide-muted">
-                    回归通过（即质量区的「可答」）是同一判据；未启用是运营态门槛，不是质量 blocker。0 值不占位，点一项筛出对应题目。
+                    回归通过（即质量区的「可答」）是同一判据；未启用是运营态门槛，不是质量阻塞项。0 值不占位，点一项筛出对应题目。
                   </span>
                 </div>
                 <div className="cq-gap-stats-actions">
@@ -2480,7 +2515,7 @@ const SWIMLANE_ROWS: Array<{ lane: string; cells: string[][] }> = [
       ['[编辑] → [保存]', '改完自动退回待审核'],
       ['[审核通过并启用]', '另 [交回改写] [拒绝出队] [暂缓]'],
       ['[测这一题]', '单题验证，不改题目状态'],
-      ['[发起评估]', '先看清预检提示'],
+      ['[评估本轮]', '先看清预检提示'],
     ],
   },
   {
@@ -2751,7 +2786,7 @@ function CqEditor({
 }
 
 function CqDetail({
-  item, index, locate, error, showTech,
+  item, index, locate, error, onRetryLocate, showTech,
   dispositionBusy, dispositionResult, onDispose,
   caseRunBusy, caseRunResult, onRunCase, onExplain,
 }: {
@@ -2759,6 +2794,7 @@ function CqDetail({
   index: number;
   locate: CqLocateResult | null;
   error: string | null;
+  onRetryLocate?: () => void;
   showTech: boolean;
   dispositionBusy: boolean;
   dispositionResult: CqDispositionResult | null;
@@ -2831,7 +2867,14 @@ function CqDetail({
       <section id="cq-step-evidence" className="cq-section cq-locate-section">
         <h4>定位证据</h4>
         {error ? (
-          <div className="element-readonly-note">{error}</div>
+          <div className="element-readonly-note cq-locate-error" role="alert">
+            <p>{error}</p>
+            {onRetryLocate && (
+              <button type="button" className="btn secondary" onClick={onRetryLocate}>
+                重试定位
+              </button>
+            )}
+          </div>
         ) : !locate ? (
           <div className="guide-muted">正在定位…</div>
         ) : (
@@ -3015,7 +3058,7 @@ function CqDetail({
         <div className="cq-verification-step cq-case-run">
           <h4 className="cq-verification-sub">单题验证</h4>
           <p className="guide-muted">
-            只验证这一题，方便改完断言立刻确认；正式评估仍用页头「发起评估」。
+            只验证这一题，方便改完断言立刻确认；正式评估仍用页头「评估本轮」。
           </p>
           <div className="cq-case-run-actions">
             <button

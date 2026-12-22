@@ -457,6 +457,9 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(bar).not.toBeNull();
     expect(bar.textContent).toContain('R02-MVP-20261205');
     expect(bar.textContent).toContain('进行中');
+    // #759：轮次指示器并入页头同行，tabs 与主操作同一行
+    expect(container!.querySelector('.cq-toolbar .cq-round-bar')).toBe(bar);
+    expect(container!.querySelector('.cq-tabs-row .cq-toolbar-actions')).not.toBeNull();
 
     const select = bar.querySelector<HTMLSelectElement>('select')!;
     const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
@@ -595,6 +598,10 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
+    const delivery = container!.querySelector<HTMLDetailsElement>('.cq-delivery')!;
+    expect(container!.querySelector('.cq-list-head .cq-delivery')).toBe(delivery);
+    expect(delivery.open).toBe(false);
+    expect(delivery.querySelector('.cq-delivery-verdict')?.textContent).toContain('差 18 题可交付');
     const text = container!.textContent ?? '';
     expect(text).toContain('未达交付线');
     expect(text).toContain('差 18 题可交付');
@@ -622,11 +629,18 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const funnel = container!.querySelector('.cq-funnel')!;
+    const quality = container!.querySelector<HTMLDetailsElement>('.cq-quality-detail')!;
+    expect(quality.open).toBe(false);
+    await act(async () => { quality.querySelector('summary')!.click(); });
+    expect(quality.open).toBe(true);
+    const funnel = quality.querySelector('.cq-funnel')!;
     expect(funnel.textContent).toContain('2 总题数');
     expect(funnel.textContent).toContain('1 对上本体');
     expect(funnel.textContent).toContain('1 可交付题');
     expect(funnel.textContent).toContain('没对上 1');
+    expect(
+      container!.querySelector('.cq-body')!.compareDocumentPosition(quality) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('部分错配与来源未记录都给出可见提示（#266）', async () => {
@@ -728,7 +742,11 @@ describe('CQ 集页（#151 / #203）', () => {
     const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
     await act(async () => { tech.click(); });
     await flush();
-    expect(container!.querySelector('.cq-mention-coverage')).not.toBeNull();
+    const mention = container!.querySelector('.cq-mention-coverage')!;
+    expect(mention).not.toBeNull();
+    expect(
+      container!.querySelector('.cq-body')!.compareDocumentPosition(mention) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const details = [...container!.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '展开看定位技术细节')!;
     await act(async () => { details.click(); });
@@ -904,7 +922,7 @@ describe('CQ 集页（#151 / #203）', () => {
       .some((btn) => btn.textContent === '评估本轮')).toBe(true);
   });
 
-  it('四槽位：判定在上、漏斗在中、列表在主体、元信息折叠（#294）', async () => {
+  it('四槽位：核心列表与详情在上，判定/明细折叠与后置（#294 / #759）', async () => {
     stubFetch();
     act(() => root!.render(<CqPage />));
     await flush();
@@ -912,16 +930,66 @@ describe('CQ 集页（#151 / #203）', () => {
     const delivery = container!.querySelector('.cq-delivery')!;
     const funnel = container!.querySelector('.cq-funnel')!;
     const list = container!.querySelector('.cq-list')!;
+    const body = container!.querySelector('.cq-body')!;
+    expect(container!.querySelector('.cq-list-head')!.contains(delivery)).toBe(true);
     expect(delivery.compareDocumentPosition(funnel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(funnel.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.compareDocumentPosition(funnel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const details = container!.querySelector<HTMLDetailsElement>('.cq-quality-detail')!;
     expect(details).not.toBeNull();
     expect(details.open).toBe(false);
+    expect(container!.querySelectorAll('.cq-quality-detail')).toHaveLength(1);
+    expect(details.querySelector('.cq-funnel')).not.toBeNull();
+    expect(details.querySelector('.cq-gap-stats')).not.toBeNull();
     // 题集身份信息不再藏进「质量明细」折叠
     expect(container!.querySelector('.cq-meta')).not.toBeNull();
     expect(details.querySelector('.cq-meta')).toBeNull();
     expect(details.textContent).toContain('协同指标');
+    expect(body.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('题目页页头单行、状态压缩与质量/盲区/变更后置（#759）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const toolbar = container!.querySelector('.cq-toolbar.cq-toolbar-ia')!;
+    expect(toolbar.querySelector('.cq-head')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row .cq-tabs')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row .cq-toolbar-actions')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-round-bar')).not.toBeNull();
+    expect(container!.querySelector('.cq-head .page-header-sub')).toBeNull();
+    expect(container!.querySelector('.cq-head .cq-abbr')).toBeNull();
+    expect(container!.querySelector('.cq-head')?.textContent).toContain('CQ 集');
+    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('题目');
+
+    const delivery = container!.querySelector<HTMLDetailsElement>('.cq-list-head .cq-delivery')!;
+    expect(delivery.open).toBe(false);
+    expect(delivery.querySelector('summary')?.textContent).toContain('未达交付线');
+    expect(delivery.textContent).toContain('差 18 题可交付');
+    expect(delivery.textContent).toContain('请求智能体生成候选题');
+    await act(async () => { delivery.querySelector('summary')!.click(); });
+    expect(delivery.open).toBe(true);
+
+    const bodyBefore = container!.querySelector('.cq-body')!;
+    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
+    await act(async () => { tech.click(); });
+    await flush();
+    const auditButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent === '变更记录')!;
+    await act(async () => { auditButton.click(); });
+    await flush();
+
+    expect(container!.querySelector('.cq-body')).toBe(bodyBefore);
+    const quality = container!.querySelector('.cq-quality-detail')!;
+    const mention = container!.querySelector('.cq-mention-coverage')!;
+    const audit = container!.querySelector('.cq-audit')!;
+    expect(quality).not.toBeNull();
+    expect(mention).not.toBeNull();
+    expect(audit).not.toBeNull();
+    for (const node of [quality, mention, audit]) {
+      expect(bodyBefore.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it('详情头「下一题」按列表顺序切题（审核者逐题走）', async () => {
@@ -1391,8 +1459,13 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
 
     const panel = container!.querySelector('.cq-audit')!;
+    expect(panel).not.toBeNull();
     expect(panel.textContent).toContain('谁在什么时候增删改了哪道题');
     expect(panel.textContent).toContain('只读');
+    // #759：变更记录后置在题目主体之后，展开不挤动列表
+    expect(
+      container!.querySelector('.cq-body')!.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     // #303：标题与条数合成一行，不再单独占一行
     expect(panel.querySelector('.cq-audit-head h3')?.textContent)
       .toContain('变更记录 · 最近 1 条（新到旧）');
@@ -1460,7 +1533,9 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const sourceStats = container!.querySelector('.cq-source-stats')!;
+    const sourceStats = container!.querySelector('.cq-list-head .cq-source-stats')!;
+    expect(sourceStats).not.toBeNull();
+    expect(sourceStats.getAttribute('title')).toContain('覆盖率与回归通过率按来源拆分');
     expect(sourceStats.textContent).toContain('合同法务清单');
     expect(sourceStats.textContent).toContain('通过 1/1');
     expect(sourceStats.textContent).toContain('评审会补充');
@@ -1471,6 +1546,8 @@ describe('CQ 集页（#151 / #203）', () => {
     const rows = [...container!.querySelectorAll<HTMLElement>('.cq-list .cq-row')];
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain('哪些智能体可以执行');
+    expect([...sourceStats.querySelectorAll<HTMLButtonElement>('button')]
+      .some((button) => button.textContent === '只评估该来源')).toBe(true);
 
     act(() => rows[0].click());
     await flush();
@@ -2254,8 +2331,15 @@ describe('CQ 三视图（#389）', () => {
     expect(decodeURIComponent(window.location.hash)).not.toContain('gap=未达线');
     expect(container!.textContent).not.toContain('本轮未达线');
     expect(container!.querySelectorAll('.cq-row')).toHaveLength(2);
-    const qualitySummary = container!.querySelector('.cq-quality-detail.cq-fold summary')!;
+    const qualityDetails = container!.querySelector<HTMLDetailsElement>('.cq-quality-detail.cq-fold')!;
+    expect(qualityDetails.open).toBe(false);
+    const qualitySummary = qualityDetails.querySelector('summary')!;
+    expect(qualitySummary.textContent).toContain('质量与交付明细');
     expect(qualitySummary.textContent).toContain('本轮未评估 · 上次可交付 2/20');
+    await act(async () => { qualitySummary.click(); });
+    expect(qualityDetails.open).toBe(true);
+    expect(qualityDetails.querySelector('.cq-funnel')).not.toBeNull();
+    expect(qualityDetails.querySelector('.cq-maturity')).not.toBeNull();
   });
 
   it('#656 G1 fresh 时保留「处理 N 道未达线题」并带未达线过滤', async () => {
@@ -2272,10 +2356,10 @@ describe('CQ 三视图（#389）', () => {
     await act(async () => { secondary.click(); });
     await flush();
     expect(decodeURIComponent(window.location.hash)).toContain('gap=未达线');
-    expect(container!.querySelector('.cq-quality-detail.cq-fold summary')?.textContent)
-      .toContain('可交付 2/20');
-    expect(container!.querySelector('.cq-quality-detail.cq-fold summary')?.textContent)
-      .not.toContain('上次可交付');
+    const qualitySummary = container!.querySelector('.cq-quality-detail.cq-fold summary')!;
+    expect(qualitySummary.textContent).toContain('质量与交付明细');
+    expect(qualitySummary.textContent).toContain('可交付 2/20');
+    expect(qualitySummary.textContent).not.toContain('上次可交付');
   });
 
   it('#650 P0-1 上次批次只从 last_regression 取；fresh 才有本轮百分比', async () => {

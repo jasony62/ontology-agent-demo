@@ -986,11 +986,11 @@ export default function CqPage() {
       <div className="cq-toolbar cq-toolbar-ia">
         <PageHeader
           className="cq-head"
-          title="CQ"
-          subtitle="把业务问题写成可被本体验证的题集"
+          title="CQ 集"
+          subtitle={tab === 'cases' ? undefined : '把业务问题写成可被本体验证的题集'}
           badge={(
             <>
-              <span className="cq-abbr">能力问题 · Competency Question</span>
+              {tab !== 'cases' && <span className="cq-abbr">能力问题 · Competency Question</span>}
               <span className="cq-breadcrumb" aria-label="当前位置">
                 › {tab === 'training' ? '训练' : tab === 'overview' ? '概览' : '题目'}
               </span>
@@ -1189,9 +1189,8 @@ export default function CqPage() {
               { key: 'cq-training', label: '训练' },
             ]}
           />
-        </div>
-        {tab === 'cases' && (
-          <div className="cq-toolbar-actions">
+          {tab === 'cases' && (
+            <div className="cq-toolbar-actions">
             <div className="cq-tool-group writes cq-primary-actions">
               <span className="cq-tool-group-label">主操作</span>
               <button
@@ -1222,10 +1221,9 @@ export default function CqPage() {
               </details>
             </div>
           </div>
-        )}
-      </div>
-
-      {data && (
+          )}
+        </div>
+        {data && (
         <section className="cq-round-bar" aria-label="轮次">
           <div className="cq-round-current">
             <b>轮次</b>
@@ -1402,7 +1400,8 @@ export default function CqPage() {
             </div>
           )}
         </section>
-      )}
+        )}
+      </div>
 
       {showGlossary && tab === 'overview' && <CqGlossary onClose={() => setShowGlossary(false)} />}
       {showPrompts && <CqPromptsPanel onClose={() => setShowPrompts(false)} />}
@@ -1501,6 +1500,9 @@ export default function CqPage() {
           )}
           {data && (
             <>
+              {mismatch && (
+                <div className="error-banner" role="alert">{mismatchText}</div>
+              )}
               {/* #349：过程态归训练页；题库页只留一条只报数的窄入口。 */}
               {(pendingActions.length > 0 || (pendingQuestions ?? 0) > 0) && (
                 <button
@@ -1516,171 +1518,7 @@ export default function CqPage() {
                   <span className="cq-training-entry-go">去处理 →</span>
                 </button>
               )}
-              {mismatch && (
-                <div className="error-banner" role="alert">{mismatchText}</div>
-              )}
-              {delivery && summary && summary.total > 0 && (
-                <div
-                  className={`cq-delivery${delivery.ready ? ' ok' : ' warn'}`}
-                  role="status"
-                  aria-label="可交付判定"
-                >
-                  <b>{delivery.ready ? '✅' : '⚠️'}</b>
-                  <span>
-                    {delivery.verdict
-                      || (delivery.ready
-                        ? `达到交付线：${delivery.graduated_questions} 题已全部可交付`
-                        : `未达交付线：还差 ${delivery.missing_questions} 题达到交付线`)}
-                    {provenance && !provenance.known ? '（来源未记录，仅供参考）' : ''}
-
-                  </span>
-                  {/* 一条状态条只给一个动作：评估入口统一收在页头「发起评估」，这里只谈补题 */}
-                  {!delivery.ready && !delivery.verdict?.startsWith('尚未评估') && (
-                    <button type="button" className="btn secondary" onClick={() => void requestCases()}>
-                      请求智能体生成候选题
-                    </button>
-                  )}
-                  <span
-                    className="cq-delivery-note"
-                    title={`${evaluation?.reason || '还没有跑过评估'}；去页头「评估本轮」重新验证；导出评审包见工具栏「导出 ▾」`}
-                  >
-                    {!currentEvaluated && (
-                      <span className="cq-stale-badge">
-                        {evaluation?.state === 'none' ? '未评估' : '评估可能过期'}
-                      </span>
-                    )}
-                  </span>
-                </div>
-              )}
-              {/* #389 2c：题目视图只留极简题集名（写操作前确认身份）；完整身份在概览出现一次。
-                  名称为空时不渲染这一行，避免「当前题集：未命名题集」这种无用信息。 */}
-              {data?.suite && (
-                <p className="cq-meta guide-muted">
-                  当前题集：<code className="cq-id" title={data.suite}>{suiteDisplay}</code>
-                </p>
-              )}
-              <details className="cq-quality-detail">
-                <summary>质量明细</summary>
-                {!lifecycleSummary && loading && (
-                <section className="cq-maturity cq-maturity-skeleton" aria-hidden="true">
-                  <div className="cq-skeleton-line" />
-                  <div className="cq-skeleton-line short" />
-                </section>
-              )}
-
-              {lifecycleSummary && (
-                <section className="cq-maturity" aria-label="成熟度">
-                  <div className="cq-maturity-main">
-                    <span>
-                      成熟度 CQM
-                      <HelpTip text="CQ 成熟度：已可交付题数 ÷ 目标题量；100% 即全部可交付。" />
-                    </span>
-                    <b>{cqmAvailable ? `${Math.round((cqm ?? 0) * 100)}%` : '不可用'}</b>
-                    {provenance && !provenance.known && (
-                      <span className="cq-badge warn" title="旧题集没有播种来源记录；成熟度仅供参考">来源未知</span>
-                    )}
-                    <span className="guide-muted">
-                      已可交付 {graduatedQuestions} / 目标 {targetQuestions} 题 · 交付线 100%（全部可交付）
-                    </span>
-                  </div>
-                  {delivery && (
-                    <p className="cq-maturity-gap">
-                      {delivery.ready
-                        ? '已达交付线：全部题都已可交付。'
-                        : `当前还差 ${delivery.missing_questions} 题达到交付线`}
-                      {delivery.unanchored_questions > 0 && !delivery.ready
-                        ? `；把未对上本体的 ${delivery.unanchored_questions} 题补齐到可交付 → ${Math.round(delivery.cqm_if_unanchored_fixed * 100)}%`
-                        : ''}
-                    </p>
-                  )}
-                  <p className="guide-muted">
-                    目标题量按本体规模估算（当前 {data?.summary?.schema_terms ?? '—'} 个关键术语，最低 20 题），可调，不随删题变化；可交付 = 已锚定 + 已分型 + 有断言 + 回归通过 + 未归档。
-                    {!cqmAvailable && mismatch ? ' 当前题集与本体可能不匹配，CQM 暂不可用。' : ''}
-                    {provenance && !provenance.known ? ' 来源未记录（旧题集），成熟度仅供参考。' : ''}
-                  </p>
-                  <details className="cq-tech-entry">
-                    <summary className="btn link cq-tech-toggle">技术展开</summary>
-                    <div className="cq-tech-body">
-                      公式：目标题量 = max(20, 本体关键术语数 × 0.5)。0.5 是初版估算法（待校准）。
-                    </div>
-                  </details>
-                  <div className="cq-quality-grid">
-                    <span>
-                      已锚定 <HelpTip text="题干能对上本体术语、并查到至少一条证据的题数。" />
-                      {quality.anchored ?? 0}
-                    </span>
-                    <span>已分型 {quality.validated ?? 0}</span>
-                    <span>可交付题 {quality.answerable ?? 0}</span>
-                    <span>留存 {quality.retained ?? 0}</span>
-                    <span>
-                      可交付 <HelpTip text="已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；全部题可交付才算可交付。" />
-                      {quality.graduated ?? 0}
-                    </span>
-                  </div>
-                </section>
-              )}
-
-              {metrics && (
-                <details className="cq-metrics-panel">
-                  <summary>协同指标（产品观测 · {roundScopeLabel}）</summary>
-                  <div className="cq-metrics-grid">
-                    <span>决策面填充率：{percentOrNA(metrics.decision_fill_rate)}</span>
-                    <span>智能体建议采纳率：{percentOrNA(metrics.adoption_rate)}</span>
-                    <span>单题往返轮次中位数：{metrics.round_trips_median ?? '—'}</span>
-                    <span>决策时延中位数：{delayOrNA(metrics.decision_latency_median_seconds)}</span>
-                  </div>
-                  <div className="cq-metrics-grid">
-                    {Object.entries(GUARDRAIL_LABELS).map(([key, label]) => {
-                      const item = metrics.guardrails[key];
-                      return (
-                        <span key={key}>
-                          {label}：{item?.available
-                            ? percentOrNA(item.rate)
-                            : `不可用${item?.reason ? `（${item.reason}）` : ''}`}
-                        </span>
-                      );
-                    })}
-                  </div>
-                  <p className="guide-muted">
-                    护栏与 CI 门禁同源（metrics.jsonl / 变更记录 / 题集）；无样本时明确标注不可用，不伪造数值。
-                  </p>
-                </details>
-              )}
-              </details>
             </>
-          )}
-
-          {showAudit && (
-            <section className="panel cq-audit" aria-label="CQ 变更审计">
-              <div className="cq-audit-head">
-                <div>
-                  <h3>变更记录 · 最近 {audit.length} 条（新到旧）</h3>
-                  <p className="guide-muted">谁在什么时候增删改了哪道题；只读，不会改动题集。</p>
-                </div>
-              </div>
-              {auditLoading ? (
-                <div className="guide-muted">正在读取审计…</div>
-              ) : audit.length === 0 ? (
-                <div className="guide-empty-inline">还没有变更记录；新增 / 编辑 / 删除 / 导入后这里会出现时间线。</div>
-              ) : (
-                <ul className="cq-audit-list">
-                  {audit.map((entry, index) => {
-                    const summary = (entry.after?.cq || entry.before?.cq || '') as string;
-                    return (
-                      <li key={`${entry.ts}-${index}`}>
-                        <span className={`cq-audit-actor ${entry.actor_type}`}>
-                          {actorIcon(entry.actor_type)}
-                        </span>
-                        <span className="cq-audit-action">{auditActionLabel(entry.action)}</span>
-                        <code>{entry.case_id || '—'}</code>
-                        <span className="cq-audit-summary">{summary}</span>
-                        <span className="cq-audit-meta">{actorChannelText(entry.actor_type, entry.actor)} · {formatLocalTime(entry.ts)}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
           )}
 
           {loading && !data ? (
@@ -1717,213 +1555,128 @@ export default function CqPage() {
             )
           ) : (
             <>
-              <details className="cq-quality-detail cq-fold">
-                <summary>
-                  {/* #656 G1：本轮未评估时历史质量数字标明来源，避免被读成本轮结论。 */}
-                  {currentEvaluated ? '可交付' : '本轮未评估 · 上次可交付'} {graduatedQuestions}/{targetQuestions} · 可交付题 {summary.answerable} · 现有 {summary.total} 题
-                </summary>
-              <section className="cq-funnel" aria-label="质量漏斗">
-                <div className="cq-funnel-steps">
-                  <span><b>{summary.total}</b> 总题数</span>
-                  <i>→</i>
-                  <span><b>{summary.located}</b> 对上本体</span>
-                  <i>→</i>
-                  <span><b>{summary.answerable}</b> 可交付题</span>
-                  <i>→</i>
-                  <span><b>{graduatedQuestions}</b> 可交付 <em>/ 目标 {targetQuestions}</em></span>
-                  {summary.gap > 0 && <span className="cq-funnel-gap">没对上 {summary.gap}</span>}
-                </div>
-                <div className="cq-funnel-meta">
-                  <span>覆盖（有证据）{locatedPct}%</span>
-                  <span>覆盖（可交付题）{answerablePct}%</span>
-                  {lastRun && (
-                    <span>
-                      上次批次：{lastRun.pass}/{lastRun.total} 回归通过{lastRunDate ? ` · ${lastRunDate}` : ''} · {formatLocalTime(lastRun.ran_at)}
-                      {lastRun.round_id ? ` · 轮次 ${lastRun.round_id}` : ''}
-                      {trend === null
-                        ? ''
-                        : trend === 0
-                          ? ' · 与上次持平'
-                          : ` · 较上次${trend > 0 ? '上升' : '下降'} ${Math.abs(trend)} 个百分点`}
-                    </span>
-                  )}
-                </div>
-              </section>
-
-              {/* #250 R6 / #311：与训练页题卡「还差」一一对应的交付条件统计，可点击筛题。 */}
-              <section className="cq-gap-stats" aria-label="交付条件">
-                <div className="cq-gap-stats-head">
-                  <b>交付条件</b>
-                  <span className="guide-muted">
-                    回归通过（即质量区的「可答」）是同一判据；未启用是运营态门槛，不是质量 blocker。0 值不占位，点一项筛出对应题目。
-                  </span>
-                </div>
-                <div className="cq-gap-stats-actions">
-                  {MISSING_ORDER.filter((label) => (missingCounts[label] ?? 0) > 0 || gapFilter === label).map((label) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className={`cq-gap-stat${gapFilter === label ? ' active' : ''}`}
-                      aria-pressed={gapFilter === label}
-                      onClick={() => setGapFilter(gapFilter === label ? null : label)}
-                    >
-                      {missingLabel(label)} <b>{missingCounts[label] ?? 0}</b>
-                    </button>
-                  ))}
-                  {gapFilter && (
-                    <button type="button" className="btn link" onClick={() => setGapFilter(null)}>
-                      显示全部
-                    </button>
-                  )}
-                </div>
-              </section>
-              </details>
-
-              {/* #437：来源登记 + 按来源统计；点一项只看该来源，并可只评估该来源。 */}
-              {(((data?.sources?.length ?? 0) > 1 || (data?.unknown_source_ids?.length ?? 0) > 0)) && (
-                <section className="cq-gap-stats cq-source-stats" aria-label="按来源统计">
-                  <div className="cq-gap-stats-head">
-                    <b>来源</b>
-                    <span className="guide-muted">
-                      覆盖率与回归通过率按来源拆分；点一项只看该来源的题。通过率取最近一次评估，未评估时用已缓存结论。
-                    </span>
-                  </div>
-                  <div className="cq-gap-stats-actions">
-                    {(data?.sources ?? []).map((source) => {
-                      const latest = runs[0]?.by_source?.[source.id];
-                      const passed = latest ? latest.pass : source.answerable;
-                      const total = latest ? latest.total : source.total;
-                      return (
-                        <button
-                          key={source.id}
-                          type="button"
-                          className={`cq-gap-stat cq-source-stat${sourceFilter === source.id ? ' active' : ''}`}
-                          aria-pressed={sourceFilter === source.id}
-                          title={source.note || source.ref || source.name || source.id}
-                          onClick={() => setSourceFilter(sourceFilter === source.id ? null : source.id)}
-                        >
-                          <b>{source.name || source.id}</b>
-                          <span>
-                            {source.total} 题 · 覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {sourceFilter && (
-                      <>
-                        <button type="button" className="btn link" onClick={() => setSourceFilter(null)}>
-                          显示全部
-                        </button>
-                        <button
-                          type="button"
-                          className="btn secondary"
-                          disabled={busy != null}
-                          onClick={() => void runRegression(sourceFilter)}
-                        >
-                          只评估该来源
-                        </button>
-                      </>
-                    )}
-                    {(data?.unknown_source_ids?.length ?? 0) > 0 && (
-                      <span className="cq-badge warn" title={(data?.unknown_source_ids ?? []).join('、')}>
-                        {data?.unknown_source_ids?.length} 个 source_id 未登记
-                      </span>
-                    )}
-                  </div>
-                </section>
-              )}
-
-              {showTech && (
-                <section className="panel cq-mention-coverage" aria-label="题干提及覆盖">
-                  <div className="cq-mention-head">
-                    <div>
-                      <h3>质量盲区（题干提及）</h3>
-                      <p className="guide-muted">
-                        只统计题干字面提到的类/属性，不代表解答依赖；个体与枚举值单列。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn secondary"
-                      onClick={() => void loadCoverage()}
-                      disabled={coverageLoading}
-                    >
-                      {coverageLoading ? '检查中…' : '检查覆盖'}
-                    </button>
-                  </div>
-                  {coverageError && <div className="element-readonly-note">{coverageError}</div>}
-                  {coverage && (
-                    <>
-                      <p className="guide-muted">
-                        共 {coverage.summary.elements} 个类/属性，题干提到 {coverage.summary.mentioned} 个
-                        （{Math.round(coverage.summary.mention_coverage * 100)}%），未提到 {coverage.summary.uncovered} 个。
-                        <span className="guide-badge muted">{roundScopeLabel}</span>
-                        {coverage.summary.locate_errors > 0
-                          ? ` ${coverage.summary.locate_errors} 道题定位失败，结果不完整。`
-                          : ''}
-                      </p>
-                      {roundFilter && roundFilter !== '__unassigned__' && coverage.summary.cases === 0 && (
-                        <div className="guide-empty-inline">
-                          本轮没有涉及当前题集内的题目；覆盖率按 0 题计算。
-                        </div>
-                      )}
-                      {coverage.uncovered.length === 0 ? (
-                        <div className="guide-empty-inline">所有类/属性都已被题干提到。</div>
-                      ) : (
-                        <div className="cq-mention-list">
-                          {coverage.uncovered.map((item) => (
-                            <span
-                              key={`${item.kind}-${item.name}`}
-                              className="cq-mention-chip"
-                              title={`${item.kind === 'class' ? '类' : '属性'}：${item.name}`}
-                            >
-                              {item.label || item.name}
-                              <i>{item.kind === 'class' ? '类' : '属性'}</i>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {coverage.unmatched_anchors.length > 0 && (
-                        <details className="cq-mention-extra">
-                          <summary>未匹配到类/属性的词（个体 / 枚举 / 分词，共 {coverage.summary.unmatched_anchors} 个）</summary>
-                          <span>{coverage.unmatched_anchors.map((item) => item.term).join('、')}</span>
-                        </details>
-                      )}
-                    </>
-                  )}
-                </section>
-              )}
-
               <div className="cq-body">
                 <section className="panel cq-list" aria-label="CQ 列表">
                   <div className="cq-list-head">
-                    <label className="cq-batch-all">
-                      <input
-                        type="checkbox"
-                        checked={allVisibleSelected}
-                        aria-label="全选当前列表"
-                        onChange={(event) => {
-                          const next = new Set(batchSelected);
-                          for (const { item, index } of visibleCases) {
-                            const key = caseKey(item, index);
-                            if (event.target.checked) next.add(key); else next.delete(key);
-                          }
-                          setBatchSelected(next);
-                        }}
-                      />
-                      <span>{gapFilter ? `题目 · 还差「${missingLabel(gapFilter)}」` : '题目'}</span>
-                    </label>
-                    <div className="cq-list-tools">
-                      <input
-                        type="search"
-                        className="cq-search"
-                        value={query}
-                        placeholder="搜短号 / 状态 / 关键词"
-                        aria-label="搜索题目"
-                        onChange={(event) => updateQuery(event.target.value)}
-                      />
-                      <span>{visibleCases.length} 道</span>
+                    <div className="cq-list-head-main">
+                      <label className="cq-batch-all">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          aria-label="全选当前列表"
+                          onChange={(event) => {
+                            const next = new Set(batchSelected);
+                            for (const { item, index } of visibleCases) {
+                              const key = caseKey(item, index);
+                              if (event.target.checked) next.add(key); else next.delete(key);
+                            }
+                            setBatchSelected(next);
+                          }}
+                        />
+                        <span>{gapFilter ? `题目 · 还差「${missingLabel(gapFilter)}」` : '题目'}</span>
+                      </label>
+                      <div className="cq-list-tools">
+                        <input
+                          type="search"
+                          className="cq-search"
+                          value={query}
+                          placeholder="搜短号 / 状态 / 关键词"
+                          aria-label="搜索题目"
+                          onChange={(event) => updateQuery(event.target.value)}
+                        />
+                        <span>{visibleCases.length} 道</span>
+                      </div>
                     </div>
+                    {delivery && summary && summary.total > 0 && (
+                      <details
+                        className={`cq-delivery cq-delivery-badge${delivery.ready ? ' ok' : ' warn'}`}
+                        role="status"
+                        aria-label="可交付判定"
+                      >
+                        <summary className="cq-delivery-summary">
+                          <b>{delivery.ready ? '✅' : '⚠️'}</b>
+                          <span>
+                            {delivery.ready
+                              ? '已达交付线'
+                              : `未达交付线 · 差 ${delivery.missing_questions} 题`}
+                          </span>
+                        </summary>
+                        <div className="cq-delivery-body">
+                          <p className="cq-delivery-verdict">
+                            {delivery.verdict
+                              || (delivery.ready
+                                ? `达到交付线：${delivery.graduated_questions} 题已全部可交付`
+                                : `未达交付线：还差 ${delivery.missing_questions} 题达到交付线`)}
+                            {provenance && !provenance.known ? '（来源未记录，仅供参考）' : ''}
+                          </p>
+                          {/* 一条状态条只给一个动作：评估入口统一收在页头「评估本轮」，这里只谈补题 */}
+                          {!delivery.ready && !delivery.verdict?.startsWith('尚未评估') && (
+                            <button type="button" className="btn secondary" onClick={() => void requestCases()}>
+                              请求智能体生成候选题
+                            </button>
+                          )}
+                          <span
+                            className="cq-delivery-note"
+                            title={`${evaluation?.reason || '还没有跑过评估'}；去页头「评估本轮」重新验证；导出评审包见工具栏「导出 ▾」`}
+                          >
+                            {!currentEvaluated && (
+                              <span className="cq-stale-badge">
+                                {evaluation?.state === 'none' ? '未评估' : '评估可能过期'}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </details>
+                    )}
+                    {(((data?.sources?.length ?? 0) > 1 || (data?.unknown_source_ids?.length ?? 0) > 0)) && (
+                      <div
+                        className="cq-source-stats"
+                        aria-label="按来源统计"
+                        title="覆盖率与回归通过率按来源拆分；点一项只看该来源的题。通过率取最近一次评估，未评估时用已缓存结论。"
+                      >
+                        <span className="cq-source-label">来源</span>
+                        {(data?.sources ?? []).map((source) => {
+                          const latest = runs[0]?.by_source?.[source.id];
+                          const passed = latest ? latest.pass : source.answerable;
+                          const total = latest ? latest.total : source.total;
+                          return (
+                            <button
+                              key={source.id}
+                              type="button"
+                              className={`cq-gap-stat cq-source-stat${sourceFilter === source.id ? ' active' : ''}`}
+                              aria-pressed={sourceFilter === source.id}
+                              title={source.note || source.ref || source.name || source.id}
+                              onClick={() => setSourceFilter(sourceFilter === source.id ? null : source.id)}
+                            >
+                              <b>{source.name || source.id}</b>
+                              <span>
+                                {source.total} 题 · 覆盖 {Math.round(source.coverage_light * 100)}% · 通过 {passed}/{total}
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {sourceFilter && (
+                          <>
+                            <button type="button" className="btn link" onClick={() => setSourceFilter(null)}>
+                              显示全部
+                            </button>
+                            <button
+                              type="button"
+                              className="btn secondary"
+                              disabled={busy != null}
+                              onClick={() => void runRegression(sourceFilter)}
+                            >
+                              只评估该来源
+                            </button>
+                          </>
+                        )}
+                        {(data?.unknown_source_ids?.length ?? 0) > 0 && (
+                          <span className="cq-badge warn" title={(data?.unknown_source_ids ?? []).join('、')}>
+                            {data?.unknown_source_ids?.length} 个 source_id 未登记
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   {(gapFilter || sourceFilter) && (
                     <div className="cq-filter-clear-row">
@@ -2141,6 +1894,258 @@ export default function CqPage() {
                   )}
                 </section>
               </div>
+
+              {data?.suite && (
+                <p className="cq-meta guide-muted">
+                  当前题集：<code className="cq-id" title={data.suite}>{suiteDisplay}</code>
+                </p>
+              )}
+
+              <details className="cq-quality-detail cq-fold">
+                <summary>
+                  质量与交付明细
+                  <span className="cq-quality-summary">
+                    {' · '}
+                    {/* #656 G1：本轮未评估时历史质量数字标明来源，避免被读成本轮结论。 */}
+                    {currentEvaluated ? '可交付' : '本轮未评估 · 上次可交付'} {graduatedQuestions}/{targetQuestions} · 可交付题 {summary.answerable} · 现有 {summary.total} 题
+                  </span>
+                </summary>
+              <section className="cq-funnel" aria-label="质量漏斗">
+                <div className="cq-funnel-steps">
+                  <span><b>{summary.total}</b> 总题数</span>
+                  <i>→</i>
+                  <span><b>{summary.located}</b> 对上本体</span>
+                  <i>→</i>
+                  <span><b>{summary.answerable}</b> 可交付题</span>
+                  <i>→</i>
+                  <span><b>{graduatedQuestions}</b> 可交付 <em>/ 目标 {targetQuestions}</em></span>
+                  {summary.gap > 0 && <span className="cq-funnel-gap">没对上 {summary.gap}</span>}
+                </div>
+                <div className="cq-funnel-meta">
+                  <span>覆盖（有证据）{locatedPct}%</span>
+                  <span>覆盖（可交付题）{answerablePct}%</span>
+                  {lastRun && (
+                    <span>
+                      上次批次：{lastRun.pass}/{lastRun.total} 回归通过{lastRunDate ? ` · ${lastRunDate}` : ''} · {formatLocalTime(lastRun.ran_at)}
+                      {lastRun.round_id ? ` · 轮次 ${lastRun.round_id}` : ''}
+                      {trend === null
+                        ? ''
+                        : trend === 0
+                          ? ' · 与上次持平'
+                          : ` · 较上次${trend > 0 ? '上升' : '下降'} ${Math.abs(trend)} 个百分点`}
+                    </span>
+                  )}
+                </div>
+              </section>
+
+              {/* #250 R6 / #311：与训练页题卡「还差」一一对应的交付条件统计，可点击筛题。 */}
+              <section className="cq-gap-stats" aria-label="交付条件">
+                <div className="cq-gap-stats-head">
+                  <b>交付条件</b>
+                  <span className="guide-muted">
+                    回归通过（即质量区的「可答」）是同一判据；未启用是运营态门槛，不是质量 blocker。0 值不占位，点一项筛出对应题目。
+                  </span>
+                </div>
+                <div className="cq-gap-stats-actions">
+                  {MISSING_ORDER.filter((label) => (missingCounts[label] ?? 0) > 0 || gapFilter === label).map((label) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className={`cq-gap-stat${gapFilter === label ? ' active' : ''}`}
+                      aria-pressed={gapFilter === label}
+                      onClick={() => setGapFilter(gapFilter === label ? null : label)}
+                    >
+                      {missingLabel(label)} <b>{missingCounts[label] ?? 0}</b>
+                    </button>
+                  ))}
+                  {gapFilter && (
+                    <button type="button" className="btn link" onClick={() => setGapFilter(null)}>
+                      显示全部
+                    </button>
+                  )}
+                </div>
+              </section>
+
+                {!lifecycleSummary && loading && (
+                <section className="cq-maturity cq-maturity-skeleton" aria-hidden="true">
+                  <div className="cq-skeleton-line" />
+                  <div className="cq-skeleton-line short" />
+                </section>
+              )}
+
+              {lifecycleSummary && (
+                <section className="cq-maturity" aria-label="成熟度">
+                  <div className="cq-maturity-main">
+                    <span>
+                      成熟度 CQM
+                      <HelpTip text="CQ 成熟度：已可交付题数 ÷ 目标题量；100% 即全部可交付。" />
+                    </span>
+                    <b>{cqmAvailable ? `${Math.round((cqm ?? 0) * 100)}%` : '不可用'}</b>
+                    {provenance && !provenance.known && (
+                      <span className="cq-badge warn" title="旧题集没有播种来源记录；成熟度仅供参考">来源未知</span>
+                    )}
+                    <span className="guide-muted">
+                      已可交付 {graduatedQuestions} / 目标 {targetQuestions} 题 · 交付线 100%（全部可交付）
+                    </span>
+                  </div>
+                  {delivery && (
+                    <p className="cq-maturity-gap">
+                      {delivery.ready
+                        ? '已达交付线：全部题都已可交付。'
+                        : `当前还差 ${delivery.missing_questions} 题达到交付线`}
+                      {delivery.unanchored_questions > 0 && !delivery.ready
+                        ? `；把未对上本体的 ${delivery.unanchored_questions} 题补齐到可交付 → ${Math.round(delivery.cqm_if_unanchored_fixed * 100)}%`
+                        : ''}
+                    </p>
+                  )}
+                  <p className="guide-muted">
+                    目标题量按本体规模估算（当前 {data?.summary?.schema_terms ?? '—'} 个关键术语，最低 20 题），可调，不随删题变化；可交付 = 已锚定 + 已分型 + 有断言 + 回归通过 + 未归档。
+                    {!cqmAvailable && mismatch ? ' 当前题集与本体可能不匹配，CQM 暂不可用。' : ''}
+                    {provenance && !provenance.known ? ' 来源未记录（旧题集），成熟度仅供参考。' : ''}
+                  </p>
+                  <details className="cq-tech-entry">
+                    <summary className="btn link cq-tech-toggle">技术展开</summary>
+                    <div className="cq-tech-body">
+                      公式：目标题量 = max(20, 本体关键术语数 × 0.5)。0.5 是初版估算法（待校准）。
+                    </div>
+                  </details>
+                  <div className="cq-quality-grid">
+                    <span>
+                      已锚定 <HelpTip text="题干能对上本体术语、并查到至少一条证据的题数。" />
+                      {quality.anchored ?? 0}
+                    </span>
+                    <span>已分型 {quality.validated ?? 0}</span>
+                    <span>可交付题 {quality.answerable ?? 0}</span>
+                    <span>留存 {quality.retained ?? 0}</span>
+                    <span>
+                      可交付 <HelpTip text="已锚定 + 已分型 + 有断言 + 回归通过 + 未归档；全部题可交付才算可交付。" />
+                      {quality.graduated ?? 0}
+                    </span>
+                  </div>
+                </section>
+              )}
+
+              {metrics && (
+                <details className="cq-metrics-panel">
+                  <summary>协同指标（产品观测 · {roundScopeLabel}）</summary>
+                  <div className="cq-metrics-grid">
+                    <span>决策面填充率：{percentOrNA(metrics.decision_fill_rate)}</span>
+                    <span>智能体建议采纳率：{percentOrNA(metrics.adoption_rate)}</span>
+                    <span>单题往返轮次中位数：{metrics.round_trips_median ?? '—'}</span>
+                    <span>决策时延中位数：{delayOrNA(metrics.decision_latency_median_seconds)}</span>
+                  </div>
+                  <div className="cq-metrics-grid">
+                    {Object.entries(GUARDRAIL_LABELS).map(([key, label]) => {
+                      const item = metrics.guardrails[key];
+                      return (
+                        <span key={key}>
+                          {label}：{item?.available
+                            ? percentOrNA(item.rate)
+                            : `不可用${item?.reason ? `（${item.reason}）` : ''}`}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <p className="guide-muted">
+                    护栏与 CI 门禁同源（metrics.jsonl / 变更记录 / 题集）；无样本时明确标注不可用，不伪造数值。
+                  </p>
+                </details>
+              )}
+              </details>
+
+              {showTech && (
+                <section className="panel cq-mention-coverage" aria-label="题干提及覆盖">
+                  <div className="cq-mention-head">
+                    <div>
+                      <h3>质量盲区（题干提及）</h3>
+                      <p className="guide-muted">
+                        只统计题干字面提到的类/属性，不代表解答依赖；个体与枚举值单列。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      onClick={() => void loadCoverage()}
+                      disabled={coverageLoading}
+                    >
+                      {coverageLoading ? '检查中…' : '检查覆盖'}
+                    </button>
+                  </div>
+                  {coverageError && <div className="element-readonly-note">{coverageError}</div>}
+                  {coverage && (
+                    <>
+                      <p className="guide-muted">
+                        共 {coverage.summary.elements} 个类/属性，题干提到 {coverage.summary.mentioned} 个
+                        （{Math.round(coverage.summary.mention_coverage * 100)}%），未提到 {coverage.summary.uncovered} 个。
+                        <span className="guide-badge muted">{roundScopeLabel}</span>
+                        {coverage.summary.locate_errors > 0
+                          ? ` ${coverage.summary.locate_errors} 道题定位失败，结果不完整。`
+                          : ''}
+                      </p>
+                      {roundFilter && roundFilter !== '__unassigned__' && coverage.summary.cases === 0 && (
+                        <div className="guide-empty-inline">
+                          本轮没有涉及当前题集内的题目；覆盖率按 0 题计算。
+                        </div>
+                      )}
+                      {coverage.uncovered.length === 0 ? (
+                        <div className="guide-empty-inline">所有类/属性都已被题干提到。</div>
+                      ) : (
+                        <div className="cq-mention-list">
+                          {coverage.uncovered.map((item) => (
+                            <span
+                              key={`${item.kind}-${item.name}`}
+                              className="cq-mention-chip"
+                              title={`${item.kind === 'class' ? '类' : '属性'}：${item.name}`}
+                            >
+                              {item.label || item.name}
+                              <i>{item.kind === 'class' ? '类' : '属性'}</i>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {coverage.unmatched_anchors.length > 0 && (
+                        <details className="cq-mention-extra">
+                          <summary>未匹配到类/属性的词（个体 / 枚举 / 分词，共 {coverage.summary.unmatched_anchors} 个）</summary>
+                          <span>{coverage.unmatched_anchors.map((item) => item.term).join('、')}</span>
+                        </details>
+                      )}
+                    </>
+                  )}
+                </section>
+              )}
+
+          {showAudit && (
+            <section className="panel cq-audit" aria-label="CQ 变更审计">
+              <div className="cq-audit-head">
+                <div>
+                  <h3>变更记录 · 最近 {audit.length} 条（新到旧）</h3>
+                  <p className="guide-muted">谁在什么时候增删改了哪道题；只读，不会改动题集。</p>
+                </div>
+              </div>
+              {auditLoading ? (
+                <div className="guide-muted">正在读取审计…</div>
+              ) : audit.length === 0 ? (
+                <div className="guide-empty-inline">还没有变更记录；新增 / 编辑 / 删除 / 导入后这里会出现时间线。</div>
+              ) : (
+                <ul className="cq-audit-list">
+                  {audit.map((entry, index) => {
+                    const summary = (entry.after?.cq || entry.before?.cq || '') as string;
+                    return (
+                      <li key={`${entry.ts}-${index}`}>
+                        <span className={`cq-audit-actor ${entry.actor_type}`}>
+                          {actorIcon(entry.actor_type)}
+                        </span>
+                        <span className="cq-audit-action">{auditActionLabel(entry.action)}</span>
+                        <code>{entry.case_id || '—'}</code>
+                        <span className="cq-audit-summary">{summary}</span>
+                        <span className="cq-audit-meta">{actorChannelText(entry.actor_type, entry.actor)} · {formatLocalTime(entry.ts)}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
             </>
           )}
         </>

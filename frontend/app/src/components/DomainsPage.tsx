@@ -4639,8 +4639,7 @@ function ImportedTab({
     <div className="domains-tab domains-imported">
       <div className="domains-tab-toolbar">
         <div>
-          <b>导入本体（只读副本，独立分组）</b>
-          <p className="domain-muted">导入的 OWL 不混入「已安装领域包」；默认按最近导入排序，同名同内容只显示最新一条；可展开全部、搜索与筛选来源。</p>
+          <b>导入本体</b>
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
@@ -5009,8 +5008,8 @@ function DevelopmentSpecModal({ onClose }: { onClose: () => void }) {
 
 // ============================================================ 安装记录 / 审计
 
-// #756：持续增长的审计表默认服务端分页，每页 50 条，翻页只发一次请求。
-const AUDIT_PAGE_SIZE = 50;
+// #756 / #758：持续增长的审计表默认服务端分页，每页 20 条，翻页只发一次请求。
+const AUDIT_PAGE_SIZE = 20;
 
 function AuditTab({ refreshKey }: { refreshKey: number }) {
   const [entries, setEntries] = useState<DomainAuditEntry[]>([]);
@@ -5067,7 +5066,6 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
       <div className="domains-tab-toolbar">
         <div>
           <b>安装记录 / 审计</b>
-          <p className="domain-muted">只读分页：服务端合并全局审计、领域审计与安装记录；身份来自 token，失败也记录。</p>
         </div>
         <div className="domains-actions">
           <form className="domains-filters domains-audit-filter" onSubmit={applyFilter}>

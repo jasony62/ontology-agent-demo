@@ -4746,7 +4746,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* ---- CQ：工具栏主操作 + 更多；1440 首屏列表 ≤300px ---- */
 .cq-toolbar.cq-toolbar-ia {
   flex-direction: row; align-items: center; justify-content: flex-start;
-  gap: 4px 10px; flex-wrap: wrap;
+  column-gap: 0; row-gap: 4px; flex-wrap: wrap;
 }
 .cq-toolbar-ia .cq-toolbar-main {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -4756,9 +4756,12 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-toolbar-ia .cq-head .page-header-main {
   flex-wrap: nowrap; align-items: center; gap: 10px;
 }
-/* #768：页签从动作行拆出，作为工具栏第一个子元素占据首行最左 */
-.cq-views-nav { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; }
-.cq-views-nav .cq-tabs { align-self: center; }
+/* #768：页签从动作行拆出，作为工具栏第一个子元素占据首行最左；
+ * 列间距归零后由 margin-right:16px 作为「页签组 → 右侧首按钮」唯一水平间距来源。 */
+.cq-views-nav { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; margin-right: 16px; }
+/* .cq-tabs 的 2px 内边距让药丸背景超出最后一个页签，抵消后「训练」右缘到右侧首按钮恒为 16px */
+.cq-views-nav .cq-tabs { align-self: center; margin-right: -2px; }
+.cq-toolbar-ia .page-header-actions { gap: 8px; margin-right: 8px; }
 .cq-toolbar-ia .cq-tabs-row {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 1 auto;
 }
@@ -4767,9 +4770,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
   margin: 0; font-size: var(--fs-title); line-height: 1.25;
 }
 .cq-toolbar-ia .cq-toolbar-actions {
-  flex: 0 1 auto; align-items: center; gap: 6px 8px;
+  flex: 0 1 auto; align-items: center; gap: 8px;
 }
-.cq-primary-actions { gap: 6px; }
+.cq-toolbar-ia .cq-primary-actions { gap: 8px; }
 .cq-primary-actions .cq-tool-group-label { display: none; }
 .cq-more-menu { position: relative; }
 .cq-more-menu > summary { list-style: none; cursor: pointer; user-select: none; }
@@ -4802,7 +4805,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* 1440 宽屏：工具栏单行、标签压缩，题目列表首行在 300px 内开始 */
 @media (min-width: 1200px) {
   .cq-page.cq-page { gap: 8px; }
-  .cq-toolbar-ia { gap: 4px 10px; }
   .cq-toolbar-ia .cq-round-bar { margin: 0; padding: 4px 8px; }
   .cq-intro.cq-overview-intro { margin: 2px 0; }
 }

@@ -1862,7 +1862,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .cq-toolbar-main { min-width: 0; flex: 0 0 auto; }
 .cq-toolbar h2 { font-size: var(--fs-page); color: var(--heading); margin-bottom: 3px; }
-.cq-abbr { margin-left: 8px; font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
 .cq-intro { margin: 2px 0 4px; font-size: 13px; color: var(--text); line-height: 1.65; }
 .cq-meta { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; }
 /* 题集 / 轮次这类标识符用等宽，避免 snake_case 混进正文语气 */
@@ -2605,7 +2604,6 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .mode-badge.mcp-action:hover:not(:disabled) { background: #ffe9cc; border-color: #d99a3c; }
 .mcp-warn-text { color: #8a5a00; }
 .cq-training-stat.review b { color: #8a5a00; }
-.cq-breadcrumb { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 8px; }
 .cq-list-tools { display: flex; align-items: center; gap: 10px; }
 /* 带筛进来时给一行可见的清筛出口，不藏在折叠里 */
 .cq-filter-clear-row {
@@ -4805,12 +4803,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 @media (min-width: 1200px) {
   .cq-page.cq-page { gap: 8px; }
   .cq-toolbar-ia { gap: 4px 10px; }
-  .cq-toolbar-ia .cq-toolbar-main h2 .cq-abbr { display: none; }
-  .cq-toolbar-ia .cq-head .cq-breadcrumb { font-size: var(--fs-sm); color: var(--muted); font-weight: 400; }
   .cq-toolbar-ia .cq-round-bar { margin: 0; padding: 4px 8px; }
   .cq-intro.cq-overview-intro { margin: 2px 0; }
 }
-.cq-breadcrumb { font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
 .cq-mcp-config .cq-mcp-hint a { color: var(--link); }
 
 /* ---- 响应式：五对象页头与表格 ---- */

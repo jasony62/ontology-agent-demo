@@ -1128,17 +1128,6 @@ export default function CqPage() {
         </div>
         <PageHeader
           className="cq-head"
-          title="CQ 集"
-          subtitle={tab === 'cases' ? undefined : '把业务问题写成可被本体验证的题集'}
-          badge={(
-            <>
-              {tab !== 'cases' && <span className="cq-abbr">能力问题 · Competency Question</span>}
-              <span className="cq-breadcrumb" aria-label="当前位置">
-                › {tab === 'training' ? '训练' : tab === 'overview' ? '概览' : '题目'}
-              </span>
-            </>
-          )}
-          domainName={displayDomain(domainName, domainInfo?.display_name)}
           actions={(tab === 'cases' && currentEvaluated) ? undefined : (
             <>
               {tab === 'overview' && !currentEvaluated && mismatch && (

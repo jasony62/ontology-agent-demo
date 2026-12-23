@@ -872,7 +872,14 @@ describe('CQ 集页（#151 / #203）', () => {
     await act(async () => { training.click(); });
     await flush();
     expect(window.location.hash).toBe('#/cq/training');
-    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('训练');
+    // #768：页头只保留动作容器，不再渲染重复页签语义的标题区
+    const headText = container!.querySelector('.cq-head')?.textContent ?? '';
+    expect(headText).not.toContain('CQ 集');
+    expect(headText).not.toContain('能力问题 · Competency Question');
+    expect(headText).not.toContain('把业务问题写成可被本体验证的题集');
+    expect(headText).not.toContain('› 训练');
+    expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+    expect(container!.querySelector('#cq-tab-cq-training')?.getAttribute('aria-selected')).toBe('true');
 
     act(() => root!.unmount());
     root = createRoot(container!);
@@ -1008,10 +1015,16 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(toolbar.querySelector('.cq-tabs-row .cq-tabs')).toBeNull();
     expect(toolbar.querySelector('.cq-tabs-row .cq-toolbar-actions')).not.toBeNull();
     expect(toolbar.querySelector('.cq-round-bar')).not.toBeNull();
-    expect(container!.querySelector('.cq-head .page-header-sub')).toBeNull();
-    expect(container!.querySelector('.cq-head .cq-abbr')).toBeNull();
-    expect(container!.querySelector('.cq-head')?.textContent).toContain('CQ 集');
-    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('题目');
+    const head = container!.querySelector('.cq-head')!;
+    expect(head).not.toBeNull();
+    const headText = head.textContent ?? '';
+    expect(headText).not.toContain('CQ 集');
+    expect(headText).not.toContain('能力问题 · Competency Question');
+    expect(headText).not.toContain('把业务问题写成可被本体验证的题集');
+    expect(headText).not.toContain('› 题目');
+    expect(container!.querySelector('.cq-head .page-header-title')).toBeNull();
+    expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+    expect(container!.querySelector('#cq-tab-cq-cases')?.getAttribute('aria-selected')).toBe('true');
 
     const delivery = container!.querySelector<HTMLDetailsElement>('.cq-list-head .cq-delivery')!;
     expect(delivery.open).toBe(false);
@@ -1552,7 +1565,7 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
     expect(document.querySelector('.cq-more-panel')).not.toBeNull();
     await act(async () => {
-      container!.querySelector('h2')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      container!.querySelector('.cq-round-bar')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     await flush();
     expect(document.querySelector('.cq-more-panel')).toBeNull();
@@ -1609,6 +1622,39 @@ describe('CQ 集页（#151 / #203）', () => {
     await flush();
     expect(exportMenu.open).toBe(true);
     expect(document.querySelector('.cq-more-panel')).toBeNull();
+  });
+
+  it('删除页签后的重复标题区，三视图动作不变（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const forbidden = [
+      'CQ 集',
+      '能力问题 · Competency Question',
+      '把业务问题写成可被本体验证的题集',
+    ];
+    const cases: Array<{ tab: string; crumb: string; action: string }> = [
+      { tab: 'cq-cases', crumb: '› 题目', action: '新增题目' },
+      { tab: 'cq-overview', crumb: '› 概览', action: '查看' },
+      { tab: 'cq-training', crumb: '› 训练', action: '评估本轮' },
+    ];
+    for (const { tab, crumb, action } of cases) {
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>(`#cq-tab-${tab}`)!.click();
+      });
+      await flush();
+      const head = container!.querySelector('.cq-head')!;
+      expect(head).not.toBeNull();
+      const headText = head.textContent ?? '';
+      for (const text of [...forbidden, crumb]) {
+        expect(headText).not.toContain(text);
+      }
+      expect(container!.querySelector('.page-header-title')).toBeNull();
+      expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+      expect(container!.querySelector(`#cq-tab-${tab}`)?.getAttribute('aria-selected')).toBe('true');
+      expect(container!.querySelector('.cq-toolbar.cq-toolbar-ia')?.textContent).toContain(action);
+    }
   });
 
   it('概览与训练页「更多」分别显示对应内容（#768）', async () => {

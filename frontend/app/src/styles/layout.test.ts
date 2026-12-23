@@ -334,6 +334,8 @@ describe('CQ 题目页空间布局与页头单行守卫（#759）', () => {
     expect(indexCss).toMatch(/\.cq-views-nav \{[^}]*display: flex;[^}]*align-items: center;/);
     expect(indexCss).toMatch(/\.cq-more-panel \{[^}]*position: fixed;[^}]*z-index: 65;/);
     expect(indexCss).toMatch(/\.cq-more-panel \{[\s\S]*?max-height: calc\(100dvh - 120px\);[^}]*overflow-y: auto;/);
+    expect(indexCss).not.toContain('.cq-breadcrumb');
+    expect(indexCss).not.toContain('.cq-abbr');
   });
 
   it('列表头内交付徽标、来源筛选 chip 与折叠明细样式', () => {

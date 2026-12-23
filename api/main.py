@@ -119,6 +119,7 @@ from domain_center import store as domain_store
 from domain_center import team as domain_team
 from domain_center.auth import AuthError, ensure_startup_auth
 from domain_center.router import router as domain_center_router
+from migration.router import router as migration_router
 from domain_center.store import StoreError
 from cq import artifact_repo, cq_runner, cq_store, prompts_store, requirements as requirements_store, training_log, training_service
 from cq import advice_rounds
@@ -555,7 +556,9 @@ _build_openapi = app.openapi
 _BINARY_DOMAIN_CENTER_PATHS = {
     "/api/authoring/templates/{template_name}",
     "/api/domains/{name}/export",
+    "/api/domains/{name}/export-bundle",
     "/api/ontology/workspaces/{workspace_id}/source",
+    "/api/ontology/workspaces/{workspace_id}/export-bundle",
 }
 
 
@@ -6964,6 +6967,8 @@ def ontology_status():
 
 # #679–#685 领域包中心路由（放在既有路由之后，避免 /api/domains/{name} 抢匹配）。
 app.include_router(domain_center_router)
+# #770 迁移包导出 / 导入路由（同样放在既有路由之后）。
+app.include_router(migration_router)
 
 # 新前端静态资源（frontend/app/dist/assets）——始终挂载，不依赖启动时目录是否存在：
 # API 先于前端构建启动时，LazyStaticFiles 跳过启动期目录检查；构建完成后请求即自动

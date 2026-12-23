@@ -302,6 +302,8 @@ describe('领域包筛选控件与审计分页样式守卫（#755 / #756）', ()
     expect(indexCss).toMatch(/\.domains-filters \.field \{[^}]*display: flex;[^}]*flex-direction: row;[^}]*align-items: center;[^}]*gap: 6px;/);
     expect(indexCss).toMatch(/\.domains-filters \.field \{[\s\S]*?white-space: nowrap;/);
     expect(indexCss).toMatch(/\.domains-imported-filters \{[^}]*align-items: center;/);
+    expect(indexCss).not.toMatch(/\.domains-imported-filters \{[^}]*margin-bottom/);
+    expect(indexCss).toContain('.domains-audit .domains-tab-toolbar { justify-content: flex-end; }');
     const narrow = mediaBlocks(indexCss, 880);
     expect(narrow).toContain('.domains-filters .field { flex: 0 0 auto; max-width: 100%; }');
     expect(narrow).toContain('.domains-filters .domains-search { flex: 1 1 100%; }');

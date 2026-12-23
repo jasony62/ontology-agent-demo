@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **已安装领域包与导入本体的整体导出及跨环境导入（#770）**：新增 `GET /api/domains/{name}/export-bundle`、`GET /api/ontology/workspaces/{workspace_id}/export-bundle`（均支持 `include_metrics` / `include_runs` 裁剪并写入 `manifest.options`）与 `POST /api/migration/import-bundle`（multipart `file`，`confirm_overwrite` 显式覆盖，`preflight=true` 只预检），全部仅 ADMIN；导出生成 `manifest.json` + `package/` + `workspace/`（导入本体仅 `manifest.json` + `workspace/`）的单 zip 迁移包，逐文件 sha256 与 `package_content_hash` / `materials_fingerprint` 校验一致，排除 `releases/`、`cq_ci/`、`__pycache__/` 等派生物；`domain-bundle` 导入严格按「校验包契约 → 先还原工作区 → 再安装激活包体」执行，首次 CQ 访问不会再从 `cq_tests.json` 播种覆盖并在报告中保留 `cq_set.json` / 业务资产，导入后成为当前生效领域；`imported-workspace-bundle` 按原 `workspace_id` 还原到导入本体列表、不触发同内容复用、不自动切换当前工作区；同名冲突 409 `BUNDLE_CONFLICT` 且 `confirm_overwrite=true` 覆盖前备份旧目录，篡改 / 路径穿越 / 符号链接 / 超限 / 契约失败 / `meta.json` 哈希不符分别返回结构化 `BUNDLE_*` 错误且运行态零变更；领域包页头新增「导入完整迁移包」（仅管理员）三步弹窗，已安装详情抽屉与导入本体行内「更多」新增「导出完整迁移包」与对照说明，导出弹窗列出资产清单、可裁剪指标 / 回归并写明不包含项与还原形态；既有「导出知识」、领域包 zip 导出、源文件导出与上传 zip 安装通道保持不变（端点数 188→191 / OpenAPI path 157→160）。
+
+### Fixed
+
+- **领域包中心「导入本体」「安装记录 / 审计」工具栏单行化并删重复标题（#771）**：「导入本体」删除工具栏左侧重复页签语义的标题，搜索 / 来源 / 测试残留筛选与「刷新 / 导入 OWL」移入同一 `.domains-tab-toolbar` 同行排列并移除 `.domains-imported-filters` 的底部外边距；「安装记录 / 审计」删除左侧重复标题，toolbar 改为右对齐使包名筛选 / 筛选 / 刷新保持原右侧位置；≤880px 沿用既有纵向堆叠规则；页签标签、页面标题、路由与列表 / 筛选 / 分页行为不变，无服务端改动（端点与 path 数量不变）。
+
 ## [0.15.4] - 2026-12-23
 
 ### Changed

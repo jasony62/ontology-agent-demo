@@ -148,6 +148,13 @@ def test_domain_bundle_export_contract_checksums_and_options(isolated_api, migra
     ws_root = migration_roots
     expected = _seed_domain_workspace(ws_root, isolated_api.name)
     package_dir = isolated_api.root / isolated_api.name
+    # 构造资料目录，确保 clean checkout（示例包可能没有 materials/）也能验证资料指纹与导出。
+    materials_dir = package_dir / "materials"
+    (materials_dir / "raw").mkdir(parents=True, exist_ok=True)
+    (materials_dir / "registry.json").write_text(
+        json.dumps({"version": 1, "materials": []}, ensure_ascii=False), encoding="utf-8",
+    )
+    (materials_dir / "raw" / "mat_0001.md").write_text("资料正文\n", encoding="utf-8")
     # 放入派生目录，确认导出排除且不影响内容身份。
     (package_dir / "releases").mkdir(exist_ok=True)
     (package_dir / "releases" / "manifest.json").write_text("{}", encoding="utf-8")

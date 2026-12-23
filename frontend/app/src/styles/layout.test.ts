@@ -329,6 +329,13 @@ describe('CQ 题目页空间布局与页头单行守卫（#759）', () => {
     expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-round-actions \{ margin-left: 0; \}/);
   });
 
+  it('「更多」浮层固定定位且高于页内浮层，页签独占导航容器（#768）', () => {
+    expect(indexCss).toMatch(/\.cq-toolbar\.cq-toolbar-ia \{[^}]*gap: 4px 10px;[^}]*flex-wrap: wrap;/);
+    expect(indexCss).toMatch(/\.cq-views-nav \{[^}]*display: flex;[^}]*align-items: center;/);
+    expect(indexCss).toMatch(/\.cq-more-panel \{[^}]*position: fixed;[^}]*z-index: 65;/);
+    expect(indexCss).toMatch(/\.cq-more-panel \{[\s\S]*?max-height: calc\(100dvh - 120px\);[^}]*overflow-y: auto;/);
+  });
+
   it('列表头内交付徽标、来源筛选 chip 与折叠明细样式', () => {
     expect(indexCss).toMatch(/\.cq-list-head-main \{[^}]*display: flex;/);
     expect(indexCss).toMatch(/\.cq-delivery\.cq-delivery-badge \{[^}]*margin: 0;/);

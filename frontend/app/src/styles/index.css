@@ -4748,7 +4748,7 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 /* ---- CQ：工具栏主操作 + 更多；1440 首屏列表 ≤300px ---- */
 .cq-toolbar.cq-toolbar-ia {
   flex-direction: row; align-items: center; justify-content: flex-start;
-  gap: 6px 12px; flex-wrap: wrap;
+  gap: 4px 10px; flex-wrap: wrap;
 }
 .cq-toolbar-ia .cq-toolbar-main {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -4758,6 +4758,9 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-toolbar-ia .cq-head .page-header-main {
   flex-wrap: nowrap; align-items: center; gap: 10px;
 }
+/* #768：页签从动作行拆出，作为工具栏第一个子元素占据首行最左 */
+.cq-views-nav { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; }
+.cq-views-nav .cq-tabs { align-self: center; }
 .cq-toolbar-ia .cq-tabs-row {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 1 auto;
 }
@@ -4774,9 +4777,12 @@ a.download-link:hover { background: var(--primary-soft); border-color: var(--bor
 .cq-more-menu > summary { list-style: none; cursor: pointer; user-select: none; }
 .cq-more-menu > summary::-webkit-details-marker { display: none; }
 .cq-more-menu[open] > summary { border-color: var(--border-strong); }
+/* #768：「更多」浮层挂到 body 固定定位，按触发按钮视口坐标摆位；高于页内浮层与吸顶条 */
 .cq-more-panel {
-  position: absolute; z-index: 30; top: calc(100% + 4px); right: 0;
-  width: min(440px, 88vw); display: flex; flex-direction: column; gap: 8px;
+  position: fixed; z-index: 65; top: 0; left: 0;
+  width: min(440px, calc(100vw - 16px));
+  max-height: calc(100dvh - 120px); overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 10px; background: #fff; border: 1px solid var(--border-strong);
   border-radius: var(--radius); box-shadow: 0 10px 24px rgba(15, 32, 51, .18);
 }

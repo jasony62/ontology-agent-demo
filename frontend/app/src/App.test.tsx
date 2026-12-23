@@ -47,7 +47,9 @@ describe('首屏深链路由（#344）', () => {
     await renderAt('#cq/training');
 
     expect(container!.querySelector('.cq-page')).toBeTruthy();
-    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('训练');
+    expect(container!.querySelector('.cq-head')?.textContent ?? '').not.toContain('CQ 集');
+    expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+    expect(container!.querySelector('#cq-tab-cq-training')?.getAttribute('aria-selected')).toBe('true');
     expect(container!.querySelector('.cq-tab.active')?.textContent).toBe('训练');
   });
 

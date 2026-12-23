@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import type { Breadcrumb } from '../lib/routes';
 
 export interface PageHeaderProps {
-  title: string;
+  /** 允许只传动作的工具栏场景（#768：CQ 页头仅保留动作容器） */
+  title?: string;
   subtitle?: ReactNode;
   badge?: ReactNode;
   actions?: ReactNode;
@@ -26,14 +27,17 @@ export default function PageHeader({
 }: PageHeaderProps) {
   // 面包屑导航与页头标题 / 当前激活的对象 Tab / 页头领域选择器重复，不再渲染；
   // props 暂时保留以兼容各对象的调用点（routes.ts 的 breadcrumbs 仍供导航元数据使用）。
+  const hasHeading = Boolean(title || badge || subtitle);
   return (
     <header className={`page-header${className ? ` ${className}` : ''}`}>
       <div className="page-header-main">
-        <div className="page-header-title">
-          <h2>{title}</h2>
-          {badge && <span className="page-header-badge">{badge}</span>}
-          {subtitle && <p className="page-header-sub">{subtitle}</p>}
-        </div>
+        {hasHeading && (
+          <div className="page-header-title">
+            {title && <h2>{title}</h2>}
+            {badge && <span className="page-header-badge">{badge}</span>}
+            {subtitle && <p className="page-header-sub">{subtitle}</p>}
+          </div>
+        )}
         {(actions || overflow) && (
           <div className="page-header-actions">
             {actions}

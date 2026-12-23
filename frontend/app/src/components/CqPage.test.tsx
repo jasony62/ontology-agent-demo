@@ -412,6 +412,17 @@ async function flush() {
   });
 }
 
+/** #768：「更多」面板 portal 到 body，测试先打开再取面板内控件。 */
+async function openMore(container: HTMLElement): Promise<HTMLElement> {
+  const summary = [...container.querySelectorAll<HTMLElement>('.cq-tabs-row summary')]
+    .find((node) => node.textContent?.includes('更多 ▾'))!;
+  await act(async () => { summary.click(); });
+  await flush();
+  const panel = document.querySelector<HTMLElement>('.cq-more-panel')!;
+  expect(panel).not.toBeNull();
+  return panel;
+}
+
 
 async function settleConfirm(container: HTMLElement, label: '继续' | '取消' = '继续') {
   const dialog = container.querySelector('.cq-confirm-dialog');
@@ -739,7 +750,8 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(container!.textContent).toContain('证据只覆盖本体中的文字描述');
     expect(container!.textContent).not.toContain('命中 1 条证据（结论性 0 条）');
 
-    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
+    await openMore(container!);
+    const tech = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
     await act(async () => { tech.click(); });
     await flush();
     const mention = container!.querySelector('.cq-mention-coverage')!;
@@ -860,7 +872,14 @@ describe('CQ 集页（#151 / #203）', () => {
     await act(async () => { training.click(); });
     await flush();
     expect(window.location.hash).toBe('#/cq/training');
-    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('训练');
+    // #768：页头只保留动作容器，不再渲染重复页签语义的标题区
+    const headText = container!.querySelector('.cq-head')?.textContent ?? '';
+    expect(headText).not.toContain('CQ 集');
+    expect(headText).not.toContain('能力问题 · Competency Question');
+    expect(headText).not.toContain('把业务问题写成可被本体验证的题集');
+    expect(headText).not.toContain('› 训练');
+    expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+    expect(container!.querySelector('#cq-tab-cq-training')?.getAttribute('aria-selected')).toBe('true');
 
     act(() => root!.unmount());
     root = createRoot(container!);
@@ -934,7 +953,8 @@ describe('CQ 集页（#151 / #203）', () => {
     // #303：判定条不再复制导出 / 评估按钮，只给去向提示
     expect(delivery.querySelectorAll('a')).toHaveLength(0);
     expect(delivery.querySelector('.cq-delivery-note')?.getAttribute('title')).toContain('导出评审包见工具栏');
-    expect(container!.textContent).toContain('评估有效');
+    const more = await openMore(container!);
+    expect(more.textContent).toContain('评估有效');
   });
 
   it('评估过期时判定条出现「重新验证」（#291）', async () => {
@@ -991,13 +1011,20 @@ describe('CQ 集页（#151 / #203）', () => {
 
     const toolbar = container!.querySelector('.cq-toolbar.cq-toolbar-ia')!;
     expect(toolbar.querySelector('.cq-head')).not.toBeNull();
-    expect(toolbar.querySelector('.cq-tabs-row .cq-tabs')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-views-nav .cq-tabs')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row .cq-tabs')).toBeNull();
     expect(toolbar.querySelector('.cq-tabs-row .cq-toolbar-actions')).not.toBeNull();
     expect(toolbar.querySelector('.cq-round-bar')).not.toBeNull();
-    expect(container!.querySelector('.cq-head .page-header-sub')).toBeNull();
-    expect(container!.querySelector('.cq-head .cq-abbr')).toBeNull();
-    expect(container!.querySelector('.cq-head')?.textContent).toContain('CQ 集');
-    expect(container!.querySelector('.cq-breadcrumb')?.textContent).toContain('题目');
+    const head = container!.querySelector('.cq-head')!;
+    expect(head).not.toBeNull();
+    const headText = head.textContent ?? '';
+    expect(headText).not.toContain('CQ 集');
+    expect(headText).not.toContain('能力问题 · Competency Question');
+    expect(headText).not.toContain('把业务问题写成可被本体验证的题集');
+    expect(headText).not.toContain('› 题目');
+    expect(container!.querySelector('.cq-head .page-header-title')).toBeNull();
+    expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+    expect(container!.querySelector('#cq-tab-cq-cases')?.getAttribute('aria-selected')).toBe('true');
 
     const delivery = container!.querySelector<HTMLDetailsElement>('.cq-list-head .cq-delivery')!;
     expect(delivery.open).toBe(false);
@@ -1008,10 +1035,11 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(delivery.open).toBe(true);
 
     const bodyBefore = container!.querySelector('.cq-body')!;
-    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
+    await openMore(container!);
+    const tech = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
     await act(async () => { tech.click(); });
     await flush();
-    const auditButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+    const auditButton = [...document.querySelectorAll<HTMLButtonElement>('.cq-more-panel button')]
       .find((button) => button.textContent === '变更记录')!;
     await act(async () => { auditButton.click(); });
     await flush();
@@ -1291,7 +1319,8 @@ describe('CQ 集页（#151 / #203）', () => {
       .find((btn) => btn.textContent === '评估本轮')!;
     // #333：前端不再比后端更严——待审核题照常参与回归。
     expect(run.disabled).toBe(false);
-    expect(container!.textContent).toContain('待审核 1（仍会参与评估）');
+    const more = await openMore(container!);
+    expect(more.textContent).toContain('待审核 1（仍会参与评估）');
   });
 
   it('详情 kv 显示审核状态与审核人 / 时间（#280）', async () => {
@@ -1389,7 +1418,8 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(editor.querySelector('textarea')).not.toBeNull();
     expect(editor.textContent).toContain('修改断言会让这道题重新进入待审核');
 
-    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
+    await openMore(container!);
+    const tech = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
     await act(async () => { tech.click(); });
     await flush();
     expect(window.localStorage.getItem('oa.cq.tech.v1')).toBe('1');
@@ -1407,8 +1437,10 @@ describe('CQ 集页（#151 / #203）', () => {
 
     expect(container!.querySelector('.cq-mention-coverage')).toBeNull();
 
-    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
-    act(() => tech.click());
+    await openMore(container!);
+    const tech = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
+    await act(async () => { tech.click(); });
+    await flush();
     const panel = container!.querySelector('.cq-mention-coverage');
     expect(panel).not.toBeNull();
     expect(panel!.textContent).toContain('质量盲区（题干提及）');
@@ -1426,7 +1458,10 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(text).toContain('未匹配到类/属性的词');
     expect(text).toContain('登录模块开发');
 
-    act(() => tech.click());
+    await openMore(container!);
+    const techAgain = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
+    await act(async () => { techAgain.click(); });
+    await flush();
     expect(container!.querySelector('.cq-mention-coverage')).toBeNull();
   });
 
@@ -1472,7 +1507,11 @@ describe('CQ 集页（#151 / #203）', () => {
 
     const labels = [...container!.querySelectorAll('.cq-tool-group-label')]
       .map((node) => node.textContent);
-    expect(labels).toEqual(['出题', '技术', '只读工具', '数据', '批量', '评估', '主操作']);
+    expect(labels).toEqual(['主操作']);
+    const more = await openMore(container!);
+    const moreLabels = [...more.querySelectorAll('.cq-tool-group-label')]
+      .map((node) => node.textContent);
+    expect(moreLabels).toEqual(['出题', '技术', '只读工具', '数据', '批量', '评估']);
     expect(container!.querySelector('.cq-export-menu')).not.toBeNull();
     const links = [...container!.querySelectorAll<HTMLAnchorElement>('.cq-export-list a')];
     const items = links.map((link) => link.textContent ?? '');
@@ -1489,12 +1528,175 @@ describe('CQ 集页（#151 / #203）', () => {
     ]);
   });
 
+  it('「更多」挂到 body 固定定位浮层，题目页 6 组内容可见，Esc 与外部点击可关（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const summary = [...container!.querySelectorAll<HTMLElement>('.cq-tabs-row summary')]
+      .find((node) => node.textContent?.includes('更多 ▾'))!;
+    expect(summary).toBeTruthy();
+    expect(summary.closest('details')?.classList.contains('cq-more-menu')).toBe(true);
+    await act(async () => { summary.click(); });
+    await flush();
+
+    const panel = document.querySelector<HTMLElement>('.cq-more-panel')!;
+    expect(panel).not.toBeNull();
+    // 面板不在 .cq-page 内，挂在 body 上并按按钮视口坐标定位
+    expect(panel.parentElement).toBe(document.body);
+    expect(container!.contains(panel)).toBe(false);
+    expect(panel.style.left).toMatch(/^\d+px$/);
+    expect(panel.style.top).toMatch(/^\d+px$/);
+    expect(panel.querySelectorAll('.cq-tool-group')).toHaveLength(6);
+    const text = panel.textContent ?? '';
+    for (const label of ['出题配置', '显示技术细节', '刷新', '变更记录', '导入 JSON', '批量处置', '预检']) {
+      expect(text).toContain(label);
+    }
+    expect(panel.querySelectorAll('button, label').length).toBeGreaterThanOrEqual(6);
+    // 打开后焦点进入首项
+    expect(document.activeElement?.textContent).toBe('出题配置');
+
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    await flush();
+    expect(document.querySelector('.cq-more-panel')).toBeNull();
+    expect(document.activeElement).toBe(summary);
+
+    await act(async () => { summary.click(); });
+    await flush();
+    expect(document.querySelector('.cq-more-panel')).not.toBeNull();
+    await act(async () => {
+      container!.querySelector('.cq-round-bar')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flush();
+    expect(document.querySelector('.cq-more-panel')).toBeNull();
+  });
+
+  it('三视图页签位于页头最前，不与动作按钮混排（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const toolbar = container!.querySelector('.cq-toolbar.cq-toolbar-ia')!;
+    const first = toolbar.firstElementChild;
+    expect(first?.classList.contains('cq-views-nav')).toBe(true);
+    const viewsNav = first as HTMLElement;
+    expect([...viewsNav.querySelectorAll<HTMLElement>('[role="tab"]')].map((node) => node.textContent))
+      .toEqual(['概览', '题目', '训练']);
+    expect(viewsNav.querySelector('#cq-tab-cq-overview')).not.toBeNull();
+    expect(viewsNav.querySelector('#cq-tab-cq-cases')).not.toBeNull();
+    expect(viewsNav.querySelector('#cq-tab-cq-training')).not.toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row .cq-tabs')).toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row [role="tab"]')).toBeNull();
+    expect(toolbar.querySelector('.cq-tabs-row .cq-toolbar-actions')).not.toBeNull();
+
+    const head = toolbar.querySelector('.cq-head')!;
+    expect(viewsNav.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const tabsRow = toolbar.querySelector('.cq-tabs-row')!;
+    expect(head.compareDocumentPosition(tabsRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const rowLabels = [...tabsRow.querySelectorAll('button, summary')]
+      .map((node) => node.textContent?.trim());
+    expect(rowLabels).toEqual(expect.arrayContaining(['新增题目', '导出 ▾', '更多 ▾']));
+  });
+
+  it('「导出 ▾」与「更多 ▾」互斥，不同时展开（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const exportMenu = container!.querySelector<HTMLDetailsElement>('.cq-export-menu')!;
+    const exportSummary = exportMenu.querySelector<HTMLElement>('summary')!;
+    const moreSummary = [...container!.querySelectorAll<HTMLElement>('.cq-tabs-row summary')]
+      .find((node) => node.textContent?.includes('更多 ▾'))!;
+
+    await act(async () => { exportSummary.click(); });
+    await flush();
+    expect(exportMenu.open).toBe(true);
+    expect(document.querySelector('.cq-more-panel')).toBeNull();
+
+    await act(async () => { moreSummary.click(); });
+    await flush();
+    expect(document.querySelector('.cq-more-panel')).not.toBeNull();
+    expect(exportMenu.open).toBe(false);
+
+    await act(async () => { exportSummary.click(); });
+    await flush();
+    expect(exportMenu.open).toBe(true);
+    expect(document.querySelector('.cq-more-panel')).toBeNull();
+  });
+
+  it('删除页签后的重复标题区，三视图动作不变（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const forbidden = [
+      'CQ 集',
+      '能力问题 · Competency Question',
+      '把业务问题写成可被本体验证的题集',
+    ];
+    const cases: Array<{ tab: string; crumb: string; action: string }> = [
+      { tab: 'cq-cases', crumb: '› 题目', action: '新增题目' },
+      { tab: 'cq-overview', crumb: '› 概览', action: '查看' },
+      { tab: 'cq-training', crumb: '› 训练', action: '评估本轮' },
+    ];
+    for (const { tab, crumb, action } of cases) {
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>(`#cq-tab-${tab}`)!.click();
+      });
+      await flush();
+      const head = container!.querySelector('.cq-head')!;
+      expect(head).not.toBeNull();
+      const headText = head.textContent ?? '';
+      for (const text of [...forbidden, crumb]) {
+        expect(headText).not.toContain(text);
+      }
+      expect(container!.querySelector('.page-header-title')).toBeNull();
+      expect(container!.querySelector('.cq-breadcrumb')).toBeNull();
+      expect(container!.querySelector(`#cq-tab-${tab}`)?.getAttribute('aria-selected')).toBe('true');
+      expect(container!.querySelector('.cq-toolbar.cq-toolbar-ia')?.textContent).toContain(action);
+    }
+  });
+
+  it('概览与训练页「更多」分别显示对应内容（#768）', async () => {
+    stubFetch();
+    act(() => root!.render(<CqPage />));
+    await flush();
+
+    const clickTab = async (id: string) => {
+      const tab = container!.querySelector<HTMLButtonElement>(`#${id}`)!;
+      await act(async () => { tab.click(); });
+      await flush();
+    };
+    const moreSummary = () => [...container!.querySelectorAll<HTMLElement>('.cq-tabs-row summary')]
+      .find((node) => node.textContent?.includes('更多 ▾'))!;
+
+    await clickTab('cq-tab-cq-overview');
+    await act(async () => { moreSummary().click(); });
+    await flush();
+    let panel = document.querySelector<HTMLElement>('.cq-more-panel')!;
+    expect(panel).not.toBeNull();
+    expect(panel.querySelectorAll('.cq-tool-group')).toHaveLength(2);
+    expect(panel.textContent).toContain('术语说明');
+    expect(panel.textContent).toContain('刷新');
+
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    await flush();
+    await clickTab('cq-tab-cq-training');
+    await act(async () => { moreSummary().click(); });
+    await flush();
+    panel = document.querySelector<HTMLElement>('.cq-more-panel')!;
+    expect(panel).not.toBeNull();
+    expect(panel.querySelectorAll('.cq-tool-group')).toHaveLength(1);
+    expect(panel.textContent).toContain('刷新');
+  });
+
   it('「变更记录」面板说明用途且只读（#250 R2）', async () => {
     stubFetch();
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const button = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+    const more = await openMore(container!);
+    const button = [...more.querySelectorAll<HTMLButtonElement>('button')]
       .find((node) => node.textContent === '变更记录')!;
     await act(async () => { button.click(); });
     await flush();
@@ -1511,7 +1713,7 @@ describe('CQ 集页（#151 / #203）', () => {
     expect(panel.querySelector('.cq-audit-head h3')?.textContent)
       .toContain('变更记录 · 最近 1 条（新到旧）');
     expect(panel.querySelector('input, textarea')).toBeNull();
-    expect(container!.textContent).toContain('收起变更记录');
+    expect(more.textContent).toContain('收起变更记录');
   });
 
   it('整体状态给出五项缺口统计，点击可按 blocker 筛题（#250 R6）', async () => {
@@ -1616,7 +1818,8 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const glossary = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+    const more = await openMore(container!);
+    const glossary = [...more.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '术语说明')!;
     act(() => glossary.click());
     const panel = container!.querySelector('.cq-glossary')!;
@@ -1842,7 +2045,8 @@ describe('CQ 集页（#151 / #203）', () => {
     act(() => root!.render(<CqPage />));
     await flush();
 
-    const input = container!.querySelector<HTMLInputElement>('.cq-import input')!;
+    const more = await openMore(container!);
+    const input = more.querySelector<HTMLInputElement>('.cq-import input')!;
     const file = new File(['{}'], 'cq.json', { type: 'application/json' });
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
 
@@ -1854,8 +2058,10 @@ describe('CQ 集页（#151 / #203）', () => {
     await settleConfirm(container!, '取消');
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/cq/import'))).toBe(false);
 
-    Object.defineProperty(input, 'files', { value: [file], configurable: true });
-    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    const reopened = await openMore(container!);
+    const inputAgain = reopened.querySelector<HTMLInputElement>('.cq-import input')!;
+    Object.defineProperty(inputAgain, 'files', { value: [file], configurable: true });
+    await act(async () => { inputAgain.dispatchEvent(new Event('change', { bubbles: true })); });
     await flush();
     await settleConfirm(container!);
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/cq/import'))).toBe(true);
@@ -2197,7 +2403,8 @@ describe('CQ 集页（#151 / #203）', () => {
       .filter(([url]) => String(url).includes('/cq/axioms'));
     expect(axiomsCalls()).toHaveLength(0);
 
-    const tech = container!.querySelector<HTMLInputElement>('.cq-tech-switch input')!;
+    await openMore(container!);
+    const tech = document.querySelector<HTMLInputElement>('.cq-more-panel .cq-tech-switch input')!;
     await act(async () => { tech.click(); });
     await flush();
 
@@ -2265,7 +2472,8 @@ describe('CQ 集页（#151 / #203）', () => {
       .toContain('单题验证通过不改题目状态');
 
     // 术语说明移出「技术」组，普通用户可直接打开。
-    const glossaryButton = [...container!.querySelectorAll<HTMLButtonElement>('button')]
+    const more = await openMore(container!);
+    const glossaryButton = [...more.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent === '术语说明')!;
     await act(async () => { glossaryButton.click(); });
     await flush();
@@ -2493,8 +2701,11 @@ describe('CQ 三视图（#389）', () => {
     await flush();
 
     expect(container!.querySelector('.cq-swimlane')).not.toBeNull();
-    expect([...container!.querySelectorAll('button')]
+    const more = await openMore(container!);
+    expect([...more.querySelectorAll('button')]
       .some((button) => button.textContent === '术语说明')).toBe(true);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    await flush();
 
     // 点「建题」：先切到题目视图，再定位到对应区块
     const step = [...container!.querySelectorAll<HTMLButtonElement>('.cq-step-link')]

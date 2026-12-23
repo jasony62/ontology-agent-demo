@@ -329,6 +329,19 @@ describe('CQ 题目页空间布局与页头单行守卫（#759）', () => {
     expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-round-actions \{ margin-left: 0; \}/);
   });
 
+  it('「更多」浮层固定定位且高于页内浮层，页签独占导航容器（#768）', () => {
+    expect(indexCss).toMatch(/\.cq-toolbar\.cq-toolbar-ia \{[^}]*column-gap: 0;[^}]*row-gap: 4px;[^}]*flex-wrap: wrap;/);
+    expect(indexCss).toMatch(/\.cq-views-nav \{[^}]*display: flex;[^}]*align-items: center;[^}]*margin-right: 16px;/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.page-header-actions \{ gap: 8px; margin-right: 8px; \}/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-tabs-row \{[^}]*gap: 8px;/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-toolbar-actions \{[^}]*gap: 8px;/);
+    expect(indexCss).toMatch(/\.cq-toolbar-ia \.cq-primary-actions \{ gap: 8px; \}/);
+    expect(indexCss).toMatch(/\.cq-more-panel \{[^}]*position: fixed;[^}]*z-index: 65;/);
+    expect(indexCss).toMatch(/\.cq-more-panel \{[\s\S]*?max-height: calc\(100dvh - 120px\);[^}]*overflow-y: auto;/);
+    expect(indexCss).not.toContain('.cq-breadcrumb');
+    expect(indexCss).not.toContain('.cq-abbr');
+  });
+
   it('列表头内交付徽标、来源筛选 chip 与折叠明细样式', () => {
     expect(indexCss).toMatch(/\.cq-list-head-main \{[^}]*display: flex;/);
     expect(indexCss).toMatch(/\.cq-delivery\.cq-delivery-badge \{[^}]*margin: 0;/);

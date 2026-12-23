@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-23
+
 ### Changed
 
 - **训练现场「全部事件记录」服务端分页（#766）**：`GET /api/domains/current/cq/timeline` 新增 `offset` 参数（默认 0，负值 422）并返回 `total` / `offset`，`cq.training_service.timeline()` 在按时间倒序后按 `offset` / `limit` 切片（`limit` 仍默认 200、上限 1000），未归属业务事件与体验埋点统计仍在切片前按全量口径计算；训练页「全部事件记录」固定每页 20 条改为逐页请求，复用 `.domains-pager` 展示共 N 条 / 上一页 / 第 X / Y 页 / 下一页 / 每页 20 条，切换类别或轮次回到第 1 页、当前页越界自动回退最后一页、无记录时不渲染分页条；不新增 REST 路径（端点 188 / OpenAPI path 157 / MCP 工具 72 不变）。

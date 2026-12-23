@@ -25,6 +25,7 @@ import PageHeader from './PageHeader';
 import ViewTabs from './ViewTabs';
 import DomainInstallModal from './DomainInstallModal';
 import ClearImportedModal from './ClearImportedModal';
+import { BundleExportModal, BundleImportModal } from './MigrationModals';
 import { DOMAINS_TABS, navigate, routeHash } from '../lib/routes';
 import { formatTime } from '../lib/format';
 import { PROJECT_STATUS_LABELS, projectNextAction } from '../lib/projectLabels';
@@ -88,6 +89,10 @@ const ACTION_LABELS: Record<string, string> = {
   'domain.activate': '切换领域',
   'domain.reload': '重载领域',
   'domain.export': '导出领域包',
+  'domain.export_bundle': '导出完整迁移包',
+  'domain.import_bundle': '导入完整迁移包',
+  'workspace.export_bundle': '导出完整迁移包',
+  'workspace.import_bundle': '导入完整迁移包',
   'token.issued': '签发 AGENT_TOKEN',
   'token.revoked': '吊销 AGENT_TOKEN',
   'source.set': '登记来源',
@@ -105,6 +110,20 @@ function actionLabel(action: string): string {
   if (ACTION_LABELS[action]) return ACTION_LABELS[action];
   if (action.startsWith('token.')) return action;
   return action;
+}
+
+/** #770：鉴权模式（本机可信模式按 ADMIN 展示迁移入口；显隐只是 UX，后端仍以 ADMIN 为准）。 */
+function useAuthMode(enabled = true): string {
+  const [mode, setMode] = useState('');
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    api.authStatus()
+      .then((data) => { if (!cancelled) setMode(data.mode || ''); })
+      .catch(() => { if (!cancelled) setMode(''); });
+    return () => { cancelled = true; };
+  }, [enabled]);
+  return mode;
 }
 
 function statusLabel(status: string): string {
@@ -460,10 +479,12 @@ function InstalledTab({
   onWorkspaceChanged,
   onOpenInstall,
   onOpenImport,
+  refreshKey,
 }: {
   onWorkspaceChanged?: () => void | Promise<void>;
   onOpenInstall: () => void;
   onOpenImport: () => void;
+  refreshKey?: number;
 }) {
   const [info, setInfo] = useState<DomainInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -486,6 +507,7 @@ function InstalledTab({
   const [updateTarget, setUpdateTarget] = useState('');
   // #690 / #689：legacy 认领与安装/激活态
   const [authMode, setAuthMode] = useState<string>('');
+  const [bundleExportTarget, setBundleExportTarget] = useState<{ name: string; displayName?: string } | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
   const [claimTarget, setClaimTarget] = useState('');
   const [claimBusy, setClaimBusy] = useState(false);
@@ -504,6 +526,9 @@ function InstalledTab({
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (refreshKey && refreshKey > 0) void refresh();
+  }, [refreshKey, refresh]);
   useEffect(() => {
     api.authStatus().then((data) => setAuthMode(data.mode || '')).catch(() => setAuthMode(''));
   }, []);
@@ -1022,7 +1047,19 @@ function InstalledTab({
                       </button>
                     )}
                     <a className="btn secondary" href={api.domainExportUrl(detail.name)} download={`${detail.name}.zip`}>导出</a>
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={!isCurrentDomain}
+                      title={isCurrentDomain ? undefined : '非当前生效领域不可导出完整迁移包'}
+                      onClick={() => setBundleExportTarget({ name: detail.name, displayName: detail.display_name })}
+                    >
+                      导出完整迁移包
+                    </button>
                   </div>
+                  <p className="domain-muted domain-bundle-compare">
+                    『导出』只给当前本体文件；『导出完整迁移包』连题目、资料、抽取条目、建议与训练记录一起打包
+                  </p>
                   {isCurrentDomain && (
                     <p className="domain-muted">当前生效领域可导出；卸载需要先切换到其他领域。</p>
                   )}
@@ -1157,6 +1194,14 @@ function InstalledTab({
             )}
           </aside>
         </div>
+      )}
+      {bundleExportTarget && (
+        <BundleExportModal
+          kind="domain-bundle"
+          name={bundleExportTarget.name}
+          displayName={bundleExportTarget.displayName}
+          onClose={() => setBundleExportTarget(null)}
+        />
       )}
     </div>
   );
@@ -4455,12 +4500,15 @@ function workspaceTime(ws: OntologyWorkspaceSummary): string {
 function ImportedTab({
   onOpenImport,
   onWorkspaceChanged,
+  refreshKey,
 }: {
   onOpenImport?: () => void;
   onWorkspaceChanged?: () => void | Promise<void>;
+  refreshKey?: number;
 }) {
   const [workspaces, setWorkspaces] = useState<OntologyWorkspaceSummary[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  const [bundleExportTarget, setBundleExportTarget] = useState<OntologyWorkspaceSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -4495,6 +4543,9 @@ function ImportedTab({
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (refreshKey && refreshKey > 0) void refresh();
+  }, [refreshKey, refresh]);
 
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(label);
@@ -4611,6 +4662,18 @@ function ImportedTab({
               <button
                 type="button"
                 className="btn link"
+                disabled={busy !== '' || Boolean(ws.source_deleted)}
+                title={ws.source_deleted ? '源文件已删除，无法导出完整迁移包' : undefined}
+                onClick={() => setBundleExportTarget(ws)}
+              >
+                导出完整迁移包
+              </button>
+              <span className="domain-muted domain-row-more-note">
+                导出源文件只给本体；导出完整迁移包连 CQ、训练记录一起带走。导入的本体没有资料区，需要连资料迁移请先转为领域包项目
+              </span>
+              <button
+                type="button"
+                className="btn link"
                 disabled={busy !== ''}
                 onClick={() => {
                   setImportTarget(ws);
@@ -4638,48 +4701,45 @@ function ImportedTab({
   return (
     <div className="domains-tab domains-imported">
       <div className="domains-tab-toolbar">
-        <div>
-          <b>导入本体</b>
+        <div className="domains-filters domains-imported-filters">
+          <label className="field domains-search">
+            <span className="sr-only">搜索导入本体</span>
+            <input
+              type="search"
+              placeholder="搜索名称 / 文件名"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setShowAllGroups(false); }}
+              aria-label="搜索导入本体"
+            />
+          </label>
+          <label className="field">
+            <span>来源</span>
+            <select
+              value={categoryFilter}
+              onChange={(e) => { setCategoryFilter(e.target.value); setShowAllGroups(false); }}
+              aria-label="来源筛选"
+            >
+              <option value="">全部来源</option>
+              <option value="example">示例</option>
+              <option value="test">测试</option>
+              <option value="business">业务</option>
+            </select>
+          </label>
+          {testResidueCount > 0 && !categoryFilter && (
+            <button
+              type="button"
+              className="btn link"
+              aria-expanded={showTestResidues}
+              onClick={() => setShowTestResidues((value) => !value)}
+            >
+              {showTestResidues ? '收起测试残留' : `测试残留 ${testResidueCount} 条（默认折叠）`}
+            </button>
+          )}
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
           {onOpenImport && <button type="button" className="btn primary" onClick={onOpenImport}>导入 OWL</button>}
         </div>
-      </div>
-      <div className="domains-filters domains-imported-filters">
-        <label className="field domains-search">
-          <span className="sr-only">搜索导入本体</span>
-          <input
-            type="search"
-            placeholder="搜索名称 / 文件名"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setShowAllGroups(false); }}
-            aria-label="搜索导入本体"
-          />
-        </label>
-        <label className="field">
-          <span>来源</span>
-          <select
-            value={categoryFilter}
-            onChange={(e) => { setCategoryFilter(e.target.value); setShowAllGroups(false); }}
-            aria-label="来源筛选"
-          >
-            <option value="">全部来源</option>
-            <option value="example">示例</option>
-            <option value="test">测试</option>
-            <option value="business">业务</option>
-          </select>
-        </label>
-        {testResidueCount > 0 && !categoryFilter && (
-          <button
-            type="button"
-            className="btn link"
-            aria-expanded={showTestResidues}
-            onClick={() => setShowTestResidues((value) => !value)}
-          >
-            {showTestResidues ? '收起测试残留' : `测试残留 ${testResidueCount} 条（默认折叠）`}
-          </button>
-        )}
       </div>
       {message && <div className="domains-banner" role="status">{message}</div>}
       {error && <div className="domains-state domains-state--error" role="alert">读取导入本体失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
@@ -4755,6 +4815,18 @@ function ImportedTab({
                                 {!group.primary.source_deleted && (
                                   <a className="btn link" href={api.workspaceSourceUrl(group.primary.id)} download>导出源文件</a>
                                 )}
+                                <button
+                                  type="button"
+                                  className="btn link"
+                                  disabled={busy !== '' || Boolean(group.primary.source_deleted)}
+                                  title={group.primary.source_deleted ? '源文件已删除，无法导出完整迁移包' : undefined}
+                                  onClick={() => setBundleExportTarget(group.primary)}
+                                >
+                                  导出完整迁移包
+                                </button>
+                                <span className="domain-muted domain-row-more-note">
+                                  导出源文件只给本体；导出完整迁移包连 CQ、训练记录一起带走。导入的本体没有资料区，需要连资料迁移请先转为领域包项目
+                                </span>
                                 <button
                                   type="button"
                                   className="btn link"
@@ -4849,6 +4921,14 @@ function ImportedTab({
             await refresh();
             await onWorkspaceChanged?.();
           }}
+        />
+      )}
+      {bundleExportTarget && (
+        <BundleExportModal
+          kind="imported-workspace-bundle"
+          name={bundleExportTarget.id}
+          displayName={bundleExportTarget.display_name}
+          onClose={() => setBundleExportTarget(null)}
         />
       )}
     </div>
@@ -5064,9 +5144,6 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
   return (
     <div className="domains-tab domains-audit">
       <div className="domains-tab-toolbar">
-        <div>
-          <b>安装记录 / 审计</b>
-        </div>
         <div className="domains-actions">
           <form className="domains-filters domains-audit-filter" onSubmit={applyFilter}>
             <label className="field">
@@ -5188,9 +5265,12 @@ export default function DomainsPage({
   onOpenImport,
 }: Props) {
   const [installOpen, setInstallOpen] = useState(false);
+  const [importBundleOpen, setImportBundleOpen] = useState(false);
   const [specOpen, setSpecOpen] = useState(Boolean(initialDevSpecOpen));
   const [refreshKey, setRefreshKey] = useState(0);
   const activeTab = DOMAINS_TABS.some((tab) => tab.key === active) ? active : 'domains-installed';
+  const authMode = useAuthMode(activeTab !== 'domains-audit');
+  const canAdmin = authMode === 'local';
 
   return (
     <>
@@ -5201,6 +5281,15 @@ export default function DomainsPage({
         actions={
           <div className="domains-header-actions">
             <button type="button" className="btn secondary" aria-label="开发规范" onClick={() => setSpecOpen(true)}>开发规范</button>
+            {canAdmin && (
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setImportBundleOpen(true)}
+              >
+                导入完整迁移包
+              </button>
+            )}
             <button type="button" className="btn primary" onClick={() => setInstallOpen(true)}>安装领域包</button>
           </div>
         }
@@ -5215,6 +5304,7 @@ export default function DomainsPage({
       <div className="domains-page" id="domains-view-panel" role="tabpanel">
         {activeTab === 'domains-installed' && (
           <InstalledTab
+            refreshKey={refreshKey}
             onWorkspaceChanged={onWorkspaceChanged}
             onOpenInstall={() => setInstallOpen(true)}
             onOpenImport={onOpenImport ?? (() => navigate('/domains/imported'))}
@@ -5230,7 +5320,11 @@ export default function DomainsPage({
           />
         )}
         {activeTab === 'domains-imported' && (
-          <ImportedTab onOpenImport={onOpenImport} onWorkspaceChanged={onWorkspaceChanged} />
+          <ImportedTab
+            refreshKey={refreshKey}
+            onOpenImport={onOpenImport}
+            onWorkspaceChanged={onWorkspaceChanged}
+          />
         )}
         {activeTab === 'domains-audit' && <AuditTab refreshKey={refreshKey} />}
       </div>
@@ -5244,6 +5338,15 @@ export default function DomainsPage({
         />
       )}
       {specOpen && <DevelopmentSpecModal onClose={() => setSpecOpen(false)} />}
+      {importBundleOpen && (
+        <BundleImportModal
+          onClose={() => setImportBundleOpen(false)}
+          onImported={async () => {
+            setRefreshKey((value) => value + 1);
+            await onWorkspaceChanged?.();
+          }}
+        />
+      )}
     </>
   );
 }

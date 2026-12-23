@@ -83,7 +83,7 @@ def test_domain_endpoints_are_namespaced_under_current():
     # （prompts / prompts/preview / scoring / scoring/preview / extracts /
     # extracts/batch / extracts/{extract_id}）；#632 新增 capability-cards
     # （域内只读能力卡），并新增协同入口 /api/home/status、/api/home/activity 与 /api/agents。
-    #689/#690/#691 新增 activation / claim / team 共 5 个路径（6 个操作），总路径 149→154；#713 新增 artifact-files 共 1 个路径，总路径 155；#727/#728 新增 artifacts/training-export 与 releases/{version}/package 共 2 个路径，总路径 157。
+    #689/#690/#691 新增 activation / claim / team 共 5 个路径（6 个操作），总路径 149→154；#713 新增 artifact-files 共 1 个路径，总路径 155；#727/#728 新增 artifacts/training-export 与 releases/{version}/package 共 2 个路径，总路径 157；#770 新增两个 export-bundle 路径与 /api/migration/import-bundle，总路径 160。
     旧路径必须从 `spec["paths"]` 里彻底消失——不做别名、deprecated 或重定向。
     """
     spec = client.get("/openapi.json").json()
@@ -95,7 +95,7 @@ def test_domain_endpoints_are_namespaced_under_current():
     assert not MOVED_PATHS & set(paths), (
         f"旧路径仍在 OpenAPI 中：{sorted(MOVED_PATHS & set(paths))}"
     )
-    assert len(paths) == 157
+    assert len(paths) == 160
 
 
 def test_every_operation_is_tagged_and_summarised():

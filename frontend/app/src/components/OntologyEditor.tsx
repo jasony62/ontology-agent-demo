@@ -183,6 +183,12 @@ export default function OntologyEditor() {
   const isCardOpen = (ns: string, idx: number) => !!openCards[`${ns}:${idx}`];
   const toggleCard = (ns: string, idx: number) =>
     setOpenCards((prev) => ({ ...prev, [`${ns}:${idx}`]: !prev[`${ns}:${idx}`] }));
+  // #773：右栏只读概览的属性行可点击定位到中间清单（切分类 + 预填 id + 展开目标卡片）。
+  const focusProperty = (category: 'obj' | 'data', index: number, id: string) => {
+    setActiveCategory(category);
+    setSearch(id);
+    if (!isCardOpen(category, index)) toggleCard(category, index);
+  };
   const setAllCards = (ns: string, count: number, open: boolean) =>
     setOpenCards((prev) => {
       const next = { ...prev };
@@ -214,10 +220,10 @@ export default function OntologyEditor() {
     ? model.classes.find((c) => c.id === selectedClass.parent)
     : null;
   const selectedObjectProps = selectedClass
-    ? model.objectProps.filter((p) => p.domain === selectedClass.id)
+    ? model.objectProps.map((p, index) => ({ p, index })).filter(({ p }) => p.domain === selectedClass.id)
     : [];
   const selectedDataProps = selectedClass
-    ? model.dataProps.filter((p) => p.domain === selectedClass.id)
+    ? model.dataProps.map((p, index) => ({ p, index })).filter(({ p }) => p.domain === selectedClass.id)
     : [];
   const classSuggestions = (() => {
     const seen = new Set<string>();
@@ -909,8 +915,9 @@ export default function OntologyEditor() {
           </button>
         </section>
 
-        <aside className="editor-props-panel" aria-label="属性面板">
-          <h4>属性面板</h4>
+        <aside className="editor-props-panel" aria-label="选中类概览">
+          <h4>选中类概览</h4>
+          <p className="editor-props-note">此处仅速览；点属性可定位到中间清单，编辑请在中间进行。</p>
           {selectedClass ? (
             <div className="editor-class-detail">
               <div className="editor-class-detail-head">
@@ -932,10 +939,16 @@ export default function OntologyEditor() {
                   <dd>
                     {selectedObjectProps.length === 0 ? '—' : (
                       <ul className="editor-class-props">
-                        {selectedObjectProps.map((p) => (
+                        {selectedObjectProps.map(({ p, index }) => (
                           <li key={p.id} title={`${p.domain ?? '—'} → ${p.range ?? '—'}`}>
-                            <b>{p.label || p.id}</b>
-                            <span>{p.domain ?? '—'} → {p.range ?? '—'}</span>
+                            <button
+                              type="button"
+                              className="btn link editor-class-prop-link"
+                              onClick={() => focusProperty('obj', index, p.id)}
+                            >
+                              <b>{p.label || p.id}</b>
+                              <span>{p.domain ?? '—'} → {p.range ?? '—'}</span>
+                            </button>
                           </li>
                         ))}
                       </ul>
@@ -947,10 +960,16 @@ export default function OntologyEditor() {
                   <dd>
                     {selectedDataProps.length === 0 ? '—' : (
                       <ul className="editor-class-props">
-                        {selectedDataProps.map((p) => (
+                        {selectedDataProps.map(({ p, index }) => (
                           <li key={p.id} title={`${p.domain ?? '—'} → ${p.range ?? '—'}`}>
-                            <b>{p.label || p.id}</b>
-                            <span>{p.range || '—'}</span>
+                            <button
+                              type="button"
+                              className="btn link editor-class-prop-link"
+                              onClick={() => focusProperty('data', index, p.id)}
+                            >
+                              <b>{p.label || p.id}</b>
+                              <span>{p.range || '—'}</span>
+                            </button>
                           </li>
                         ))}
                       </ul>

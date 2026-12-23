@@ -680,3 +680,62 @@ describe('#755 鉴权模式提示只在接入页展示', () => {
     expect(container!.querySelector('.domains-auth-note')).toBeNull();
   });
 });
+
+describe('#774 本体编辑页首行统一显示当前文件名', () => {
+  const okJson = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+
+  function stubEditWorkspace(mode: 'default' | 'imported') {
+    const guide = {
+      domain: 'agent_task', display_name: '智能体任务编排', imported: mode === 'imported', mode,
+      guide_version: '1',
+      runtime: {
+        ontology_display: 'agent_task_ontology.owl',
+        ontology: 'agent_task_ontology.owl',
+        health: {},
+        counts: { classes: 27, business_classes: 26, individuals: 29, triples: 1228 },
+        query_kinds: [], apply_kinds: [], declared_capabilities: [],
+      },
+      profile: { display_name: '智能体任务编排' }, examples: [], reconcile: {},
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return okJson({ system_version: '0.15.4' });
+      if (url.endsWith('/api/ontology/status')) return okJson({ mode, ontology: 'agent_task_ontology.owl' });
+      if (url.endsWith('/api/domains')) {
+        return okJson({
+          current: 'agent_task', display_name: '智能体任务编排', root: '/tmp/domains',
+          installed: ['agent_task'], installed_details: [], mode: 'domain', name: 'agent_task',
+        });
+      }
+      if (url.endsWith('/api/domains/current/guide')) return okJson(guide);
+      throw new Error('offline');
+    }));
+  }
+
+  it('domain 模式：首行以文件名开头并保留 27 / 26 口径，第二行无「当前文件」', async () => {
+    stubEditWorkspace('default');
+    await renderAt('#/ontology/edit');
+    await flush();
+    await flush();
+    const subtitle = container!.querySelector('.page-header-sub')?.textContent ?? '';
+    expect(subtitle).toBe('agent_task_ontology.owl · 27 类（业务 26，含 owl:Thing）');
+    expect(subtitle).not.toContain('导入的本体');
+    const context = container!.querySelector<HTMLElement>('.ef-context')!;
+    expect(context).toBeTruthy();
+    expect(context.textContent).not.toContain('当前文件：');
+    expect(context.querySelector('.ef-context-file')).toBeNull();
+    expect(context.querySelector('.ef-context-more')).toBeTruthy();
+  });
+
+  it('imported 模式：只读态并入首行副标题，第二行不重复提示', async () => {
+    stubEditWorkspace('imported');
+    await renderAt('#/ontology/edit');
+    await flush();
+    await flush();
+    const subtitle = container!.querySelector('.page-header-sub')?.textContent ?? '';
+    expect(subtitle).toBe('agent_task_ontology.owl · 27 类（业务 26，含 owl:Thing） · 导入的本体 · 只读副本，保存已关闭');
+    const context = container!.querySelector<HTMLElement>('.ef-context')!;
+    expect(context.textContent).not.toContain('当前文件：');
+    expect(context.textContent).not.toContain('只读副本');
+  });
+});

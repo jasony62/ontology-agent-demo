@@ -44,13 +44,22 @@ import {
 import type { AppRoute } from './lib/routes';
 import { displayDomain, domainLabel, mcpSyncReason } from './lib/format';
 
+/** 当前本体文件名（#774）：编辑页与其他本体页共用同一来源，切页时首行文件名一字不差。 */
+function ontologyDisplayName(
+  guide: DomainGuide | null,
+  sourceName: string,
+): string {
+  const runtime = guide?.runtime;
+  return runtime?.ontology_display || runtime?.ontology || sourceName || '—';
+}
+
 /** 页面标题里的本体副行：文件名 · 版本 · 计数（缺字段统一显示 —，不编造 0）。 */
 function ontologySubtitle(
   guide: DomainGuide | null,
   sourceName: string,
 ): string {
   const runtime = guide?.runtime;
-  const filename = runtime?.ontology_display || runtime?.ontology || sourceName || '—';
+  const filename = ontologyDisplayName(guide, sourceName);
   const version = guide?.guide_version ? `guide v${guide.guide_version}` : '—';
   const counts = runtime?.counts;
   const countText = counts
@@ -59,14 +68,21 @@ function ontologySubtitle(
   return `${filename} · ${version} · ${countText}`;
 }
 
-/** 编辑页页头（#648 P1-4）：与左栏「类层次」同口径，明确 27 / 26 的关系。 */
-function ontologyEditSubtitle(guide: DomainGuide | null): string | null {
+/** 编辑页页头（#648 P1-4 / #774）：文件名在前 + 27 / 26 口径，只读态也并入首行。 */
+function ontologyEditSubtitle(
+  guide: DomainGuide | null,
+  sourceName: string,
+  readOnly = false,
+): string {
   const counts = guide?.runtime?.counts;
-  if (!counts) return null;
+  const filename = ontologyDisplayName(guide, sourceName);
+  const suffix = readOnly ? ' · 导入的本体 · 只读副本，保存已关闭' : '';
+  if (!counts) return `${ontologySubtitle(guide, sourceName)}${suffix}`;
   const business = counts.business_classes ?? counts.classes;
-  return business !== counts.classes
+  const countText = business !== counts.classes
     ? `${counts.classes} 类（业务 ${business}，含 owl:Thing）`
     : `${counts.classes} 类`;
+  return `${filename} · ${countText}${suffix}`;
 }
 
 export default function App() {
@@ -544,7 +560,7 @@ export default function App() {
         domainName={domainDisplay}
         breadcrumbs={route.breadcrumbs}
         subtitle={route.name === 'ontology-edit'
-          ? ontologyEditSubtitle(guide) ?? ontologySubtitle(guide, sourceName)
+          ? ontologyEditSubtitle(guide, sourceName, ontologyMode === 'imported')
           : ontologySubtitle(guide, sourceName)}
       />
       <ViewTabs

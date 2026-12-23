@@ -4638,48 +4638,45 @@ function ImportedTab({
   return (
     <div className="domains-tab domains-imported">
       <div className="domains-tab-toolbar">
-        <div>
-          <b>导入本体</b>
+        <div className="domains-filters domains-imported-filters">
+          <label className="field domains-search">
+            <span className="sr-only">搜索导入本体</span>
+            <input
+              type="search"
+              placeholder="搜索名称 / 文件名"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setShowAllGroups(false); }}
+              aria-label="搜索导入本体"
+            />
+          </label>
+          <label className="field">
+            <span>来源</span>
+            <select
+              value={categoryFilter}
+              onChange={(e) => { setCategoryFilter(e.target.value); setShowAllGroups(false); }}
+              aria-label="来源筛选"
+            >
+              <option value="">全部来源</option>
+              <option value="example">示例</option>
+              <option value="test">测试</option>
+              <option value="business">业务</option>
+            </select>
+          </label>
+          {testResidueCount > 0 && !categoryFilter && (
+            <button
+              type="button"
+              className="btn link"
+              aria-expanded={showTestResidues}
+              onClick={() => setShowTestResidues((value) => !value)}
+            >
+              {showTestResidues ? '收起测试残留' : `测试残留 ${testResidueCount} 条（默认折叠）`}
+            </button>
+          )}
         </div>
         <div className="domains-actions">
           <button type="button" className="btn secondary" onClick={() => void refresh()} disabled={loading}>刷新</button>
           {onOpenImport && <button type="button" className="btn primary" onClick={onOpenImport}>导入 OWL</button>}
         </div>
-      </div>
-      <div className="domains-filters domains-imported-filters">
-        <label className="field domains-search">
-          <span className="sr-only">搜索导入本体</span>
-          <input
-            type="search"
-            placeholder="搜索名称 / 文件名"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setShowAllGroups(false); }}
-            aria-label="搜索导入本体"
-          />
-        </label>
-        <label className="field">
-          <span>来源</span>
-          <select
-            value={categoryFilter}
-            onChange={(e) => { setCategoryFilter(e.target.value); setShowAllGroups(false); }}
-            aria-label="来源筛选"
-          >
-            <option value="">全部来源</option>
-            <option value="example">示例</option>
-            <option value="test">测试</option>
-            <option value="business">业务</option>
-          </select>
-        </label>
-        {testResidueCount > 0 && !categoryFilter && (
-          <button
-            type="button"
-            className="btn link"
-            aria-expanded={showTestResidues}
-            onClick={() => setShowTestResidues((value) => !value)}
-          >
-            {showTestResidues ? '收起测试残留' : `测试残留 ${testResidueCount} 条（默认折叠）`}
-          </button>
-        )}
       </div>
       {message && <div className="domains-banner" role="status">{message}</div>}
       {error && <div className="domains-state domains-state--error" role="alert">读取导入本体失败：{error}<button type="button" className="btn link" onClick={() => void refresh()}>重试</button></div>}
@@ -5064,9 +5061,6 @@ function AuditTab({ refreshKey }: { refreshKey: number }) {
   return (
     <div className="domains-tab domains-audit">
       <div className="domains-tab-toolbar">
-        <div>
-          <b>安装记录 / 审计</b>
-        </div>
         <div className="domains-actions">
           <form className="domains-filters domains-audit-filter" onSubmit={applyFilter}>
             <label className="field">

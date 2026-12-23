@@ -4383,4 +4383,59 @@ describe('#755 领域包页筛选控件、项目页说明与鉴权提示落点',
     for (const label of ['新建项目', '刷新', '安装已有包']) expect(labels).toContain(label);
     expect(container!.querySelector('.domains-project-empty')).toBeTruthy();
   });
+
+  it('#771 导入本体与安装记录 / 审计工具栏单行化并删除重复标题', async () => {
+    const ws = (id: string, name: string, category: string) => ({
+      id, display_name: name, original_filename: `${name}.owl`, imported_at: '2026-12-18T00:00:00+00:00',
+      source_type: 'upload', source_category: category, content_hash: `sha256:${id}`, current_content_hash: `sha256:${id}`,
+      current: false, source_deleted: false, source_bytes: 10, cq_cases: 0, runs: 0,
+      audit_lines: 0, metrics_lines: 0, training_log_lines: 0,
+    });
+    stubApi([
+      {
+        match: (url) => url.endsWith('/api/ontology/workspaces'),
+        reply: () => ({ current: null, workspaces: [ws('w1', '合同解析', 'business'), ws('w2', '测试残留', 'test')] }),
+      },
+    ]);
+    await render({ active: 'domains-imported', onOpenImport: () => undefined });
+    const importedToolbar = container!.querySelector<HTMLElement>('.domains-imported .domains-tab-toolbar')!;
+    expect(importedToolbar).toBeTruthy();
+    // 标题已删除；筛选与动作同处工具栏（同一父容器）
+    expect([...importedToolbar.querySelectorAll('b')].some((b) => b.textContent?.trim() === '导入本体')).toBe(false);
+    const filters = importedToolbar.querySelector<HTMLElement>('.domains-filters.domains-imported-filters')!;
+    const actions = importedToolbar.querySelector<HTMLElement>('.domains-actions')!;
+    expect(filters).toBeTruthy();
+    expect(actions).toBeTruthy();
+    expect(filters.parentElement).toBe(importedToolbar);
+    expect(actions.parentElement).toBe(importedToolbar);
+    expect(importedToolbar.querySelector('input[aria-label="搜索导入本体"]')).toBeTruthy();
+    expect(importedToolbar.querySelector('select[aria-label="来源筛选"]')).toBeTruthy();
+    expect(importedToolbar.textContent).toContain('测试残留 1 条（默认折叠）');
+    const importedButtons = [...importedToolbar.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.textContent?.trim());
+    expect(importedButtons).toContain('刷新');
+    expect(importedButtons).toContain('导入 OWL');
+    // 工具栏外不再有独立筛选行
+    const separateFilters = [...container!.querySelectorAll<HTMLElement>('.domains-imported > .domains-filters')];
+    expect(separateFilters).toHaveLength(0);
+
+    act(() => { root!.unmount(); });
+    root = createRoot(container!);
+    stubApi([
+      {
+        match: (url) => url.includes('/api/domain-projects/audit'),
+        reply: () => ({ entries: [], total: 0, limit: 20, offset: 0 }),
+      },
+    ]);
+    await render({ active: 'domains-audit' });
+    const auditToolbar = container!.querySelector<HTMLElement>('.domains-audit .domains-tab-toolbar')!;
+    expect(auditToolbar).toBeTruthy();
+    expect([...auditToolbar.querySelectorAll('b')].some((b) => b.textContent?.trim() === '安装记录 / 审计')).toBe(false);
+    expect(auditToolbar.children).toHaveLength(1);
+    expect(auditToolbar.querySelector('.domains-actions')).toBeTruthy();
+    expect(auditToolbar.querySelector('form.domains-audit-filter')).toBeTruthy();
+    expect(auditToolbar.querySelector('input[aria-label="按包名筛选审计"]')).toBeTruthy();
+    const auditButtons = [...auditToolbar.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.textContent?.trim());
+    expect(auditButtons).toContain('筛选');
+    expect(auditButtons).toContain('刷新');
+  });
 });

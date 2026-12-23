@@ -681,6 +681,42 @@ export interface OntologyWorkspaceSummary {
   training_log_lines: number;
 }
 
+/** #770：迁移包导出可选项（默认全选） */
+export interface MigrationBundleOptions {
+  include_metrics: boolean;
+  include_runs: boolean;
+}
+
+/** #770：迁移包预检 / 导入报告（自动识别类型与包含项） */
+export interface MigrationBundleReport {
+  preflight?: boolean;
+  kind: 'domain-bundle' | 'imported-workspace-bundle' | string;
+  id?: string;
+  name?: string;
+  package_name?: string | null;
+  workspace_id?: string | null;
+  display_name?: string;
+  original_filename?: string;
+  exported_at?: string;
+  options?: MigrationBundleOptions;
+  not_included?: string[];
+  assets?: Record<string, unknown>;
+  workspace_files?: number;
+  package_files?: number;
+  restored_files?: number;
+  conflict?: { exists: boolean; name?: string; message?: string; fix?: string } | null;
+  will_overwrite?: boolean;
+  restore?: { activates_domain?: boolean; switches_current_workspace?: boolean };
+  activated?: boolean;
+  current_domain?: string;
+  current_workspace_changed?: boolean;
+  overwritten?: boolean;
+  backup?: { package?: string | null; workspace?: string | null } | null;
+  content_id?: string;
+  materials_id?: string | null;
+  content_hash?: string;
+}
+
 /** 切换 / 重载领域的返回（activate 带 capabilities，reload 不带） */
 export interface DomainSwitchResult {
   status: string;
@@ -3681,6 +3717,25 @@ export const api = {
     ),
   workspaceSourceUrl: (workspaceId: string) =>
     `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/source`,
+
+  /** #770：完整迁移包导出（仅 ADMIN；含包体 / 工作区业务资产） */
+  domainBundleExportUrl: (name: string, options: MigrationBundleOptions = { include_metrics: true, include_runs: true }) =>
+    `/api/domains/${encodeURIComponent(name)}/export-bundle?include_metrics=${options.include_metrics ? 'true' : 'false'}&include_runs=${options.include_runs ? 'true' : 'false'}`,
+  workspaceBundleExportUrl: (workspaceId: string, options: MigrationBundleOptions = { include_metrics: true, include_runs: true }) =>
+    `/api/ontology/workspaces/${encodeURIComponent(workspaceId)}/export-bundle?include_metrics=${options.include_metrics ? 'true' : 'false'}&include_runs=${options.include_runs ? 'true' : 'false'}`,
+  /** #770：导入完整迁移包（preflight=true 只预检，不修改运行态） */
+  preflightImportBundle: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('preflight', 'true');
+    return request<MigrationBundleReport>('/api/migration/import-bundle', { method: 'POST', body: form });
+  },
+  importBundle: (file: File, confirmOverwrite = false) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('confirm_overwrite', confirmOverwrite ? 'true' : 'false');
+    return request<MigrationBundleReport>('/api/migration/import-bundle', { method: 'POST', body: form });
+  },
 
   /** #679 / #756：全局审计与安装记录（服务端分页 + 可选包名过滤） */
   globalAudit: (params: { limit?: number; offset?: number; package?: string } = {}) => {

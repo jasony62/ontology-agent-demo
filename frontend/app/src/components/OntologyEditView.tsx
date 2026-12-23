@@ -17,7 +17,6 @@ export default function OntologyEditView() {
   const setLoading = useEditorStore((s) => s.setLoading);
   const setError = useEditorStore((s) => s.setError);
   const sourceName = useAppStore((s) => s.sourceName);
-  const ontologyMode = useAppStore((s) => s.ontologyMode);
 
   useEffect(() => {
     if (useEditorStore.getState().model) return;
@@ -41,12 +40,8 @@ export default function OntologyEditView() {
 
   return (
     <div className="ontology-edit-view">
-      {/* #641 P1-7 / #648 P1-4：页头下只保留当前文件一行，保存后果默认收起 */}
+      {/* #641 P1-7 / #648 P1-4 / #774：首行已显示文件名与只读态，这里只保留默认收起的保存后果说明 */}
       <div className="ef-context" role="note" aria-label="编辑说明">
-        <p className="ef-context-file">
-          当前文件：<code>{sourceName || '—'}</code>
-          {ontologyMode === 'imported' ? '（导入的本体 · 只读副本，保存已关闭）' : ''}
-        </p>
         <details className="ef-context-more">
           <summary>这次保存会发生什么</summary>
           <p className="ef-context-line">

@@ -190,6 +190,15 @@ describe('OntologyEditor 右栏与保存后果（#648 P1-4）', () => {
     expect(more.textContent).toContain('重建引擎并自动重推理');
   });
 
+  it('#774 编辑页上下文条不再重复显示「当前文件」，仅保留折叠说明', () => {
+    act(() => { root!.render(<OntologyEditView />); });
+    const context = container!.querySelector('.ef-context')!;
+    expect(context.textContent).not.toContain('当前文件：');
+    expect(context.textContent).not.toContain('只读副本');
+    expect(context.querySelector('.ef-context-file')).toBeNull();
+    expect(context.querySelector('.ef-context-more')).toBeTruthy();
+  });
+
   it('删除菜单内取消不会改模型', () => {
     render();
     const action = container!.querySelector<HTMLButtonElement>('button[aria-label="删除 领域包"]')!;
@@ -252,11 +261,76 @@ describe('OntologyEditor 写盘文案与覆盖确认（#92 #100）', () => {  fu
     expect(toolbarButton('覆盖当前文件')).toBeTruthy();
     expect(container!.textContent).not.toContain('另存为新本体');
     expect(container!.textContent).not.toContain('保存中…');
-    // 右侧属性面板与类数量口径（业务类 + owl:Thing）
+    // 右侧选中类概览与类数量口径（业务类 + owl:Thing）
     const props = container!.querySelector('.editor-props-panel')!;
     expect(props).toBeTruthy();
-    expect(props.textContent).toContain('属性面板');
+    expect(props.getAttribute('aria-label')).toBe('选中类概览');
+    expect(props.textContent).toContain('选中类概览');
+    expect(props.textContent).toContain('此处仅速览；点属性可定位到中间清单，编辑请在中间进行。');
+    expect(props.textContent).not.toContain('属性面板');
     expect(props.textContent).toContain('类数量');
+  });
+
+  it('#773 右栏对象属性 / 数据属性行可点击定位到中间清单，目标卡片展开且已展开不折叠', () => {
+    useEditorStore.setState({
+      model: {
+        ...MODEL,
+        objectProps: [
+          ...MODEL.objectProps,
+          { id: 'dependsOn', label: '依赖', domain: 'DomainPackage', range: 'Capability', characteristics: [] },
+        ],
+        dataProps: [
+          ...MODEL.dataProps,
+          { id: 'displayName', label: '显示名', domain: 'DomainPackage', range: 'string' },
+        ],
+      },
+    });
+    render();
+    const panel = container!.querySelector<HTMLElement>('.editor-props-panel')!;
+    const propButtons = () => [...panel.querySelectorAll<HTMLButtonElement>('button.editor-class-prop-link')];
+    expect(propButtons()).toHaveLength(4);
+
+    const objectButton = propButtons().find((b) => b.textContent?.includes('由某包声明'))!;
+    click(objectButton);
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('false');
+    const search = container!.querySelector<HTMLInputElement>('.ef-search')!;
+    expect(search.value).toBe('declaresCapability');
+    let openRows = [...container!.querySelectorAll<HTMLElement>('.ef-row.open')];
+    expect(openRows).toHaveLength(1);
+    expect(openRows[0].textContent).toContain('由某包声明');
+    // 目标卡片已展开时再次点击不折叠
+    click(propButtons().find((b) => b.textContent?.includes('由某包声明'))!);
+    openRows = [...container!.querySelectorAll<HTMLElement>('.ef-row.open')];
+    expect(openRows).toHaveLength(1);
+    expect(openRows[0].textContent).toContain('由某包声明');
+
+    // 清空搜索后确认其他卡片保持原折叠态（未展开）
+    const rowById = (id: string) => [...container!.querySelectorAll<HTMLElement>('.ef-row')]
+      .find((row) => row.querySelector('.ef-row-id')?.textContent === id)!;
+    const setSearchValue = (value: string) => {
+      const input = container!.querySelector<HTMLInputElement>('.ef-search')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    setSearchValue('');
+    expect(rowById('dependsOn').classList.contains('open')).toBe(false);
+    expect(rowById('declaresCapability').classList.contains('open')).toBe(true);
+
+    const dataButton = propButtons().find((b) => b.textContent?.includes('服务在通道'))!;
+    click(dataButton);
+    expect(tabs()[2].getAttribute('aria-selected')).toBe('true');
+    expect(container!.querySelector<HTMLInputElement>('.ef-search')!.value).toBe('servedOn');
+    openRows = [...container!.querySelectorAll<HTMLElement>('.ef-row.open')];
+    expect(openRows).toHaveLength(1);
+    expect(openRows[0].textContent).toContain('服务在通道');
+    // 数据属性其他卡片仍保持折叠
+    setSearchValue('');
+    expect(rowById('displayName').classList.contains('open')).toBe(false);
+    expect(rowById('servedOn').classList.contains('open')).toBe(true);
   });
 
   it('#128 导入的本体是只读副本：两个保存入口置灰并给出原因', () => {

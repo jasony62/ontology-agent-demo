@@ -750,10 +750,12 @@ def _register_generic_tools(server: MCPServer, get_engine, policy=None, guard=No
         return get_engine().infer()
 
     @tool(description=(
-        "结构化证明导出（通用）：给定一个结论三元组（主体/谓词/客体短名），返回机器可读的证明 JSON"
+        "结构化证明导出（通用）：给定一个结论三元组（主体/谓词/客体短名或字面量），返回机器可读的证明 JSON"
         "——{mode, rule, axioms, premises, conclusion}。mode=asserted（本体直接断言）/ derived"
-        "（推理产生，含公理依据与前提事实链）/ unproven（图中不存在）。支持三类推理规则："
-        "property_chain（OWL 属性链）、transitive（传递闭包）、class_membership（subClassOf 类型判定）。"
+        "（推理产生，含公理依据与前提事实链）/ unproven（图中不存在）。支持 OWL 四类推理规则："
+        "property_chain（属性链）、transitive（传递闭包）、class_membership（subClassOf 类型判定）、"
+        "inverse_of（逆属性）；以及规则层产物（SHACL SPARQLRule，rule 为规则 id，premises 为 WHERE 前提边）。"
+        "客体支持布尔/数值/带类型字面量（如 true、true^^xsd:boolean、4）。"
         "用于评测证据锚、可溯源审计与程序化问答。"))
     def explain_proof(subject: str, predicate: str, object: str) -> dict:
         return build_proof(get_engine(), subject, predicate, object)

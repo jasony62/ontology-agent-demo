@@ -4437,7 +4437,7 @@ def materialized():
 def ontology_proof(
     s: str = Query("", description="结论三元组的主体短名或 IRI；空值返回 400。"),
     p: str = Query("", description="结论三元组的谓词短名或 IRI（如 required_by / can_execute）；空值返回 400。"),
-    o: str = Query("", description="结论三元组的客体短名或 IRI；空值返回 400。"),
+    o: str = Query("", description="结论三元组的客体短名、IRI 或字面量（如 true / 4 / 带类型字面量）；空值返回 400。"),
 ):
     """给定结论三元组短名，返回推导依据（通用，与领域无关）。
 

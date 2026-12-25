@@ -114,6 +114,49 @@ def test_check_reports_inconsistent_with_exit_1(ctl, cfg, runtime):
     assert any(d["kind"] == "missing_in_manifest" for d in result["diffs"])
 
 
+def test_check_reports_undeclared_produces_with_exit_1(ctl, cfg, runtime):
+    """P1 型扰动（#777）：文件 CONSTRUCT 出未登记谓词 → 非 0 退出。"""
+    path = runtime / "agent_task" / "rules" / "R6a_can_review.ttl"
+    path.write_text(
+        path.read_text(encoding="utf-8") + """
+
+demo:R6a_extra a sh:SPARQLRule ;
+  sh:construct \"\"\"
+    PREFIX demo: <http://ontology.localhost/agent-task#>
+    CONSTRUCT { ?agent demo:undeclared_output ?this }
+    WHERE { ?this demo:needs_second_review true . ?agent a demo:Agent . }
+  \"\"\" .
+
+demo:CanReviewShape sh:rule demo:R6a_extra .
+""",
+        encoding="utf-8",
+    )
+
+    result = ctl.cmd_rules(_args())
+
+    assert ctl.cli_contract.exit_code(result) == 1
+    assert result["ok"] is False
+    assert result["error_code"] == "INCONSISTENT"
+    assert any(d["kind"] == "undeclared_produces" for d in result["diffs"])
+
+
+def test_check_reports_declared_not_produced_with_exit_1(ctl, cfg, runtime):
+    """P2 型扰动（#777）：manifest 与文件实际产出错配 → 非 0 退出。"""
+    path = runtime / "agent_task" / "rules" / "manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for rule in data["rules"]:
+        if rule["id"] == "R6a":
+            rule["produces"] = ["demo:can_own"]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    result = ctl.cmd_rules(_args())
+
+    assert ctl.cli_contract.exit_code(result) == 1
+    assert result["ok"] is False
+    assert result["error_code"] == "INCONSISTENT"
+    assert any(d["kind"] == "declared_not_produced" for d in result["diffs"])
+
+
 def test_unknown_domain_is_exit_5(ctl, cfg):
     result = ctl.cmd_rules(_args(name="nope"))
 

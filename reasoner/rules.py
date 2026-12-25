@@ -165,7 +165,8 @@ def _parse_rule_catalog(path: Path) -> dict:
 
 # ---------------- 核心执行 ----------------
 
-def _run_rules_file(work: Graph, path: Path, max_iterations: int) -> dict:
+def _run_rules_file(work: Graph, path: Path, max_iterations: int,
+                    derived_out: set | None = None) -> dict:
     """单文件执行：自实现迭代轮循环（每轮单遍 + 差集），返回按文件归因的产出。
 
     B 档绕路，注释口径如下——
@@ -174,6 +175,9 @@ def _run_rules_file(work: Graph, path: Path, max_iterations: int) -> dict:
     硬编码），不可配置、超限直接抛异常，满足不了「到上限停止并说明」。
     因此这里是 workaround：每轮单遍执行（单遍语义与 pyshacl 一致），
     稳定性由差集判定，上限由本层控制且触顶如实报告（见下方 note 文案）。
+
+    derived_out（#776）：可选集合，写入本文件**完整**派生三元组（不受
+    报告 `_REPORT_LIMIT` 截断影响），供证明层按三元组归因到文件。
     """
     catalog = _parse_rule_catalog(path)
     labels = [r["label"] for r in catalog["rules"] if r["label"]]
@@ -219,6 +223,8 @@ def _run_rules_file(work: Graph, path: Path, max_iterations: int) -> dict:
         entry["stable"] = False
 
     derived = snapshot - initial
+    if derived_out is not None:
+        derived_out.update(derived)
     entry["derived_new"] = len(derived)
     entry["derived_triples"] = sorted(
         ({"s": _short(s), "p": _short(p), "o": _short(o)} for s, p, o in derived),
@@ -264,7 +270,36 @@ def apply_rules(
         }
 
     work = engine.g if not dry_run else _clone(engine.g)
-    files = [_run_rules_file(work, path, max_iterations) for path in paths]
+    files = []
+    new_derived: dict = {}
+    for path in paths:
+        derived_set: set = set()
+        entry = _run_rules_file(work, path, max_iterations, derived_set)
+        files.append(entry)
+        if not dry_run and entry.get("error") is None:
+            for triple in derived_set:
+                new_derived.setdefault(triple, str(path.resolve()))
+
+    if not dry_run:
+        # #776：把非 dry_run 的产物归因挂到引擎上（证明层 build_proof 读取，
+        # 与报告解耦——报告里的 derived_triples 有展示上限且只留短名）。
+        # 保留仍在本轮规则清单内且仍在图里的旧归因：重复 apply_rules 时
+        # 已存在的派生边不会再次出现在差集里，归因不能因此丢失。
+        active_paths = {str(p.resolve()) for p in paths}
+        prior = getattr(engine, "_rule_trace", None)
+        merged: dict = {}
+        if isinstance(prior, dict):
+            for triple, file_path in (prior.get("derived") or {}).items():
+                if file_path in active_paths and triple in engine.g:
+                    merged[triple] = file_path
+        merged.update(new_derived)
+        try:
+            engine._rule_trace = {
+                "paths": [str(p.resolve()) for p in paths],
+                "derived": merged,
+            }
+        except Exception:  # noqa: BLE001 —— 只读/带 slots 的替身引擎不阻断执行
+            pass
 
     total = sum(f["derived_new"] for f in files if not f["error"])
     exceeded = any(not f["stable"] and not f["error"] for f in files)

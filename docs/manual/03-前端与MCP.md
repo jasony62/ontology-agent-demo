@@ -110,7 +110,7 @@ docker compose up -d mcp
 | `types_of(individual)` | 个体推理后的全部类型 |
 | `property_values(subject, property_name)` | 主体-属性取值列表 |
 | `infer()` | 重新推理，返回三元组/个体统计 |
-| `explain_proof(subject, predicate, object)` | 结构化证明导出：`{mode, rule, axioms, premises, conclusion}`（asserted/derived/unproven），支持属性链/传递/子类三类规则 |
+| `explain_proof(subject, predicate, object)` | 结构化证明导出：`{mode, rule, axioms, premises, conclusion}`（asserted/derived/unproven），支持属性链/传递/子类/逆属性四类 OWL 规则与 SHACL 规则层产物归因，客体可为短名、IRI 或字面量（如 `true` / `4`） |
 | `predefined_queries()` / `run_predefined_query(name, params)` | 受控预定义查询（需语义白名单） |
 | `active_facts(property, at?)` | 时序事实查询：validFrom/validTo 半开区间 `[from,to)`，失效进 inactive、非法时间戳进 warnings |
 | `guard_status()` | **调用护栏状态**：预算用量/循环阈值/缓存命中/审计尾部；未启用时如实返回 enabled=false（不报错） |

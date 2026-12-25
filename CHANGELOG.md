@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`explain_proof` 补齐规则层归因与字面量客体解析（#776）**：`apply_rules` 非 `dry_run` 时把完整派生三元组→规则文件归因挂到引擎（不受报告展示上限截断），`reasoner/proof.py` 对 SHACL `sh:SPARQLRule` 产物按 `rules/manifest.json` / 规则节点归因到规则 id（如 `R1` / `R2a`），返回 `rule`、`axioms`（`sh:SPARQLRule` + 规则文件）与非空 `premises`（回查 CONSTRUCT 顶层 WHERE 匹配边，`source` 仍按 raw/g 区分 asserted/derived）；客体支持布尔 / 数值 / 带类型 / 引号 / N-Triples 字面量解析（`true`、`true^^xsd:boolean`、`"true"^^xsd:boolean` 等价），`cert_valid(dev_agent, true)` 不再误判 unproven；图中不存在的三元组仍 `unproven`，OWL 四类分支输出与 `reasoner/` 领域无关边界不变；示例包规则层 43 条（含三个布尔谓词 10 条）逐条可证。
+- **`rules check` 增加规则文件实际产出与 manifest 双向对账（#777）**：静态解析 `home=rules` 规则文件内生效 `sh:SPARQLRule` 的 `sh:construct` CONSTRUCT 模板谓词，与 `manifest.json` 的 `produces` 双向比对，新增 `undeclared_produces`（文件产出未登记谓词）与 `declared_not_produced`（声明谓词文件未产出）两类 diff，与既有 `bad_produces` 并存；`home=owl` / `home=adapter` 与 `status=planned` 不参与文件级对账；示例包保持 `ok: true` / `diffs: []` / counts 9/7/8，P1 / P2 型扰动退 1。
+
 ## [0.15.5] - 2026-12-23
 
 ### Added

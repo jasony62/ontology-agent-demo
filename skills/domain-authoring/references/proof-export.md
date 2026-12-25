@@ -23,13 +23,17 @@
 - `derived`：推理产生，给出 rule + axioms + premises；
 - `unproven`：图中不存在，空安全返回（rule/axioms/premises 全空）。
 
-## 三类规则反查（MVP）
+## 规则反查
 
 | rule | 公理依据 | 反查路径 | premises 来源 |
 |---|---|---|---|
-| property_chain (R1) | owl:propertyChainAxiom | 沿链属性 DFS 找实例路径 (s=X0,…,Xn=o) | g 中找，逐条标 source |
-| transitive (R3) | owl:TransitiveProperty | BFS 找最短直接边链 | raw 中找，全 asserted |
-| class_membership (R4) | rdfs:subClassOf | 个体直接类型 + subClassOf 路径 | raw 中找，全 asserted |
+| property_chain | owl:propertyChainAxiom | 沿链属性 DFS 找实例路径 (s=X0,…,Xn=o) | g 中找，逐条标 source |
+| transitive | owl:TransitiveProperty | BFS 找最短直接边链 | raw 中找，全 asserted |
+| class_membership | rdfs:subClassOf | 个体直接类型 + subClassOf 路径 | raw 中找，全 asserted |
+| inverse_of | owl:inverseOf | 双向查逆属性声明 + 反向前提边 | raw 中找，asserted |
+| 规则层（如 `R1` / `R2a`） | sh:SPARQLRule | `apply_rules` 记录完整产物→文件归因，解析规则 CONSTRUCT 模板对齐结论并回查 WHERE 顶层正向 BGP | g 中匹配，逐条按 raw/g 标 source |
+
+字面量客体（#776）：`_object_terms` 先按字面量语法解析（布尔 / 数值 / 带类型 / 引号 / N-Triples 记法），`true`、`true^^xsd:boolean`、`"true"^^xsd:boolean` 等价命中布尔客体，不再被拼成 URI 误判 unproven；无匹配时保留 IRI/短名候选兜底。
 
 ## 实现坑（实测踩过，各耗一轮 debug）
 

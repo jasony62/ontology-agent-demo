@@ -5,8 +5,8 @@
 哪条从没被题集验过」变成可计算的事实：
 
 * ``check_rules(pkg_dir)`` —— 核验包内 ``rules/manifest.json``：声明的规则与规则
-  文件互相对齐、``ref`` 三形态落点存在、``produces`` 在本体里有定义、``depends_on``
-  引用存在且无环且顺序与文件名排序一致；
+  文件互相对齐、``ref`` 三形态落点存在、``produces`` 在本体里有定义且与规则文件
+  CONSTRUCT 模板实际产出双向一致、``depends_on`` 引用存在且无环且顺序与文件名排序一致；
 * ``coverage_rules(pkg_dir)`` —— 把题集 ``rule`` 归一化成规则 id，建「规则 × 例类」
   矩阵，输出两套覆盖口径与缺口。
 
@@ -39,6 +39,8 @@ CASE_KINDS = ("positive", "negative", "boundary")
 
 _SH = "http://www.w3.org/ns/shacl#"
 _SH_SPARQL_RULE = f"{_SH}SPARQLRule"
+_SH_CONSTRUCT = f"{_SH}construct"
+_SH_DEACTIVATED = f"{_SH}deactivated"
 
 _OWL_TYPES = {
     "owl:TransitiveProperty": "TransitiveProperty",
@@ -274,6 +276,74 @@ def _check_adapter_ref(pkg_dir: Path, rule: dict) -> str | None:
     return f"AST 中未找到符号：{class_name}.{method}"
 
 
+def _is_deactivated(value) -> bool:
+    """`sh:deactivated` 是否显式为真（缺省 / false 都不算停用）。"""
+    if value is None:
+        return False
+    text = str(value).strip().lower()
+    return text == "true" or text == "1"
+
+
+def _construct_predicates(path: Path) -> tuple[dict[str, str], bool]:
+    """解析规则文件内所有生效 ``sh:SPARQLRule`` 的 CONSTRUCT 模板谓词。
+
+    返回 ``({本地名: 展示名}, 是否完整可判定)``；展示名用规则文件的命名空间
+    前缀压缩（如 ``demo:can_review``）。文件无法解析、模板含变量谓词等无法
+    静态判定的情形标 ``complete=False``，调用方跳过该文件的 ``produces`` 对账，
+    宁可少报也不误报（运行态仍有 pyshacl 执行与报告兜底）。
+    """
+    try:
+        from rdflib import Graph, Literal, URIRef, Variable
+        from rdflib.plugins.sparql.algebra import translateQuery
+        from rdflib.plugins.sparql.parser import parseQuery
+    except Exception:  # noqa: BLE001 —— rdflib 不可用时保持旧校验
+        return {}, False
+    try:
+        graph = Graph()
+        graph.parse(str(path), format="turtle")
+    except Exception:  # noqa: BLE001 —— 坏文件由 bad_ref 报告
+        return {}, False
+
+    produced: dict[str, str] = {}
+    complete = True
+    rule_type = URIRef(_SH_SPARQL_RULE)
+    construct_pred = URIRef(_SH_CONSTRUCT)
+    deactivated_pred = URIRef(_SH_DEACTIVATED)
+    for node in graph.subjects(predicate=URIRef(_RDF_TYPE), object=rule_type):
+        if _is_deactivated(graph.value(node, deactivated_pred)):
+            continue
+        constructs = list(graph.objects(node, construct_pred))
+        for construct in constructs:
+            if not isinstance(construct, Literal):
+                complete = False
+                continue
+            text = str(construct)
+            try:
+                query = translateQuery(parseQuery(text))
+                template = query.algebra.get("template") or []
+            except Exception:  # noqa: BLE001
+                complete = False
+                continue
+            if not template:
+                complete = False
+                continue
+            for triple in template:
+                if len(triple) != 3:
+                    complete = False
+                    continue
+                predicate = triple[1]
+                if isinstance(predicate, URIRef):
+                    local_name = _local(predicate)
+                    produced.setdefault(
+                        local_name, graph.namespace_manager.normalizeUri(predicate),
+                    )
+                elif isinstance(predicate, Variable):
+                    complete = False
+                else:
+                    complete = False
+    return produced, complete
+
+
 def _check_produces(graph, rule: dict) -> list[str]:
     if not rule["produces"]:
         return []
@@ -405,6 +475,7 @@ def check_rules(pkg_dir: str | Path, *, domain: str | None = None,
             diffs.append(_missing_manifest_entry(path))
 
     rules_by_id = {rule["id"]: rule for rule in rules}
+    construct_cache: dict[str, tuple[dict[str, str], bool]] = {}
     for rule in rules:
         rid = rule["id"]
         # planned = 「该有规则还没写」：允许落点暂缺，只查依赖。
@@ -419,6 +490,39 @@ def check_rules(pkg_dir: str | Path, *, domain: str | None = None,
                 diffs.append({"kind": "bad_ref", "rule": rid, "detail": problem})
             for problem in _check_produces(graph, rule):
                 diffs.append({"kind": "bad_produces", "rule": rid, "detail": problem})
+            # #777：登记 vs 实现对账——只对 home=rules 的生效规则做文件级
+            # CONSTRUCT 模板与 manifest.produces 双向比对（owl / adapter 的
+            # 产出不在规则文件里，planned 继续放行）。
+            if rule["home"] == "rules":
+                ref = str(rule["ref"]).strip()
+                rule_path = pkg_dir / "rules" / ref
+                if ref not in construct_cache:
+                    construct_cache[ref] = _construct_predicates(rule_path)
+                actual, complete = construct_cache[ref]
+                if complete and rule_path.is_file():
+                    declared = {
+                        _prefixed_local(name): str(name)
+                        for name in rule["produces"]
+                    }
+                    for local_name, original in declared.items():
+                        if local_name not in actual:
+                            diffs.append({
+                                "kind": "declared_not_produced",
+                                "rule": rid,
+                                "detail": (
+                                    f"manifest 声明产出 {original}，但 rules/{ref} "
+                                    f"的 CONSTRUCT 模板未产出该谓词"
+                                ),
+                            })
+                    for local_name, display in sorted(actual.items()):
+                        if local_name not in declared:
+                            diffs.append({
+                                "kind": "undeclared_produces",
+                                "rule": rid,
+                                "detail": (
+                                    f"rules/{ref} 实际产出未登记的谓词 {display}"
+                                ),
+                            })
         for dep in rule["depends_on"]:
             if dep not in rules_by_id:
                 diffs.append({

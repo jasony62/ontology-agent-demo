@@ -135,6 +135,90 @@ def test_undefined_produces(pkg):
     assert diff["rule"] == "R1"
 
 
+def test_undeclared_produces_from_construct_template(pkg):
+    """反例 1（#777）：规则文件 CONSTRUCT 出未登记谓词 → undeclared_produces。"""
+    path = pkg / "rules" / "R6a_can_review.ttl"
+    path.write_text(
+        path.read_text(encoding="utf-8") + """
+
+demo:R6a_extra a sh:SPARQLRule ;
+  sh:construct \"\"\"
+    PREFIX demo: <http://ontology.localhost/agent-task#>
+    CONSTRUCT { ?agent demo:undeclared_output ?this }
+    WHERE {
+      ?this demo:needs_second_review true .
+      ?agent a demo:Agent .
+    }
+  \"\"\" .
+
+demo:CanReviewShape sh:rule demo:R6a_extra .
+""",
+        encoding="utf-8",
+    )
+    report = M.check(pkg)
+
+    assert report["ok"] is False
+    diff = next(d for d in report["diffs"] if d["kind"] == "undeclared_produces")
+    assert diff["rule"] == "R6a"
+    assert "undeclared_output" in diff["detail"]
+    assert "R6a_can_review.ttl" in diff["detail"]
+
+
+def test_declared_not_produced_when_manifest_mismatches_file(pkg):
+    """反例 2（#777）：manifest 的 produces 与文件实际产出不一致。"""
+    _edit_manifest(
+        pkg,
+        lambda data: _rule(data, "R6a").update(produces=["demo:can_own"]),
+    )
+    report = M.check(pkg)
+
+    assert report["ok"] is False
+    declared = next(
+        d for d in report["diffs"] if d["kind"] == "declared_not_produced"
+    )
+    assert declared["rule"] == "R6a"
+    assert "demo:can_own" in declared["detail"]
+    undeclared = next(
+        d for d in report["diffs"] if d["kind"] == "undeclared_produces"
+    )
+    assert undeclared["rule"] == "R6a"
+    assert "demo:can_review" in undeclared["detail"]
+
+
+def test_owl_and_adapter_produces_skip_file_reconciliation(pkg):
+    """边界（#777）：home=owl / home=adapter 不参与规则文件级对账。"""
+    _edit_manifest(
+        pkg,
+        lambda data: (
+            _rule(data, "R3").update(produces=["demo:can_execute"]),
+            _rule(data, "R4").update(produces=["demo:can_review"]),
+        ),
+    )
+    report = M.check(pkg)
+
+    assert report["ok"] is True, report["diffs"]
+    assert not any(
+        d["kind"] in {"undeclared_produces", "declared_not_produced"}
+        for d in report["diffs"]
+    )
+
+
+def test_planned_rule_skips_file_produces_reconciliation(pkg):
+    """边界（#777）：status=planned 的规则即使声明了 produces 也不对账。"""
+    _edit_manifest(pkg, lambda data: data["rules"].append({
+        "id": "R7",
+        "title": "尚未实现的规则",
+        "home": "rules",
+        "ref": "R7_not_written_yet.ttl",
+        "produces": ["demo:can_execute"],
+        "depends_on": ["R6"],
+        "status": "planned",
+    }))
+
+    report = M.check(pkg)
+    assert report["ok"] is True, report["diffs"]
+
+
 def test_dependency_order_must_follow_filename(pkg):
     """R1 排在 R2 前面，R1 依赖 R2 就是顺序倒置。"""
     _edit_manifest(pkg, lambda data: _rule(data, "R1").update(depends_on=["R2"]))
